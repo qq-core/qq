@@ -34,6 +34,12 @@ main() uint uses panic:
  if row=read(false): return row.a+row.b
  99
 """, 7),
+    ("later-local", """read(ok, side bool) uint uses panic ens ret==candidate:
+ ok else return match side { true: trap(), false: trap() }
+ candidate=17
+ candidate
+main() uint uses panic: read(true,false)
+""", 17),
     ("structured-if", """struct Record: a, b, c uint
 read(a, b bool) Record uses io panic:
  return if a: exit(31) elif b: trap() else: exit(32)

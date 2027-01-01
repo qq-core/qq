@@ -39,6 +39,10 @@ _emit_default_ret(g *CGen):
  f = g.sm.fns[g.cur_fn]
  if g.trace: diff_trace.c_emit_ret_line(g, g.cur_fn, f.line)
  if g.debug: cgen_trap.leave(g)
+ _emit_zero_ret(g)
+
+_emit_zero_ret(g *CGen):
+ f=g.sm.fns[g.cur_fn]
  if f.fallible { w(g, "return ("); w_retty(g, f.fallible, f.ret); w(g, "){0};\n") }
  elif f.ret!=tys.T_VOID {w(g,"return (");cgen_cty.write(g,f.ret);w(g,"){0};\n")}
 
@@ -216,11 +220,17 @@ emit_opt_none_ret(g *CGen) uses alloc mem:
  emit_cleanups(g, 0)
  if g.trace: diff_trace.c_emit_ret_cur(g, g.cur_fn)
  if g.debug: cgen_trap.leave(g)
- w(g, "return ("); w_retty(g, f.fallible, f.ret); w(g, "){0};\n")
+ _emit_zero_ret(g)
  if g.trace: w(g, "}\n")
 
 _emit_return(g *CGen, eid uint):
  f = g.sm.fns[g.cur_fn]
+ // A terminating operand cannot reach the success contract or its locals.
+ if eid!=NO&&g.sm.einfo[eid].ty==tys.T_VOID&&return_flow.operand_exits(g.sm,eid):
+  emit_discard(g,eid)
+  // C needs a result after a void call in an implicit tail.
+  if f.ret!=tys.T_VOID: _emit_zero_ret(g)
+  return
  if eid != NO && f.ret != tys.T_VOID:
   sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, eid); m = g.eb.len; emit_coerce(g, eid, f.ret)
   if g.eb.len > m && g.clean.len == 0 && !f.fallible && f.ens_n == 0 && !g.debug && !g.trace:
@@ -238,7 +248,7 @@ _emit_return(g *CGen, eid uint):
   emit_cleanups(g, 0)
   if g.trace: diff_trace.c_emit_ret_cur(g, g.cur_fn)
   if g.debug: cgen_trap.leave(g)
-  if f.fallible { w(g, "return ("); w_retty(g, f.fallible, f.ret); w(g, "){0};\n") } else { w(g, "return;\n") }
+  if f.fallible: _emit_zero_ret(g) else: w(g,"return;\n")
   if g.trace: w(g, "}\n")
 
 _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
