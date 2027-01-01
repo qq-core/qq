@@ -1,10 +1,12 @@
+import std/collections
 import std/map
 
 _tombstones<M,K>(m *M,keys const []K) bool uses alloc:
  empty_spare=m.spare()
  if empty_spare>=keys.len: return false
  for start..keys.len-empty_spare:
-  for i..empty_spare: m.set(keys[start+i],i+1)
+  // The first entry holds the largest uint, which must still report a hit.
+  for i..empty_spare: m.set(keys[start+i],~i)
   for i..empty_spare: assert(m.remove(keys[start+i]))
   assert(m.len==0)
   if m.spare()<empty_spare:
@@ -26,6 +28,17 @@ test "clear retires the remaining tombstones after the last removal":
  assert(_tombstones(&s,keys[..]))
  assert(_tombstones(&u,numbers[..]))
  assert(_tombstones(&g,numbers[..]))
+
+drain_set(s *collections.U64Set) uses panic:
+ for k in [1,~0,2,0]:
+  assert(s.remove(k)&&!s.remove(k))
+  for v in s: assert(s.has(v))
+ assert(s.is_empty())
+
+test "U64Set repairs a moved key without allocating":
+ s=collections.u64_set()
+ for k in [0,1,2,~0]: assert(s.add(k))
+ drain_set(&s)
 
 mut CLOSES uint[4]=[0,0,0,0]
 @zero_valid

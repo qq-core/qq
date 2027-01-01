@@ -205,23 +205,31 @@ U64Map.get(key uint) ?uint:
    g=(g+1)&gmask
 /// Returns `true` if `key` is present in the map.
 U64Map.has(key uint) bool: get(key)!=none
-/// Removes `key` if present and returns whether an entry was removed.
-U64Map.remove(key uint) bool:
- if len==0: return false
+// Dense indices are below MAX_CAP, so U64_MAX can request removal and signal a miss.
+// Bool ignores next and reports presence even when the stored value is U64_MAX.
+pkg exchange_index<R>(m *U64Map,key,next uint) R:
+ if m.len==0: return if R.is_int: U64_MAX else: false
  trust:
-  h=scalar_hash<uint>(key,seed,k1,keyed)
-  gmask=(cap>>3)-1;c=ctrl;p=kv
+  h=scalar_hash<uint>(key,m.seed,m.k1,m.keyed)
+  gmask=(m.cap>>3)-1;c=m.ctrl;p=m.kv
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
   while true:
    w=c[g];em=swar_eq(w,tpat)
    while em!=0:
-    sh=ctz(em)&56;ep=((p as uint)+(g<<7)+(sh<<1)) as *uint
-    if ep[0]==key:
-     if swar_empty(w)!=0 {c[g]=w&(~(0xff<<sh));fill--} else: c[g]=(w&(~(0xff<<sh)))|(1<<sh)
-     len--;return true
+    sh=ctz(em)&56;ep=p+((g<<6)+sh)*2
+    if *ep==key:
+     old=if R.is_int: ep[1] else: 0
+     if R.is_int&&next!=U64_MAX {ep[1]=next;return old}
+     updated=w&(~(0xff<<sh))
+     if swar_empty(w)==0: updated|=1<<sh
+     else: m.fill--
+     c[g]=updated
+     m.len--;return if R.is_int: old else: true
     em&=em-1
-   if swar_empty(w)!=0: return false
+   if swar_empty(w)!=0: return if R.is_int: U64_MAX else: false
    g=(g+1)&gmask
+/// Removes `key` if present and returns whether an entry was removed.
+U64Map.remove(key uint) bool: exchange_index<bool>(self,key,0)
 /// Removes all entries while retaining allocated capacity.
 U64Map.clear(): if fill>0 {storage.zero_words_prefix(ctrl,cap);len=0;fill=0}
 /// Yields `(key, val)` pairs without allocating. Keep the map unchanged during iteration.
