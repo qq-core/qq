@@ -247,6 +247,17 @@ def main(argv=None):
     forwarded = {"format_argument_external", "format_argument_forwarded", "format_argument_web"}
     selected.extend((case.name, case.code, case.check_flags, None) for case in build_cases()
                     if case.name in forwarded or any(term in case.name for term in MATRIX_TERMS))
+    # A failed receiver check must not hide a retained argument, even when
+    # a non-retained argument comes first in source order.
+    plain = "receiver_format_unplanned"
+    receiver, _ = next(code for name, code, _, _ in selected if name == plain).rsplit(".put(", 1)
+    formatted = {plain: []}
+    for name, operands, pos in (
+        ("receiver_format_retained", 'f"k={1}",f"v={1}"', (4, 43)),
+        ("receiver_format_reordered", '\n  value=f"v={1}"\n  key=f"k={1}"\n ', (6, 7)),
+    ):
+        selected.append((name, f"{receiver}.put({operands})\n", (), None))
+        formatted[name] = [("E122", *pos)]
     rows = []
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
@@ -264,7 +275,14 @@ def main(argv=None):
                     expected, actual = policy_sites(data), policy_sites(data, True)
                     if actual != expected:
                         issues.append([label, "diagnostics", str(expected), str(actual)])
-                    if rejects is not None:
+                    if name in formatted:
+                        cutover[label] = check(binary, source, flags, environment, cutover=True)
+                        want = [("E123", 4, 29), *formatted[name]]
+                        for mode, report in (("ordinary", data), ("cutover", cutover[label])):
+                            got = primary(report, source)
+                            if [item[:3] for item in got] != want or got[0][3] != MESSAGE:
+                                issues.append([label, mode, "formatted receiver", got])
+                    elif rejects is not None:
                         if bool(expected) != rejects:
                             issues.append([label, "ordinary policy", bool(expected), rejects])
                         if not rejects and (not data["ok"] or data["safety_cfg_shadow"]["findings_count"]):

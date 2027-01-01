@@ -110,13 +110,15 @@ pkg close_explicit(sc *SCtx,cid,target uint,st *State) uses alloc mem io:
   emit_e123(sc,cid,ex.file,ex.line,ex.col,"cannot close a temporary owner (bind it first)")
  else: safety.close_target(sc,cid,target,ex.file,ex.line,ex.col,st,"close")
 
-pkg check_receiver_temp(sc *SCtx,fid,recv,call uint) uses alloc mem io:
- if sc.in_trust: return
- if sc.sum.mut_self[fid]==0&&!sc.sum.closes_slot(fid,0)&&!sc.sum.stores.has(fid): return
+pkg check_receiver_temp(sc *SCtx,fid,recv,call uint) bool uses alloc mem io:
+ if sc.in_trust: return false
+ if sc.sum.mut_self[fid]==0&&!sc.sum.closes_slot(fid,0)&&!sc.sum.stores.has(fid): return false
  owner=_temp_place_root(sc,recv,true)
  if owner!=NO&&!_temp_planned(sc,owner):
   ex=sc.sm.ctx.exprs[call]
   emit_e123(sc,call,ex.file,ex.line,ex.col,"bind the temporary receiver before calling a mutating method")
+  return true
+ false
 
 pkg check_with_temp(sc *SCtx,target uint) uses alloc mem io:
  if sc.in_trust: return

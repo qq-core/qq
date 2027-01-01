@@ -274,14 +274,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_receiver_temp(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, func: FnId, recv: ExprId, call: ExprId) {
-        if sc.in_trust { return; }
-        if !sum.mutates_receiver(func) && !sum.closes_slot(func, 0) && sum.fn_stores_arg[func.0 as usize].is_empty() { return; }
-        if let Some(owner) = self.temp_place_root(arena, recv, sum, true) && !self.temp_planned(owner) {
-            self.emit_e123(sc, call, arena.get_expr(call).1, "bind the temporary receiver before calling a mutating method".into());
-        }
-    }
-
     pub(super) fn check_with_temp(&mut self, arena: &Arena, target: ExprId, sum: &SafetySummaries, sc: &mut SCtx) {
         if sc.in_trust { return; }
         if self.temp_place_root(arena, target, sum, true).is_some() {
@@ -311,14 +303,19 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_push_fstr_recv(&mut self, arena: &Arena, sc: &mut SCtx, st: &mut State, sum: &SafetySummaries, (push_fn, r, id): (FnId, ExprId, ExprId)) {
-        if self.plan_receiver(arena, sc, sum, push_fn, r, id).is_none() { self.check_receiver_temp(arena, sc, sum, push_fn, r, id); }
+        self.plan_receiver_checked(arena, sc, sum, push_fn, r, id);
         self.safety_expr(arena, r, sum, sc, st, self.receiver_dest(r, sum));
     }
 
-    pub(super) fn plan_receiver_checked(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, func: FnId, recv: ExprId, call: ExprId) -> Option<ExprId> {
-        let p = self.plan_receiver(arena, sc, sum, func, recv, call);
-        if p.is_none() { self.check_receiver_temp(arena, sc, sum, func, recv, call); }
-        p
+    pub(super) fn plan_receiver_checked(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries, func: FnId, recv: ExprId, call: ExprId) -> (Option<ExprId>, bool) {
+        let pending = self.plan_receiver(arena, sc, sum, func, recv, call);
+        if pending.is_some() || sc.in_trust { return (pending, false); }
+        if !sum.mutates_receiver(func) && !sum.closes_slot(func, 0) && sum.fn_stores_arg[func.0 as usize].is_empty() { return (None, false); }
+        let rejected = self.temp_place_root(arena, recv, sum, true).is_some_and(|owner| !self.temp_planned(owner));
+        if rejected {
+            self.emit_e123(sc, call, arena.get_expr(call).1, "bind the temporary receiver before calling a mutating method".into());
+        }
+        (None, rejected)
     }
 
     pub(super) fn receiver_dest(&self, base: ExprId, sum: &SafetySummaries) -> Dest {

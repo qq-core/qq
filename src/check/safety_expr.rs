@@ -299,9 +299,9 @@ impl Checker<'_> {
         }
         if sc.in_trust && matches!(res, Some(ExprRes::Builtin(Builtin::MemCopy))) && args.len() == 3 { self.revive_trust_dst(arena, args[0].value, sc, st); }
         self.check_call_aliasing(arena, id, callee, args, res.as_ref(), sum, sc, st, span);
-        let pending_recv = if let Some(&ExprRes::MethodCall { func, recv }) = res.as_ref() {
+        let (pending_recv, receiver_rejected) = if let Some(&ExprRes::MethodCall { func, recv }) = res.as_ref() {
             self.plan_receiver_checked(arena, sc, sum, func, recv, id)
-        } else { None };
+        } else { (None, false) };
         let mut recv_esc = false;
         if !matches!(ce, Expr::Ident(_)) || matches!(res, None | Some(ExprRes::Local(_))) { recv_esc = self.safety_expr(arena, callee, sum, sc, st, Dest::Read); }
         let ord = self.call_arg_order.get(&id).cloned();
@@ -383,12 +383,12 @@ impl Checker<'_> {
                     else if sum.fn_backing_mut[func.0 as usize] & 1 != 0 { self.invalidate_storage(arena, sum, sc, st, *recv, span); }
                 }
                 let local = recv_is_local && (recv_esc || !rvid.is_some_and(|v| self.input_view(arena, sum, sc, st, *recv, *func, v)));
-                ret = self.check_call_args(arena, id, *func, Some((*recv, rvid, can_st, local, recv_is_local)), args, ord.as_deref(), &arg_escs, &arg_owns, key, span, sum, sc, st);
+                ret = self.check_call_args(arena, id, *func, Some((*recv, rvid, can_st, local, recv_is_local)), receiver_rejected, args, ord.as_deref(), &arg_escs, &arg_owns, key, span, sum, sc, st);
             }
             Some(ExprRes::IfaceCall { recv, iface, method }) => {
                 ret = self.safety_iface_call(arena, id, *recv, *iface, *method, args, ord.as_deref(), &arg_escs, &arg_owns, any_esc, recv_esc, key, span, sum, sc, st);
             }
-            Some(ExprRes::Fn(func)) => ret = self.check_call_args(arena, id, *func, None, args, ord.as_deref(), &arg_escs, &arg_owns, key, span, sum, sc, st),
+            Some(ExprRes::Fn(func)) => ret = self.check_call_args(arena, id, *func, None, false, args, ord.as_deref(), &arg_escs, &arg_owns, key, span, sum, sc, st),
             Some(ExprRes::Builtin(_)) if self.is_div_call(arena, id) => { st.diverged = true; }
             Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::Sha256Block))) => if let Some(a0) = args.first() {
                 let pl = if let Expr::AddrOf(p) = arena.get_expr(a0.value).0 { *p } else { a0.value };
@@ -413,7 +413,7 @@ impl Checker<'_> {
         ret
     }
     #[allow(clippy::too_many_arguments)]
-    fn check_call_args(&mut self, arena: &Arena, id: ExprId, func: FnId, recv: Option<(ExprId, Option<VarId>, bool, bool, bool)>, args: &[CallArg], ord: Option<&[usize]>, arg_escs: &[bool], arg_owns: &[OwnerPair], key: u32, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) -> bool {
+    fn check_call_args(&mut self, arena: &Arena, id: ExprId, func: FnId, recv: Option<(ExprId, Option<VarId>, bool, bool, bool)>, receiver_rejected: bool, args: &[CallArg], ord: Option<&[usize]>, arg_escs: &[bool], arg_owns: &[OwnerPair], key: u32, span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) -> bool {
         let rebind = if recv.is_none() && args.len() == 2 && arg_owns.len() == 2 {
             self.wrapper_rebind(arena, (id, func), arg_owns, sum, sc, st)
         } else { None };
@@ -449,7 +449,7 @@ impl Checker<'_> {
             let global = sum.stores_to_global(func, pi + 1);
             let temp_global = self.check_call_temp_owner_view(arena, func, pi + 1, args[ai].value, pt, sum, sc, (ae && pi < 63 && global).then_some(span));
             if ae && self.is_format_view_ty(at) && matches!(arena.get_expr(args[ai].value).0, Expr::FStr(_))
-                && self.reject_format_view(arena, sc, sum, (func, pi + 1), recv.map(|r| r.0), args[ai].value) { continue; }
+                && self.reject_format_view(arena, sc, sum, (func, pi + 1), recv.map(|r| (r.0, receiver_rejected)), args[ai].value) { continue; }
             if pi >= 63 && self.wide_forward(arena, id, args[ai].value, &arg_owns[ai], sum, sc) {
                 ret_esc |= ae;
             } else if global {

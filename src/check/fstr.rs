@@ -86,7 +86,7 @@ impl<'a> Checker<'a> {
     // The temporary ends at dispatch, even when the receiver is a local.
     // Wait for completed summaries so declaration order cannot affect this proof.
     pub(super) fn reject_format_view(&mut self, arena: &Arena, sc: &mut SCtx, sum: &SafetySummaries,
-        (fid, slot): (FnId, usize), recv: Option<ExprId>, arg: ExprId) -> bool {
+        (fid, slot): (FnId, usize), recv: Option<(ExprId, bool)>, arg: ExprId) -> bool {
         let f = &self.fns[fid.0 as usize];
         let scalar = self.independent_result(f);
         if self.may_keep_view(sum, fid, slot) {
@@ -99,12 +99,14 @@ impl<'a> Checker<'a> {
             }
             return true;
         }
-        let Some(r) = recv else { return false };
+        let Some((r, receiver_rejected)) = recv else { return false };
         if !sum.is_owning_expr(&self.types, &self.expr_ty, r) || self.drops.implicit.temps.contains_key(&r) { return false; }
         let mut root = r;
         while let Expr::Field { base, .. } | Expr::Index { base, .. } | Expr::Cast { inner: base, .. } | Expr::Try(base) = arena.get_expr(root).0 { root = *base; }
         if matches!(arena.get_expr(root).0, Expr::Ident(_) | Expr::Deref(_)) || !sum.is_owning_expr(&self.types, &self.expr_ty, root) { return false; }
-        self.emit_e123(sc, r, arena.get_expr(r).1, "bind the temporary receiver for automatic cleanup before passing a formatted argument".into());
+        if !receiver_rejected {
+            self.emit_e123(sc, r, arena.get_expr(r).1, "bind the temporary receiver for automatic cleanup before passing a formatted argument".into());
+        }
         true
     }
 

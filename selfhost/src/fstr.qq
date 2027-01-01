@@ -277,7 +277,7 @@ accepts_views(fc *chk.FnCtx, fid uint) bool uses alloc mem io:
 
 // The temporary ends at dispatch, even when the receiver is a local.
 // Consult completed summaries independently of declaration order.
-reject_format_view(sc *safety_state.SCtx, fid, slot, rv, av uint) bool uses alloc mem io:
+reject_format_view(sc *safety_state.SCtx,fid,slot,rv,av uint,receiver_rejected bool) bool uses alloc mem io:
  sm = sc.sm; ctx = sm.ctx
  ret=sm.fns[fid].ret; fallible=sm.fns[fid].fallible
  scalar=independent_result(sm,ret,fallible)
@@ -297,8 +297,9 @@ reject_format_view(sc *safety_state.SCtx, fid, slot, rv, av uint) bool uses allo
   elif e.kind == EK_CAST: root = e.b
   else: break
  if (ctx.exprs[root].kind in EK_IDENT,EK_DEREF) || !sc.sum.is_owning_expr(sm, root): return false
- r = ctx.exprs[rv]
- safety_state.emit_e123(sc, rv, r.file, r.line, r.col, "bind the temporary receiver for automatic cleanup before passing a formatted argument")
+ if !receiver_rejected:
+  r=ctx.exprs[rv]
+  safety_state.emit_e123(sc,rv,r.file,r.line,r.col,"bind the temporary receiver for automatic cleanup before passing a formatted argument")
  true
 
 // The sole trusted block may issue one synchronous write with call-free operands.

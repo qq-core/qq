@@ -334,7 +334,7 @@ _safety_call(sc *SCtx, id uint, st *State, keep_result bool) bool uses alloc mem
  safety_alias.check_call_aliasing(sc, id, st)
  transient=rk==RK_FN && eival>0 && safety_projection.transient(sc,r1)
  pending_recv=if rk==RK_METHOD && r2==0: drop_projection.plan_receiver(sc,r1,ce_a,id) else: NO
- if rk==RK_METHOD && r2==0 && pending_recv==NO: drop_projection.check_receiver_temp(sc,r1,ce_a,id)
+ receiver_rejected=rk==RK_METHOD&&r2==0&&pending_recv==NO&&drop_projection.check_receiver_temp(sc,r1,ce_a,id)
  resc = false
  if ck != EK_IDENT || rk == RK_NONE || rk == RK_LOCAL || rk == RK_CAPTURE: resc = safety_expr(sc, ea, st, drop_live.DEST_READ)
  known=if rk in RK_LOCAL,RK_FIELD: closure.exact_callee(sm,ea,eival) else: NO
@@ -446,7 +446,7 @@ _safety_call(sc *SCtx, id uint, st *State, keep_result bool) bool uses alloc mem
      elif closes&&safety_util.contains_mut_ptr0(sc.sm,at):
       drop_live.close_call_target(sc, id, av, fi, ln, col, st, !sc.sum.must_closes_slot(fid, pi + 1))
      global,temp_global=view_coerce.check_call_temp_owner_view(sc,id,fid,pi,av,ae)
-     if ae && fstr.is_format_view_ty(sm, at) && ctx.exprs[av].kind == EK_FSTR && fstr.reject_format_view(sc, fid, pi + 1, rv, av): continue
+     if ae&&fstr.is_format_view_ty(sm,at)&&ctx.exprs[av].kind==EK_FSTR&&fstr.reject_format_view(sc,fid,pi+1,rv,av,receiver_rejected): continue
      if pi>=63 && need_own && safety_view.wide_forward(sc,id,av,om+ai): ret=ret||ae
      elif global&&pi!=copied:
       if ae && !temp_global: safety_names.global_escape(sc,id,av,ai,"call")
