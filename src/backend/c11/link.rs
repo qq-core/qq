@@ -4,7 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use super::{Layout, Unit};
 
-const SPLIT_UNITS: usize = 4;
+// Each translation unit parses the shared header. Only split further
+// when optimization of the bodies dominates that repeated cost. The
+// worker count affects scheduling alone, keeping the C inputs stable.
+fn split_units(opt: &str, bodies: usize, header: usize) -> usize {
+    if opt == "3" && bodies >= 32 * 1024 * 1024 && header <= bodies / 16 { 8 } else { 4 }
+}
 
 pub(crate) struct TempBin { pub(crate) path: PathBuf }
 
@@ -182,13 +187,14 @@ fn try_link_split(
     let link_str = link_path.to_str()?;
 
     let total_b: usize = split.fns.iter().map(|f| f.len()).sum();
-    let target = (total_b / SPLIT_UNITS).max(1);
-    let mut chunks: Vec<(usize, usize)> = Vec::with_capacity(SPLIT_UNITS);
+    let units = split_units(opt, total_b, split.hdr.len());
+    let target = (total_b / units).max(1);
+    let mut chunks: Vec<(usize, usize)> = Vec::with_capacity(units);
     let mut fi = 0usize;
-    for ui in 0..SPLIT_UNITS {
+    for ui in 0..units {
         let lo = fi;
         let mut acc = 0usize;
-        if ui + 1 == SPLIT_UNITS {
+        if ui + 1 == units {
             fi = split.fns.len();
         } else {
             while fi < split.fns.len() && acc < target {
