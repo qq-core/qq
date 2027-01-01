@@ -340,7 +340,7 @@ _bind_items(use v *View,s Stmt,range,go_index,structural,map_loop,text_items boo
    item.ty=pair.value
    index_ty=pair.key
   else: view_member.bind_entries(&item,pair,true)
- elif kind==ITERATOR&&!s.flag&&item.ty==NO: view_item.bind(v,&item,source,source_ty)
+ elif kind==ITERATOR&&!s.flag&&item.ty==NO: view_item.bind(v,&item,source,source_ty,loop_site(s))
  elif kind==_PAIR&&!s.flag: view_member.bind_entries(&item,Entries{NO NO true},true)
  index=Binding{name=s.s2 ty=index_ty}
  if range: view_guard.index_binding(&item)
@@ -395,7 +395,7 @@ render(use v *View,s Stmt) uses alloc:
  elem=view_item.element(tree,source_ty)
  // A known sequence takes precedence over an SDK guess from an earlier assignment.
  kind=if range: _INDEXED else: facts.loops.get(loop_site(s)) ??(if elem!=NO: _INDEXED else: iteration(v,s.a,lang==GO))
- if !range&&elem==NO&&!facts.offline: view_length_origin.remember_loop(v,s)
+ if !range&&elem==NO&&!facts.offline: view_length_origin.remember_loop(v,s,source_ty)
  if !range&&!need_facts&&elem==NO&&!(tree.exprs[s.a].kind in EK_ARRAY,EK_STR):
   // An inferred SDK string may instead come from a project module.
   if kind==GO_TEXT: need_facts=source_ty==NO&&tree.imports.len>0

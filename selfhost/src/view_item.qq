@@ -47,13 +47,18 @@ _infer(use v *View,id,ty uint) (uint,byte):
   if callee.s=="iter": return _typed(v,view_names.expr_type(v,callee.a))
   if callee.s=="into_iter": return (view_names.go_vec_element_expr(v,callee.a),view_sdk.VALUE)
  if e.ival==0: return (NO,0)
+ slice_input(v,e)
+
+pkg slice_input(use v *View,e Expr,alias bool=false) (uint,byte):
+ with tree
+ callee=exprs[e.a]
  kind,source=view_sdk.slice_item(module(v,callee),callee.s)
  if kind==0: return (NO,0)
  if e.c==1: return (ids[e.b],kind)
  for i..e.ival:
   arg=cargs[e.d+i]
   if arg.has_name&&arg.name!=source: continue
-  ty=element(tree,view_names.expr_type(v,arg.val))
+  ty=element(tree,view_names.expr_type(v,arg.val,alias))
   if ty==NO: ty=slice_element(v,arg.val)
   return (ty,kind)
  (NO,0)
@@ -80,7 +85,7 @@ pkg capture(v *View,cursor *Binding,id uint):
  if cursor.ty==NO&&source_ty<v.tree.tys.len&&v.tree.imports.len>0:
   mod,_=view_try.sdk_type(v,source_ty)
   if mod.len>0: cursor.ty=source_ty
- if cursor.iteration!=view_loop.ITERATOR: return
+ if !v.facts.offline||cursor.iteration!=view_loop.ITERATOR: return
  ty,kind=_infer(v,id,view_names.expr_type(v,id))
  if ty==NO: return
  cursor.cursor_elem=ty+1
@@ -94,8 +99,29 @@ pkg slice_element(use v *View,id uint) uint:
    if b.cursor_kind==0&&b.cursor_elem!=0: return b.cursor_elem-1
  NO
 
-pkg bind(use v *View,item *Binding,source,source_ty uint):
- ty,kind=_infer(v,source,source_ty)
+// The low bits distinguish a value, a pointer and a slice. The optional
+// type index belongs to the file being rendered, never to the checker.
+pkg payload(ty,kind uint) uint: ((ty+1)<<2)|kind
+
+_item(use v *View,source,source_ty,site uint) (uint,byte):
+ if facts.offline: return _infer(v,source,source_ty)
+ shape=facts.items.get(site) else return (NO,0)
+ if shape==NO: return (NO,0)
+ kind=(shape&3) as byte
+ if shape>>2!=0:
+  ty=(shape>>2)-1
+  t=tree.tys[ty]
+  if t.kind==TE_NAMED&&view_type_scope.parameter_at(v,t.s): return (NO,0)
+  return (ty,kind)
+ // The checked item matches the single argument of the written cursor.
+ if source_ty<tree.tys.len&&tree.tys[source_ty].kind==TE_PTR: source_ty=tree.tys[source_ty].a
+ if source_ty>=tree.tys.len: return (NO,0)
+ t=tree.tys[source_ty]
+ if t.kind!=TE_GENERIC||t.b!=1: return (NO,0)
+ (tree.ids[t.a],kind)
+
+pkg bind(use v *View,item *Binding,source,source_ty,site uint):
+ ty,kind=_item(v,source,source_ty,site)
  if ty==NO: return
  if kind==view_sdk.SLICE:
   item.cursor_elem=ty+1

@@ -33,7 +33,43 @@ run() uint: callbacks.apply(|value| value.0)
         failures.append(f"direct selector\n{output}")
 
 
+def check_cursor_types(run, root, failures):
+    # A selected SDK can exchange item and pointer results without renaming its cursors.
+    sdk = root / "cursor-sdk"
+    sdk.mkdir()
+    (sdk / "iter.qq").write_text("""struct Refs<T>: value T
+Refs<T>.next() ?T: none
+refs<T>(src const []T) Refs<T>: Refs<T>{value=src[0]}
+struct Items<T>: value T
+Items<T>.next() ?const *T: none
+struct Flow<T>: value T
+Flow<T>.next() ?const *T: none
+Flow<T>.iter() Items<T>: Items<T>{value=value}
+""", encoding="utf-8")
+    path = root / "cursor.qq"
+    path.write_text("""import std/iter
+struct Row: n uint
+Row.take<U>(v U) U: v
+struct Box<T>: value T
+Box<T>.take<U>(v U) U: v
+pick(xs iter.Refs<Row>,ys iter.Flow<Row>,rows const []Box<Box<(Row,uint)>>) uint:
+ for x in xs: return x.take<uint>(1)
+ saved=ys
+ for y in saved: return y.take<uint>(2)
+ copies=iter.refs(rows)
+ for z in copies: return z.take<uint>(3)
+ for w in ys.iter(): return w.take<uint>(4)
+ 0
+""", encoding="utf-8")
+    run("check", "--no-cache", path.name, sdk=sdk)
+    output = run("view", "--style", "go", path.name, sdk=sdk)
+    args = ("&x, 1", "y, 2", "w, 4")
+    if "qq_Box_take[uint](&z, 3)" not in output or any(f"qq_Row_take[uint]({arg})" not in output for arg in args):
+        failures.append(f"cursor method receivers\n{output}")
+
+
 def check_callback_results(run, root, failures):
+    check_cursor_types(run, root, failures)
     source = """import std/str
 struct Counter: n uint
 Counter.push(s str) uint: n+s.len

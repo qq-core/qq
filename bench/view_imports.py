@@ -2,6 +2,8 @@
 """Exercise preview guards and length selectors across module boundaries."""
 import re
 
+from view_sdk_results import check_sdk_results
+
 
 def guard_results(run, root, failures, styles):
     # A project may replace a scalar SDK result with an optional pair.
@@ -247,6 +249,7 @@ generic<T>(x T) int:
     # Check each input alone. An unrelated call can request all checked results.
     sdk = root / "sdk"
     sdk.mkdir()
+    check_sdk_results(run, root, failures, styles)
     # Exercise each result on its own so a different lookup cannot force a second pass.
     (root / "items.qq").write_text("""struct Count: len uint
 struct Box<T>: value T, item Count
@@ -427,8 +430,7 @@ size() uint:
     output = run("view", "--style", "go", "size.qq", sdk=sdk)
     if "return entry.len" not in output:
         failures.append(f"An optional alias must use the selected SDK result\n{output}")
-    # A generic body has no expression types until a caller instantiates it.
-    # Its direct import still has a checked signature in the selected SDK.
+    # A direct import keeps its signature even without a generic caller.
     source = """import std/os: arg_at
 size<T>(x T) uint:
  saved=arg_at(0)

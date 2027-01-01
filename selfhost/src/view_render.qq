@@ -474,9 +474,9 @@ _print(ctx const *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_o
  retry.lengths=v.need_lengths
  retry.sdk=v.sdk_lengths
  for item in v.declared_lengths: retry.declared_lengths.push(item)
- if !retry.other&&!retry.guards&&!retry.lengths:
-  for target in v.sdk_calls: retry.calls.push(target)
+ for target in v.sdk_calls: retry.calls.push(target)
  if dest=known:
+  if !v.facts.offline&&view_str.requested(ctx): retry.sdk|=view_str.TEXT_OPS
   for id in v.facts.buffer_calls: dest.buffer_calls.push(id)
   if v.need_guards: for at,kind in v.facts.guards: dest.guards.set(at,kind)
   if v.check_calls: view_length.finish(&v,dest)

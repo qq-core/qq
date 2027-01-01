@@ -3,28 +3,28 @@ import ast.*
 import view_expr: Facts
 
 // A selected SDK can change a return type without changing the receiver.
-_sdk_signature(ctx const *Ctx,m Mod,target view_length.Target,name,record str) bool:
- owner=if target.method: record else: ""
- found=false
+_sdk_signature(ctx const *Ctx,mi uint,owner,name str) ?Shape:
+ m=ctx.mods[mi]
+ found=NO
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
   if d.kind!=DK_FN: continue
   f=ctx.fndecls[d.a]
   if f.recv!=owner||f.name!=name: continue
-  if found||f.ret>=ctx.tys.len||!doc.pub_fn(ctx,m,f): return false
+  if found!=NO||f.fallible||f.ret>=ctx.tys.len||!doc.pub_fn(ctx,m,f): return none
   t=ctx.tys[f.ret]
-  if t.kind in TE_SLICE,TE_ARRAY:
-   if target.text_result: return false
-  elif record=="Buf":
-   if f.tp_n!=0||f.rtp_n!=0||!target.text_result||t.kind!=TE_NAMED||!(t.s in "Buf","str"): return false
-  elif t.kind!=TE_GENERIC||t.s.len>0||t.s2!="Vec"||t.b!=1||target.text_result: return false
-  found=true
- found
+  if t.kind==TE_NAMED&&view_names.signature_parameter(ctx,d.a,t.s): return none
+  found=f.ret
+ if found==NO: return none
+ t=ctx.tys[found]
+ if (t.kind==TE_GENERIC&&t.s.len==0&&t.s2=="Vec"&&t.b==1&&
+  ctx.files[m.file].sdk_name=="std/vec.qq"): return Shape{sdk=view_length.VECTOR}
+ _shape(ctx,found,true,mi)
 
 // Read both layouts in one pass when a file uses buffers and vectors.
 // Each result must still come from the canonical SDK module.
 _sdk_layout(root const *Ctx,calls const []view_length.Target,sdk uint,data *Facts,go bool) bool uses io alloc mem:
- text=sdk&view_length.BUFFER!=0
+ text=sdk&(view_length.BUFFER|view_str.TEXT_OPS)!=0
  vector=sdk&view_length.VECTOR!=0
  if !text&&!vector: return true
  ctx=ctx_new()
@@ -34,7 +34,8 @@ _sdk_layout(root const *Ctx,calls const []view_length.Target,sdk uint,data *Fact
  src=if both: "import std/str\nimport std/vec\n" elif text: "import std/str\n" else: "import std/vec\n"
  count=if both: 2 else: 1
  if !load.direct_import(&ctx,root.files[0].path,src,count=count): return false
- if text&&!_layout(&ctx,root,calls,view_length.BUFFER,data,go): return false
+ if sdk&view_str.TEXT_OPS!=0: text_result(&ctx,1,data)
+ if sdk&view_length.BUFFER!=0&&!_layout(&ctx,root,calls,view_length.BUFFER,data,go): return false
  !vector||_layout(&ctx,root,calls,view_length.VECTOR,data,go,count)
 
 // A text length can belong to either str or Buf. Only a direct Buf
@@ -65,7 +66,10 @@ _layout(ctx,root const *Ctx,calls const []view_length.Target,source uint,data *F
    result=_call_shape(ctx,root,name,call,target.position,true,target.propagated,target.payload,mi) else return false
    if result.sdk!=0&&result.sdk!=source: return false
    if !_save_shape(data,target,result,go): return false
-  elif !_sdk_signature(ctx,m,target,root.exprs[target.callee].s,name): return false
+  else:
+   owner=if target.method: name else: ""
+   result=_sdk_signature(ctx,mi,owner,root.exprs[target.callee].s) else return false
+   if result.field||result.text!=target.text_result||result.sdk!=0&&result.sdk!=source: return false
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
   if d.kind!=DK_STRUCT||d.name!=name: continue
@@ -85,7 +89,8 @@ pkg container(ctx const *Ctx,d Decl,vector bool) bool:
  if ptr.name!="ptr"||size.name!="len"||ptr.ty>=ctx.tys.len||size.ty>=ctx.tys.len: return false
  p=ctx.tys[ptr.ty]
  n=ctx.tys[size.ty]
- p.kind==TE_PTR&&n.kind==TE_NAMED&&n.s=="uint"
+ // vec_buf_record identifies a Buf by the pointer and the field offsets.
+ p.kind==TE_PTR&&(!vector||n.kind==TE_NAMED&&n.s=="uint")
 
 _import_path(ctx const *Ctx,m Mod,name str,ordinary bool=false) ?str:
  path=""
@@ -114,7 +119,11 @@ _shape(ctx const *Ctx,ty uint,sdk bool,mi uint=1) ?Shape:
   for i in m.decl_s..m.decl_s+m.decl_n:
    d=ctx.decls[i]
    if d.kind!=DK_STRUCT||d.name!=t.s||d.b!=0: continue
-   if !doc.pub_decl(d)||m.is_std&&d.name in "Buf","Vec": return none
+   if !doc.pub_decl(d): return none
+   if m.is_std&&d.name in "Buf","Vec":
+    if !sdk||d.name!="Buf"||ctx.files[m.file].sdk_name!="std/str.qq": return none
+    if container(ctx,d,false): return Shape{view_length.BUFFER true}
+    if d.d>=2&&ctx.fields[d.c].name=="ptr"&&ctx.fields[d.c+1].name=="len": return none
    for j..d.d:
     f=ctx.fields[d.c+j]
     if f.name!="len"||!f.is_public()||f.ty>=ctx.tys.len: continue
@@ -184,6 +193,16 @@ _result_shape(ctx,root const *Ctx,owner str,target view_length.Target,sdk bool) 
   return _call_shape(ctx,root,owner,input,target.position,sdk,target.propagated,target.payload)
  _sdk_field(ctx,owner,input.s,sdk)
 
+// Only the selected module can tell whether both arms return text, a sequence or a field.
+_choice(ctx,root const *Ctx,target view_length.Target) ?Shape:
+ a=root.exprs[target.callee]
+ b=root.exprs[target.choice-1]
+ owner=if target.text_result: "Buf" else: "Vec"
+ first=_sdk_signature(ctx,1,if target.method: owner else: "",root.exprs[a.a].s)?
+ other=_sdk_signature(ctx,1,if target.choice_method: owner else: "",root.exprs[b.a].s)?
+ if first!=other: return none
+ first
+
 // Check the intermediate result in its declaring module. Only cross to a
 // qualified record when both imports identify the same SDK source.
 _method_result(ctx,root const *Ctx,owner str,calls []view_length.Target,data *Facts,go bool) ?uint uses io alloc mem:
@@ -240,6 +259,9 @@ _sdk_fields(root const *Ctx,calls []view_length.Target,data *Facts,go bool,sdk u
   source=f"struct Check: value {mod}.T\n"
   if !load.direct_import(&ctx,root.files[0].path,source.as_str(),true): return none
  elif !load.direct_import(&ctx,root.files[0].path,root.files[0].src,slot=slot): return none
+ if mod=="std/str"&&sdk&view_str.TEXT_OPS!=0:
+  text_result(&ctx,1,data)
+  sdk&=~view_str.TEXT_OPS
  win=ctx.source_windows
  sdk_path=if peer: f"std/{mod}.qq" else: f"{mod}.qq"
  canonical=ctx.mods[1].is_std&&ctx.files[ctx.mods[1].file].sdk_name==sdk_path
@@ -249,6 +271,12 @@ _sdk_fields(root const *Ctx,calls []view_length.Target,data *Facts,go bool,sdk u
   target=calls[i]
   if target.source!=view_length.FIELD||target.peer!=peer||_module_path(root,target)!=mod: continue
   calls[i].source=0
+  if target.choice!=0:
+   if !canonical: return none
+   shape=_choice(&ctx,root,target)?
+   if !_save_shape(data,target,shape,go): return none
+   sdk|=shape.sdk
+   continue
   owner=""
   optional=false
   if target.factory!=0:
@@ -317,6 +345,42 @@ _sdk_fields(root const *Ctx,calls []view_length.Target,data *Facts,go bool,sdk u
   sdk&=~used
  sdk
 
+// A module may supply a record or a count under a familiar name.
+pkg text_result(ctx const *Ctx,mi uint,data *Facts):
+ if mi>=ctx.mods.len: return
+ m=ctx.mods[mi]
+ if m.is_std&&ctx.files[m.file].sdk_name=="std/str.qq": data.text_ops=_operations(ctx,m)
+
+_operations(ctx const *Ctx,m Mod) uint:
+ seen=0
+ valid=0
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_FN: continue
+  f=ctx.fndecls[d.a]
+  if f.recv.len!=0: continue
+  op=view_str.operation(f.name)
+  if op==0: continue
+  if seen&op!=0:
+   valid&=~op
+   continue
+  seen|=op
+  if !doc.pub_fn(ctx,m,f)||f.tp_n!=0||f.fallible||f.ret>=ctx.tys.len: continue
+  trim=op&view_str.TRIM!=0
+  result=ctx.tys[f.ret]
+  if op==view_str.FIND:
+   if result.kind!=TE_OPT||result.a>=ctx.tys.len: continue
+   result=ctx.tys[result.a]
+   if result.kind!=TE_NAMED||result.s!="uint": continue
+  elif result.kind!=TE_NAMED||result.s!=(if trim: "str" else: "bool"): continue
+  if f.par_n!=(if trim: 1 else: 2): continue
+  ok=true
+  for j in f.par_s..f.par_s+f.par_n:
+   ty=ctx.params[j].ty
+   if ty>=ctx.tys.len||ctx.tys[ty].kind!=TE_NAMED||ctx.tys[ty].s!="str": ok=false
+  if ok: valid|=op
+ valid
+
 pkg resolve(root const *Ctx,calls []view_length.Target,sdk uint,data *Facts,go bool) bool uses io mem alloc:
  if sdk&view_length.FIELD!=0:
   for i..calls.len:
@@ -326,3 +390,24 @@ pkg resolve(root const *Ctx,calls []view_length.Target,sdk uint,data *Facts,go b
    if path.len==0: return false
    sdk=_sdk_fields(root,calls,data,go,sdk,path,target.slot) else return false
  _sdk_layout(root,calls,sdk,data,go)
+
+// A broken import must not hide an independent SDK signature. Retry only
+// the explicit SDK groups, committing each after its layout checks succeed.
+pkg partial(root const *Ctx,calls const []view_length.Target,data *Facts,go,text bool) bool uses io mem alloc:
+ if calls.len==0&&!text: return data.text_ops!=0
+ for slot,imp in root.imports:
+  if !str.starts_with(imp.path,"std/"): continue
+  group=vec.new<view_length.Target>()
+  for target in calls:
+   if target.peer||target.slot!=slot||target.site==0: continue
+   item=target
+   item.source=view_length.FIELD
+   group.push(item)
+  query=text&&imp.path=="std/str"
+  if group.len==0&&!query: continue
+  flags=if query: view_length.FIELD|view_str.TEXT_OPS else: view_length.FIELD
+  found=view_expr.empty_facts()
+  if resolve(root,group[..],flags,&found,go):
+   for key,kind in found.selectors: data.selectors.set(key,kind)
+  if query: data.text_ops=found.text_ops
+ data.selectors.len>0||data.text_ops!=0

@@ -34,10 +34,42 @@ _text(use v *View,id uint) bool:
   elif e.kind==EK_CALL:
    f=exprs[e.a]
    if f.kind==EK_IDENT&&f.s=="arg": return v.available("arg")
-   if !(f.s in "trim","trim_left","trim_right")||!_standard(v,&f): return typed
+   if operation(f.s)&TRIM==0||!_standard(v,&f): return typed
    if tree.explicit_args(&e)!=1||cargs[e.d].val>=id: return false
    id=cargs[e.d].val;typed=false
   else: return typed
+ false
+
+// A native projection can check the selected signatures. The offline
+// projection only has the import and the published spellings.
+pkg const TEXT_OPS=16
+pkg const TRIM=7
+_PREDICATE=56
+pkg const FIND=64
+pkg operation(name str) uint:
+ match name:
+  "trim": 1
+  "trim_left": 2
+  "trim_right": 4
+  "starts_with": 8
+  "ends_with": 16
+  "contains": 32
+  "find": FIND
+  _: 0
+
+// Collect requests separately from expressions that borrow the view.
+pkg requested(ctx const *Ctx) bool:
+ for m in ctx.imports:
+  if m.path!="std/str": continue
+  alias=import_alias(m)
+  for e in ctx.exprs:
+   if e.kind!=EK_CALL||e.c!=0: continue
+   f=ctx.exprs[e.a]
+   if f.kind==EK_FIELD:
+    base=ctx.exprs[f.a]
+    if base.kind!=EK_IDENT||base.s!=alias: continue
+   elif f.kind!=EK_IDENT||!(m.kind in IK_ALL,IK_LIST): continue
+   if operation(f.s)!=0: return true
  false
 
 _standard(use v *View,f const *Expr) bool:
@@ -60,10 +92,12 @@ _standard(use v *View,f const *Expr) bool:
  for d in decls:
   if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
   if d.name==symbol&&d.kind in DK_FN,DK_EXTERN: return false
- !view_names.type_parameter(v,"str")&&!view_names.type_parameter(v,symbol)
+ if view_names.type_parameter(v,"str")||view_names.type_parameter(v,symbol): return false
+ if facts.offline: return true
+ facts.text_ops&operation(f.s)!=0
 
 _predicate(ctx const *Ctx,e,f const *Expr) bool:
- f.s in "starts_with","ends_with","contains"&&ctx.explicit_args(e)==2
+ operation(f.s)&_PREDICATE!=0&&ctx.explicit_args(e)==2
 
 pkg boolean(use v *View,e Expr) bool:
  if e.kind!=EK_CALL||e.c!=0: return false
@@ -118,7 +152,7 @@ pkg call(use v *View,e Expr,outer uint,negative bool=false) bool uses alloc:
  with tree
  if e.c!=0: return false
  f=exprs[e.a]
- if !negative&&f.s in "trim","trim_left","trim_right": return _trim(v,&e,&f)
+ if !negative&&operation(f.s)&TRIM!=0: return _trim(v,&e,&f)
  if (negative&&f.s!="contains")||!_predicate(tree,&e,&f): return false
  // Native forms can move tokens. Leave continued calls to the row-aware renderer.
  if e.line<idx.offs.len&&e.end as uint>idx.offs[e.line]||!_standard(v,&f): return false

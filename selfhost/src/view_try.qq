@@ -49,6 +49,7 @@ pkg call_module(use v const *View,callee Expr,slot ?*uint=none,earlier bool=fals
 
 // Resolve each factory while its arguments and receiver still refer to the original names.
 pkg receiver_result(use v *View,id uint) uint:
+ if !facts.offline: return 0
  with tree
  e=exprs[id]
  if e.kind in EK_TRY,EK_CATCH: e=exprs[e.a]
@@ -73,11 +74,13 @@ pkg sdk_receiver(use v *View,callee Expr) (str,str):
   if b=v.binding(base.s):
    ty=b.ty
    if b.has_vec_elem: return ("vec","Vec")
-   if ty>=tys.len: return view_sdk.receiver(b.sdk)
+   if ty>=tys.len: return if facts.offline: view_sdk.receiver(b.sdk) else: ("","")
   else: ty=view_names.expr_type(v,callee.a)
  elif base.kind in EK_CALL,EK_TRY,EK_CATCH:
-  key=receiver_result(v,callee.a)
-  if key!=0||base.kind!=EK_CALL: return view_sdk.receiver(key)
+  if facts.offline:
+   key=receiver_result(v,callee.a)
+   if key!=0: return view_sdk.receiver(key)
+  if base.kind!=EK_CALL: return ("","")
   // A local call can return an imported record without an intermediate binding.
   di=view_names.declaration(v,base)
   if di==NO: return ("","")

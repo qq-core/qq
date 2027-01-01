@@ -212,7 +212,7 @@ pkg go_return(use v *View,id uint) bool uses alloc:
   t=tys[return_ty]
   if t.kind!=TE_NAMED||t.s!="uint"||view_names.type_parameter(v,t.s): return false
  if resolve(v,e)!=NO-1: return false
- if (facts.offline&&imports.len>0||facts.options.len>0)&&_syntax(v,e.a)==FIELD: return false
+ if (facts.offline&&imports.len>0||facts.options.len>0&&_member(v,e)==0)&&_syntax(v,e)==FIELD: return false
  if !v.available("uint",true): v.put("qq.")
  v.put("uint(")
  if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
@@ -245,11 +245,12 @@ _sdk(mod,owner str,offline bool=false,sliced bool=false) uint:
  if offline&&view_sdk.length_field(mod,owner): return FIELD
  0
 
-_factory(key uint,offline bool=false,sliced bool=false) uint:
+_factory(key uint,offline bool,sliced bool=false) uint:
  if key==0: return 0
  if key==FIELD_RESULT: return FIELD
  if key==view_sdk.TEXT: return _CALL|_BYTES
  if key==view_sdk.SEQUENCE: return _CALL|_COUNT
+ if !offline: return 0
  mod,owner=view_sdk.receiver(key)
  kind=_sdk(mod,owner,offline,sliced)
  if kind in 0,FIELD: kind else: _CALL|(kind&3)
@@ -301,8 +302,8 @@ _type(use v *View,ty uint,sliced bool=false) uint:
 
 // Keep only root expression indices across the two parse arenas.
 pkg struct Target:
- callee,source uint,method,text_result bool
- slot,ty,site,position,factory,indexed,via uint,propagated,peer,payload,sliced bool
+ callee,source uint,method,text_result,choice_method bool
+ slot,ty,site,position,factory,indexed,via,choice uint,propagated,peer,payload,sliced bool
 
 _direct(use v *View,access Expr,kind uint) ?Target uses alloc:
  with tree
@@ -315,7 +316,6 @@ _direct(use v *View,access Expr,kind uint) ?Target uses alloc:
  if !(mod in "vec","str"): return none
  source=if mod=="vec": VECTOR else: BUFFER
  method=owner.len>0
- if _factory(view_sdk.factory(mod,callee.s,owner))!=kind: return none
  if method:
   if callee.kind!=EK_FIELD||_sdk(mod,owner)==0: return none
   ty=view_names.expr_type(v,callee.a)
@@ -366,9 +366,9 @@ _text_value(ctx const *Ctx,e Expr,depth uint) bool:
  b=ifs[e.a]
  b.el_n==0&&_text_arm(ctx,b.th_s,b.th_n,depth-1)&&_text_arm(ctx,b.eb_s,b.eb_n,depth-1)
 
-_syntax(use v *View,id uint) uint uses alloc:
+_syntax(use v *View,access Expr) uint uses alloc:
  with tree
- start=id
+ id=access.a
  alias=false
  sliced=false
  for _..16:
@@ -379,7 +379,7 @@ _syntax(use v *View,id uint) uint uses alloc:
    id=e.a
    continue
   if e.kind==EK_FSTR||e.kind in EK_IF,EK_MATCH&&_text_value(tree,e,3): return _BYTES
-  if e.kind==EK_STR: return if id==start: _literal(e.s) else: _BYTES
+  if e.kind==EK_STR: return if id==access.a: _literal(e.s) else: _BYTES
   if e.kind==EK_SLICE:
    if lang==GO: return _COUNT
    sliced=true
@@ -403,11 +403,11 @@ _syntax(use v *View,id uint) uint uses alloc:
    if (callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&
     !view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg")): return _BYTES
   if e.kind==EK_IF&&!sliced:
-   if arms=view_length_origin.choice(v,ifs[e.a],alias):
-    if !facts.offline:
-     _record(v,arms.method)
-     _record(v,arms.create)
-    return sequence(arms.method.text_result,lang==GO)
+   if target=view_length_origin.choice(v,ifs[e.a],alias):
+    if facts.offline: return sequence(target.text_result,lang==GO)
+    target.site=site(tree,access) else {need_lengths=true;return FIELD}
+    _record(v,target)
+    return FIELD
   if e.kind==EK_IF&&ifs[e.a].bind=="$v":
    ty=view_names.expr_type(v,ifs[e.a].cond)
    if ty<tys.len&&tys[ty].kind==TE_OPT: return _type(v,tys[ty].a,sliced)
@@ -416,7 +416,7 @@ _syntax(use v *View,id uint) uint uses alloc:
    if !view_length_origin.unambiguous(v,e): return 0
    if ty==NO: ty=view_length_origin.indexed_field(v,e,alias)
    return _type(v,ty,sliced)
-  if e.kind in EK_CALL,EK_TRY,EK_CATCH&&imports.len>0&&!view_scope.implicit(v):
+  if facts.offline&&e.kind in EK_CALL,EK_TRY,EK_CATCH&&imports.len>0&&!view_scope.implicit(v):
    return _factory(view_try.receiver_result(v,id),facts.offline,sliced)
   return 0
  0
@@ -432,8 +432,9 @@ _byte_value(use v *View,id uint) uses alloc:
 
 // Keep the declared type of an indexed value or alias while its names are
 // in scope. The checker can leave a generic body without any specializations.
-pkg struct Written: site,ty,input,position,factory,indexed,via uint,propagated,width,numeric,direct,payload,loop bool
-
+pkg struct Written:
+ site,ty,input,position,factory,indexed,via uint
+ propagated,width,numeric,direct,payload,loop,sliced bool,slot uint
 // Resolve only missing facts, with the names visible at the original call.
 pkg remember(use v *View,e Expr) uses alloc:
  with tree
@@ -446,7 +447,7 @@ pkg remember(use v *View,e Expr) uses alloc:
  if id>=tys.len:
   t=view_length_origin.projection(v,e) else return
   declared_lengths.push(Written{t.site t.ty t.callee t.position t.factory t.indexed t.via t.propagated
-   width numeric exprs[e.a].kind==EK_CALL t.payload})
+   width numeric exprs[e.a].kind==EK_CALL t.payload sliced=t.sliced})
   return
  if tys[id].kind==TE_PTR: id=tys[id].a
  t=tys[id]
@@ -470,16 +471,15 @@ pkg render(use v *View,e Expr) bool uses alloc:
  if kind==0:
   if resolve_base(v,e.a)!=NO-1: return false
   if !facts.offline: remember(v,e)
-  infer=if facts.offline: tree.imports.len>0||lengths.len>0 else: !need_lengths
-  if lang!=GO||infer:
-   kind=_syntax(v,e.a)
+  if lang!=GO||!facts.offline||tree.imports.len>0||lengths.len>0:
+   kind=_syntax(v,e)
    if kind==FIELD: return false
    if kind==NO:
     raw=true
     return true
    if !facts.offline:
     if kind==0:
-     if need_lengths||need_guards||need_facts||!_imported_field(v,e): need_lengths=true
+     if !_imported_field(v,e): need_lengths=true
     elif kind&_CALL!=0:
      if !need_lengths&&!need_facts&&!need_guards:
       if target=_direct(v,e,kind): _record(v,target)

@@ -107,26 +107,35 @@ pkg Source.initial() Facts: view_expr.empty_facts()
 pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
  // Inferred callback arguments and guards can need checking even in a single file.
  if root.mods.len==0: return false
+ text=retry.sdk&view_str.TEXT_OPS!=0
  if retry.sdk!=0&&!retry.lengths&&!retry.other&&!retry.guards:
   if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO):
-   return data.selectors.len>0||data.buffers.len>0
+   return data.selectors.len>0||data.buffers.len>0||data.text_ops!=0
  if (!retry.scalars&&!retry.lengths&&retry.sdk==0&&(lang==GO||retry.guards)&&
   view_import_result.single(root,lang,data,retry.guards)): return true
  data.calls.clear()
  data.guards.clear()
  data.selectors.clear()
+ data.buffers.clear()
  data.loops.clear()
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
- if !_open(&ctx,root.files[0].path,root.files[0].src): return false
- if data.buffer_calls.len>0:
+ if !_open(&ctx,root.files[0].path,root.files[0].src):
+  return _partial(root,&retry,data,lang==GO,text)
+ if text||data.buffer_calls.len>0:
   m=ctx.mods[0]
   for i in m.imp_s..m.imp_s+m.imp_n:
    imp=ctx.imports[i]
    if imp.path=="std/str":
+    if text: view_length_sdk.text_result(&ctx,imp.target,data)
     view_length_sdk.buffers(&ctx,root,imp.target,data)
     break
- _check(&ctx,root,lang,data,retry)||data.buffers.len>0
+ if _check(&ctx,root,lang,data,&retry): return true
+ _partial(root,&retry,data,lang==GO,false)
+
+_partial(root const *Ctx,retry const *view_render.Request,data *Facts,go,text bool) bool uses io alloc mem:
+ if retry.declared_lengths.len!=0: view_cursor.partial(root,retry.declared_lengths[..],data)
+ view_length_sdk.partial(root,retry.calls[..],data,go,text)||data.buffers.len>0||data.loops.len>0
 
 _open(ctx *Ctx,path,src str) bool uses io alloc mem:
  files=vec.filled<str>(1,path)
@@ -197,7 +206,9 @@ _method_type(sm *Sema,owner,id,position uint,propagated bool=false,width ?*uint=
 _declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts,go bool) uses alloc mem io:
  for w in items:
   if w.loop:
-   if data.loops.has(w.site): continue
+   if data.loops.has(w.site)||
+    w.slot<sm.ctx.imports.len&&view_cursor.declared(sm.ctx,root,w,data,sm.ctx.imports[w.slot].target): continue
+   if w.input==NO: continue
    ty=view_import_result.imported(sm,w.input,false,w.position) else continue
    if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR: data.loops.set(w.site,view_loop.checked_kind(sm,ty,go))
    continue
@@ -273,6 +284,7 @@ _declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts
   if ty in tys.T_STR,tys.T_BYTES||sm.tys[ty].kind in tys.K_SLICE,tys.K_ARRAY:
    data.selectors.set(w.site,view_length.sequence(ty==tys.T_STR,go))
    continue
+  if w.sliced: continue
   sid=sm.struct_of(ty)
   if sid==NO: continue
   field=sm.field_idx(sid,"len")
@@ -283,7 +295,71 @@ _declared(sm *Sema,root const *Ctx,items const []view_length.Written,data *Facts
    scalar=sm.sfields[sm.structs[sid].f_s+field].ty
    if scalar<=tys.T_BYTES: data.selectors.set(view_length.scalar_site(w.site),scalar)
 
-_check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
+// A structural loop becomes a binding while at the same source position.
+// The checker has unwrapped next() for this binding, including inferred returns.
+_items(sm const *Sema,start uint,items *map.U64Map) uses alloc mem:
+ for i in start..sm.ctx.stmts.len:
+  s=sm.ctx.stmts[i]
+  if s.file!=0||s.kind!=SK_WHILE||!s.flag||i>=sm.sinfo.len: continue
+  ty=sm.sinfo[i].var_ty
+  if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR: _record(items,view_loop.loop_site(s),ty)
+
+// Pair written types with the checker result from the same declaration.
+// A generic argument can be another record, as in Refs<Box<(Row,uint)>>.
+// Keep only indices into the source file. Never instantiate an open template.
+_spelling(sm const *Sema,root const *Ctx,names *map.U64Map,id,ty uint,depth uint=0) uses alloc mem:
+ if depth>=mono_limits.MAX_DEPTH||id>=root.tys.len||ty>=sm.tys.len: return
+ t=root.tys[id]
+ k=sm.tys[ty]
+ if t.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT:
+  if k.kind in tys.K_PTR,tys.K_SLICE,tys.K_ARRAY,tys.K_OPT:
+   _spelling(sm,root,names,t.a,k.a,depth+1)
+  return
+ if t.kind!=TE_GENERIC||k.kind!=tys.K_STRUCT: return
+ s=sm.structs[k.a]
+ if !s.is_mono||s.orig_n!=t.b||s.orig_name!=t.s2: return
+ if s.orig_mod==0&&t.s.len==0: names.set(k.a,id)
+ for i..t.b: _spelling(sm,root,names,root.ids[t.a+i],sm.tids[s.orig_s+i],depth+1)
+
+_records(sm const *Sema,root const *Ctx,names *map.U64Map) uses alloc mem:
+ use key=pool.LookupKey{}
+ for i,t in root.tys if t.kind==TE_NAMED:
+  if s=sm.struct_map.get(key.make(0,t.s)): names.set(s,i)
+ for f in sm.fns:
+  if f.file!=0||f.is_mono||f.decl==0||f.decl>root.fndecls.len: continue
+  d=root.fndecls[f.decl-1]
+  if d.tp_n!=0||d.rtp_n!=0||d.par_n!=f.par_n: continue
+  for j..d.par_n: _spelling(sm,root,names,root.params[d.par_s+j].ty,sm.fparams[f.par_s+j].ty)
+  _spelling(sm,root,names,d.ret,f.ret)
+ for s in sm.structs:
+  if s.module!=0||s.is_mono||s.decl_idx>=root.decls.len: continue
+  d=root.decls[s.decl_idx]
+  if d.kind!=DK_STRUCT||d.d!=s.f_n: continue
+  for j..d.d: _spelling(sm,root,names,root.fields[d.c+j].ty,sm.sfields[s.f_s+j].ty)
+ for i,s in root.stmts:
+  if s.kind==SK_DECL&&s.a!=NO&&i<sm.sinfo.len: _spelling(sm,root,names,s.a,sm.sinfo[i].var_ty)
+ if names.len==0: names.set(NO,NO)
+
+_item(sm const *Sema,root const *Ctx,names *map.U64Map,source,ty uint) uint uses alloc mem:
+ if ty>=sm.tys.len: return NO
+ t=sm.tys[ty]
+ kind=if t.kind==tys.K_PTR: view_sdk.REF elif t.kind==tys.K_SLICE: view_sdk.SLICE else: view_sdk.VALUE
+ inner=if kind==view_sdk.VALUE: ty else: t.a
+ // A method or factory can change its element. Match a local record by
+ // declaration before considering the type written on the source cursor.
+ if inner<sm.tys.len&&sm.tys[inner].kind==tys.K_STRUCT:
+  record=sm.tys[inner].a
+  if sm.structs[record].module==0:
+   if names.len==0: _records(sm,root,names)
+   if id=names.get(record): return view_item.payload(id,kind)
+ sid=sm.struct_of(source)
+ if sid==NO: return NO
+ cursor=sm.structs[sid]
+ if !cursor.is_mono||cursor.orig_n!=1: return NO
+ arg=sm.tids[cursor.orig_s]
+ if ty==arg: view_sdk.VALUE elif inner==arg: kind else: NO
+
+_check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry const *view_render.Request) bool uses io alloc mem:
  loops=vec.new<Loop>()
  positions=map.u64_new_fast()
  for s in ctx.stmts:
@@ -292,6 +368,7 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
    positions.set(view_expr.position(e),loops.len)
    loops.push(Loop{view_loop.loop_site(s) s.a})
  parsed=ctx.exprs.len
+ start=ctx.stmts.len
  sm=chk.check(ctx)
  if ctx.errs>0: return false
  if retry.guards:
@@ -303,6 +380,9 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
    if input!=NO: _guard(&sm,input,s.s,&pending)
   // Planning cleanup may extend the checker arenas. Keep only indices across that step.
   for g in pending: _record(&data.guards,g.at,view_guard.checked_kind(&sm,g.ty,lang==GO))
+ use items=map.u64_new_fast()
+ use names=map.u64_new_fast()
+ if loops.len!=0: _items(&sm,start,&items)
  // The checker appends a copy of each specialized body after the parsed nodes.
  for i..sm.ctx.exprs.len:
   e=sm.ctx.exprs[i]
@@ -340,6 +420,10 @@ _check(ctx *Ctx,root const *Ctx,lang uint,data *Facts,retry view_render.Request)
   if !_same_source(sm.ctx,loop.source,i,parsed): continue
   ty=sm.einfo[i].ty
   if ty<sm.tys.len&&ty!=T_VOID&&ty!=T_ERR:
-   _record(&data.loops,loop.site,view_loop.checked_kind(&sm,ty,lang==GO))
+   kind=view_loop.checked_kind(&sm,ty,lang==GO)
+   _record(&data.loops,loop.site,kind)
+   if kind==view_loop.ITERATOR:
+    if item=items.get(loop.site):
+     _record(&data.items,loop.site,_item(&sm,root,&names,ty,item))
  _declared(&sm,root,retry.declared_lengths[..],data,lang==GO)
  data.calls.len>0||data.loops.len>0||data.selectors.len>0||data.guards.len>0||data.options.len>0||data.scalars.len>0

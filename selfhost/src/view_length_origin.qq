@@ -24,18 +24,38 @@ pkg source(use v *View,id uint,alias bool=false,declared bool=false) ?Origin:
   return Origin{id}
  none
 
-// Only a visible imported call can supply the iteration type before specialization.
-pkg remember_loop(use v *View,s Stmt) uses alloc:
- if current_fn>=tree.fndecls.len: return
- f=tree.fndecls[current_fn]
- if f.tp_n==0&&f.rtp_n==0: return
- origin=source(v,s.a,declared=true) else return
+// Capture the written cursor or its factory before a loop binding can hide the source.
+pkg remember_loop(use v *View,s Stmt,ty uint) uses alloc:
  with tree
- call=exprs[origin.id]
- if call.kind==EK_TRY: call=exprs[call.a]
- if call.kind!=EK_CALL||view_item.module(v,exprs[call.a]).len==0: return
- site_id=view_loop.loop_site(s)
- declared_lengths.push(view_length.Written{site=site_id input=origin.id position=origin.position loop=true})
+ if current_fn>=fndecls.len: return
+ w=view_length.Written{site=view_loop.loop_site(s) ty=NO input=NO loop=true slot=NO}
+ if ty>=tys.len:
+  origin=source(v,s.a,declared=true) else return
+  call=exprs[origin.id]
+  if call.kind==EK_TRY: call=exprs[call.a]
+  if call.kind!=EK_CALL: return
+  callee=exprs[call.a]
+  if callee.kind==EK_FIELD&&callee.s in "iter","into_iter"&&call.ival==0:
+   ty=view_names.expr_type(v,callee.a,true)
+   w.via=call.a+1
+  else:
+   mod=view_try.call_module(v,callee,&w.slot,origin.id!=s.a)
+   if w.slot==NO||!str.starts_with(mod,"std/"): return
+   w.input=origin.id
+   w.position=origin.position
+   if origin.position==0&&exprs[origin.id].kind==EK_CALL&&call.c<=1:
+    item,_=view_item.slice_input(v,call,true)
+    w.ty=item
+   declared_lengths.push(w)
+   return
+ if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
+ if ty>=tys.len: return
+ t=tys[ty]
+ if t.kind!=TE_GENERIC||t.b!=1||view_names.std_module(v,t.s,t.s2,true).len==0: return
+ mod,_=view_try.sdk_type(v,ty,&w.slot)
+ if w.slot==NO||!str.starts_with(mod,"std/"): return
+ w.ty=ty
+ declared_lengths.push(w)
 
 // Stop at a generic receiver even if a record of the same name declares this field.
 pkg unambiguous(use v *View,e Expr) bool:
@@ -63,7 +83,7 @@ pkg projection(use v *View,e Expr,direct bool=false) ?Target:
  origin=source(v,e.a,declared=!direct)?
  index=origin.id
  input=exprs[index]
- sliced=direct&&input.kind==EK_SLICE
+ sliced=input.kind==EK_SLICE&&e.kind==EK_FIELD&&e.end==0
  if sliced:
   origin=source(v,input.a,index!=e.a,!direct)?
   index=origin.id
@@ -179,39 +199,51 @@ pkg indexed_field(use v *View,e Expr,alias bool) uint:
  if ty>=tys.len||tys[ty].kind!=TE_NAMED||view_type_scope.parameter_at(v,tys[ty].s): return NO
  view_member.field_type(v,ty,e.s)
 
-// A conditional can move an existing container or create a new one.
-// Require matching result types and verify both signatures in the selected SDK.
-pkg struct Choice: method,create Target
-
-_call(ctx const *Ctx,start uint) ?Expr:
- st=ctx.stmts[ctx.ids[start]]
- if st.kind!=SK_EXPR||ctx.exprs[st.a].kind!=EK_CALL: return none
- ctx.exprs[st.a]
-
-pkg choice(use v *View,b IfData,alias bool) ?Choice:
+// Resolve each call in its own scope. A binding from the condition is visible
+// only in the first arm, while either arm can use an existing receiver.
+_arm(use v *View,start uint,alias bool,bind str="",cond uint=NO) ?Target:
  with tree
- if b.el_n!=0||b.th_n!=1||b.eb_n!=1||view_scope.implicit(v): return none
- a=_call(tree,b.th_s)?
- c=_call(tree,b.eb_s)?
- method=exprs[a.a]
- if method.kind!=EK_FIELD: return none
+ st=stmts[ids[start]]
+ if st.kind!=SK_EXPR||exprs[st.a].kind!=EK_CALL: return none
+ callee=exprs[exprs[st.a].a]
  ty=NO
- if b.has_bind:
-  base=exprs[method.a]
-  if base.kind!=EK_IDENT||base.s!=b.bind: return none
-  ty=view_names.expr_type(v,b.cond,alias)
-  if ty>=tys.len||tys[ty].kind!=TE_OPT: return none
-  ty=tys[ty].a
- else: ty=view_names.expr_type(v,method.a,alias)
- mod,owner=view_try.sdk_type(v,ty)
- text=mod=="str"&&owner=="Buf"
- if !text&&(mod!="vec"||owner!="Vec"): return none
- create=exprs[c.a]
- key=view_sdk.factory(mod,method.s,owner)
- if key==0||key!=view_sdk.factory(mod,create.s): return none
- result,name=view_sdk.receiver(key)
- if result!=mod||name!=owner: return none
- expected=if text: "str" else: "vec"
- if view_try.call_module(v,create,earlier=alias)!=expected: return none
- source=if text: view_length.BUFFER else: view_length.VECTOR
- Choice{Target{a.a source true text} Target{c.a source false text}}
+ if callee.kind==EK_FIELD:
+  base=exprs[callee.a]
+  if base.kind==EK_IDENT&&base.s==bind:
+   ty=view_names.expr_type(v,cond,alias)
+   if ty>=tys.len||tys[ty].kind!=TE_OPT: return none
+   ty=tys[ty].a
+  else: ty=view_names.expr_type(v,callee.a,alias)
+ elif callee.kind!=EK_IDENT||callee.s==bind: return none
+ slot=NO
+ selected ?*uint=if facts.offline: none else: &slot
+ owner=""
+ mod=""
+ if ty<tys.len:
+  mod,owner=view_try.sdk_type(v,ty,selected)
+  if !facts.offline&&slot==NO:
+   if view_vec.prelude_vec_type_element(v,ty)==NO: return none
+   mod,owner=("std/vec","Vec")
+ else: mod=view_try.call_module(v,callee,selected,alias)
+ if !facts.offline:
+  if !(mod in "std/str","std/vec"): return none
+  mod=mod[4..]
+ text=mod=="str"
+ if !text&&mod!="vec": return none
+ record=if text: "Buf" else: "Vec"
+ if ty<tys.len&&owner!=record: return none
+ if facts.offline:
+  result,name=view_sdk.receiver(view_sdk.factory(mod,callee.s,owner))
+  if result!=mod||name!=record: return none
+ Target{st.a FIELD (owner.len>0) text =slot ty=NO}
+
+pkg choice(use v *View,b IfData,alias bool) ?Target:
+ if b.el_n!=0||b.th_n!=1||b.eb_n!=1||view_scope.implicit(v): return none
+ a=_arm(v,b.th_s,alias,b.bind,b.cond)?
+ c=_arm(v,b.eb_s,alias)?
+ if a.text_result!=c.text_result: return none
+ if a.slot==NO: a.slot=c.slot
+ if !facts.offline&&a.slot==NO: return none
+ a.choice=c.callee+1
+ a.choice_method=c.method
+ a
