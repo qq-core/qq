@@ -11,6 +11,13 @@ static pthread_t pool_threads[POOL_ACTORS];
 static void (*pool_calls[POOL_ACTORS])(word);
 static word pool_arg, pool_state, pool_mu, pool_cv, pool_life, pool_exits, pool_closing;
 static _Atomic bool early_unlocked, late_unlocked, pool_freed;
+static _Atomic word pool_slots;
+
+word gate_slots_live(void) { return atomic_load(&pool_slots)!=0; }
+void gate_watch_slots(word slots) {
+ assert(slots && !gate_slots_live());
+ atomic_store(&pool_slots,slots);
+}
 
 static word pool_load(word p) {
  word value=qq_at_ld(p);
@@ -31,7 +38,8 @@ static word pool_load(word p) {
 
 static void pool_unlock(word m) {
  qq_munlock(m);
- if (m!=pool_mu) return;
+ // A worker can unlock before the schedule publishes the pool handles.
+ if (pool_actor==UNTRACKED || m!=pool_mu) return;
  if (pool_actor==POOL_OWNER) early_drained=true;
  else if (pool_actor==POOL_EARLY) {
   checkpoint(POOL_EARLY_UNLOCK,true);
@@ -72,6 +80,7 @@ static void pool_cfree(word c) {
 }
 
 static void pool_free(void *p) {
+ if (p && (word)(uintptr_t)p==atomic_load(&pool_slots)) atomic_store(&pool_slots,0);
  if (pool_actor!=POOL_OWNER || (word)(uintptr_t)p!=pool_state) {
   free(p);
   return;

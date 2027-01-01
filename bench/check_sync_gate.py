@@ -19,6 +19,8 @@ extern gate_actor() uint uses mem
 extern gate_live() uses mem
 extern gate_done() uses mem
 extern gate_pool_scan(closer,waiter,leaver fn(uint),ctx,state,mu,cv,life,exits,closing uint) uses mem
+extern gate_watch_slots(slots uint) uses mem
+extern gate_slots_live() uint uses mem
 _gate_pool_close(a uint) uses mem alloc sync {p=a as *Pool;p.close()}
 _gate_pool_wait(a uint) uses mem sync {p=a as *Pool;p.wait()}
 _gate_pool_leave(a uint) uses mem sync {p=a as *Pool;p.leave_state()}
@@ -56,6 +58,28 @@ _gate_counter_limits() uses sync panic:
   raw.seal(&g)
   assert(!raw.enter(&g)&&raw.word_load(&g)==(live|closed))
 
+// Use an aligned token distinct from zero and the idle marker.
+const _GATE_JOB=8
+_gate_take(slot uint) uses mem sync panic: assert(sync_pool.take_join(slot)==_GATE_JOB)
+
+// The worker takes the job. Either the ticket or the pool can release the last reference.
+_gate_ticket(close_first bool) uses mem alloc io sync panic:
+ p=pool_new(1) !_ {trap()}
+ st,ok=p.enter_state();assert(ok)
+ ticket=sync_pool.offer_join(st,_gate_take,_GATE_JOB) else trap()
+ gate_watch_slots(st.join_slots.load())
+ p.leave_state()
+ p.wait()
+ if close_first:
+  p.close()
+  assert(gate_slots_live()!=0)
+  assert(!ticket.reclaim(_GATE_JOB))
+ else:
+  assert(!ticket.reclaim(_GATE_JOB))
+  assert(gate_slots_live()!=0)
+  p.close()
+ assert(gate_slots_live()==0)
+
 gate_driver() uses mem alloc io sync panic:
  _gate_counter_limits()
  b=barrier(2)
@@ -67,6 +91,8 @@ gate_driver() uses mem alloc io sync panic:
  // The schedule joins every caller before inspecting the retired pool.
  retired,entered=p.enter_state()
  assert((p._state as uint)==0&&!entered&&(retired as uint)==0)
+ _gate_ticket(true)
+ _gate_ticket(false)
 """
 
 # Replace only the runtime operations during the scan. The checks use
