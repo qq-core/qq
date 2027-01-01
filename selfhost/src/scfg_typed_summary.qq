@@ -1,16 +1,18 @@
 /// Project a returned view through formal slots, independently of argument order.
 import ast.*;import tys.*;import scfg_typed_path.*;import safety_util;import drop_plan;import return_flow
 import scfg_sum_close: simple_value,proof_step
-import scfg_sum_util: ScfgFnSum
+import scfg_sum_util: ScfgFnSum,is_scalar_ty
 
 _direct(sm *Sema,call uint) uint:
  if call>=sm.einfo.len: return NO
  e=&sm.ctx.exprs[call]
  if e.kind!=EK_CALL||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return NO
- fid=sm.einfo[e.a].r1
+ _eligible(sm,call,sm.einfo[e.a].r1,0)
+
+_eligible(sm *Sema,call,fid,hidden uint) uint:
  if fid>=sm.fns.len: return NO
  f=sm.fns[fid]
- if (f.recv!=NO||f.par_n!=e.ival||f.ret!=sm.einfo[call].ty||f.fallible||f.err_n!=0||
+ if (f.recv!=NO||f.par_n!=sm.ctx.exprs[call].ival+hidden||f.ret!=sm.einfo[call].ty||f.fallible||f.err_n!=0||
   f.has_trust||f.has_arena_trust||f.erased_helper||f.body_n==0||f.req_n!=0||f.ens_n!=0||
   (f.decl_eff|f.inf_eff)!=0||drop_plan.fn_has_drops(sm,fid)): return NO
  fid
@@ -25,6 +27,37 @@ struct Scan:
  result_ty uint
  fids,calls uint[8]
 
+// A closure has one environment parameter before its explicit inputs.
+_actual(w *Scan,level,slot uint) uint:
+ sm=w.sm
+ call=w.calls[level]
+ n=sm.ctx.exprs[call].ival
+ f=sm.fns[w.fids[level]]
+ offset=f.par_n-n
+ if slot<=offset||slot>f.par_n||sm.fparams[f.par_s+slot-1].has_def: return NO
+ sm.call_arg(call,slot-offset-1)
+
+// Resolve the callee through the same parameter mapping as its returned fields.
+_target(w *Scan,id,level uint) uint:
+ sm=w.sm
+ e=sm.ctx.exprs[id]
+ if e.a>=sm.einfo.len: return NO
+ ce=sm.einfo[e.a]
+ if ce.rk==RK_FN: return _direct(sm,id)
+ if ce.ty>=sm.tys.len||sm.tys[ce.ty].kind!=K_CLOSURE: return NO
+ expr=e.a
+ while true:
+  if expr>=sm.einfo.len||sm.einfo[expr].ty!=ce.ty: return NO
+  p=typed_expr_place(sm,w.fids[level],expr)
+  if p.path.unknown||p.address||p.path.len!=0||p.slot==0||p.slot==NO: return NO
+  expr=_actual(w,level,p.slot)
+  if level==0: break
+  level--
+ if expr>=sm.einfo.len||sm.ctx.exprs[expr].kind!=EK_LAMBDA: return NO
+ target=sm.einfo[expr]
+ if target.rk!=RK_CLOSURE||target.ty!=ce.ty||target.r4!=0: return NO
+ _eligible(sm,id,target.r1,1)
+
 // Resolve an exit against the caller's actual argument at each level.
 // Keep the load positions until the complete path names one inline field.
 _record(w *Scan,p ScfgTypedPlace,level uint) bool:
@@ -35,9 +68,10 @@ _record(w *Scan,p ScfgTypedPlace,level uint) bool:
   formal=sm.fparams[f.par_s+p.slot-1]
   if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty): return false
   if level==0: break
-  arg=sm.call_arg(w.calls[level],p.slot-1)
+  arg=_actual(w,level,p.slot)
   level--
   p=typed_place_select(typed_expr_place(sm,w.fids[level],arg),p.path)
+ // A resolved exit from another formal contributes no backing to this input.
  if p.slot!=w.slot: return true
  _add(w.out,p.path.key)
 
@@ -66,13 +100,18 @@ _value(w *Scan,id,level uint,result bool=true) bool uses alloc:
  e=w.sm.ctx.exprs[id]
  if e.kind==EK_IF: return _branches(w,e.a,level,result)
  if e.kind==EK_MATCH: return _arms(w,e.a,e.b,e.c,level,result)
- if !result: return simple_value(w.sm.ctx,id,&w.budget)
- if w.bindings!=none: return _add(w.out,id)
+ if !result&&e.kind!=EK_CALL: return simple_value(w.sm.ctx,id,&w.budget)
+ if w.bindings!=none: return result&&_add(w.out,id)
  if e.kind!=EK_CALL: return _record(w,typed_expr_place(w.sm,fid,id),level)
  if level+1>=w.calls.len: return false
  for i..e.ival: if !_value(w,w.sm.ctx.cargs[e.d+i].val,level,false): return false
+ target=_target(w,id,level)
+ if target==NO: return false
+ // A scalar operand can select a branch without contributing a returned path.
+ if !result:
+  return is_scalar_ty(w.sm,w.sm.einfo[id].ty)&&simple_value(w.sm.ctx,safety_util.getter_result(w.sm,target),&w.budget)
  w.calls[level+1]=id
- _function(w,_direct(w.sm,id),level+1)
+ _function(w,target,level+1)
 
 _branches(w *Scan,idx,level uint,tail bool) bool uses alloc:
  d=w.sm.ctx.ifs[idx]
@@ -126,13 +165,18 @@ pkg returned_paths(sm *Sema,cs const *ScfgFnSum,call,slot,arg uint,out *Returned
  if ret>=sm.tys.len||!sm.is_slice_like(ret)||ty>=sm.tys.len||!sm.is_ptr(ty): return false
  base=sm.tys[ty].a
  if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return false
- if (cs.has_defer||cs.has_cleanup_or_dispatch||
-  (cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0): return false
+ // The open invocation summary cannot select a field. Preserve the entire
+ // backing when any exit or callback binding is unresolved.
+ invoked=cs.invoke_p!=0
+ if cs.has_defer: return invoked
+ if !invoked&&(cs.has_cleanup_or_dispatch||
+  (cs.mut_p|cs.scalar_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.glob_p|cs.glob_mut)!=0): return false
  fid=_direct(sm,call)
- if fid==NO||slot==0||slot>sm.fns[fid].par_n: return false
+ if fid==NO||slot==0||slot>sm.fns[fid].par_n: return invoked
  formal=sm.fparams[sm.fns[fid].par_s+slot-1]
- if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty)||sm.tys[formal.ty].a!=base: return false
+ if formal.has_def||formal.ty>=sm.tys.len||!sm.is_ptr(formal.ty)||sm.tys[formal.ty].a!=base: return invoked
  scan=Scan{=sm =slot =out budget=128}
+ scan.calls[0]=call
  if _function(&scan,fid,0): return out.len!=0
  out.len=0
  true

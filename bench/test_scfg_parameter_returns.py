@@ -13,6 +13,12 @@ else:
 
 
 def getters():
+    leaf = "view(p const *Row,key Fn(const *Row) str) str: key(p)"
+    yield "callback", leaf, "view(&row,|p|p.left)", "a"
+    relay = leaf + "\nrelay(key Fn(const *Row) str,p const *Row) str: view(key=key,p=p)"
+    yield "relayed", relay, "relay(p=&row,key=|p|p.right)", "b"
+    either = "read(p const *Row,f bool,key Fn(const *Row,bool) str) str: key(p,f)"
+    yield "choice", either, "read(&row,flag,|p,f|if f: p.left else: p.right)", "ab"
     direct = "pick(i uint,r const *Row) str: r.right"
     yield "named", direct, "pick(r=&row,i=1)", "b"
     yield "temp", "read(x,y uint,r const *Row) str:\n v=r.left\n v", "read(1,2,&row)", "a"
@@ -35,7 +41,12 @@ def exits():
     relay = "relay(p const *Pair,f bool) str: either(y=&p.b,f=f,x=&p.a)"
     partial = "either(f bool,x,y const *Row) str:\n if f: return x.left\n v=y.right\n v"
     branch = "take(i uint,p const *Pair) str: p.b.right\n" + head + "\n take(if f: 1 else: 2,p)"
+    swap = "apply(x,y const *Row,key Fn(const *Row,const *Row) str) str: key(y,x)"
+    predicate = ("choose(x,y const *Row,pred Fn(const *Row) bool,read Fn(const *Row) str) str:\n"
+              " if pred(x): read(x) else: read(y)")
     for name, helper, call, owners in (
+        ("predicate", predicate, "choose(&r.a,&r.b,|p|p.left.len>0,|p|p.right)", "bd"),
+        ("swapped", swap, "apply(y=&r.b,key=|x,y|x.left,x=&r.a)", "c"),
         ("early", head + "\n if f: return p.a.left\n p.b.right", "pick(flag,&r)", "ad"),
         ("guard", head + "\n f else return p.b.left\n p.a.right", "pick(flag,&r)", "bc"),
         ("repeat", head + " if f: p.b.right else: p.b.right", "pick(flag,&r)", "d"),
