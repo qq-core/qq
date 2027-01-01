@@ -5,6 +5,8 @@ def suites(c):
     with_stage0 = (*c.sh, "--stage0", c.qqc)
     require_emu = (*c.sh, "--require-emu")
     require_qemu = (*c.sh, "--require-qemu")
+    allow_no_wine = (*c.both, "--allow-no-wine")
+    allow_missing = (*c.pair, "--allow-missing")
     hosted = (*c.sh, "--run-hosted-linux", "--group")
     return [
         ("diff_fuzz", [*with_stage0, "--batches", "4", "--jobs", "1", "--all-qemu"]),
@@ -96,6 +98,43 @@ def suites(c):
         ("test_x64_wrapper_inline", c.sh),
         ("test_x64_in_fast", ["--compiler", c.qq]),
         ("test_fd_width_direct", [*c.sh, "--require-wasi"]),
+        ("test_arena_alignment", require_qemu),
+        ("test_arg_runtime_unwind", c.sh),
+        ("test_bounded_alloc_sequences", require_qemu),
+        ("test_c11_inline_inputs", c.sh),
+        ("test_direct_a64_callback_erased", c.sh),
+        ("test_direct_burndown", c.sh),
+        ("test_direct_dyn_min", c.sh),
+        ("test_direct_elf_exit", c.sh),
+        ("test_direct_elf_indirect_result", c.sh),
+        ("test_direct_elf_search", c.sh),
+        ("test_direct_elf_versions", c.sh),
+        ("test_direct_iat", c.sh),
+        ("test_direct_pe_data_imports", c.sh),
+        ("test_direct_tracker_temp", []),
+        ("test_ffi_header_composition", [*c.sh, "--require-compilers"]),
+        ("test_ffi_header_module_names", c.sh),
+        ("test_ffi_record_pointers", [*c.sh, "--seed", c.qqc]),
+        ("test_host_abi", c.sh),
+        ("test_interp_heap_pressure", c.both),
+        ("test_neg_zero_truthiness", [*c.both, "--require-rv32",
+                                     "--targets", "x86_64-linux", "aarch64-linux", "riscv64-linux"]),
+        ("test_receipt_relocation", c.sh),
+        ("test_rv32_mmio_widths", c.sh),
+        ("test_rv32_raw_entry", require_emu),
+        ("test_rv32_slice_registers", require_emu),
+        ("test_thumbv7em_bitfield", c.sh),
+        ("test_thumbv7em_raw", c.sh),
+        ("test_volatile_checks", c.pair),
+        ("test_win_argv_dbcs", [*c.sh, "--allow-no-wine"]),
+        ("test_win_c11_file_pos", allow_missing),
+        ("test_win_c11_process", allow_missing),
+        ("test_win_child_proc", [*c.sh, "--allow-build-only"]),
+        ("test_win_extended_staging", allow_no_wine),
+        ("test_win_read_dir_dbcs", allow_no_wine),
+        ("test_win_realpath_dbcs", allow_no_wine),
+        ("test_win_sqlite_provider", c.sh),
+        ("wasm_wasi", (*c.sh, "--line-writes")),
         # Run compiler receipt comparisons and Linux children by target family and profile.
         ("verify_output", (*c.sh, "--group", "fixtures")),
         ("verify_output_x64", Variant("verify_output", (*hosted, "x64"), lambda: None)),

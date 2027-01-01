@@ -23,4 +23,13 @@ def suites(c):
         ("test_sigs_callable_effects", c.both),
         ("test_specialization_arity", c.both),
         ("test_generic_type_qualification", c.both),
+        ("test_diag_deferred_close", c.sh),
+        ("test_diag_deferred_projection", c.sh),
+        ("test_diag_managed_use", c.sh),
+        ("test_err_contract_order", c.both),
+        ("test_generic_parameter_names", c.both),
+        ("test_indexed_owner_reads", c.sh),
+        ("test_scoped_capture_cleanup", c.sh),
+        ("test_stage0_globals", ["--qqc", c.qqc]),
+        ("test_zero_valid_decl", c.both),
     ]
