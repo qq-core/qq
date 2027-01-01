@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from direct_host import windows_stderr_matches
 from test_win_c11_child import windows_path
 from test_win_c11_fs_bytes import build, run
 
@@ -83,8 +84,10 @@ def check(name, runner, exe, child, root, settings):
         p = run([*runner, exe, program, mode], root, settings, input=payload)
         out = payload if mode == "exec" else b""
         err = {"exec": b"E\n", "redirect": payload + b"E\n"}.get(mode, b"")
-        if (p.returncode, p.stdout, p.stderr) != (0, out, err):
-            raise RuntimeError((name, mode, p.returncode, p.stdout[:64], p.stderr[:64]))
+        if p.returncode or p.stdout != out or not windows_stderr_matches(runner, p.stderr, err):
+            raise RuntimeError((name, mode, p.returncode, p.stdout[:64], p.stderr[:160]))
+        if p.stderr != err:
+            print(f"{name} {mode} Wine teardown {p.stderr[len(err):]!r}")
 
 
 def main():

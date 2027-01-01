@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import zlib
 
-from direct_host import verified_artifact
+from direct_host import verified_artifact, windows_stderr_matches
 from test_win_read_dir_dbcs import windows_runner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,10 +67,14 @@ def exercise(exe, base, runner, settings):
                     dest.write_bytes(b"previous")
                     run = subprocess.run([*runner, exe, root, out, str(workers), "--no-fsync"],
                                          cwd=case, env=settings, capture_output=True, timeout=45)
-                    if run.returncode or run.stdout or run.stderr or dest.read_bytes() != want:
-                        errors.append((label, workers, run.returncode, run.stdout, run.stderr))
-                    if tuple(parent.iterdir()) != (dest,):
-                        raise AssertionError(f"staging entry left behind for {label}")
+                    matches = dest.is_file() and dest.read_bytes() == want
+                    entries = tuple(p.name for p in parent.iterdir())
+                    if (run.returncode or run.stdout or not matches or entries != (dest.name,)
+                            or not windows_stderr_matches(runner, run.stderr)):
+                        errors.append((label, workers, run.returncode, run.stdout, run.stderr,
+                                       f"manifest_match={matches}", entries))
+                    elif run.stderr:
+                        print(f"{label} {workers} manifest_match={matches} {run.stderr!r}")
             return errors
 
         finally:
@@ -96,7 +100,7 @@ def check(qq, sdk, root, wine, allow_no_wine):
         else:
             errors = exercise(exe, root, runner, settings)
             if errors:
-                raise AssertionError(f"manifest mismatch {errors}")
+                raise AssertionError(f"Win64 manifest checks failed {errors}")
             print("PASS nine Win64 manifest cases with CP932 file and directory names.")
     finally:
         if server and Path(server).is_file():

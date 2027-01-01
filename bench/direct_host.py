@@ -138,6 +138,19 @@ def early_status(proc):
         return None
 
 
+def windows_stderr_matches(runner, actual: bytes, expected: bytes = b"") -> bool:
+    if actual == expected:
+        return True
+    # Wine 9 can append one diagnostic per client during teardown.
+    # Only complete lines after the exact program output are allowed.
+    if not runner or not actual.startswith(expected) or (expected and not expected.endswith(b"\n")):
+        return False
+    import re
+
+    line = rb"wine client error:[0-9a-f]+: sendmsg: Socket operation on non-socket\n"
+    return re.fullmatch(rb"(?:" + line + rb")+", actual[len(expected):]) is not None
+
+
 @contextmanager
 def wine_drive(wine: Path, on_error):
     """Keep an initialized Wine prefix active for one sweep and report cleanup failures separately."""
