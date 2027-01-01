@@ -30,7 +30,7 @@ POOL_FILES = (
     "tests/qq/sync_chan_close.qq",
     "tests/qq/par_join_wake.qq",
 )
-POOL_INTERNAL_FILES = ("std/_sync_pool_lifecycle_test.qq", "std/_sync_pool_wait_test.qq")
+POOL_LIFECYCLE = "std/_sync_pool_lifecycle_test.qq"
 POOL_EXPECTED = Counter({
     (POOL_FILES[0], "Pool.close waits for a concurrent close caller"): 1,
     (POOL_FILES[0], "Pool zero value operations are inert"): 1,
@@ -41,11 +41,11 @@ POOL_EXPECTED = Counter({
     (POOL_FILES[3], "completed joins leave room for a job and later joins stay behind it"): 1,
     (POOL_FILES[3], "nested joins leave room for an ordinary job before the worker returns"): 1,
     (POOL_FILES[3], "join transfers an owned result after the pool closes during the second branch"): 1,
-    (POOL_INTERNAL_FILES[0], "Pool.close wakes a submit blocked on a full queue"): 1,
-    (POOL_INTERNAL_FILES[0], "Pool.close releases wait_flag callers"): 1,
-    (POOL_INTERNAL_FILES[0], "Pool rejects new references and waits until both admitted callers leave"): 1,
-    (POOL_INTERNAL_FILES[1], "Pool.wait covers admitted par_for fast paths"): 1,
-    (POOL_INTERNAL_FILES[0], "late Pool.wait and close follow their own pool completion"): 1,
+    (POOL_LIFECYCLE, "Pool.close wakes a submit blocked on a full queue"): 1,
+    (POOL_LIFECYCLE, "Pool.close releases wait_flag callers"): 1,
+    (POOL_LIFECYCLE, "Pool rejects new references and waits until both admitted callers leave"): 1,
+    (POOL_LIFECYCLE, "Pool.wait covers admitted par_for fast paths"): 1,
+    (POOL_LIFECYCLE, "late Pool.wait and close follow their own pool completion"): 1,
 })
 HTTP_FILES = ("tests/qq/http_head_transfer_encoding.qq", "std/_http_head.qq")
 HTTP_EXPECTED = Counter({
@@ -63,7 +63,7 @@ def main() -> int:
                         help="require the Linux AArch64 run including Pool and Chan")
     args = parser.parse_args()
     base = (FILES, EXPECTED)
-    pool = (FILES + POOL_FILES + POOL_INTERNAL_FILES, EXPECTED + POOL_EXPECTED)
+    pool = (FILES + POOL_FILES + (POOL_LIFECYCLE,), EXPECTED + POOL_EXPECTED)
     with_http = (pool[0] + HTTP_FILES, pool[1] + HTTP_EXPECTED)
     runs = ((args.qqc, "interp", False, *base),
             (args.qqc, "native", False, *with_http),

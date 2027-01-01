@@ -7,7 +7,7 @@ import tempfile
 from test_scfg_apps_cutover import ROOT, arguments, check_apps, check_pair
 
 REQUIRED_CLEAN = {
-    "_http_head", "_mock_hooks", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies",
+    "_http_head", "_mock_hooks", "_sync_pool_lifecycle_test", "_tls_trust", "bufio", "channel", "collections", "cookies",
     "csv", "h2", "h2_hdr", "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "mock", "multipart",
     "owned_map", "owned_set", "par", "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io",
     "ws_session", "ws_wire",
