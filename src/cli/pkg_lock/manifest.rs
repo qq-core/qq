@@ -116,6 +116,17 @@ pub(in crate::cli) fn child_deps(text: &str) -> Result<Dependencies, String> {
 }
 
 pub(super) fn parse_tables(text: &str, root: bool) -> Result<Tables, String> {
+    read_tables(text, root, None)
+}
+
+// The normal loader diagnoses invalid manifests. Never derive a path from one.
+pub(in crate::cli) fn build_name(text: &str) -> Option<String> {
+    let mut name = None;
+    read_tables(text, true, Some(&mut name)).ok()?;
+    name
+}
+
+fn read_tables(text: &str, root: bool, mut name_out: Option<&mut Option<String>>) -> Result<Tables, String> {
     let mut deps = Dependencies::new();
     let mut dev_deps = Dependencies::new();
     let mut rules = UnsafePolicy::default();
@@ -191,6 +202,7 @@ pub(super) fn parse_tables(text: &str, root: bool) -> Result<Tables, String> {
                 let v = scalar(&body)?;
                 let valid = if name == "name" { project_name(&v) } else { version(&v) };
                 if !valid { return Err(bad.into()); }
+                if name == "name" && let Some(out) = name_out.take() { *out = Some(v.into_owned()); }
             }
             "deps" | "dev-deps" | "allow-unsafe" | "package" => {
                 if !header || repeated || nested || !tail.is_empty() { return Err("bad_manifest".into()); }

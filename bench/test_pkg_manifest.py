@@ -222,6 +222,47 @@ def check_implicit_workspace_root(qq: Path, root: Path) -> None:
         src.symlink_to(root / "unlisted", target_is_directory=True)
         run(root, {"member"})
 
+
+def build_name(qq: Path, root: Path) -> None:
+    src = root / "src"
+    src.mkdir(parents=True)
+    (src / "main.qq").write_text('main() uses io: puts("built")\n')
+    (root / "qq.toml").write_text('[package]\nname = "Demo-App"\n')
+    binary = root / ("Demo-App.exe" if os.name == "nt" else "Demo-App")
+
+    def build(*args, error=""):
+        p = subprocess.run([qq, "build", *args], cwd=root, capture_output=True, text=True, timeout=30)
+        if p.returncode != (2 if error else 0) or error not in p.stderr:
+            raise AssertionError(p)
+
+    build("--release")
+    if not binary.is_file() or (root / "a.out").exists() or (root / "a.exe").exists():
+        raise AssertionError(list(root.iterdir()))
+    (src / "main.qq").write_text('main() uses io: puts("rebuilt")\n')
+    build()
+    expect(subprocess.check_output([binary], cwd=root, text=True, timeout=10), "rebuilt\n")
+    if os.name != "nt":
+        # A shared object can have the same type as a position-independent executable.
+        library = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03" + bytes(47)
+        binary.write_bytes(library)
+        build(error="Choose a path with -o")
+        expect(binary.read_bytes(), library)
+    binary.write_bytes(b"MZ notes\n")
+    build(error="Choose a path with -o")
+    build("-o", "other.exe")
+    expect(binary.read_bytes(), b"MZ notes\n")
+    if not (root / "other.exe").is_file():
+        raise AssertionError("explicit output missing")
+
+    build("-o", "", error="missing value for -o")
+    (root / "qq.toml").write_text('name = "aux"\n')
+    if os.name == "nt":
+        build(error="Choose a path with -o")
+    else:
+        build()
+        expect((root / "aux").is_file(), True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -229,6 +270,7 @@ if __name__ == "__main__":
         compiler, root = parser.parse_args().qq.resolve(), Path(tmp).resolve()
         check_cache_home(compiler, root)
         check(compiler, root)
+        build_name(compiler, root / "named")
         check_remove_last_workspace_dep(compiler, root)
         check_implicit_workspace_root(compiler, root / "implicit-workspace-root")
     print("PASS qq cache defaults, sync manifest diagnostics, local metadata and workspace edits")

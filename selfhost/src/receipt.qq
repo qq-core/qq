@@ -1,5 +1,6 @@
 /// Post-codegen verification dispatch (AArch64, x86-64, RV64, RV32, Wasm) and canonical JSON verification receipts.
 import ast.*; import cli_aux.*; import pool.*; import verify_mc_a64: McVerifyRes; import verify_mc_rv64; import verify_mc_rv32
+import std/bytes
 import verify_a64_raw;import verify_a64_raw_stack;import verify_rv32_raw_stack
 
 _is_a64(t str) bool: t in "aarch64","aarch64-darwin","arm64","macho","fast"
@@ -22,6 +23,9 @@ can_verify(t str) bool:
  is_native(t)||_is_wasm(t)||_is_wasi(t)||_is_web(t)||_is_rv32_raw(t)||t in "aarch64-raw","thumbv7em-raw"
 
 pkg check_build_target(fl const *main.Flags,clib bool) bool uses io:
+ if fl.receipt.len>0&&!main.supports_build(fl.target):
+  io.eprint("qq: unsupported target ");io.eprintln(fl.target)
+  return false
  if fl.target=="thumbv7em-raw"&&!fl.freestanding:
   io.eprintln("qq build: -t thumbv7em-raw requires --freestanding")
   return false
@@ -41,12 +45,51 @@ struct _StackReceipt: limit,peak uint
 pkg uses_raw_builder(fl const *main.Flags) bool:
  fl.target=="thumbv7em-raw"||(fl.has_sl&&(fl.target=="aarch64-raw"||_is_rv32_raw(fl.target)))
 
-pkg raw_output_ok(sp *Pool,out,rpath str,win,mac bool) bool uses io alloc mem:
+// A package name can also be an unrelated file in the working directory.
+_build_destination(file str,win bool) bool uses io:
+ if (win||source_path.on_windows())&&!pkg_cache.is_safe_rel_path(file): return false
+ kind=fs.path_kind(file)
+ if kind==fs.PK_MISSING: return true
+ if kind!=fs.PK_FILE: return false
+ use f=fs.open(file) !_: return false
+ head byte[64]
+ f.read_exact(head[..]) !_: return false
+ if win:
+  off=bytes.read_u32_le(head[..],60)
+  if head[..2] as str!="MZ"||off<64: return false
+  _=f.seek(off as int,fs.SEEK_SET) !_: return false
+  f.read_exact(head[..24]) !_: return false
+  // COFF flags distinguish a program from a DLL with the same signature.
+  flags=bytes.read_u16_le(head[..],22)
+  return head[..4] as str=="PE\0\0"&&flags&0x2002==2
+ if head[..4] as str=="\xcf\xfa\xed\xfe": return bytes.read_u32_le(head[..],12)==2
+ if head[..4] as str!="\x7fELF"||head[5]!=1||head[6]!=1: return false
+ if !(bytes.read_u16_le(head[..],16) in 2,3): return false
+ // PIE executables and shared libraries both use ET_DYN.
+ if head[4]==1: return bytes.read_u32_le(head[..],24)!=0
+ head[4]==2&&bytes.read_u64_le(head[..],24)!=0
+
+pkg build_output(sp *Pool,manifest str,win bool) ?str uses io alloc mem:
+ fallback=if win: "a.exe" else: "a.out"
+ if manifest.len==0: return fallback
+ // Use the same name validation for top-level, dotted and [package] keys.
+ use deps=vec.new<pkg_manifest.Dep>();meta=pkg_manifest.PkgMeta{};err=""
+ if !pkg_manifest.parse_deps_str(sp,manifest,&deps,&err,none,&meta)||meta.name.len==0: return fallback
+ file=if win: join2(sp,meta.name,".exe") else: meta.name
+ if _build_destination(file,win): return file
+ io.eprintln(f"qq build: cannot use '{file}' as the package executable. Choose a path with -o.")
+ none
+
+pkg outputs_ok(sp *Pool,outs const []str,rpath str,win,mac bool) bool uses io alloc mem:
  if rpath.len==0||rpath=="-": return true
- a=clib_output_key(sp,out,win);b=clib_output_key(sp,rpath,win)
- if a!=b&&(!(win||mac)||!str.eq_ignore_ascii(a,b)): return true
- io.eprintln("qq build: artifact and receipt paths must be distinct")
- false
+ key=clib_output_key(sp,rpath,win)
+ for out in outs:
+  if out.len==0: continue
+  name=clib_output_key(sp,out,win)
+  if name==key||((win||mac)&&str.eq_ignore_ascii(name,key)):
+   io.eprintln("qq build: artifact and receipt paths must be distinct")
+   return false
+ true
 
 pkg build_raw(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str,t0,t1,t2 uint) int uses io alloc mem:
  rc=if fl.target=="thumbv7em-raw": _build_thumb(sp,sm,fl,out) else: _build_raw_stack(sp,sm,fl,out)
@@ -237,20 +280,20 @@ write_receipt(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verified boo
  if rpath == "-" { io.print(jb.as_str()); return true }
  write_file_out(rpath, jb.as_str(), false)
 
-_finish_direct(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verify_out bool, rpath, out str, em_ok bool, em_err str, b const *Buf, exe bool, code_len uint=0, roots ?const *Vec<uint> = none) int uses io alloc mem:
+_finish_direct(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verify_out bool,rpath,out str,em_ok bool,em_err str,b const *Buf,exe bool,code_len uint=0) int uses io alloc mem:
  if !em_ok:
   // An emitter that cannot borrow its diagnostic transfers it in the result buffer.
   io.eprint("qq: ");io.eprintln(if em_err.len!=0: em_err else: b.as_str())
   return 1
- vres = McVerifyRes{}
+ vres=McVerifyRes{}
  if verify_out: vres=verify_bytes(tgt,b.as_str(),code_len)
- _write_direct(sp,sm,files,tgt,release,verify_out,rpath,out,vres,b,exe,roots)
+ _write_direct(sp,sm,files,tgt,release,verify_out,rpath,out,vres,b,exe)
 
 _write_direct(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verify_out bool,rpath,out str,
- vres McVerifyRes,b const *Buf,exe bool,roots ?const *Vec<uint> =none) int uses io alloc mem:
+ vres McVerifyRes,b const *Buf,exe bool) int uses io alloc mem:
  if verify_out&&!vres.ok {print_verify_err(vres);return 1}
- if !write_buf_out(out, true, "", b, exe): return 1
- if rpath.len > 0 && !write_receipt(sp, sm, files, tgt, release, verify_out, vres, b.as_str(), rpath, roots): return 1
+ if !write_buf_out(out,true,"",b,exe): return 1
+ if rpath.len > 0&&!write_receipt(sp,sm,files,tgt,release,verify_out,vres,b.as_str(),rpath): return 1
  0
 
 // Both ordinary and verified builds must select the same backend and metadata.
@@ -309,22 +352,14 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
  for f in files_sl: files.push(f)
  if mir!=none&&_is_x64_lin(tgt)&&sm.reach_state.origin.stamp.valid:
   mod_cache_reach.prepare(sp,sm,sm.main_fn,mir=true)
- if _is_web(tgt):
-  use r = wasm_gen.emit_wasm_ex(sm, sm.main_fn, release, false, unchecked, true, exports, simd=simd)
+ web=_is_web(tgt)
+ if web||_is_wasm(tgt)||_is_wasi(tgt):
+  use r=wasm_gen.emit_wasm_ex(sm,sm.main_fn,release,false,unchecked,web,exports,_is_wasi(tgt),simd=simd,mir=if web: none else: mir)
   if !r.ok { io.eprint("qq: "); io.eprintln(r.err); return 1 }
   vres = McVerifyRes{}
   if verify_out { vres = verify_bytes(tgt, r.data.as_str()); if !vres.ok { print_verify_err(vres); return 1 } }
-  d = if out.len > 1 && out[out.len - 1] == '/': out[..out.len - 1] else: out
-  k = fs.path_kind(d)
-  if k == fs.PK_MISSING { fs.mkdir_all(d) !_ { io.eprint("qq: mkdir failed: "); io.eprintln(d); return 1 } }
-  elif k != fs.PK_DIR { io.eprint("qq: not a directory: "); io.eprintln(d); return 1 }
-  use js = wasm_web.web_js_runtime("app.wasm", &r.web)
-  use html = wasm_web.web_index_html(str.path_stem(files[0]))
-  ok = write_file_out(join2(sp, d, "/app.wasm"), r.data.as_str(), false)
-  if ok: ok = wasm_bind.write_files(sp,join2(sp,d,"/app.wasm"),&r.bindings)
-  if ok: ok = write_file_out(join2(sp, d, "/qq_web.js"), js.as_str(), false)
-  if ok: ok = write_file_out(join2(sp, d, "/index.html"), html.as_str(), false)
-  if !ok: return 1
+  rc=if web: wasm_web.write_bundle(sp,&r,out,str.path_stem(files[0]),rpath) else: wasm_bind.write_module(sp,out,&r,rpath)
+  if rc!=0: return rc
   if rpath.len > 0 && !write_receipt(sp, sm, &files, tgt, release, verify_out, vres, r.data.as_str(), rpath, &r.roots): return 1
   return 0
  // Only publish a selected image after its requested checks. A declined
@@ -349,10 +384,6 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
  if _is_rv32_raw(tgt):
   use r = rv32_gen.emit_raw_ex(sm, sm.main_fn, release, unchecked)
   return _finish_direct(sp, sm, &files, tgt, release, verify_out, rpath, out, r.ok, r.err, &r.data, false, r.code_len)
- if _is_wasm(tgt) || _is_wasi(tgt):
-  use r=wasm_gen.emit_wasm_ex(sm,sm.main_fn,release,false,unchecked,false,exports,_is_wasi(tgt),simd=simd,mir=mir)
-  rc=_finish_direct(sp, sm, &files, tgt, release, verify_out, rpath, out, r.ok, r.err, &r.data, false, roots=&r.roots)
-  return if rc==0&&!wasm_bind.write_files(sp,out,&r.bindings): 1 else: rc
  if tgt=="aarch64-raw":
   use r=a64_gen.emit_raw_ex(sm,sm.main_fn,release,unchecked)
   return _finish_direct(sp,sm,&files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,false,r.code_len)

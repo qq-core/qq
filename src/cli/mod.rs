@@ -243,7 +243,7 @@ fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<Buil
             }
             "--target" | "-t" => f.target = parse_target(args, &mut i, cmd)?,
             "-o" if allow_out => {
-                if i + 1 >= args.len() {
+                if i + 1 >= args.len() || args[i + 1].is_empty() {
                     return Err(format!("qqc {cmd}: missing value for -o"));
                 }
                 i += 1;
@@ -293,7 +293,20 @@ fn load_entry(
         eprintln!("{e}");
         2
     })?;
-    let files = resolve_or_exit(&f.files, &format!("qqc {cmd}"))?;
+    let mut files = std::mem::take(&mut f.files);
+    if files.is_empty() {
+        let report = |e: String| {
+            eprintln!("qqc {cmd}: {e}");
+            2
+        };
+        let (mf, text) = loader::entry_project().map_err(report)?;
+        if cmd == "build" && f.target == Target::Native && f.out.is_none()
+            && let Some(name) = pkg_lock::build_name(&text)
+        {
+            f.out = Some(project::build_output(name).map_err(report)?);
+        }
+        files.push(mf.entry);
+    }
     let mut tm = Timings::default();
     let co = CompileOpts {
         executable: true,

@@ -17,7 +17,7 @@ NATIVE = {
     ("Linux", "x86_64"): "x86_64-linux",
     ("Linux", "aarch64"): "aarch64-linux",
     ("Linux", "riscv64"): "riscv64-linux",
-    ("Darwin", "arm64"): "aarch64-macos",
+    ("Darwin", "arm64"): "aarch64-darwin",
 }
 
 
@@ -27,6 +27,9 @@ def check_executable(run, source, real, linked, target):
     receipt_link = real / "linked receipts"
     receipt_link.symlink_to(receipt_dir, target_is_directory=True)
     binary = real / "app"
+    run("build", "-t", target, "--receipt", linked / "app", "-o", binary, source, expected=2)
+    if binary.exists():
+        raise RuntimeError("conflicting receipt created an output")
     for output, report in ((binary, receipt_link / "first.json"),
                            (linked / "app", receipt_dir / "second.json")):
         run("build", "--release", "--verify-output", "-t", target, "--receipt", report, "-o", output, source)
@@ -36,27 +39,132 @@ def check_executable(run, source, real, linked, target):
         if not output.stat().st_mode & stat.S_IXUSR:
             raise RuntimeError("direct output lost its execute permission")
         subprocess.run([output], check=True, timeout=10)
+    before = binary.read_bytes()
+    run("build", "-t", target, "--receipt", binary, "-o", linked / "app", source, expected=2)
+    if binary.read_bytes() != before:
+        raise RuntimeError("conflicting receipt changed the executable")
+
+
+def check_bindings(run, root, work, linked):
+    source = root / "exports.qq"
+    source.write_text("inc(x word) word: x+1\nmain() {}\n", encoding="utf-8")
+    module = work / "app.mjs"
+    export = ["--export", "inc"]
+    for options in ([], ["--verify-output"]):
+        run("build", "-t", "wasm32", "-o", module, *options, *export, source, expected=2,
+            diagnostic=b"module and JavaScript binding paths must be distinct")
+        if module.exists():
+            raise RuntimeError("conflicting JavaScript binding replaced the module")
+
+    if platform.system() in {"Darwin", "Windows"}:
+        run("build", "-t", "wasm32", "-o", work / "app.MJS", *export, source, expected=2,
+            diagnostic=b"module and JavaScript binding paths must be distinct")
+
+    # Without exports there are no bindings. The same paths are available for a receipt.
+    output = work / "module.wasm"
+    run("build", "-t", "wasm32", "-o", output, "--receipt", linked / "module.d.mts", source)
+    receipt = json.loads((work / "module.d.mts").read_bytes())
+    if receipt["artifact_sha256"] != hashlib.sha256(output.read_bytes()).hexdigest():
+        raise RuntimeError("unexpected receipt for a module without exports")
+    output.unlink()
+    return source
+
+
+def check_receipts(run, source, work, linked):
+    message = b"artifact and receipt paths must be distinct"
+    bundle = work / "site"
+    for name in ("site", "site/app.wasm"):
+        run("build", "-t", "web", "--verify-output", "-o", f"{bundle}/",
+            "--receipt", linked / name, source, expected=2, diagnostic=message)
+        if bundle.exists() and list(bundle.iterdir()):
+            raise RuntimeError("conflicting receipt published a partial bundle")
+
+    # A new bundle can create the receipt's own parent.
+    site = work / "new-site"
+    report = linked / site.name / "report.json"
+    run("build", "-t", "web", "-o", site, "--receipt", report, source)
+    digest = hashlib.sha256((site / "app.wasm").read_bytes()).hexdigest()
+    if json.loads(report.read_bytes())["artifact_sha256"] != digest:
+        raise RuntimeError("receipt does not describe the new bundle")
+
+    for target, artifact, conflict, flags in (
+        ("wasm32", "module.wasm", "module.d.mts", ["--export", "inc"]),
+        ("dll", "api.c", "api.h", [f"--emit-header={work / 'api.h'}"]),
+    ):
+        sentinel = work / conflict
+        sentinel.write_bytes(b"prior output")
+        run("build", "-t", target, "-o", work / artifact, *flags, "--receipt", linked / conflict,
+            source, expected=2, diagnostic=message)
+        if (work / artifact).exists() or sentinel.read_bytes() != b"prior output":
+            raise RuntimeError(f"conflicting receipt changed outputs for {target}")
+
+
+def check_incomplete(run, source, work):
+    report = work / "report.json"
+    report.write_bytes(b"earlier report")
+    for target, name in (("wasm32", "app.mjs"), ("web", "index.html")):
+        folder = work / target
+        (folder / name).mkdir(parents=True)
+        module = folder / "app.wasm"
+        module.write_bytes(b"earlier module")
+        output = folder if target == "web" else module
+        for path in (report, "-"):
+            run("build", "-t", target, "-o", output, "--export", "inc", "--receipt", path, source,
+                expected=1, diagnostic=b"not a regular file")
+        if module.read_bytes() != b"earlier module" or report.read_bytes() != b"earlier report":
+            raise RuntimeError("a generated file could not be written but the module or receipt changed")
+
+    output = work / "main.c"
+    run("build", "-t", "c11", "-o", output, "--receipt", work, source,
+        expected=1, diagnostic=b"not a regular file")
+    missing = work / "missing"
+    for target, flags in (
+        ("c11", ["--receipt", missing / "report.json"]),
+        ("dll", ["--header", missing / "api.h"]),
+        ("dll", [f"--emit-def={missing / 'api.def'}"]),
+    ):
+        run("build", "-t", target, "-o", output, *flags, source, expected=1, diagnostic=b"invalid output path")
+    if output.exists() or output.with_suffix(".def").exists():
+        raise RuntimeError("invalid secondary destination still created an artifact")
+
+    site = work / "incomplete-site"
+    run("build", "-t", "web", "-o", site, "--receipt", missing / "report.json", source,
+        expected=1, diagnostic=b"invalid output path")
+    if site.exists() and list(site.iterdir()):
+        raise RuntimeError("missing receipt directory left a partial bundle")
+
+    run("build", "-t", "unknown", "--receipt", work, source, expected=2, diagnostic=b"unsupported target")
+    run("build", "-t", "dll", "--header", "", source, expected=2, diagnostic=b"missing value for --header")
 
 
 def check_outputs(compiler, root):
     real = root / "real tmp"
     work = real / "nested"
     work.mkdir(parents=True)
-    linked = root / "linked tmp"
-    linked.symlink_to(work, target_is_directory=True)
+    linked = work
+    if os.name == "posix":
+        linked = root / "linked tmp"
+        linked.symlink_to(work, target_is_directory=True)
     source = root / "main.qq"
     source.write_text("main() int: 0\n", encoding="utf-8")
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), TMPDIR=str(linked))
 
-    def run(*args, expected=0):
+    def run(*args, expected=0, diagnostic=b""):
         cmd = [str(compiler), *map(str, args)]
         result = subprocess.run(cmd, cwd=root, env=settings, umask=0o022, capture_output=True, timeout=60)
-        if result.returncode != expected:
+        if expected and result.stdout:
+            raise RuntimeError(f"{cmd}: unexpected output on failure {result.stdout!r}")
+        if result.returncode != expected or diagnostic not in result.stderr:
             raise RuntimeError(f"{cmd}: exit {result.returncode}, expected {expected}\n{result.stderr!r}")
 
     def build(path, *, expected=0):
         run("build", "-t", "c11", "-o", path, source, expected=expected)
 
+    exports = check_bindings(run, root, work, linked)
+    check_receipts(run, exports, work, linked)
+    check_incomplete(run, exports, work)
+    if os.name != "posix":
+        return
     baseline = work / "baseline.c"
     build(baseline)
     payload = baseline.read_bytes()
@@ -95,19 +203,18 @@ def check_outputs(compiler, root):
 
     target = NATIVE.get((platform.system(), platform.machine()))
     if target:
-        check_executable(run, source, real, linked, target)
+        check_executable(run, source, work, linked, target)
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq", type=Path, required=True)
     args = parser.parse_args()
-    if os.name != "posix":
-        print("SKIP linked parent check requires POSIX symlinks")
-        return
     with tempfile.TemporaryDirectory(prefix="qq-cli-output-") as tmp:
         check_outputs(args.qq.resolve(), Path(tmp).resolve())
-    print("PASS CLI output preserves destinations and modes through linked parents")
+    print("PASS CLI output keeps receipts, modules and generated files distinct")
+    if os.name == "posix":
+        print("PASS CLI output preserves destinations and modes through linked parents")
 
 
 if __name__ == "__main__":

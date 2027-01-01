@@ -8,18 +8,24 @@ pkg bundle(sp *Pool,sm *tys.Sema,release,unchecked bool,out,title str,
  names const []str,simd bool) int uses io alloc mem:
  use r=wasm_gen.emit_wasm_ex(sm,sm.main_fn,release,false,unchecked,true,names,simd=simd)
  if !r.ok {io.eprint("qq: ");io.eprintln(r.err);return 1}
+ write_bundle(sp,&r,out,title,"")
+
+pkg write_bundle(sp *Pool,r *wasm_gen.WasmOut,out,title,rpath str) int uses io alloc mem:
  d=if out.len > 1&&out[out.len - 1]=='/': out[..out.len - 1] else: out
  k=fs.path_kind(d)
  if k==fs.PK_MISSING {fs.mkdir_all(d) !_ {io.eprint("qq: mkdir failed: ");io.eprintln(d);return 1}}
  elif k!=fs.PK_DIR {io.eprint("qq: not a directory: ");io.eprintln(d);return 1}
+ path=join2(sp,d,"/app.wasm");runtime=join2(sp,d,"/qq_web.js");index=join2(sp,d,"/index.html")
+ // Resolve the bundle directory before comparing paths, including its first build.
+ win=source_path.on_windows()
+ if !receipt.outputs_ok(sp,[d,path,runtime,index],rpath,win,source_path.on_macos()): return 2
+ if rpath.len>0&&rpath!="-"&&!cli_aux.valid_side_output(rpath,win): return 1
+ if !cli_aux.valid_output(runtime,fs.path_kind(runtime))||!cli_aux.valid_output(index,fs.path_kind(index)): return 1
+ rc=wasm_bind.write_module(sp,path,r,rpath)
+ if rc!=0: return rc
  use js=web_js_runtime("app.wasm",&r.web)
  use html=web_index_html(title)
- path=join2(sp,d,"/app.wasm")
- ok=write_file_out(path,r.data.as_str(),false)
- if ok: ok=wasm_bind.write_files(sp,path,&r.bindings)
- if ok: ok=write_file_out(join2(sp,d,"/qq_web.js"),js.as_str(),false)
- if ok: ok=write_file_out(join2(sp,d,"/index.html"),html.as_str(),false)
- if ok: 0 else: 1
+ if write_file_out(runtime,js.as_str(),false)&&write_file_out(index,html.as_str(),false): 0 else: 1
 
 _push_html_esc(sb *Buf,s str) uses alloc:
  for ch in s:

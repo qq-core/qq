@@ -46,6 +46,10 @@ impl Manifest {
     }
 
     pub(super) fn nearest(start: &Path, stop: Option<&Path>, project: bool) -> Result<Option<Self>, String> {
+        Ok(Self::nearest_with_text(start, stop, project)?.map(|(manifest, _)| manifest))
+    }
+
+    pub(super) fn nearest_with_text(start: &Path, stop: Option<&Path>, project: bool) -> Result<Option<(Self, String)>, String> {
         let mut dir = if start.is_file() {
             let Some(p) = start.parent() else { return Ok(None); };
             p.to_path_buf()
@@ -63,7 +67,9 @@ impl Manifest {
                 if meta.file_type().is_file() {
                     let text = pkg_lock::read_metadata(&cand)
                         .map_err(|e| format!("cannot read {}: {e}", cand.display()))?;
-                    if !text.is_empty() { return parse_manifest(root, &text, project).map(Some); }
+                    if !text.is_empty() {
+                        return Ok(Some((parse_manifest(root, &text, project)?, text)));
+                    }
                 }
             }
             // Preserve named paths, including symlink/.., until only the cwd or its parents remain.
@@ -169,6 +175,43 @@ fn parse_manifest(root: &Path, text: &str, project: bool) -> Result<Manifest, St
         dev_deps,
         include_dev: false,
     })
+}
+
+// An implicit output can share a name with an unrelated project file.
+fn executable_header(mut file: fs::File) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = [0; 64];
+    file.read_exact(&mut head)?;
+    if cfg!(windows) {
+        let offset = u32::from_le_bytes(head[60..].try_into().unwrap());
+        if !head.starts_with(b"MZ") || offset < 64 { return Ok(false); }
+        file.seek(SeekFrom::Start(offset.into()))?;
+        file.read_exact(&mut head[..24])?;
+        // Require an executable image without the DLL flag.
+        let flags = u16::from_le_bytes([head[22], head[23]]);
+        return Ok(&head[..4] == b"PE\0\0" && flags & 0x2002 == 2);
+    }
+    if head.starts_with(b"\xcf\xfa\xed\xfe") { return Ok(head[12..16] == [2, 0, 0, 0]); }
+    if !head.starts_with(b"\x7fELF") || head[5..7] != [1, 1] || !matches!(&head[16..18], [2 | 3, 0]) {
+        return Ok(false);
+    }
+    // PIE executables and shared libraries both use ET_DYN.
+    Ok(match head[4] {
+        1 => head[24..28] != [0; 4],
+        2 => head[24..32] != [0; 8],
+        _ => false,
+    })
+}
+
+pub(super) fn build_output(mut name: String) -> Result<PathBuf, String> {
+    if cfg!(windows) { name.push_str(".exe"); }
+    let usable = !(cfg!(windows) && is_win_dev_seg(&name)) && match fs::symlink_metadata(&name) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) if meta.is_file() => fs::File::open(&name).and_then(executable_header).unwrap_or(false),
+        Ok(_) => false,
+    };
+    if usable { Ok(PathBuf::from(name)) }
+    else { Err(format!("cannot use '{name}' as the package executable. Choose a path with -o.")) }
 }
 
 fn is_win_dev_seg(seg: &str) -> bool {

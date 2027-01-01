@@ -60,8 +60,8 @@ project_entry(sp *Pool,fresh ?*load.Manifest=none) (str,str) uses io alloc mem:
   return (mf.entry,"")
  ("","qq: no input file(s) and no qq.toml found")
 
-resolve_entry(sp *Pool) str uses io alloc mem:
- ent,msg=project_entry(sp)
+resolve_entry(sp *Pool,fresh ?*load.Manifest=none) str uses io alloc mem:
+ ent,msg=project_entry(sp,fresh)
  if msg.len>0: io.eprintln(msg)
  ent
 
@@ -123,6 +123,18 @@ pkg clib_output_key(sp *Pool,p str,win bool) str:
  name=if win: c_hdr.path_base(p,true) else: path_base(p)
  dir=pkg_cache.canon(sp,if name.len==p.len: "." else: p[..p.len - name.len])
  if dir.len==0: p else: pkg_cache.join_raw(sp,dir,name)
+
+// A missing secondary file needs an existing parent before the first write.
+pkg valid_side_output(out str,win bool) bool uses io:
+ k=fs.path_kind(out)
+ if k!=fs.PK_MISSING: return valid_output(out,k)
+ name=if win: c_hdr.path_base(out,true) else: path_base(out)
+ if name.len>0:
+  if name.len==out.len: return true
+  parent=fs.stat(out[..out.len-name.len]) !_: fs.Stat{}
+  if (parent.mode&0o170000)==0o40000: return true
+ io.eprint("qq: invalid output path: ");io.eprintln(out)
+ false
 
 valid_output(out str, k int) bool uses io:
  if k in fs.PK_FILE, fs.PK_MISSING, fs.PK_LINK: return true

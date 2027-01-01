@@ -25,10 +25,14 @@ pub fn resolve_input_files(files: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 }
 
 pub(super) fn entry_manifest() -> Result<Manifest, String> {
+    Ok(entry_project()?.0)
+}
+
+pub(super) fn entry_project() -> Result<(Manifest, String), String> {
     let cwd = env::current_dir().map_err(|e| format!("cwd: {e}"))?;
-    if let Some(m) = Manifest::discover(&cwd)? {
+    if let Some((m, text)) = Manifest::nearest_with_text(&cwd, None, false)? {
         m.require_entry()?;
-        return Ok(m);
+        return Ok((m, text));
     }
     Err("missing input file(s) and no qq.toml found".into())
 }
