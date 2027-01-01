@@ -70,7 +70,7 @@ def check_connect_timeout(command):
     for mode in ("control", "taken", "during"):
         with pending_connect(command, mode) as (_, proc, start):
             if mode == "during":
-                time.sleep(0.05)
+                _wait_for_syscall(proc, "poll")
             if mode != "control":
                 proc.send_signal(signal.SIGTERM)
             out, err = proc.communicate(timeout=5)
