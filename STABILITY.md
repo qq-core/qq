@@ -408,7 +408,7 @@ If you see `E130`, run `qq explain E130` for help with the borrow. You can look 
 | `E101` | Unknown effect. |
 | `E102` | Unknown type. |
 | `E104` | Undeclared error tag. The compiler can suggest an edit. |
-| `E105` | Undeclared effect, denied dependency capability or forbidden write to a foreign or container field. Missing `mem` has no automatic edit. |
+| `E105` | Undeclared effect, denied dependency capability or forbidden write to a foreign or container field. This also covers a mock guard reachable from a public function or production entry point. Missing `mem` has no automatic edit. |
 | `E106` | Compound assignment to an undeclared variable. |
 | `E107` | Unknown enum variant or invalid pattern. The report can include `suggest`. |
 | `E108` | Unknown name, duplicate field in a struct literal, nonconstant default or required parameter after a default. The report can include `suggest`. |
@@ -417,7 +417,7 @@ If you see `E130`, run `qq explain E130` for help with the borrow. You can look 
 | `E111` | Wrong number of arguments. |
 | `E112` | A call can fail and the caller leaves the error unhandled. The compiler can suggest an edit. |
 | `E113` | Another file’s private `_` name or another package’s `pkg` name is out of scope. |
-| `E114` | A write or conversion would break an immutable or `const` restriction. |
+| `E114` | A write, move or conversion would break a read-only restriction. Replacing a file-private `sync.Atomic` global or taking its address also gives this code. |
 | `E115` | Unknown or excess field in a literal. The report can include `suggest` for an explicit field name. |
 | `E116` | Type, range, sign, return, cleanup or inference mismatch, or an incomplete enum match. |
 | `E117` | A type or stack frame exceeds 1 GiB, or a type contains itself by value. |

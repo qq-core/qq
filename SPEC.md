@@ -461,7 +461,7 @@ The table covers common diagnostics. See [all diagnostic codes](STABILITY.md#dia
 | `E020` | The parser nesting limit of 512 or the generic specialisation limit was reached. |
 | `E102` | Unknown type. |
 | `E104` | Undeclared error. |
-| `E105` | Undeclared effect, denied dependency capability or protected field write. |
+| `E105` | Check declared effects, dependency permissions and writes to protected fields. Only tests and their private helpers can use mock guards. |
 | `E106` | Compound assignment to an undeclared name. |
 | `E107` | Unknown enum variant or invalid pattern. |
 | `E108` | Unknown name, duplicate field in a struct literal or invalid default. Put required parameters first and use constants for defaults. |
@@ -470,9 +470,9 @@ The table covers common diagnostics. See [all diagnostic codes](STABILITY.md#dia
 | `E111` | Wrong number of arguments. |
 | `E112` | Error from a fallible call went unhandled. |
 | `E113` | Access to a private declaration or field. |
-| `E114` | Write to an immutable binding or through a `const` view. |
+| `E114` | You can’t write to a read-only value or take a mutable slice of a constant array. Use `const []T` to read it. Access a file-private `sync.Atomic` global through its methods. |
 | `E115` | Unknown or excess field in a literal. |
-| `E116` | A type, sign, range, return, cleanup or inference rule was not met. |
+| `E116` | Check types, signs, ranges, return values, cleanup and inference. An enum `match` may be missing a variant or a required `_` arm. |
 | `E117` | A type or stack frame exceeds 1 GiB, or a type contains itself by value. |
 | `E118` | A name is declared twice or an import makes it ambiguous. Rename the duplicate or qualify the imported name. |
 | `E121` | Unknown or duplicate named argument. |
@@ -749,10 +749,21 @@ These commands use [the first program](#a-program-and-a-test). If you renamed `t
 
 #### Build, run and test
 
-- `qq build [-t TARGET] [-o OUT] [-g|--debug] [--timings] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME] [--verify-output] [--receipt PATH] [-L DIR] [-l LIB]`
-- `qq run [-t TARGET] [-g|--debug] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [-- args...]`
-- `qq test|t|d [-t TARGET] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr]`
+- `qq build [-t TARGET] [-o OUT] [-g|--debug] [--timings] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME] [--verify-output] [--receipt PATH] [-L DIR] [-l LIB] [files...]`
+- `qq run [-t TARGET] [-g|--debug] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [files...] [-- args...]`
+- `qq test|t|d [-t TARGET] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr] [paths...]`
 - `qq test [-t native|interp] --coverage [--min-coverage N] [--lcov path] [--json] [paths...]`
+
+With `qq run`, put source files before `--`. Everything after it goes to the program. Save this as `echo.qq`.
+
+```qq
+import std/os
+
+main() uses io:
+ puts(os.arg_at(1) ?? "none")
+```
+
+Run `qq run -t interp echo.qq -- --version`. The program prints `--version`. Run `qq run -t interp echo.qq` and it prints `none`. The program name is at index zero, so `os.arg_at(1)` reads the first argument.
 
 Root tests run by default. `--affected` also runs imported tests reached by `impact --tests`. `-k` filters before test-driver generation.
 
