@@ -1,0 +1,52 @@
+import std/vec
+import std/cell
+
+struct _Retained: seen cell.Cell<uint>,tag uint
+test "Vec.retain keeps cell updates in order when discarded slots are reused":
+ v=vec.with_cap<_Retained>(8)
+ for i..8: v.push(_Retained{cell.new<uint>(20+i) i})
+ seen=0
+ v.retain(|p| {
+  assert(p.tag==seen)
+  seen++
+  p.seen.set(p.seen.get()+100)
+  p.tag!=0&&p.tag!=4&&p.tag!=7
+ })
+ assert(seen==8&&v.len==5)
+ for i..3: v.push(_Retained{cell.new<uint>(200+i) 10+i})
+ for i,t in [1,2,3,5,6]:
+  assert(v[i].tag==t&&v[i].seen.get()==120+t)
+ v[1].seen.set(98)
+ assert(v[0].seen.get()==121&&v[1].seen.get()==98&&v[2].seen.get()==123)
+ for i..3: assert(v[5+i].seen.get()==200+i&&v[5+i].tag==10+i)
+
+test "Vec.retain keeps mutable views and callbacks usable across a gap":
+ a,b=(7 as uint,13 as uint)
+ p=vec.new<*uint>()
+ p.push(&a)
+ p.push(&b)
+ p.retain(|v|**v>10)
+ assert(p.len==1)
+ *p[0]+=2
+ assert(b==15)
+ x=[1 as uint,2]
+ y=[3 as uint,4]
+ s=vec.new<[]uint>()
+ s.push(x[..])
+ s.push(y[..])
+ s.retain(|v|(*v)[0]==3)
+ assert(s.len==1)
+ s[0][1]=9
+ assert(y[1]==9)
+ c=vec.new<const *uint>()
+ c.push(&a)
+ c.push(&b)
+ c.retain(|v|**v!=7)
+ assert(c.len==1&&*c[0]==15)
+ delta=8 as uint
+ fs=vec.new<Fn(uint) uint>()
+ fs.push(|n|n)
+ fs.push(|n|n+delta)
+ seen=0
+ fs.retain(|_| {seen++;seen==2})
+ assert(fs.len==1&&fs[0](3)==11)

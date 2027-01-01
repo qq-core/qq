@@ -187,6 +187,16 @@ exchange(a,b Stage) Stage:
         ("std/_bit_repr.qq", "_bit_repr.r_u32_le", 0),
         ("std/_bit_repr.qq", "_bit_repr.r_u64_le", 0),
     }, sites)
+    d = report("""import std/vec
+enum Phase: Seed,Branch,Leaf
+main(v *vec.Vec<uint>,b *vec.Vec<byte>,f *vec.Vec<f64>,p *vec.Vec<bool>,e *vec.Vec<Phase>,i uint):
+ v.retain(|x|*x!=i)
+ b.retain(|x|*x!=1)
+ f.retain(|x|*x!=2.0)
+ p.retain(|x|*x)
+ e.retain(|x|*x!=.Seed)
+""")
+    require(not d["reachable_trust_sites"], d["reachable_trust_sites"])
     # Scalar and plain enum permutations use checked accesses.
     d = report('import std/vec\nenum Phase: Seed,Branch,Leaf\n'
                'main(v *vec.Vec<uint>,b *vec.Vec<byte>,f *vec.Vec<f64>,p *vec.Vec<bool>,e *vec.Vec<Phase>,i,j uint):\n'
