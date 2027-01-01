@@ -229,11 +229,25 @@ pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
  msg = f"condition must have type 'bool', got '{sm.fmt_ty(got)}'{hint}"
  sm.ctx.sp.take(&msg)
 
+// A suppressed mismatch must not attach an edit to a previous diagnostic.
+pkg borrow_mismatch(ctx *Ctx,row,id uint,by_ref bool) uses alloc mem:
+ if ctx.diags.len!=row+1: return
+ ex=ctx.exprs[id]
+ if ex.file!=ctx.diags[row].file: return
+ start=suggest.name_start(ctx,ex) else return
+ text=if by_ref: f"&{ex.s}" else: f"*{ex.s}"
+ check_repair.replace(ctx,row,start,start+ex.s.len,&text)
+
 // Reflected copies can pass different types at the same written argument.
-pkg local_borrow(fc *chk.FnCtx,id,fr,to,callee uint) ?str:
+pkg local_argument(fc *chk.FnCtx,id,fr,to,callee uint) ?str:
  sm=fc.sm
  if id==NO||callee==NO||sm.cur_inst_line!=0||sm.einfo[callee].rk!=RK_FN: return none
- if !sm.is_const_ptr(to)||sm.tys[to].a!=fr: return none
+ if sm.is_const_ptr(to):
+  if sm.tys[to].a!=fr: return none
+ else:
+  // A read must produce exactly the requested scalar without a conversion.
+  if !sm.is_ptr(fr)||sm.tys[fr].a!=to: return none
+  if to!=T_BOOL&&!sm.is_int(to)&&!sm.is_float(to): return none
  if sm.einfo[id].ty!=fr||sm.einfo[id].rk!=RK_LOCAL: return none
  fid=sm.einfo[callee].r1;f=&sm.fns[fid]
  if f.recv!=NO||f.par_n!=1||f.body_n!=1||!fstr.independent_result(sm,f.ret,f.fallible): return none

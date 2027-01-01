@@ -312,6 +312,46 @@ def check_local_edits(binary, source, sdk, original, expected, edits, code):
         invoke(binary, source, sdk, "run", "-t", "interp")
 
 
+def reject_edits(binary, source, sdk, raw, code=None):
+    source.write_bytes(raw)
+    for flags in ((), ("--fix", "--dry-run"), ("--fix", "--atomic")):
+        run = invoke(binary, source, sdk, "check", "--json", *flags, status=1)
+        data = json.loads(run.stdout)
+        if code and not any(row["code"] == code for row in data["errors"]):
+            raise AssertionError((raw, data))
+        if "edits" in data or any("suggest" in row or row.get("validated") for row in data["errors"]):
+            raise AssertionError((raw, data))
+        if source.read_bytes() != raw:
+            raise AssertionError(source.read_bytes())
+
+
+def check_borrow(binary, source, sdk):
+    head = b"read(p const *uint) uint: *p\r\nmain():\r\n n=19 // caf\xc3\xa9\r\n"
+    call = b" assert(read(n)==19)\r\n"
+    original = head + call
+    start = original.index(b"(n)") + 1
+    edits = [{"p": [start, start + 1], "s": "&n"}]
+    expected = original.replace(b"(n)", b"(&n)")
+    check_local_edits(binary, source, sdk, original, expected, edits, "E116")
+
+    # Restrict edits to a complete, checked group of read-only arguments.
+    address = b"address(p const *uint) uint uses mem: p as uint\n"
+    for code in (
+        head.replace(b"const ", b"") + call, head + call * 5, original + b" bad bool=n\r\n",
+        address + b"probe(n uint) uint uses mem: address(n)\n",
+        address + b"probe(n uint) uint: trust { address(n) }\n",
+    ):
+        reject_edits(binary, source, sdk, code, "E116")
+
+    head = b"twice(x uint) uint: x+x\ncheck(x const *uint) uint: twice(x)\n"
+    original = head + b"main():\n n=11\n p=&n\n assert(twice(p)==check(p))\n"
+    arg = original.index(b"twice(x)") + 6
+    ptr = original.index(b"twice(p)") + 6
+    edits = [{"p": [arg, arg + 1], "s": "*x"}, {"p": [ptr, ptr + 1], "s": "*p"}]
+    expected = original.replace(b"twice(x)", b"twice(*x)").replace(b"twice(p)", b"twice(*p)")
+    check_local_edits(binary, source, sdk, original, expected, edits, "E116")
+
+
 def check_length(binary, source, sdk):
     original = """import std/str
 import std/vec
@@ -359,12 +399,7 @@ main() uses alloc:
                  ' saved_len8=1\n _=saved_len8\n b.push("!")\n view.len'):
         raw = ('import std/str\nsize() uint uses alloc:\n use b=str.buf_from("abc")\n view=b.as_str()\n'
                + tail + '\n').encode()
-        source.write_bytes(raw)
-        result = invoke(binary, source, sdk, "check", "--json", "--fix", "--dry-run", status=1)
-        data = json.loads(result.stdout)
-        proposed = any("suggest" in row or row.get("validated") for row in data["errors"])
-        if "edits" in data or proposed or source.read_bytes() != raw:
-            raise AssertionError((tail, data))
+        reject_edits(binary, source, sdk, raw)
 
     # Length and transfer edits share a single budget and recheck.
     sizes = original[original.index(b"size()"):].replace(b"str.", b"text.").replace(b"vec.", b"arr.")
@@ -424,14 +459,7 @@ main() uses alloc:
                  head + ' s str=factory()\n s.len\nfactory() str.Buf uses alloc: str.buf_from("a")\n',
                  head + decl + ' x=str.buf_new()\n x.close()\n x.close()\n s.len\n'):
         code = ("import std/str\n" + body).encode()
-        source.write_bytes(code)
-        run = invoke(binary, source, sdk, "check", "--json", "--fix", "--dry-run", status=1)
-        data = json.loads(run.stdout)
-        errors = [d for d in data["errors"] if d["code"] == "E122"]
-        if not errors or "edits" in data or any("suggest" in d or d.get("validated") for d in errors):
-            raise AssertionError((body, data))
-        if source.read_bytes() != code:
-            raise AssertionError(source.read_bytes())
+        reject_edits(binary, source, sdk, code, "E122")
 
 
 def main():
@@ -456,6 +484,7 @@ def main():
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
         check_validated(args.qq.resolve(), root / "owner.qq", sdk, changed)
+        check_borrow(args.qq.resolve(), root / "owner.qq", sdk)
         check_length(args.qq.resolve(), root / "owner.qq", sdk)
         check_view(args.qq.resolve(), root / "owner.qq", sdk)
         for binary in (args.qqc, args.qq):

@@ -320,11 +320,18 @@ check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uin
     err_code(sm.ctx, "E116", fi, ln, col, "type mismatch: each 'move' closure expression has a distinct type")
    else:
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
-    if local=result_diag.local_borrow(fc,eid,fr,to,callee):
-     if !callable_field(sm,fr): msg.push(f" (pass '&{local}' to borrow it)")
+    candidate=NO
+    by_ref=sm.is_const_ptr(to)
+    if local=result_diag.local_argument(fc,eid,fr,to,callee):
+     if !callable_field(sm,fr):
+      if by_ref: msg.push(f" (pass '&{local}' to borrow it)")
+      // A checked edit may introduce a read or expose a local address.
+      if !fc.in_trust&&(fc.decl_eff&EFF_MEM)==0: candidate=sm.ctx.diags.len
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
-    else: result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
+    else:
+     result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
+     if candidate!=NO: result_diag.borrow_mismatch(sm.ctx,candidate,eid,by_ref)
   return fr
  ft = sm.tys[fr]
  iid = sm.tys[tin].a
