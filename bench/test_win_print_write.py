@@ -72,13 +72,13 @@ def check_cleanup(binary, expected):
         raise AssertionError((binary.name, cleaned, result))
 
 
-def simulate(binary, mode):
+def simulate(binary, expected, plan=None):
     streams = (bytearray(), bytearray())
-    count = 0
+    calls = []
+    pending = None
 
     def write(uc, _addr, _size, _data):
-        nonlocal count
-        count += 1
+        nonlocal pending
         fd = uc.reg_read(reg.UC_X86_REG_RCX)
         ptr = uc.reg_read(reg.UC_X86_REG_RDX)
         n = uc.reg_read(reg.UC_X86_REG_R8) & 0xffffffff
@@ -86,27 +86,66 @@ def simulate(binary, mode):
         sp = uc.reg_read(reg.UC_X86_REG_RSP)
         if sp % 16 != 8 or uc.mem_read(sp + 40, 8) != bytes(8):
             raise AssertionError("expected an aligned, synchronous WriteFile call")
-        if fd not in (1, 2) or not 0 < n <= 64 or count > len(VALUES):
-            raise AssertionError(f"unexpected WriteFile({fd}, {ptr}, {n}) on call {count}")
-        if mode == "short":
-            n = 1
-        elif mode in ("zero", "error"):
-            n = 0
-        if n:
-            streams[fd - 1].extend(uc.mem_read(ptr, n))
-        # A failed call must stop even with a stale byte count and a nonzero high word.
-        uc.mem_write(out, struct.pack("<I", 1 if mode == "error" else n))
+        i = len(calls)
+        if fd not in (1, 2) or not 0 < n <= 64 or i >= len(VALUES):
+            raise AssertionError(f"unexpected WriteFile({fd}, {ptr}, {n}) on call {i}")
+        data = bytes(uc.mem_read(ptr, n))
+        result = n
+        if plan is not None:
+            if i >= len(plan) or plan[i][:2] != (fd, data):
+                raise AssertionError(f"unexpected WriteFile {i} on handle {fd} with {data!r}")
+            if pending is not None and ptr != pending:
+                raise AssertionError(f"WriteFile {i} expected pointer {pending}, got {ptr}")
+            result = plan[i][2]
+        calls.append((fd, data))
+        pending = ptr + result if 0 < result < n else None
+        if result > 0:
+            streams[fd - 1].extend(data[:result])
+        # On failure the byte count may be stale. Only the low 32 bits of BOOL count.
+        uc.mem_write(out, struct.pack("<I", 1 if result < 0 else result))
         # The callee can overwrite its home area and the fifth argument.
         uc.mem_write(sp + 8, b"\xa5" * 40)
         for r in (reg.UC_X86_REG_RCX, reg.UC_X86_REG_RDX, reg.UC_X86_REG_R8,
                   reg.UC_X86_REG_R9, reg.UC_X86_REG_R10, reg.UC_X86_REG_R11):
             uc.reg_write(r, 0xa5a5a5a5a5a5a5a5)
-        uc.reg_write(reg.UC_X86_REG_RAX, (1 << 32) | int(mode != "error"))
+        success = 0x100 if 1 < result < n else int(result >= 0)
+        uc.reg_write(reg.UC_X86_REG_RAX, (1 << 32) | success)
 
     status, stdout, stderr = run_with_stubs(binary, {("kernel32.dll", "WriteFile"): write})
-    if stdout or stderr or count == 0:
+    if stdout or stderr or not calls:
         raise AssertionError(f"missed WriteFile calls in {binary.name}")
-    return (status, *streams), count
+    if plan is not None and len(calls) != len(plan):
+        raise AssertionError(f"{binary.name} issued {len(calls)} of {len(plan)} writes")
+    if pending is not None or (status, *streams) != expected:
+        raise AssertionError((binary.name, status, streams, expected, pending))
+    return calls
+
+
+def check_writes(binary, expected):
+    calls = simulate(binary, expected)
+    width = max(len(data) for _, data in calls)
+    if width <= 2:
+        raise AssertionError("fixture needs a multi-byte short write")
+    for step in range(1, width):
+        plan = [(fd, data[i:], min(step, len(data) - i))
+                for fd, data in calls for i in range(0, len(data), step)]
+        simulate(binary, expected, plan)
+
+    # Stop on zero progress or failure. After a short write only its suffix is lost.
+    for result in (0, -1):
+        simulate(binary, (expected[0], b"", b""), [(fd, data, result) for fd, data in calls])
+        plan = []
+        streams = (bytearray(), bytearray())
+        stopped = False
+        for fd, data in calls:
+            if not stopped and len(data) > 2:
+                plan.extend(((fd, data, 2), (fd, data[2:], result)))
+                data = data[:2]
+                stopped = True
+            else:
+                plan.append((fd, data, len(data)))
+            streams[fd - 1].extend(data)
+        simulate(binary, (expected[0], *streams), plan)
 
 
 def main():
@@ -134,15 +173,7 @@ def main():
                 if name == "poll":
                     check_cleanup(binary, expected)
                     continue
-                for mode in ("full", "short", "zero", "error"):
-                    result, count = simulate(binary, mode)
-                    if mode == "full":
-                        normal = count
-                    if mode in ("zero", "error"):
-                        if result != (expected[0], b"", b"") or count != normal:
-                            raise AssertionError((binary.name, mode, result, count, normal))
-                    elif result != expected:
-                        raise AssertionError((binary.name, mode, result, expected))
+                check_writes(binary, expected)
     print("PASS Windows x64 print and trap writes in dev and release")
 
 
