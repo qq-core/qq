@@ -35,7 +35,8 @@ class CountersTest(unittest.TestCase):
                      mode=run.MODES[index % 2], sibling_counters=window(index)) for index in range(12)]
 
     def verdict(self, rows, topology=TOPOLOGY):
-        return ISOLATION.assess(dict(cpus=[0], cpu_topology=topology, samples=rows))
+        memory = {"qq": dict.fromkeys(run.MODES, 4096)}
+        return ISOLATION.assess(dict(cpus=[0], cpu_topology=topology, samples=rows, vmhwm_kib=memory))
 
     def test_durable_load_cannot_be_diluted_by_other_mode(self):
         for busy, runtime in ((2, 0), (0, 20_000_000)):
@@ -126,11 +127,11 @@ class ReplayTest(unittest.TestCase):
             return result, None if missing else peak
 
         with (patch.dict(run.EXPECTED, edge=run.EXPECTED["small"]), patch.object(run, "vmhwm", observe)):
-            self.measure()
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                run.report(case.args)
-            self.assertEqual(output.getvalue().count("n/a"), 1)
+            for action in (self.measure, lambda: run.report(case.args)):
+                with self.subTest(action=action), contextlib.redirect_stdout(io.StringIO()) as output:
+                    action()
+                    self.assertIn("VmHWM n/a for qq --durable", output.getvalue())
+                    self.assertNotIn("median ms", output.getvalue())
             case.args.require_isolation = True
             with self.assertRaisesRegex(ValueError, "VmHWM"):
                 run.report(case.args)

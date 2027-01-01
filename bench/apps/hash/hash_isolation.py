@@ -61,7 +61,9 @@ def assess(data):
     # wait4 covers the whole child, including executable and library reads.
     reads = [sample for sample in samples if sample["input_blocks"]]
     over = next((sample for sample in samples if sample["rss_kib"] >= 65_536), None)
-    if reads or over is not None:
+    missing = sorted(f"{name} {mode}" for name, readings in data["vmhwm_kib"].items()
+                     for mode, value in readings.items() if value is None)
+    if reads or over is not None or missing:
         if verdict["status"] == "qualified":
             verdict["reason"] = None
         verdict["status"] = "diagnostic"
@@ -69,6 +71,8 @@ def assess(data):
             verdict.update(reads=len(reads), first_read=reads[0])
         if over is not None:
             verdict["first_high_rss"] = over
+        if missing:
+            verdict["missing_vmhwm"] = missing
     return verdict
 
 
@@ -100,6 +104,8 @@ def _reason(verdict):
     if over := verdict.get("first_high_rss"):
         details.append(f"64 MiB RSS limit reached in round {over['round'] + 1} for "
                        f"{over['binary']} {over['mode']} ({over['rss_kib']} KiB)")
+    if missing := verdict.get("missing_vmhwm"):
+        details.append("VmHWM n/a for " + ", ".join(missing))
     return ". ".join(details)
 
 
