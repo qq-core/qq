@@ -264,3 +264,125 @@ main() int!missing:
   body.places[x].base=base
   assert(verify.check_body(&body,&table,fid,&layouts,&orders)==none)
  assert(checked==21)
+
+test "MirV2 carries a comparison only within the same inline array field":
+ src=r"struct Row: a,b int[6]
+struct Frame: left,right Row
+send(x *int,y const *int) int:
+ *x=*y+3
+ *x
+pair(x,y []int) int:
+ if x.len==0||y.len==0: return 0
+ x[0]+=y[0]
+ y[0]=2
+ x[0]
+saved(x []int,i,j uint) int:
+ if i<=j:
+  u=x[i..i]
+  return pair(y=x[j..],x=u)
+ 0
+add(a,b,c uint) uint: a+b+c
+scalar(i,j uint,x *Frame) uint:
+ if i<j: return add(i,j,x.left.a[0] as uint)
+ 0
+guarded(x *Frame,i,j uint) int:
+ if i<j: return send(y=&x.left.a[j],x=&x.left.a[i])
+ 0
+local(i,j uint) int:
+ x=Frame{}
+ if i>j: return 0
+ return pair(x.left.a[j..],x.left.a[..i])
+sibling(x *Frame,i,j uint) int:
+ if i!=j: return send(&x.left.a[i],&x.right.a[j])
+ 0
+leaf(x *Frame,i,j uint) int:
+ if i<=j: return pair(x.left.a[..i],x.left.b[j..])
+ 0
+other(x,y *Frame,i,j uint) int:
+ if i!=j: return send(&x.left.a[i],&y.left.a[j])
+ 0
+trio(a *int,b,c const *int) int:
+ *a=*b+*c
+ *a
+group(i,j uint,x *Frame) int:
+ y=Frame{}
+ if i<j: return trio(c=&x.left.a[j],b=&y.left.a[1],a=&x.left.a[i])
+ 0
+among(i,j uint,x *Frame) int:
+ if i<j: return trio(c=&x.left.a[j],b=&x.right.a[i],a=&x.left.a[i])
+ 0
+mixview(a []int,b const *int,n int,c const []int) int:
+ if a.len==0||c.len==0: return 0
+ a[0]=*b+c[0]+n
+ a[0]
+across(i,j uint,x *Frame) int:
+ if i>j: return 0
+ return mixview(x.left.a[..i],&x.left.b[i],3,x.left.a[j..])
+mixed(i,j uint,x *Frame) int:
+ y=Frame{}
+ if i<j: return send(&x.left.a[i],&y.left.a[j])
+ 0
+main() int:
+ x=Frame{}
+ y=Frame{}
+ _=saved(x.left.a[..],2,3)
+ _=scalar(1,2,&x)
+ _=group(1,2,&x)+mixed(1,2,&x)+among(1,2,&x)+across(1,2,&x)
+ guarded(&x,1,2)+local(1,3)+sibling(&x,1,3)+leaf(&x,2,4)+other(&x,&y,1,2)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="paths.qq" =src})
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ use report=scfg_cutover.run(&sm)
+ assert(ctx.errs==0&&report.complete&&report.summaries_converged&&report.legacy_safety_runs==0)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ checked=0
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  if sm.fns[fid].name in "main","send","pair","trio","add","mixview": continue
+  layouts.begin_body()
+  use body=ir.Mir{}
+  use orders=Orders{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body,&layouts,&orders))
+  assert(verify.check_body(&body,&table,fid,&layouts,mirv2_bridge_order.witness(&orders))==none)
+  name=sm.fns[fid].name
+  checked++
+  assert(body.calls.len==1)
+  if name=="saved":
+   assert(body.blocks[0].term.yes.count==2&&orders.facts.len==1&&orders.facts[0].relation==Relation.le)
+   assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+   continue
+  if name=="scalar":
+   assert(body.blocks[0].term.yes.count==0&&orders.facts.len==0)
+   continue
+  call=body.calls[0]
+  a=body.args[call.args.first]
+  b=body.args[call.args.first+call.args.count-1]
+  x,y=(body.code[a].x,body.code[b].x)
+  ranges=name in "local","leaf","across"
+  left=if ranges: body.views[x].base else: body.places[x].base
+  right=if ranges: body.views[y].base else: body.places[y].base
+  assert(body.code[left].op==ir.PLACE_FIELD&&body.code[right].op==ir.PLACE_FIELD)
+  if name in "group","mixed":
+   other=body.args[call.args.first+1]
+   q=body.places[body.code[other].x]
+   assert(body.places[x].formal&&!q.formal&&body.places[x].root==q.root)
+  if name in "other","leaf","sibling","mixed":
+   assert(left!=right&&call.borrow_fact==none&&orders.facts.len==0)
+   assert(body.blocks[0].term.yes.count==0&&body.blocks[0].term.no.count==0)
+   continue
+  assert(left==right&&call.borrow_fact==0&&orders.facts.len==1)
+  assert(orders.facts[0].relation==(if ranges: Relation.le else: Relation.ne))
+  assert((a<b)==ranges&&left<a&&left<b)
+  assert(verify.check_body(&body,&table,fid,&layouts)!=none)
+  term=body.blocks[0].term
+  // The slice call runs on the false edge. Inequality alone leaves its ends unordered.
+  body.code[term.value].op=if ranges: ir.EQ else: ir.LE
+  error=verify.check_body(&body,&table,fid,&layouts,&orders) else: assert(false)
+  assert(error.issue==Issue.order)
+ assert(checked==11)

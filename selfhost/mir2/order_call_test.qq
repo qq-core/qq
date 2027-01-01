@@ -24,7 +24,10 @@ _pair(fallible bool) uses alloc:
  assert(sigs.define_borrows(1,[U64,U64,U64],[MUTABLE,MUTABLE,MUTABLE],VOID,fallible=fallible))
 
  use m=Mir{}
- slot=m.slot(array)
+ row=layout.record([array,array]) else:
+  assert(false)
+  return
+ slot=m.slot(row)
  other=m.slot(U64)
  entry=m.start([U64,U64])
  init=m.root(slot)
@@ -42,8 +45,12 @@ _pair(fallible bool) uses alloc:
  adjusted=m.add(Inst{op=ADD ty=U64 x=i y=one})
  other_one=m.add(Inst{op=LIT ty=U64 x=1})
  shifted=m.add(Inst{op=ADD ty=U64 x=other_one y=i+1})
- base=m.root(slot)
- alternate=m.root(slot)
+ root=m.root(slot)
+ base=m.place(PLACE_FIELD,Place{root=slot ty=array base=root},_at())
+ alternate=m.place(PLACE_FIELD,Place{root=slot ty=array base=root},_at())
+ sibling=m.place(PLACE_FIELD,Place{root=slot ty=array base=root item=1},_at())
+ third=m.place(PLACE_INDEX,Place{root=slot ty=U64 base=sibling item=i},_at())
+ fourth=m.place(PLACE_INDEX,Place{root=slot ty=U64 base=sibling item=i+1},_at())
  extra=m.root(other)
  p=m.place(PLACE_INDEX,Place{root=slot ty=U64 =base item=i},_at())
  q=m.place(PLACE_INDEX,Place{root=slot ty=U64 =base item=i+1},_at())
@@ -75,6 +82,19 @@ _pair(fallible bool) uses alloc:
   c.add_edge(body,1,[])
  assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
  _failure(&m,&sigs,&layout,none,issue,body,at)
+ // The guarded pair can straddle a sibling, but cannot cover a third access.
+ a=m.calls[0].args.first
+ m.args[a+2]=third
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.args[a+1]=third
+ m.args[a+2]=p
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ _failure(&m,&sigs,&layout,none,issue,body,at)
+ m.places[m.code[sibling].x].item=0
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.places[m.code[sibling].x].item=1
+ m.args[a+1]=p
+ m.args[a+2]=extra
  m.calls[0].borrow_fact=1
  _failure(&m,&sigs,&layout,&c,issue,body,at)
  m.calls[0].borrow_fact=0
@@ -115,7 +135,6 @@ _pair(fallible bool) uses alloc:
  m.code[q].loc=SourceLoc{}
  _failure(&m,&sigs,&layout,&c,Issue.location,body,q)
  m.code[q].loc=_at()
- a=m.calls[0].args.first
  m.args[a+2]=p
  _failure(&m,&sigs,&layout,&c,issue,body,at)
  assert(sigs.define_borrows(1,[U64,U64,U64],[SHARED,SHARED,MUTABLE],VOID,fallible=fallible))
@@ -127,6 +146,18 @@ _pair(fallible bool) uses alloc:
  assert(sigs.define_borrows(1,[U64,U64,U64],[SHARED,MUTABLE,SHARED],VOID,fallible=fallible))
  m.calls[0].borrow_fact=0
  assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+
+ // After the reversal, a second nonadjacent pair cannot reuse the same fact.
+ assert(sigs.define_borrows(1,[U64,U64,U64,U64],[MUTABLE,MUTABLE,MUTABLE,MUTABLE],VOID,fallible=fallible))
+ start=m.args.len
+ for id in [q,third,p,extra,0,1,2,3]: m.args.push(id)
+ m.calls[0].args=Span{first=start count=4}
+ m.calls[0].borrows=Span{first=start+4 count=4}
+ assert(verify.check_body(&m,&sigs,0,&layout,&c)==none)
+ m.args[start+3]=fourth
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
+ m.args[start+3]=third
+ _failure(&m,&sigs,&layout,&c,issue,body,at)
 
 test "same-array mutable borrow calls must cite the exact guarded indices": _pair(false)
 test "fallible same-array borrow calls check disjointness before either continuation": _pair(true)

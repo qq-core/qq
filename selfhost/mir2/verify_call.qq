@@ -57,8 +57,9 @@ _before(a,b const []uint) ?bool:
   if x!=y: return x < y
  none
 
-// Strict runs need only adjacent comparisons. On reversal, check every
-// earlier operand and bound the entire unordered group.
+// A strict run needs only adjacent comparisons. At a reversal or equal
+// field, check all earlier operands from then on. A larger group can
+// split a repeated field only by consuming the call's sole citation.
 _separate(m const *Mir,c const *Call,first,end,block uint,orders ?const *Orders,fact *?uint) bool:
  if end-first < 2: return true
  args=m.args[c.args.first..][..c.args.count]
@@ -72,14 +73,18 @@ _separate(m const *Mir,c const *Call,first,end,block uint,orders ?const *Orders,
   id=args[group[j]]
   if group.len==2&&_split(m,block,a,id,orders,fact): return true
   n=_path(m,id,paths[k][..])
-  before=_before(paths[1-k][..depth],paths[k][..n]) else: return false
+  before=_before(paths[1-k][..depth],paths[k][..n])
   if j==1: ascending=before
-  elif ascending!=before:
-   if group.len>8: return false
+  if before==none||ascending!=before:
+   if group.len==2||group.len>8||n==0: return false
    ascending=none
-   for input in group[..j-1]:
-    size=_path(m,args[input],paths[1-k][..])
-    if _before(paths[1-k][..size],paths[k][..n])==none: return false
+   for t..j:
+    prior=args[group[j-1-t]]
+    if t!=0:
+     size=_path(m,prior,paths[1-k][..])
+     before=_before(paths[1-k][..size],paths[k][..n])
+    if before!=none: continue
+    if *fact==none||!_split(m,block,prior,id,orders,fact)||*fact!=none: return false
   depth=n
  true
 

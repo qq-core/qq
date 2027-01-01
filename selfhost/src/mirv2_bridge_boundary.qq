@@ -38,14 +38,14 @@ _same(m const *Mir,a,b uint,suffix *uint) bool:
 
 // A named range must keep its original bounds. For an inline array,
 // compare every field back to the common root before sharing a base.
-_window(m const *Mir,a,b uint) bool:
+pkg same_window(m const *Mir,a,b uint,inline_only bool=false) bool:
  i,j=(a,b)
- while i!=j:
+ while i!=j||inline_only:
   x=&m.code[i]
   y=&m.code[j]
   if x.op!=y.op: return false
   if x.op in PLACE_ROOT,PLACE_ARG,VIEW_ARG: return true
-  if x.op==VIEW_RANGE:
+  if !inline_only&&x.op==VIEW_RANGE:
    p=&m.views[x.x]
    q=&m.views[y.x]
    return p.base==q.base&&p.lo==q.lo&&p.hi==q.hi
@@ -78,7 +78,7 @@ _pair(m *Mir,a,b const *Root,order []uint,suffix *uint) uses alloc:
  if u.op!=VIEW_RANGE||v.op!=VIEW_RANGE: return
  x=&m.views[u.x]
  y=&m.views[v.x]
- if x.read_only&&y.read_only||!_window(m,x.base,y.base): return
+ if x.read_only&&y.read_only||!same_window(m,x.base,y.base): return
  // Test the original endpoints before any spills. Only the equivalent
  // block-local values used by the call can be shared after a later split.
  forward=_same(m,x.hi,y.lo,suffix)

@@ -1,5 +1,6 @@
 /// Carry unsigned comparisons to each guarded block and cite disjoint indices or ranges.
 import ast
+import tys: RK_LOCAL
 import mirv2_bridge: Builder
 import mir2/ir.*
 import mir2/signatures: Signatures,MUTABLE,VIEW_MUTABLE
@@ -8,11 +9,11 @@ import mir2/verify_order: Orders,Order,Relation,Evidence,Step,index_offset
 
 pkg struct Guard: block,left,right uint,op byte
 
-_slot(m const *Mir,b Block,value,limit uint) ?uint:
- if value<b.first||value>=limit: return none
- v=m.code[value]
- if v.op!=LOAD||v.ty!=U64||v.x<b.first||v.x>=value: return none
- src=m.code[v.x]
+_slot(m const *Mir,first,value,limit uint) ?uint:
+ if value<first||value>=limit: return none
+ v=&m.code[value]
+ if v.op!=LOAD||v.ty!=U64||v.x<first||v.x>=value: return none
+ src=&m.code[v.x]
  if src.op!=PLACE_ROOT: return none
  m.places[src.x].root
 
@@ -22,48 +23,83 @@ _read(op byte) bool:
  if op in PLACE_ROOT,PLACE_INDEX,PLACE_FIELD,PLACE_ARG,VIEW_ARG,VIEW_RANGE,VIEW_LEN,LOAD,GLOBAL_LOAD,LIT: return true
  infix(op)||op in INT_CAST,FLOAT_CAST,FNEG,UMULH,POPCNT,CLZ,CTZ,BSWAP
 
-// A direct writable base must already exist on entry to a guarded block.
-_writable(b *Builder) bool:
- if b.has_array: return true
- for i in b.formals.first..b.formals.first+b.formals.count:
-  if b.declarations.param_modes[i]==VIEW_MUTABLE: return true
- false
+// A local view can alias a different binding, even if the binding is
+// declared inside the arm. Only the lowered places justify a witness.
+_saved_view(b *Builder,id uint) bool:
+ ei=&b.sm.einfo[id]
+ ei.rk==RK_LOCAL&&ei.r1>=b.formals.count&&b.sm.is_slice_like(ei.ty)
 
-// A call with fewer than two arguments can still contain a borrowed call.
-_candidate(ctx const *ast.Ctx,id uint) bool:
+// Defer scanning the first projection for nested calls. A repeated root
+// already requires edge arguments for whichever call is lowered first.
+_candidate(b *Builder,id uint) bool:
  if id==ast.NO: return false
- e=ctx.exprs[id]
+ ctx=b.sm.ctx
+ e=&ctx.exprs[id]
  if e.kind!=ast.EK_CALL: return reach.has_call(ctx,id)
- e.ival>=2||(e.ival==1&&reach.has_call(ctx,ctx.cargs[e.d].val))
+ if e.ival<2: return e.ival==1&&reach.has_call(ctx,ctx.cargs[e.d].val)
+ locals=b.slots.len>b.formals.count
+ first=ast.NO
+ root=ast.NO
+ for i..e.ival:
+  arg=ctx.cargs[e.d+i].val
+  kind=ctx.exprs[arg].kind
+  if kind==ast.EK_IDENT:
+   if locals&&_saved_view(b,arg): return true
+   continue
+  if kind in ast.EK_ADDROF,ast.EK_SLICE:
+   base=ctx.exprs[arg].a
+   if kind==ast.EK_ADDROF&&ctx.exprs[base].kind==ast.EK_INDEX: base=ctx.exprs[base].a
+   if locals&&_saved_view(b,base): return true
+   if first==ast.NO {first=arg;root=base;continue}
+   if e.ival>2: return true
+   if ctx.exprs[first].kind==kind:
+    if ctx.exprs[base].kind==ast.EK_IDENT&&ctx.exprs[root].kind==ast.EK_IDENT:
+     if b.sm.einfo[base].r1==b.sm.einfo[root].r1: return true
+    else:
+     left=scfg_alias_slot.projected_key(b.sm,b.fid,first)
+     right=scfg_alias_slot.projected_key(b.sm,b.fid,arg)
+     if left==ast.NO||right==ast.NO||left==right: return true
+  if reach.has_call(ctx,arg): return true
+ first!=ast.NO&&reach.has_call(ctx,first)
 
 // A discarded read can precede the first call. Leave other statement forms
 // to the block check, which stops at the first effect or control transfer.
-_may_call(ctx const *ast.Ctx,first,count uint) bool:
+_may_call(b *Builder,first,count uint) bool:
+ ctx=b.sm.ctx
  for i in first..first+count:
-  st=ctx.stmts[ctx.ids[i]]
+  st=&ctx.stmts[ctx.ids[i]]
   match st.kind:
-   ast.SK_RETURN,ast.SK_INCDEC: return _candidate(ctx,st.a)
-   ast.SK_IF: return _candidate(ctx,ctx.ifs[st.a].cond)
+   ast.SK_RETURN,ast.SK_INCDEC: return _candidate(b,st.a)
+   ast.SK_IF: return _candidate(b,ctx.ifs[st.a].cond)
    ast.SK_EXPR:
-    if _candidate(ctx,st.a): return true
+    if _candidate(b,st.a): return true
    ast.SK_ASSIGN:
-    if _candidate(ctx,st.a)||_candidate(ctx,st.c): return true
+    if _candidate(b,st.a)||_candidate(b,st.c): return true
    ast.SK_DECL:
-    if _candidate(ctx,st.b): return true
+    if _candidate(b,st.b): return true
    ast.SK_BREAK,ast.SK_CONT,ast.SK_FAIL,ast.SK_WHILE: return false
    _: return true
  false
 
-// Carry the values of two local slots only when neither can have changed.
-pkg guard(b *Builder,value uint) ?Guard:
+// A spill can extend the source block before either arm is lowered.
+pkg struct Comparison: first,value uint
+
+pkg guard(b *Builder,value uint) ?Comparison:
+ if !b.may_split: return none
  m=b.m
- block=m.blocks[b.block]
+ block=&m.blocks[b.block]
  if value<block.first||value+1!=block.end: return none
- c=m.code[value]
+ c=&m.code[value]
  if !(c.op in LT,GT,LE,GE,EQ,NE): return none
- x=_slot(m,block,c.x,value) else: return none
- y=_slot(m,block,c.y,value) else: return none
- if x==y||!_writable(b): return none
+ Comparison{first=block.first =value}
+
+// Carry the values of two local slots only when neither can have changed.
+_guard(m const *Mir,cmp Comparison) ?Guard:
+ value=cmp.value
+ c=&m.code[value]
+ x=_slot(m,cmp.first,c.x,value) else: return none
+ y=_slot(m,cmp.first,c.y,value) else: return none
+ if x==y: return none
  start=if c.x<c.y: c.x else: c.y
  for i in start..value:
   if !_read(m.code[i].op): return none
@@ -79,9 +115,10 @@ _opposite(op byte) byte:
   _: EQ
 
 // Keep the original operands in source order on both edges.
-pkg arm(b *Builder,guarded ?Guard,body Span=Span{},positive bool=true,expr uint=ast.NO) uint uses alloc:
- g=guarded else: return b.begin()
- if !_candidate(b.sm.ctx,expr)&&!_may_call(b.sm.ctx,body.first,body.count): return b.begin()
+pkg arm(b *Builder,guarded ?Comparison,body Span=Span{},positive bool=true,expr uint=ast.NO) uint uses alloc:
+ cmp=guarded else: return b.begin()
+ if !_candidate(b,expr)&&!_may_call(b,body.first,body.count): return b.begin()
+ g=_guard(b.m,cmp) else: return b.begin()
  if !positive: g.op=_opposite(g.op)
  g.block=b.begin([U64,U64])
  rows=b.guards else: return g.block
@@ -100,14 +137,19 @@ _first(m const *Mir,b Block,g Guard) ?uint:
  if b.term.kind==INVOKE: return b.term.value
  none
 
-// Only direct roots can share a base without a proof of a common offset.
-_base(m const *Mir,b Block,id uint) ?uint:
+// A field can belong to a formal even when the instruction is a place.
+struct Base: id,root uint,formal bool
+_base(m const *Mir,b Block,id uint) ?Base:
  if id<b.first||id>=b.end: return none
- v=m.code[id]
+ v=&m.code[id]
  if !(v.op in PLACE_INDEX,VIEW_RANGE): return none
  base=if v.op==PLACE_INDEX: m.places[v.x].base else: m.views[v.x].base
- if base<b.first||base>=id||!(m.code[base].op in PLACE_ROOT,VIEW_ARG): return none
- base
+ if base<b.first||base>=id: return none
+ src=&m.code[base]
+ if src.op==VIEW_ARG: return Base{id=base root=m.views[src.x].root formal=true}
+ if !(src.op in PLACE_ROOT,PLACE_FIELD): return none
+ p=&m.places[src.x]
+ Base{id=base root=p.root formal=p.formal}
 
 // Keep the arithmetic and the checked place at their original sites.
 _rebase(m *Mir,place,source,param uint):
@@ -121,12 +163,11 @@ _indices(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  x,y=(m.code[a].x,m.code[z].x)
  left=m.places[x]
  right=m.places[y]
- if left.root!=right.root: return none
  u,dx=index_offset(m,left.item)
  v,dy=index_offset(m,right.item)
  if dx!=dy: return none
- i=_slot(m,b,u,a) else: return none
- j=_slot(m,b,v,z) else: return none
+ i=_slot(m,b.first,u,a) else: return none
+ j=_slot(m,b.first,v,z) else: return none
  if !((i==g.left&&j==g.right)||(i==g.right&&j==g.left)): return none
  m.places[x].base=base
  m.places[y].base=base
@@ -139,9 +180,9 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  x,y=(m.code[a].x,m.code[z].x)
  left=m.views[x]
  right=m.views[y]
- if left.root!=right.root||left.hi==right.lo||right.hi==left.lo: return none
- i=_slot(m,b,left.hi,a) else: return none
- j=_slot(m,b,right.lo,z) else: return none
+ if left.hi==right.lo||right.hi==left.lo: return none
+ i=_slot(m,b.first,left.hi,a) else: return none
+ j=_slot(m,b.first,right.lo,z) else: return none
  // Equal endpoints justify either range order, never distinct indices.
  reverse=(g.op in GT,GE)||(g.op==EQ&&i==g.right)
  if i!=(if reverse: g.right else: g.left)||j!=(if reverse: g.left else: g.right): return none
@@ -152,42 +193,44 @@ _ranges(m *Mir,b Block,g Guard,a,z,base uint) ?Order:
  m.views[y].lo=b.first+1-first
  Order{left=first right=1-first relation=Relation.le}
 
-// The borrow permutation groups local slots before formal parameters.
-// A second repeated root or a third use of the pair needs a different proof.
-_pair(m const *Mir,b Block,c Call) ?uint:
+// Borrow order groups each root. A sibling can separate two uses of the
+// same array, so match complete field paths within the verifier's bound.
+_pair(m const *Mir,b Block,c const *Call) ?(uint,uint):
  w=c.borrows
- if w.count==2: return w.first
- if w.count<2||w.count!=c.args.count: return none
- pair ?uint=none
- previous=0 as uint
- formal=false
- for i in w.first..w.first+w.count:
-  id=m.args[c.args.first+m.args[i]]
-  base=_base(m,b,id) else: return none
-  v=m.code[base]
-  input=v.op==VIEW_ARG
-  root=if input: m.views[v.x].root else: m.places[v.x].root
-  if i!=w.first&&root==previous&&formal==input:
+ if w.count<2: return none
+ inputs=m.args[w.first..][..w.count]
+ if w.count==2: return (inputs[0],inputs[1])
+ pair ?(uint,uint)=none
+ previous=Base{}
+ bases uint[8]
+ n=0
+ for i,input in inputs:
+  base=_base(m,b,m.args[c.args.first+input]) else: return none
+  if previous.root!=base.root||previous.formal!=base.formal: n=0
+  if n==bases.len: return none
+  for j..n:
+   if !mirv2_bridge_boundary.same_window(m,bases[j],base.id,inline_only=true): continue
    if pair!=none: return none
-   pair=i-1
-  previous=root
-  formal=input
+   pair=(inputs[i-n+j],input)
+  bases[n]=base.id
+  n++
+  previous=base
  pair
 
 _cite(m *Mir,table const *Signatures,g Guard) ?Order:
  b=m.blocks[g.block]
  id=_first(m,b,g) else: return none
- c=m.calls[id]
- i=_pair(m,b,c) else: return none
+ c=&m.calls[id]
+ x,y=_pair(m,b,c) else: return none
  p=table.entries[c.callee].params.first
- x,y=(m.args[i],m.args[i+1])
  if !(table.param_modes[p+x] in MUTABLE,VIEW_MUTABLE)&&!(table.param_modes[p+y] in MUTABLE,VIEW_MUTABLE): return none
  a,z=(m.args[c.args.first+x],m.args[c.args.first+y])
  left=_base(m,b,a) else: return none
  right=_base(m,b,z) else: return none
- if m.code[a].op!=m.code[z].op||m.code[left].op!=m.code[right].op: return none
- // Keep both checked projections at their original source sites.
- base=if left<right: left else: right
+ if m.code[a].op!=m.code[z].op||left.root!=right.root||left.formal!=right.formal: return none
+ if !mirv2_bridge_boundary.same_window(m,left.id,right.id,inline_only=true): return none
+ // Keep both checks in source order, even for reversed named arguments.
+ base=if left.id<right.id: left.id else: right.id
  fact ?Order=none
  if m.code[a].op==PLACE_INDEX: fact=_indices(m,b,g,a,z,base)
  else:

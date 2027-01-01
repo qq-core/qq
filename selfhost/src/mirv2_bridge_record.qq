@@ -43,10 +43,7 @@ pkg pointee(sm *Sema,layouts ?*Storage,source uint) uint:
  if value=table.source_layout(ty): value else: types.VOID
 
 pkg storage_type(b *Builder,ty uint) ?uint uses alloc mem:
- tag=_value(b.sm,b.layouts,&b.storage_types,ty) else: return none
- // A registered array can be local even when it needs no new layout.
- if tag>=AGGREGATE_BASE&&b.sm.tys[ty].kind==K_ARRAY: b.has_array=true
- tag
+ _value(b.sm,b.layouts,&b.storage_types,ty)
 
 // A standalone element gets its own nominal types, including its nested fields.
 pkg element_type(sm *Sema,layouts *Storage,ty uint) ?uint uses alloc mem:

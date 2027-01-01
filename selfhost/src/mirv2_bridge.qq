@@ -30,7 +30,7 @@ pkg struct Builder:
  formals ir.Span
  guards ?*Vec<Guard>
  block uint
- has_array bool
+ may_split bool
 
 Builder.close() uses alloc:
  pending.close()
@@ -74,6 +74,7 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
    source=sm.fparams[f.par_s+(i-inputs.first)].ty
    ty,expected=mirv2_bridge_calls.parameter(sm,source,layouts)
    if ty==types.VOID||ty!=declarations.param_types[i]||mode!=expected: return false
+  if mode==signatures.VIEW_MUTABLE||(mode==signatures.MUTABLE&&declarations.param_types[i]>=AGGREGATE_BASE): may_split=true
   if mode!=signatures.BY_VALUE: continue
   param=scalar_tag(declarations.param_types[i])
   if param==types.VOID: return false
@@ -107,6 +108,7 @@ Builder.begin(params const []byte=[]) uint uses alloc:
 pkg Builder.initialize(slot uint) uses alloc:
  if initialized.len<witness.count: witness.count=initialized.len
  initialized.push(slot)
+ if m.slots[slot]>=AGGREGATE_BASE: may_split=true
 
 pkg Builder.load_slot(slot uint,loc ir.SourceLoc) uint uses alloc:
  place=m.root(slot)
