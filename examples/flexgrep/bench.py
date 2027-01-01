@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import pathlib
 import shutil
 import statistics
@@ -14,7 +15,27 @@ import time
 
 
 MAX_FILE_BYTES = 16 * 1024 * 1024
-MIN_COMPARISON_ROUNDS = 9
+MIN_COMPARISON_ROUNDS = 10
+COMPARISON_HELP = f"Use an even number of rounds, at least {MIN_COMPARISON_ROUNDS}, for a comparison."
+
+
+def paired_ratio(flexgrep, ripgrep):
+    """Return the median elapsed time ratio on a log scale for complete alternating pairs.
+
+    >>> paired_ratio([20, 10] * 5, [10, 20] * 5)
+    1.0
+    >>> paired_ratio([20, 10] * 5 + [20], [10, 20] * 5 + [10]) is None
+    True
+    >>> round(paired_ratio([1, 2, 100] * 4, [1, 100, 101] * 4), 2)
+    0.99
+    """
+    rounds = len(flexgrep)
+    if rounds < MIN_COMPARISON_ROUNDS or rounds % 2 or rounds != len(ripgrep):
+        return None
+    # The geometric midpoint of the two central ratios treats reciprocal order effects symmetrically.
+    ratios = sorted(q / r for q, r in zip(flexgrep, ripgrep))
+    middle = rounds // 2
+    return math.sqrt(ratios[middle - 1] * ratios[middle])
 
 
 def check(result: subprocess.CompletedProcess, expected: tuple[bytes, bytes]) -> None:
@@ -78,7 +99,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=pathlib.Path, default=pathlib.Path("target/flexgrep"))
     parser.add_argument("--runs", type=int, default=12,
-                        help=f"number of interleaved rounds, at least {MIN_COMPARISON_ROUNDS} for a comparison")
+                        help=f"Number of alternating rounds (default %(default)s). {COMPARISON_HELP}")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be at least 1")
@@ -163,14 +184,14 @@ def main() -> int:
                 times[arm].append(elapsed / 1e6)
         print(f"PASS literal counts, regex records and matching paths for {file_count * lines_per_file} text lines "
               "with one binary and one oversized file skipped")
-        if args.runs < MIN_COMPARISON_ROUNDS:
-            print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds for a comparison.")
+        ratio = paired_ratio(*times)
+        if ratio is None:
+            print(f"Smoke check passed. {COMPARISON_HELP}")
             return 0
         peaks = memory(root, counts, wanted)
-        qq_med, rg_med = map(statistics.median, times)
-        for name, median, peak in zip(("flexgrep", "ripgrep"), (qq_med, rg_med), peaks):
+        for name, median, peak in zip(("flexgrep", "ripgrep"), map(statistics.median, times), peaks):
             print(f"{name} median {median:.3f} ms across {args.runs} runs, separate VmHWM {peak}")
-        print(f"ratio flexgrep/ripgrep {qq_med / rg_med:.2f}x")
+        print(f"flexgrep/ripgrep elapsed time ratio {ratio:.3g}x (paired by round, median on a log scale)")
         print("Single worker and ASCII literal search. Includes hidden and ignored paths and zero counts.")
         print("Includes process startup, filesystem cache is warm, and compilation is excluded")
     return 0
