@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 import json
 from pathlib import Path
 import runpy
@@ -106,7 +107,7 @@ class Comparison(unittest.TestCase):
             self.assertIn(f"artifacts={scratch}", errors.getvalue())
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("gzip"), "requires Linux and GNU gzip")
-    def test_comparison_prints_medians_only_after_report_publication(self):
+    def test_comparison_checks_inputs_before_printing_with_or_without_a_report(self):
         fixture = recorded(operation="compress", schema=2)
         samples = {key: fixture[key] for key in ("warmup", "rounds")}
         for row in samples["rounds"]:
@@ -118,20 +119,24 @@ class Comparison(unittest.TestCase):
             binary.write_bytes(b"test executable")
             return dict(compiler_sha256=run.digest(qq), receipt=dict(artifact_sha256=run.digest(binary)))
 
-        for failure, expected_error in (
+        cases = (
             ("reads", "input blocks"),
             ("duplicate", "flate2-rust-backend and zlib-ng-native use the same executable"),
             ("mount", "benchmark mounts changed"),
             ("runtime", "benchmark library dependencies changed"),
             ("path", "report.json"),
             (None, ""),
-        ):
-            with self.subTest(failure=failure), TemporaryDirectory() as directory:
+        )
+        for save, (failure, expected_error) in product((True, False), cases):
+            if failure == "path" and not save:
+                continue
+            with self.subTest(failure=failure, save=save), TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 scratch, report = root / "samples", root / "report.json"
                 scratch.mkdir()
-                args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", sys.executable,
-                        "--json", str(report), "--comparison"]
+                args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", sys.executable]
+                if save:
+                    args.extend(["--json", str(report), "--comparison"])
 
                 if failure == "duplicate":
                     args.extend(["--flate2-rust-bin", sys.executable])
@@ -144,7 +149,7 @@ class Comparison(unittest.TestCase):
 
                 class Output(StringIO):
                     def write(output, value):
-                        if failure is None and value.startswith("median "):
+                        if save and failure is None and value.startswith("median "):
                             self.assertTrue(report.is_file())
                         return super().write(value)
 
@@ -161,12 +166,15 @@ class Comparison(unittest.TestCase):
                       redirect_stdout(output), redirect_stderr(errors)):
                     status = run.main()
                 medians = [line for line in output.getvalue().splitlines() if line.startswith("median ")]
+                if not save:
+                    self.assertFalse(report.exists())
                 if failure is None:
                     self.assertEqual(status, 0, errors.getvalue())
                     self.assertEqual(len(medians), 3)
-                    saved = json.loads(report.read_bytes())
-                    self.assertEqual(saved["schema"], 3)
-                    self.assertEqual(saved["rounds"], samples["rounds"])
+                    if save:
+                        saved = json.loads(report.read_bytes())
+                        self.assertEqual(saved["schema"], 3)
+                        self.assertEqual(saved["rounds"], samples["rounds"])
                 else:
                     self.assertEqual(status, 1)
                     self.assertIn(expected_error, errors.getvalue())
@@ -176,7 +184,7 @@ class Comparison(unittest.TestCase):
                     self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
                     if failure == "path":
                         self.assertEqual(report.read_bytes(), existing)
-                    elif failure == "reads":
+                    elif save and failure == "reads":
                         saved = json.loads(report.read_bytes())
                         self.assertEqual(saved["rounds"], samples["rounds"])
                         self.assertIsNone(saved["summary"])
@@ -258,6 +266,8 @@ class Comparison(unittest.TestCase):
                 with (patch.object(run.tempfile, "mkdtemp", return_value=str(linked / scratch.name)),
                       patch.object(sys, "argv", args), patch.object(run, "build_qq", side_effect=build),
                       patch.object(run, "make_corpus", side_effect=make_corpus),
+                      patch.object(run, "capture_runtime", return_value={}) as runtime,
+                      patch.object(run, "measurement_storage", return_value={}) as storage,
                       patch.object(run, "compare", return_value=dict(warmup=[], rounds=[])) as compare,
                       patch.object(run, "summary_rows", return_value={}) as summary_rows,
                       patch.object(run, "print_summary") as display, redirect_stdout(StringIO())):
@@ -268,6 +278,9 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(compare.call_args.args[1], rounds)
                 self.assertEqual(summary_rows.call_count, int(comparison))
                 self.assertEqual(display.call_count, int(comparison))
+                expected = 2 if comparison and sys.platform == "linux" else 0
+                self.assertEqual(runtime.call_count, expected)
+                self.assertEqual(storage.call_count, expected)
 
 
 class BuildReceipt(unittest.TestCase):

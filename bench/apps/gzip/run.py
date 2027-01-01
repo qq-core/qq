@@ -313,7 +313,7 @@ def main() -> int:
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
-        inspect_runtime = args.json is not None and sys.platform == "linux"
+        inspect_runtime = sys.platform == "linux" and (ready or args.json is not None)
         harness = driver_inputs(RUNNER, native, python_cli, inspect_runtime)
         pinned = {name: digest(path) for name, path in harness.items()}
         gzip_sha = digest(gzip)
@@ -407,7 +407,7 @@ def main() -> int:
         if hashes["qq"] != qq_build["receipt"]["artifact_sha256"] or hashes["gzip"] != gzip_sha:
             raise RuntimeError("qq or gzip executable changed during preparation")
         checkpoint(args.pause_file)
-        storage = measurement_storage(corpus, source, temp) if args.json else None
+        storage = measurement_storage(corpus, source, temp) if inspect_runtime or args.json else None
         runtime_paths = inputs.copy()
         runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
@@ -421,6 +421,10 @@ def main() -> int:
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
         checkpoint(args.pause_file)
+        if storage is not None and storage != measurement_storage(corpus, source, temp):
+            raise RuntimeError("benchmark mounts changed during the run")
+        if runtime is not None and runtime != capture_runtime(runtime_paths, cwd=temp, env=child_env):
+            raise RuntimeError("benchmark library dependencies changed during the run")
         verdict = isolation.assess(results, host) if topology is not None else None
         if topology is not None and (topology, siblings) != isolation.read_topology(isolation.affinity()):
             raise RuntimeError("CPU topology or affinity changed during the run")
@@ -431,8 +435,6 @@ def main() -> int:
             print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")
         summary = summary_rows(results, jobs, expected_size) if ready and not issue else None
         if args.json:
-            if storage != measurement_storage(corpus, source, temp):
-                raise RuntimeError("benchmark mounts changed during the run")
             report = dict(schema=isolation.REPORT_SCHEMA, schedule=kind, base_revision=revision, operation=operation,
                           profile=profile, level=None if args.decode_archive else args.level,
                           host=host, started_utc=started, finished_utc=finished,
@@ -449,8 +451,6 @@ def main() -> int:
             if inline_codecs:
                 report["atomic_inline"] = True
             if runtime is not None:
-                if runtime != capture_runtime(runtime_paths, cwd=temp, env=child_env):
-                    raise RuntimeError("benchmark library dependencies changed during the run")
                 report["runtime"] = runtime
             checkpoint(args.pause_file)
             write_report(args.json, report)
