@@ -179,6 +179,15 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
         "  io.eprintln(msg)\n"
         "  return 2\n"
         " mode = if opts.pos_len() > 0: opts.pos_at(0) else: \"all\"\n"
+        " if mode==\"retry\":\n"
+        "  use out=str.buf_with_cap(8)\n"
+        "  out.push(\"x\")\n"
+        "  _=io.read_stdin_into(&out,16) !read {\n"
+        "   if out.len!=0||out.cap<8: return 6\n"
+        "   out.push(\"!\")\n"
+        "   return if out.as_str()==\"!\": 0 else: 7\n"
+        "  }\n"
+        "  return 8\n"
         " if mode == \"-\":\n"
         "  for tag in opts.values(\"tag\"): io.println(tag)\n"
         "  for v in opts.rest: io.println(v)\n"
@@ -246,6 +255,20 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
 
         p = run([*cmd_prefix, "raw"], tmp, env, stdin_bytes=b"x" * 100)
         _require(p.stdout == b"raw=100\n", (label, p.stdout))
+
+        if os.name == "posix" and label != "interp":
+            # Leave the writer open during the retry so the child sees would-block instead of EOF.
+            for size in (2, 8, 10):  # Below capacity, exactly full, then grown.
+                reader, writer = os.pipe()
+                with os.fdopen(reader, "rb") as src:
+                    with os.fdopen(writer, "wb", buffering=0) as dst:
+                        os.set_blocking(reader, False)
+                        dst.write(b"x" * size)
+                        p = subprocess.run(
+                            [*cmd_prefix, "retry"], cwd=tmp, env=env, stdin=src, capture_output=True, timeout=30
+                        )
+                    _require(p.returncode == 0, (label, "retry", size, p.returncode, p.stderr))
+                    _require(src.read(1) == b"", (label, "short input was not consumed", size))
 
     # 1. Native C11 backend.
     nat_bin = tmp / "stdin_native"
