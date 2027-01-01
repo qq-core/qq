@@ -374,14 +374,12 @@ struct PoolState:
  pmu Mutex
  pcv Cond
 pkg PoolState.wake_waiters() uses sync {if waiters.load()>0 {wake_all()}}
-pkg PoolState.finish_pending() uses sync:
- if pending.sub(1)==1: wake_waiters()
+pkg PoolState.end_work() uses sync: if pending.sub(1)==1: wake_waiters()
 // Count pending before publishing work so waiters cannot miss it.
 pkg PoolState.begin_work() bool uses sync:
  if closing_f.load()!=0: return false
  _=pending.inc()
  true
-pkg PoolState.end_work() uses sync: finish_pending()
 PoolState._wait_cv() uses sync: pcv.park_locked(&pmu)
 PoolState._wake_locked() uses sync {pcv.broadcast()}
 PoolState._begin_close() uses sync {_=closing_f.cas(0,1);jobs.shutdown()}
@@ -407,8 +405,7 @@ pool_new(workers uint) Pool!thread uses alloc io sync:
 /// Returns the configured worker count, including after close.
 Pool.size() uint: _workers
 /// Reports whether closing has started, including after close completes.
-Pool.is_closing() bool uses sync:
- (_life.load()&_CLOSED_BIT)!=0
+Pool.is_closing() bool uses sync: (_life.load()&_CLOSED_BIT)!=0
 PoolState.wake_all() uses sync {pmu.acquire();pcv.broadcast();pmu.release()}
 /// Wakes pool waiters so they can recheck their conditions.
 Pool.wake_all() uses sync:
@@ -429,18 +426,18 @@ Pool.wait_flag(flag *Atomic,want uint,wait_set *Atomic) uses sync:
   if !poll: return
  else: wait_set.store(1)
  sync_pool.wait_equal(flag,want)
+Pool._submit(f fn(uint),arg uint,wait bool) bool uses mem sync:
+ p,ok=enter_state()
+ if !ok: return false
+ defer: leave_state()
+ if !p.begin_work(): return false
+ sent=p.jobs._send<bool>(Job{=f arg},wait)
+ if !sent: p.end_work()
+ sent
 /// Queues `f(arg)`, waiting for space. Returns false if the pool is closing.
-Pool.submit(f fn(uint),arg uint) bool uses mem sync:
- p,ok=enter_state();if !ok: return false
- if !p.begin_work() {leave_state();return false}
- ok=p.jobs._send<bool>(Job{=f arg},true);if !ok: p.finish_pending()
- leave_state();ok
+Pool.submit(f fn(uint),arg uint) bool uses mem sync: _submit(f,arg,true)
 /// Queues `f(arg)` without waiting. Returns false if full or closing.
-Pool.try_submit(f fn(uint),arg uint) bool uses mem sync:
- p,ok=enter_state();if !ok: return false
- if !p.begin_work() {leave_state();return false}
- ok=p.jobs._send<bool>(Job{=f arg},false);if !ok: p.finish_pending()
- leave_state();ok
+Pool.try_submit(f fn(uint),arg uint) bool uses mem sync: _submit(f,arg,false)
 /// Waits for pending work. Calling from work on the same pool can deadlock.
 Pool.wait() uses sync:
  p,ok=enter_state()
@@ -455,8 +452,7 @@ pkg Pool.enter_state() (const *PoolState,bool) uses sync:
  while true:
   cur=_life.load()
   if (cur&_POOL_VALID_BIT)==0||(cur&_CLOSED_BIT)!=0: return (_empty_pool_state(),false)
-  if _life.cas(cur,cur+1)==cur: break
- (_state as const *PoolState,true)
+  if _life.cas(cur,cur+1)==cur: return (_state as const *PoolState,true)
 pkg Pool.leave_state() uses sync:
  prev=_life.sub(1)
  if prev==(_CLOSED_BIT|_POOL_VALID_BIT|1):
