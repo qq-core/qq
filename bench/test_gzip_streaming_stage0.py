@@ -15,6 +15,7 @@ from test_stdlib_inline import check, check_linux
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     "tests/qq/gzip_dynamic.qq",
+    "tests/qq/gzip_stream_decode.qq",
     "tests/qq/gzip_verify.qq",
     "std/_gzip_dynamic.qq",
     "std/_gzip_huff_enc.qq",
@@ -53,6 +54,11 @@ EXPECTED = Counter({
     ("std/_gzip_parse.qq", "gzip saved lookahead commits both literals only when the delayed match wins"): 1,
     ("std/_gzip_parse.qq", "gzip writes incomplete triple tails while preserving complete history keys"): 1,
     ("std/_gzip_parse.qq", "gzip checks the last complete triple and emits remaining literals only once"): 1,
+    ("tests/qq/gzip_stream_decode.qq", "gzip streaming decode writes concatenated members across short reads"): 1,
+    ("tests/qq/gzip_stream_decode.qq", "gzip streaming decode retains full match history across output drains"): 1,
+    ("tests/qq/gzip_stream_decode.qq", "gzip streaming decode checks the final CRC and ISIZE before writing the tail"): 1,
+    ("tests/qq/gzip_stream_decode.qq", "gzip streaming decode shares one output budget and skips empty writes"): 1,
+    ("tests/qq/gzip_stream_decode.qq", "gzip streaming decode stops on a partial write or a reader error"): 1,
     ("tests/qq/gzip_dynamic.qq", "dynamic Huffman level profiles pass the independent decoder"): 1,
     ("tests/qq/gzip_dynamic.qq", "one-shot gzip uses dynamic Huffman and retains a one-byte final block"): 1,
     ("tests/qq/gzip_dynamic.qq", "streaming gzip retains history at level 1"): 1,
