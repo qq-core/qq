@@ -89,9 +89,8 @@ pkg str_slot<M>(m *M,key str,ft,h uint) *map_iter.StrSlot uses alloc mem:
  slot.key=key;slot.val=0;slot.hash=h
  slot
 
-pkg set_number<M>(m *M,key,val uint) uses alloc mem:
+pkg set_number<M>(m *M,key,val,h uint) uses alloc mem:
  if m.cap==0: m.rebuild(16)
- h=scalar_hash<uint>(key,m.seed,m.k1,m.keyed)
  gmask=(m.cap>>3)-1;c=m.ctrl;p=m.kv
  tag=0x80|(h>>57);tpat=tag*SWAR_ONES
  g=h&gmask;ft=U64_MAX
@@ -103,11 +102,12 @@ pkg set_number<M>(m *M,key,val uint) uses alloc mem:
    em&=em-1
   em=swar_empty(w)
   if em!=0:
+   // Reuse needs room for a live entry. An empty slot must also fit the fill limit.
+   if m.len>=m.cap-(m.cap>>2)||(ft==U64_MAX&&m.spare()==0):
+    _rehash(m)
+    set_number(m,key,val,h)
+    return
    idx=if ft!=U64_MAX: reuse_tomb(c,ft,tag) else:
-    if m.fill>=m.cap-(m.cap>>2):
-     _rehash(m)
-     set_number(m,key,val)
-     return
     sh=ctz(em)&56
     c[g]=w|(tag<<sh)
     m.fill++

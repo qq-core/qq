@@ -162,15 +162,20 @@ pkg U64Map.rebuild(nc uint) uses alloc mem:
  ctrl=nctrl;kv=nkv
  cap=nc;fill=len
 /// Minimum number of additional keys that fit without rehashing.
-U64Map.spare() uint: cap-(cap>>2)-fill
+U64Map.spare() uint:
+ limit=cap-(cap>>2)
+ // Allow one tombstone per 128 slots past the live limit to amortize replacements.
+ // Insertions can reuse tombstones but never create them.
+ if fill-len<=(cap>>7): return limit-len
+ if fill<limit: limit-fill else: 0
 /// Ensures space for at least `extra` additional entries without rehashing.
 U64Map.reserve(extra uint) uses alloc: if extra>spare(): table.reserve(self,extra,2)
 /// Inserts or updates `key` with `val`.
 U64Map.set(key,val uint) uses alloc:
  trust:
   cp=cap
-  if fill>=cp-(cp>>2) {table.set_number(self,key,val);return}
   h=if keyed: sip13_u64(seed,k1,key) else: wymix1(key^seed)
+  if cp==0 {table.set_number(self,key,val,h);return}
   gmask=(cp>>3)-1
   c=ctrl;p=kv
   tpat=(0x80|(h>>57))*SWAR_ONES;g=h&gmask
@@ -182,12 +187,13 @@ U64Map.set(key,val uint) uses alloc:
     em&=em-1
    em=swar_empty(w)
    if em!=0:
+    if fill>=cp-(cp>>2): break
     sh=ctz(em)&56;c[g]=w|((tpat&0xff)<<sh);nb=(g<<4)|(sh>>2)
     p[nb]=key;p[nb+1]=val;fill++
     len++;return
    if ((~w)&SWAR_HIGH)!=0: break
    g=(g+1)&gmask
-  table.set_number(self,key,val)
+  table.set_number(self,key,val,h)
 /// Returns the value for `key`, or `none` if absent.
 U64Map.get(key uint) ?uint:
  if len==0: return none

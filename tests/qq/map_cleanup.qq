@@ -81,3 +81,24 @@ test "generic map closes an empty table and drops each sparse zero-sized owner o
   m.close()
   assert(_drops==31)
  assert(_drops==31)
+
+test "numeric replacements leave room for tombstones without raising the live limit":
+ for compact in [true,false]:
+  use m=map.u64_new_keyed(2,5)
+  for i..96: m.set(i,~i)
+  // Keys 0 and 1 leave tombstones. Keys 96 and 97 use empty slots.
+  assert(m.remove(0)&&m.spare()==1)
+  m.reserve(1)
+  m.set(96,0);m.set(96,~96)
+  assert(m.len==96&&m.cap==128&&m.spare()==0)
+  if compact:
+   assert(m.remove(1)&&m.spare()==0)
+   m.set(97,~97)
+   assert(m.len==96&&m.cap==128&&m.fill==96)
+  else:
+   // Reusing the tombstone would exceed the live limit.
+   m.set(0,~0)
+   assert(m.len==97&&m.cap==256)
+  for i..m.len:
+   k=if compact: i+2 else: i
+   assert(m.get(k)==~k)
