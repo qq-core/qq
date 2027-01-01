@@ -1,7 +1,12 @@
 /// Registration links and ordered results for the poll fallback.
 import std/_sort_core as sort
 import std/mem
+import std/vec
 
+const _CLOCK=6
+// Both interpreters bound the number of entries in one poll_fds call.
+pkg const POLL_CAP=256
+pkg const FAIL=12
 pkg const IN=1
 pkg const OUT=2
 
@@ -31,6 +36,68 @@ pkg Group.shift(i,next uint,idle bool) bool:
 
 // Both neighbors are one-based slot indices, with zero for no neighbor.
 pkg struct Link: prev,next,group uint
+
+pkg const STAGED=0xffff_ffff_ffff_ffff
+pkg struct Staged: first,last uint
+
+// Preserve update order when several slots move to the same descriptor.
+pkg Staged.push(links *vec.Vec<Link>,i uint):
+ (*links)[i]=Link{group=STAGED prev=last}
+ if last==0: first=i+1
+ else: (*links)[last-1].next=i+1
+ last=i+1
+
+// A group cursor can point past idle slots. Move it independently of both neighbors.
+pkg Staged.relink(links *vec.Vec<Link>,groups *vec.Vec<Group>,i,k uint):
+ link=(*links)[i];(*links)[k]=link
+ if link.prev!=0: (*links)[link.prev-1].next=k+1
+ if link.next!=0: (*links)[link.next-1].prev=k+1
+ if link.group==STAGED:
+  if link.prev==0: first=k+1
+  if link.next==0: last=k+1
+ elif (*groups)[link.group].first==i+1: (*groups)[link.group].first=k+1
+
+pkg Staged.detach(links *vec.Vec<Link>,groups *vec.Vec<Group>,i,events uint,may_rearm bool) uint:
+ link=(*links)[i];g=link.group
+ if link.prev!=0: (*links)[link.prev-1].next=link.next
+ elif g==STAGED: first=link.next
+ if link.next!=0: (*links)[link.next-1].prev=link.prev
+ elif g==STAGED: last=link.prev
+ if g!=STAGED:
+  group=&(*groups)[g]
+  if group.first==i+1:
+   group.first=if link.next!=0: link.next else: link.prev
+   if link.next==0&&link.prev==0&&!may_rearm: group.detached=true
+  group.subtract(events)
+ g
+
+// Insert between the idle prefix and the first active slot.
+pkg attach(links []Link,groups []Group,i,g,events uint,fallback bool):
+ group=&groups[g];next=group.first;prev=0
+ if fallback:
+  if (group.reads|group.writes)==0 {prev=next;next=0}
+  else: prev=links[next-1].prev
+  if prev!=0: links[prev-1].next=i+1
+ if (events&3)!=0||next==0: group.first=i+1
+ group.reads+=events&IN;group.writes+=(events&OUT)>>1
+ links[i]=Link{=prev =next group=g}
+ if next!=0: links[next-1].prev=i+1
+
+pkg deliver(ready,results []uint,masks const []uint,links const []Link,p,bits,n uint) (uint,uint):
+ status=1
+ while p!=0:
+  i=p-1;p=links[i].next
+  old=results[i]
+  // During a wait, a bit seen on any slot has reached every interested slot.
+  // Other slots may still need bits that this mask excludes.
+  bits&=~old
+  if bits==0: break
+  mask=bits&(masks[i]|FAIL)
+  if mask==0: continue
+  if old==0 {ready[n]=i;n++}
+  results[i]=old|mask
+  status=2
+ (n,status)
 
 // An unchanged native watch can still change duplicate dispatch order.
 pkg promote(links []Link,i,first uint):
@@ -74,32 +141,31 @@ _finish(ready []uint,off,n uint) uint:
    word&=word-1;n++
  n
 
-// Disabled slots have a zero mask. For a common read or write event,
-// every result depends only on its mask.
-_shared(ready,results []uint,masks const []uint,bits uint) uint:
+_dense(ready,results []uint,masks const []uint,fds const []int,links const []Link,
+ groups const []Group,hits,common uint) uint:
  n=0
- for i..masks.len:
-  mask=bits&masks[i]
-  results[i]=mask
-  ready[n]=i;n+=(mask!=0) as uint
- n
-
-// A shared failure reaches every live slot, even with a zero mask.
-pkg common(ready,results []uint,masks const []uint,fds const []int,bits,failures uint) uint:
- if (bits&failures)==0: return _shared(ready,results,masks,bits)
- n=0
- for i..fds.len:
-  if fds[i]<0: continue
-  results[i]=bits&(masks[i]|failures);ready[n]=i;n++
- n
-
-// When only one descriptor has events, its registrations can be found by fd.
-pkg single(ready,results []uint,masks const []uint,fds const []int,fd int,bits,failures uint) uint:
- n=0
- for i..fds.len:
-  if fds[i]!=fd: continue
-  mask=bits&(masks[i]|failures)
-  if mask!=0 {results[i]=mask;ready[n]=i;n++}
+ if common!=0&&(common&FAIL)==0:
+  // Disabled slots have a zero mask. A common read or write depends only on the mask.
+  for i..masks.len:
+   mask=common&masks[i]
+   results[i]=mask
+   ready[n]=i;n+=(mask!=0) as uint
+ elif common!=0:
+  // A shared failure reaches every live slot, even with a zero mask.
+  for i..fds.len:
+   if fds[i]<0: continue
+   results[i]=common&(masks[i]|FAIL);ready[n]=i;n++
+ elif hits==1:
+  hot=groups[ready[0]]
+  for i..fds.len:
+   if fds[i]!=hot.fd: continue
+   mask=hot.tag&(masks[i]|FAIL)
+   if mask!=0 {results[i]=mask;ready[n]=i;n++}
+ else:
+  for i..fds.len:
+   if fds[i]<0: continue
+   mask=groups[links[i].group].tag&(masks[i]|FAIL)
+   if mask!=0 {results[i]=mask;ready[n]=i;n++}
  n
 
 // Fill backwards while the slots are in descending order. Handle
@@ -124,7 +190,7 @@ _descending(ready,results []uint,masks const []uint,links const []Link,p,bits,le
   p=links[i].next
  (p,left)
 
-pkg sparse(ready,results []uint,masks const []uint,links const []Link,rows const []Group,groups,weight uint) uint:
+_sparse(ready,results []uint,masks const []uint,links const []Link,rows const []Group,groups,weight uint) uint:
  off=ready.len;n=0
  for k..groups:
   g=ready[k];group=&rows[g]
@@ -149,3 +215,58 @@ pkg sparse(ready,results []uint,masks const []uint,links const []Link,rows const
    if off!=ready.len: ready[off+(i>>6)]|=1<<(i&63)
    else {n++;ready[ready.len-n]=i}
  _finish(ready,off,n)
+
+// The clock operation writes seconds and nanoseconds on success.
+pkg now_ns() uint!net uses io net:
+ t uint[2]
+ status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
+ if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
+ status==0 else net
+ t[0]*1_000_000_000+t[1]
+
+pkg remaining_ms(start uint,timeout int) int!net uses io net:
+ now=now_ns()?
+ now>=start else net
+ took=(now-start)/1_000_000
+ if took>=timeout as uint: 0 else: timeout-(took as int)
+
+// Ready holds descriptors and masks. After release or repair, group tags
+// are idle until re-registration. Map rows only when retired groups leave holes.
+pkg pack(ready []uint,fds const []int,links const []Link,groups []Group,n,live uint,signal_fd,wake_fd int):
+ holes=live!=groups.len
+ if holes&&live!=0:
+  k=0
+  if groups.len>fds.len:
+   for i..fds.len:
+    if fds[i]<0||links[i].prev!=0: continue
+    groups[k].tag=links[i].group;k++
+  else:
+   for g..groups.len:
+    if groups[g].first==0: continue
+    groups[k].tag=g;k++
+ for i..live:
+  g=if holes: groups[i].tag else: i
+  ready[i]=groups[g].fd as uint;ready[n+i]=groups[g].events()
+ j=live
+ if signal_fd>=0:
+  ready[j]=signal_fd as uint;ready[n+j]=IN;j++
+ if wake_fd>=0:
+  ready[j]=wake_fd as uint;ready[n+j]=IN
+
+pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const []Link,groups []Group,live uint) uint:
+ users=fds.len
+ holes=live!=groups.len
+ if holes:
+  for k..live: ready[k]=groups[k].tag
+ hits=0;weight=0;common=results[0]
+ for k..live:
+  bits=results[k];results[k]=0
+  if bits!=common: common=0
+  g=if holes: ready[k] else: k
+  group=&groups[g];group.tag=bits
+  if bits==0: continue
+  if (bits&FAIL)!=0: weight=users
+  else: weight+=group.reads+group.writes
+  ready[hits]=g;hits++
+ if weight<=users/4: return _sparse(ready,results,masks,links,groups,hits,weight)
+ _dense(ready,results,masks,fds,links,groups,hits,common)

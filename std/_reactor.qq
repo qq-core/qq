@@ -10,19 +10,14 @@ const _DEL=2
 const _WAIT=3
 const _PAIR=4
 const _SIGNAL=5
-const _CLOCK=6
 const _SHUTDOWN_WRITE=7
 const _BATCH=64
-// Both interpreters bound the number of entries in one poll_fds call.
-const _INTERP_POLL_CAP=256
 const _WAKE_DRAIN_READS=512
 const _WAKE_DRAIN_BYTES=16_384
 const _IN=order.IN
 const _OUT=order.OUT
 const _ARMED=4
 const _WAKE_TAG=1
-const _FAIL=12
-const _STAGED=0xffff_ffff_ffff_ffff
 
 pkg struct Queue:
  _fds vec.Vec<int>
@@ -30,7 +25,8 @@ pkg struct Queue:
  _links vec.Vec<order.Link>
  _groups vec.Vec<order.Group>
  _index map.U64Map
- _pending,_free,_count,_serial,_staged,_tail uint
+ _pending,_free,_count,_serial uint
+ _staged order.Staged
  _handle,_signal_fd,_wake_fd int
  _reset,_fallback,_signal,_wake_registered,_wake_once,_interrupted,_woken bool
 
@@ -50,7 +46,7 @@ pkg Queue.arm_wake(fd int,once bool):
 
 // Remove a descriptor including pending replacements that have no index entry yet.
 pkg Queue.remove_fd(fd int) uint:
- if fd<0||(_staged==0&&!_index.has(fd as uint)): return 0
+ if fd<0||(_staged.first==0&&!_index.has(fd as uint)): return 0
  for i.._fds.len:
   if _fds[i]==fd: return _compact(fd)
  0
@@ -70,7 +66,7 @@ Queue._compact(fd int) uint:
   if _fds[i]==fd {remove(i);continue}
   if k!=i:
    _fds[k]=_fds[i];_masks[k]=_masks[i]
-   if _fds[k]>=0: _relink(i,k)
+   if _fds[k]>=0: _staged.relink(&_links,&_groups,i,k)
   pos=_results[i]
   if pos!=0:
    _results[k]=_ready[pos-1]
@@ -82,16 +78,6 @@ Queue._compact(fd int) uint:
  _results.truncate(k);_ready.truncate(k)
  removed
 
-// A group cursor can point past idle slots. Move it independently of both neighbors.
-Queue._relink(i,k uint):
- link=_links[i];_links[k]=link
- if link.prev!=0: _links[link.prev-1].next=k+1
- if link.next!=0: _links[link.next-1].prev=k+1
- if link.group==_STAGED:
-  if link.prev==0: _staged=k+1
-  if link.next==0: _tail=k+1
- elif _groups[link.group].first==i+1: _groups[link.group].first=k+1
-
 Queue._change(g uint):
  if _groups[g].dirty: return
  _groups[g].dirty=true
@@ -102,7 +88,7 @@ Queue._change(g uint):
 Queue._insert(i uint,fd int,events uint) uses alloc:
  // Allow one complete change of registrations before deferring new descriptors.
  // An index this full already has pending removals, so even wait(0) will sync.
- if _staged!=0||_index.len>=2*_fds.len {_stage(i);return}
+ if _staged.first!=0||_index.len>=2*_fds.len {_staged.push(&_links,i);return}
  group=order.Group{=fd first=i+1 next=_pending dirty=true reads=events&_IN writes=(events&_OUT)>>1}
  id=_groups.len
  if _free!=0:
@@ -123,32 +109,22 @@ Queue._unlink(i uint,may_rearm bool):
   _fds[i]=-1;_masks[i]=0
 
 Queue._detach(i uint,may_rearm bool):
- link=_links[i];g=link.group
- if link.prev!=0: _links[link.prev-1].next=link.next
- elif g==_STAGED: _staged=link.next
- if link.next!=0: _links[link.next-1].prev=link.prev
- elif g==_STAGED: _tail=link.prev
- if g!=_STAGED:
-  if _groups[g].first==i+1:
-   _groups[g].first=if link.next!=0: link.next else: link.prev
-   if link.next==0&&link.prev==0&&!may_rearm: _groups[g].detached=true
-  _groups[g].subtract(_masks[i])
-  _change(g)
+ g=_staged.detach(&_links,&_groups,i,_masks[i],may_rearm)
+ if g!=order.STAGED: _change(g)
  _results[i]=0
 
 Queue._append(fd int,events uint) uses alloc:
- _fds.push(fd);_masks.push(events)
- _results.push(0)
+ _add_row(fd,events)
  // Reuse the ready and link entries kept by clear.
  if _fds.len>_links.len:
-  _ready.push(0);_links.push(order.Link{group=_STAGED})
+  _ready.push(0);_links.push(order.Link{group=order.STAGED})
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
- g=_STAGED
+ g=order.STAGED
  if i<_fds.len:
   if fd<0 {_unlink(i,false);return}
   g=_links[i].group
-  if _fds[i]==fd&&g!=_STAGED:
+  if _fds[i]==fd&&g!=order.STAGED:
    _results[i]=0
    // Moving a duplicate to the front need not update the kernel watch.
    if !_fallback&&_links[i].prev!=0:
@@ -173,43 +149,26 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
  else:
   n=i+1;if n==0: vec.oom()
   _fds.grow_fill(n,-1);_masks.grow_zeros(n);_results.grow_zeros(n)
-  _ready.grow_zeros(n);_links.grow_fill(n,order.Link{group=_STAGED})
+  _ready.grow_zeros(n);_links.grow_fill(n,order.Link{group=order.STAGED})
   if fd<0: return
   _fds[i]=fd;_masks[i]=events
  idle=(events&3)==0
  if idle||fd>0x7fff_ffff: _fallback=true
  // A disabled slot may have an old link, even from before clear.
  // Reuse its group only if it is pending for this descriptor.
- if g==_STAGED: g=_pending-1
+ if g==order.STAGED: g=_pending-1
  if g>=_groups.len||!_groups[g].dirty||_groups[g].fd!=fd:
   if _index.len==0 {_insert(i,fd,events);return}
   if _index.get(fd as uint) as existing: g=existing
   else {_insert(i,fd,events);return}
- // Insert between the idle prefix and the first active slot.
- next=_groups[g].first;prev=0
- if _fallback:
-  if (_groups[g].reads|_groups[g].writes)==0 {prev=next;next=0}
-  else: prev=_links[next-1].prev
-  if prev!=0: _links[prev-1].next=i+1
- group=&_groups[g]
- if !idle||next==0: group.first=i+1
- group.reads+=events&_IN;group.writes+=(events&_OUT)>>1
- if !group.dirty&&(!_fallback||_handle>0): _change(g)
- _links[i]=order.Link{=prev =next group=g}
- if next!=0: _links[next-1].prev=i+1
-
-// Preserve update order when several slots move to the same descriptor.
-Queue._stage(i uint):
- _links[i]=order.Link{group=_STAGED prev=_tail}
- if _tail==0: _staged=i+1
- else: _links[_tail-1].next=i+1
- _tail=i+1
+ order.attach(_links[..],_groups[..],i,g,events,_fallback)
+ if !_groups[g].dirty&&(!_fallback||_handle>0): _change(g)
 
 pkg Queue.clear():
  // Ready indices are valid only below _count. A new watch replaces its link.
  _fds.clear();_masks.clear();_results.clear()
  _groups.clear();_index.clear()
- _staged=0;_tail=0
+ _staged=order.Staged{}
  _pending=0;_free=0;_count=0;_serial=0;_signal_fd=-1;_interrupted=false;_woken=false;_reset=true;_fallback=false
 
 Queue._release() uses io:
@@ -220,7 +179,7 @@ pkg Queue.close() uses io alloc:
  _release()
  _fds.close();_masks.close();_results.close();_ready.close()
  _links.close();_groups.close();_index.close()
- _staged=0;_tail=0
+ _staged=order.Staged{}
  _pending=0;_free=0;_count=0;_serial=0;_wake_fd=-1;_interrupted=false;_woken=false;_reset=false;_fallback=false
 
 // A duplicated descriptor can keep a kernel watch alive after close. If it fires,
@@ -241,11 +200,11 @@ pkg signal_wait_fd() int uses net: _control(_SIGNAL,-1,0,0)
 
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
 Queue._sync(need_poll bool) uses net io:
- if _staged!=0:
+ if _staged.first!=0:
   // Retire empty groups before attaching replacements so they reuse those slots.
   _flush(need_poll)
-  p=_staged
-  _staged=0;_tail=0
+  p=_staged.first
+  _staged=order.Staged{}
   while p!=0:
    i=p-1;p=_links[i].next
    fd=_fds[i];_fds[i]=-1
@@ -309,19 +268,7 @@ Queue._dispatch(word uint) uint:
  _deliver(group.first,word&15)
 
 Queue._deliver(p,bits uint) uint:
- status=1;n=_count
- while p!=0:
-  i=p-1;p=_links[i].next
-  old=_results[i]
-  // During a wait, a bit seen on any slot has reached every interested slot.
-  // Other slots may still need bits that this mask excludes.
-  bits&=~old
-  if bits==0: break
-  mask=bits&(_masks[i]|_FAIL)
-  if mask==0: continue
-  if old==0 {_ready[n]=i;n++}
-  _results[i]=old|mask
-  status=2
+ n,status=order.deliver(_ready[..],_results[..],_masks[..],_links[..],p,bits,_count)
  _count=n
  status
 
@@ -332,71 +279,24 @@ pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
  r>=0 else net
  if r==0: 0 else: rev[0]
 
-Queue._poll_add(fd int,events uint) uses alloc:
+Queue._add_row(fd int,events uint) uses alloc:
  _fds.push(fd);_masks.push(events);_results.push(0)
-
-// Ready holds descriptors and masks. After release or repair, group tags
-// are idle until re-registration. Map rows only when retired groups leave holes.
-Queue._pack_poll(n uint) uses alloc:
- _ready.grow_zeros(2*n);_results.grow_zeros(n)
- holes=_index.len!=_groups.len
- if holes&&_index.len!=0:
-  k=0
-  if _groups.len>_fds.len:
-   for i.._fds.len:
-    if _fds[i]<0||_links[i].prev!=0: continue
-    _groups[k].tag=_links[i].group;k++
-  else:
-   for g.._groups.len:
-    if _groups[g].first==0: continue
-    _groups[k].tag=g;k++
- for i.._index.len:
-  g=if holes: _groups[i].tag else: i
-  _ready[i]=_groups[g].fd as uint;_ready[n+i]=_groups[g].events()
- j=_index.len
- if _signal_fd>=0:
-  _ready[j]=_signal_fd as uint;_ready[n+j]=_IN;j++
- if _wake_fd>=0:
-  _ready[j]=_wake_fd as uint;_ready[n+j]=_IN
-
-Queue._unpack_poll(users uint):
- holes=_index.len!=_groups.len
- if holes:
-  for k.._index.len: _ready[k]=_groups[k].tag
- groups=0;weight=0;common=_results[0]
- for k.._index.len:
-  bits=_results[k];_results[k]=0
-  if bits!=common: common=0
-  g=if holes: _ready[k] else: k
-  group=&_groups[g];group.tag=bits
-  if bits==0: continue
-  if (bits&_FAIL)!=0: weight=users
-  else: weight+=group.reads+group.writes
-  _ready[groups]=g;groups++
- n=0
- if weight<=users/4:
-  n=order.sparse(_ready[..],_results[..],_masks[..],_links[..],_groups[..],groups,weight)
- elif common!=0: n=order.common(_ready[..],_results[..],_masks[..],_fds[..],common,_FAIL)
- elif groups==1:
-  hot=_groups[_ready[0]];n=order.single(_ready[..],_results[..],_masks[..],_fds[..],hot.fd,hot.tag,_FAIL)
- else:
-  for i..users:
-   if _fds[i]<0: continue
-   mask=_groups[_links[i].group].tag&(_masks[i]|_FAIL)
-   if mask!=0 {_results[i]=mask;_ready[n]=i;n++}
- _count=n
 
 Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
  users=_fds.len
  sig=_signal_fd>=0;wake=_wake_fd>=0;extra=(sig as uint)+(wake as uint)
- packed=_index.len!=users&&(users+extra>_INTERP_POLL_CAP||_index.len<=users/8)
+ packed=_index.len!=users&&(users+extra>order.POLL_CAP||_index.len<=users/8)
  r int
  while true:
   end=users;rows=users+extra
-  if packed {end=_index.len;rows=end+extra;_pack_poll(rows)}
+  if packed:
+   end=_index.len;rows=end+extra
+   if _ready.len<2*rows: _ready.grow_zeros(2*rows)
+   if users<rows: _results.grow_zeros(rows)
+   order.pack(_ready[..],_fds[..],_links[..],_groups[..],rows,end,_signal_fd,_wake_fd)
   else:
-   if sig: _poll_add(_signal_fd,_IN)
-   if wake: _poll_add(_wake_fd,_IN)
+   if sig: _add_row(_signal_fd,_IN)
+   if wake: _add_row(_wake_fd,_IN)
   clock_failed=false
   while true:
    r=trust:
@@ -406,18 +306,14 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
    if r!=0||ms==0||batch: break
    // A raw poll can cap the wait. Keep the original budget until a slot is ready.
    if ms>0:
-    ms=_remaining_ms(start_ns,timeout) !net {r=-1;clock_failed=true;break}
+    ms=order.remaining_ms(start_ns,timeout) !net {r=-1;clock_failed=true;break}
     if ms==0: break
   if r>0:
-   if sig:
-    p=&_results[end]
-    if *p!=0 {*p=0;_interrupted=true;r--}
-   if wake:
-    p=&_results[rows-1]
-    if *p!=0 {*p=0;_woken=true;r--}
+   if sig&&_results[end]!=0 {_results[end]=0;_interrupted=true;r--}
+   if wake&&_results[rows-1]!=0 {_results[rows-1]=0;_woken=true;r--}
   elif r==0&&extra==0&&_ready.len==_links.len: return 0
   if packed:
-   if r>0: _unpack_poll(users)
+   if r>0: _count=order.unpack(_ready[..],_results[..],_masks[..],_fds[..],_links[..],_groups[..],end)
    elif r<0:
     for i..rows: _results[i]=0
    if _ready.len>_links.len: _ready.truncate(_links.len)
@@ -428,7 +324,7 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
   !clock_failed&&!packed&&_index.len<users else net
   // Linux counts all slots against the descriptor limit. Retry once with groups under the same deadline.
   for i..users: _results[i]=0
-  if ms>0: ms=_remaining_ms(start_ns,timeout)?
+  if ms>0: ms=order.remaining_ms(start_ns,timeout)?
   packed=true
  if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0&&!packed:
@@ -438,34 +334,19 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
   _count=n
  _count
 
-// The clock operation writes seconds and nanoseconds on success.
-_clock_ns() uint!net uses io net:
- t uint[2]
- status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
- if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
- status==0 else net
- t[0]*1_000_000_000+t[1]
-
-_remaining_ms(start uint,timeout int) int!net uses io net:
- now=_clock_ns()?
- now>=start else net
- took=(now-start)/1_000_000
- if took>=timeout as uint: 0 else: timeout-(took as int)
-
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
- if _count>_results.len/4: _results.reset_zeros(_results.len)
+ if _count==1: _results[_ready[0]]=0
+ elif _count>_results.len/4: _results.reset_zeros(_results.len)
  elif _count!=0:
   for i.._count: _results[_ready[i]]=0
  _count=0;_interrupted=false;_woken=false
  if _reset {_release();_reset=false}
- if _signal_fd<0:
-  fd=signal_wait_fd()
-  if fd>=0: _signal_fd=fd
+ if _signal_fd<0: _signal_fd max=signal_wait_fd()
  // Poll one direction directly. Mixed interests use separate filters on kqueue.
  // Keep the change pending so a second descriptor registers both.
  internal=_wake_fd>=0||_signal_fd>=0
  if batch&&timeout!=0&&!internal&&_handle==0&&!_fallback:
-  if _staged==0&&_index.len==1&&_pending!=0:
+  if _staged.first==0&&_index.len==1&&_pending!=0:
    group=_groups[_pending-1]
    events=group.events()
    if group.first!=0&&events!=(_IN|_OUT):
@@ -477,14 +358,14 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
   if _pending!=0: _sync(false)
   if _index.len==0: return 0
  else: _sync(true)
- start=if timeout>0&&(!_fallback||!batch||_index.len!=_fds.len): _clock_ns()? else: 0
+ start=if timeout>0&&(!_fallback||!batch||_index.len!=_fds.len): order.now_ns()? else: 0
  if _fallback: return _poll(timeout,timeout,start,batch)?
  buf uint[_BATCH*2]
  ms=timeout
  while true:
   n=trust {sys_reactor(_WAIT,_handle-1,buf.ptr,_BATCH,ms)}
   if n==-2:
-   if ms>0: ms=_remaining_ms(start,timeout)?
+   if ms>0: ms=order.remaining_ms(start,timeout)?
    if ms==0: break
    continue
   if n<0||n as uint>_BATCH:
@@ -498,7 +379,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
    elif status==0:
     for i.._count: _results[_ready[i]]=0
     _repair();_count=0
-    if ms>0: ms=_remaining_ms(start,timeout)?
+    if ms>0: ms=order.remaining_ms(start,timeout)?
     return _poll(ms,timeout,start,batch)?
   if batch||n as uint<_BATCH||!progress: break
   ms=0
@@ -575,12 +456,14 @@ test "replayed read events can also deliver writes to another slot":
  assert(q._pending==g+1&&q._groups[g].first==3)
  assert(q._groups[g].reads==1&&q._groups[g].writes==2)
 
+_close_pair(r,w int) uses io:
+ if r>=0:
+  _=close_fd(r as uint)
+  if r!=w: _=close_fd(w as uint)
+
 test "a smaller poller reuses storage without restoring its old registrations":
  r,w=pair()
- defer:
-  if r>=0:
-   _=close_fd(r as uint)
-   if r!=w: _=close_fd(w as uint)
+ defer: _close_pair(r,w)
  use q=queue()
  q.set(0,7,_OUT);q.set(3,7,_IN)
  q.clear()
@@ -598,10 +481,7 @@ test "a smaller poller reuses storage without restoring its old registrations":
 
 test "one descriptor stays pending until the scheduler waits on a second":
  r,w=pair()
- defer:
-  if r>=0:
-   _=close_fd(r as uint)
-   if r!=w: _=close_fd(w as uint)
+ defer: _close_pair(r,w)
  if r!=-3&&signal_wait_fd()<0:
   assert(r>=0)
   use q=queue()
@@ -612,10 +492,7 @@ test "one descriptor stays pending until the scheduler waits on a second":
   assert(q.revents(2)==_IN&&q.revents(259)==_IN)
   q.disarm(259)
   a,b=pair()
-  defer:
-   if a>=0:
-    _=close_fd(a as uint)
-    if a!=b: _=close_fd(b as uint)
+  defer: _close_pair(a,b)
   assert(a>=0)
   q.set(1,a,_IN)
   assert(write_wake(b,a==b))
