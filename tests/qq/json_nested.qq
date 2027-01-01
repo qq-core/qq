@@ -1,0 +1,67 @@
+import std/json
+import std/json_builder as jb
+import std/str
+import std/math
+
+_id(row *jb.ObjScope,i uint) uses alloc: row.add_u64("id",i)
+
+_rows(a jb.ArrScope) jb.ArrScope uses alloc:
+ for i..2:
+  a.begin_obj(|row| {
+   _id(&row,i)
+   row.begin_arr("values",|data| {data.add_str("\n");data.add_bool(false);data})
+   row
+  })
+ a
+
+test "one JSON buffer closes nested containers before their siblings":
+ o=json.object(256)
+ o.begin_arr("a\"",_rows)
+ o.add_null("last")
+ expected="{\"a\\\"\":[{\"id\":0,\"values\":[\"\\n\",false]},{\"id\":1,\"values\":[\"\\n\",false]}],\"last\":null}"
+ assert(o.finish()==expected)
+ calls=0
+ o.begin_obj("ignored",|child| {calls++;child})
+ assert(calls==0&&o.finish()==expected)
+ o.reset()
+ o.begin_obj("n",|child| {
+  child.begin_obj("child",|empty|empty)
+  child.add_bool("ok",true)
+  child
+ })
+ assert(o.finish()=="{\"n\":{\"child\":{},\"ok\":true}}")
+
+test "array scopes keep sibling order across growth, empty children and writer reuse":
+ a=jb.array(0)
+ text=str.repeat("a",600)
+ a.begin_arr(|outer| {
+  outer.begin_arr(|inner| {inner.add_str(text.as_str());inner})
+  outer.add_i64(-2)
+  outer
+ })
+ a.begin_obj(|empty|empty)
+ b=a.into_buf()
+ assert(b.as_str()==f"[[[\"{text}\"],-2],{{}}]")
+ a.reset();a.add_u64(8)
+ assert(a.finish()=="[8]")
+
+_partial(a jb.ArrScope) jb.ArrScope uses alloc:
+ if !a.add_f64(math.nan()): return a
+ a.add_null()
+ a
+
+test "rejected numbers and early returns leave separators to the next value":
+ a=jb.array()
+ a.begin_arr(_partial)
+ a.begin_obj(|o| {
+  assert(!o.add_f64("bad",math.inf()))
+  o.add_str("x","ok")
+  o.begin_arr("y",|b| {
+   b.add_null()
+   assert(!b.add_f64(-math.inf()))
+   b.add_raw("true")
+   b
+  })
+  o
+ })
+ assert(a.finish()=="[[],{\"x\":\"ok\",\"y\":[null,true]}]")

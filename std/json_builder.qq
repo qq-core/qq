@@ -1,6 +1,7 @@
 /// Reusable JSON object and array writers with typed members and no per-item flag.
 import std/_bit_repr: bitcast
 import std/json_ext as jx
+import std/mem
 import std/str
 
 /// Incrementally encoded JSON object. The writer owns its storage.
@@ -96,6 +97,87 @@ Arr.finish() str uses alloc:
 Arr.into_buf() str.Buf uses alloc:
  if !done {buf.push_byte(']');done=true}
  first=true;buf.take()
+
+/// Writes members into the enclosing buffer. Return this same writer to close the object.
+struct ObjScope: _writer Obj,_parent uint
+/// Writes elements into the enclosing buffer. Return this same writer to close the array.
+struct ArrScope: _writer Arr,_parent uint
+
+// The parent slot stays put while the byte buffer grows. Compare its address only for identity.
+// An empty writer or one from another open document cannot close this scope.
+_end(out,child *str.Buf,parent uint,close byte) uses alloc:
+ assert(parent==out as uint)
+ mem.swap(out,child)
+ out.push_byte(close)
+
+_object(out *str.Buf,fill Fn(ObjScope) ObjScope uses alloc io net sync) uses alloc ..fill:
+ out.push_byte('{')
+ child=ObjScope{_writer=Obj{buf=out.take() first=true done=false} _parent=out as uint}
+ result=fill(child)
+ _end(out,&result._writer.buf,result._parent,'}')
+
+_array(out *str.Buf,fill Fn(ArrScope) ArrScope uses alloc io net sync) uses alloc ..fill:
+ out.push_byte('[')
+ child=ArrScope{_writer=Arr{buf=out.take() first=true done=false} _parent=out as uint}
+ result=fill(child)
+ _end(out,&result._writer.buf,result._parent,']')
+
+/// Adds an object member. Return the supplied writer from `fill` to close it.
+Obj.begin_obj(k str,fill Fn(ObjScope) ObjScope uses alloc io net sync) uses alloc ..fill:
+ if _key(k): _object(&buf,fill)
+/// Adds an array member in place. Return the supplied writer to close it, as in
+/// `o.begin_arr("ids",|a| a)`.
+Obj.begin_arr(k str,fill Fn(ArrScope) ArrScope uses alloc io net sync) uses alloc ..fill:
+ if _key(k): _array(&buf,fill)
+
+/// Adds a string member.
+ObjScope.add_str(k,v str) uses alloc: _writer.add_str(k,v)
+/// Adds an unsigned integer member.
+ObjScope.add_u64(k str,v uint) uses alloc: _writer.add_u64(k,v)
+/// Adds a signed integer member.
+ObjScope.add_i64(k str,v int) uses alloc: _writer.add_i64(k,v)
+/// Adds a boolean member.
+ObjScope.add_bool(k str,v bool) uses alloc: _writer.add_bool(k,v)
+/// Adds a finite number member. Returns false for NaN and infinity.
+ObjScope.add_f64(k str,v f64) bool uses alloc: _writer.add_f64(k,v)
+/// Adds a null member.
+ObjScope.add_null(k str) uses alloc: _writer.add_null(k)
+/// Adds a pre-encoded member without validation.
+ObjScope.add_raw(k,v str) uses alloc: _writer.add_raw(k,v)
+/// Adds an object member. Return the supplied writer from `fill` to close it.
+ObjScope.begin_obj(k str,fill Fn(ObjScope) ObjScope uses alloc io net sync) uses alloc ..fill:
+ _writer.begin_obj(k,fill)
+/// Adds an array member. Return the supplied writer from `fill` to close it.
+ObjScope.begin_arr(k str,fill Fn(ArrScope) ArrScope uses alloc io net sync) uses alloc ..fill:
+ _writer.begin_arr(k,fill)
+
+/// Adds an object element. Return the supplied writer from `fill` to close it.
+Arr.begin_obj(fill Fn(ObjScope) ObjScope uses alloc io net sync) uses alloc ..fill:
+ if _sep(): _object(&buf,fill)
+/// Adds an array element. Return the supplied writer from `fill` to close it.
+Arr.begin_arr(fill Fn(ArrScope) ArrScope uses alloc io net sync) uses alloc ..fill:
+ if _sep(): _array(&buf,fill)
+
+/// Adds a string element.
+ArrScope.add_str(v str) uses alloc: _writer.add_str(v)
+/// Adds an unsigned integer element.
+ArrScope.add_u64(v uint) uses alloc: _writer.add_u64(v)
+/// Adds a signed integer element.
+ArrScope.add_i64(v int) uses alloc: _writer.add_i64(v)
+/// Adds a boolean element.
+ArrScope.add_bool(v bool) uses alloc: _writer.add_bool(v)
+/// Adds a finite number element. Returns false for NaN and infinity.
+ArrScope.add_f64(v f64) bool uses alloc: _writer.add_f64(v)
+/// Adds a null element.
+ArrScope.add_null() uses alloc: _writer.add_null()
+/// Adds a pre-encoded element without validation.
+ArrScope.add_raw(v str) uses alloc: _writer.add_raw(v)
+/// Adds an object element. Return the supplied writer from `fill` to close it.
+ArrScope.begin_obj(fill Fn(ObjScope) ObjScope uses alloc io net sync) uses alloc ..fill:
+ _writer.begin_obj(fill)
+/// Adds an array element. Return the supplied writer from `fill` to close it.
+ArrScope.begin_arr(fill Fn(ArrScope) ArrScope uses alloc io net sync) uses alloc ..fill:
+ _writer.begin_arr(fill)
 
 _make_json() str.Buf uses alloc:
  o=new(0);o.add_str("name","qq");o.add_null("missing");o.add_raw("items","[1,2]");o.into_buf()
