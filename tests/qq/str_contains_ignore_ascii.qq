@@ -1,5 +1,15 @@
 import std/str
 
+test "ASCII equality handles unaligned slices across word boundaries":
+ a="!abcdefghijklmnopqrstuvwx"
+ b="??ABCDEFGHIJKLMNOPQRSTUVWX"
+ for n..a.len:
+  assert(str.eq_ignore_ascii(a[1..1+n],b[2..2+n]))
+ assert(!str.eq_ignore_ascii("a{","A[")&&!str.eq_ignore_ascii("\xc0","\xe0"))
+ assert(!str.eq_ignore_ascii("abcdefg{I","ABCDEFG[i"))
+ assert(!str.eq_ignore_ascii("ABCDEFGH\0ijklmnop","abcdefgh\0IJKLMNOQ"))
+ assert(!str.eq_ignore_ascii("ABCDEFGH\xc0ijklmnop","abcdefgh\xe0IJKLMNOP"))
+
 test "ASCII substring matching is bounded by the input slice":
  text="!0123456aB\0cD!"
  end=text.len-1

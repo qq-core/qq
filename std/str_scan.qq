@@ -7,17 +7,22 @@ _case_bit(c byte) byte: (((c|32) - 'a' < 26) as byte) <<5
 
 _eq_byte(a,b byte) bool:
  d=a^b
- d==0||(d==32&&_case_bit(a)!=0)
+ if d==0: return true
+ if d!=32: return false
+ _case_bit(a)!=0
 
 // All callers prove eight live bytes at offset i. The read may be unaligned.
 _word(s str,i uint) uint: trust {r_u64_le(s.ptr,i)}
 
 pkg eq_ignore_ascii(a,b str) bool:
  if a.len!=b.len: return false
- // Compare the remainder first so subsequent loads span exactly eight bytes.
- i=a.len%8
- for j..i:
-  if !_eq_byte(a[j],b[j]): return false
+ if a.len<8:
+  for j..a.len:
+   if !_eq_byte(a[j],b[j]): return false
+  return true
+ // The first step leaves a multiple of eight bytes. Only the first two words may overlap.
+ step=(a.len-1)%8+1
+ i=0
  while i<a.len:
   x=_word(a,i)
   y=_word(b,i)
@@ -25,7 +30,8 @@ pkg eq_ignore_ascii(a,b str) bool:
   z=(x|text.splat_byte(160))-text.splat_byte(97)
   letters=(z^(z-text.splat_byte(26)))&~x&text.splat_byte(128)
   if (x^y)&~(letters>>2)!=0: return false
-  i+=8
+  i+=step
+  step=8
  true
 
 _contains_byte(h str,c byte) bool:
