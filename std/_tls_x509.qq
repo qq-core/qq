@@ -333,6 +333,18 @@ import std/_tls_trust_fixtures as fixtures
 test "X.509 v3 parsing, SAN matching, and chain bounds":
  der=fixtures.san_leaf()?
  raw=der.as_str()
+ // A 160-bit serial needs a leading sign byte. Extend the certificate, TBS and INTEGER lengths.
+ assert(raw[13]==2&&raw[14]==20)
+ use padded=str.buf_from(raw[..15])
+ padded[3]++
+ padded[7]++
+ padded[14]++
+ padded.push_byte(0)
+ padded.push(raw[15..])
+ padded[16]=128
+ assert(parse_cert(padded.as_str())!=none)
+ padded[15]=1
+ assert(parse_cert(padded.as_str())==none)
  empty=fixtures.empty_subject()?
  ku="\x03\x02\x05\xa0"
  for invalid in ["\x03\x02\x00\xa0","\x03\x02\x05\x00","\x03\x02\x02\xa4"]:
