@@ -1,7 +1,4 @@
 import ast
-import chk
-import lex
-import prs
 import mir2/ir
 import mir2/signatures
 import mir2/types
@@ -27,15 +24,11 @@ main() int uses state:
  (first+empty) as int
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="globals.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- _check(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="globals.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _startup(&sm)
 
-_check(sm *tys.Sema) uses alloc mem:
- drop_emit.materialize_views(sm)
+_startup(sm *tys.Sema) uses alloc mem:
  // A library needs its exported initializer even with no declarations.
  count=9 as uint
  text=cgen.emit_with_abi(sm,cgen_extern.records(sm),sm.main_fn,false,false,false,strict_mir=&count,library="")
@@ -56,9 +49,7 @@ _check(sm *tys.Sema) uses alloc mem:
   else: assert(ins.x==3)
   found+=1
  assert(found==2)
- use main=ir.Mir{}
- assert(mirv2_bridge.lower_body(sm,sm.main_fn,&table,&main))
- assert(verify.check_body(&main,&table,sm.main_fn)==none)
+ use main=mirv2_bridge_fixture.lower(sm,sm.main_fn,&table)
  rhs,load,update=(ast.NO,ast.NO,ast.NO)
  for i,ins in main.code:
   if ins.op==ir.CALL: rhs=i
@@ -105,3 +96,59 @@ main() int: KEYS[pick()] as int
  sm.const_arrs[1].len=2
  use stale=ir.Mir{}
  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&stale))
+
+test "MirV2 C11 steps integer globals at their declared widths":
+ src=r"mut up byte=255
+mut down i16=43
+main() int uses state:
+ up++
+ down--
+ (up as int)+(down as int)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="steps.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],live.glob_live[..])
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table)
+ stores=0 as uint
+ for inst in body.code:
+  if inst.op!=ir.GLOBAL_STORE: continue
+  assert(inst.x==stores)
+  value=body.code[inst.y]
+  before,one=(body.code[value.x],body.code[value.y])
+  if stores==0: assert(value.op==ir.ADD&&value.ty==types.U8)
+  else: assert(value.op==ir.SUB&&value.ty==types.I16)
+  assert(before.op==ir.GLOBAL_LOAD&&before.x==inst.x&&before.ty==value.ty)
+  assert(one.op==ir.LIT&&one.x==1&&one.ty==value.ty)
+  stores++
+ assert(stores==2)
+ selected=0 as uint
+ assert(cgen.emit_c_ex(&sm,sm.main_fn,false,false,false,strict_mir=&selected).len!=0&&selected==1)
+
+test "MirV2 C11 checks a constant table against its source before emitting a read":
+ src=r"const UNUSED bool[1]=[true]
+const VALUES i16[3]=[-4,42,8]
+read(i uint) i16: VALUES[i]
+main() int: read(1) as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="values.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _table_source(&sm)
+
+_table_source(sm *tys.Sema) uses alloc mem:
+ use live=reach.compute(sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..])
+ assert(mirv2_bridge_global.tables(sm,live.ca_live[..],&table))
+ use m=mirv2_bridge_fixture.lower(sm,0,&table)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ table.tables[1].count=4
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(!mirv2_c11.emit(&g,&m,&table,0,1))
+ assert(g.out.len==0&&g.eb.len==0&&!g.need_idx&&!g.need_trap)
+ table.tables[1].count=3
+ assert(mirv2_c11.emit(&g,&m,&table,0,1))
+ assert(g.need_idx&&g.need_trap)
+ assert(str.contains(g.out.as_str(),"=qqc_1.a.d[qq_idx("))
+ assert(str.contains(g.out.as_str(),",3ULL)]"))
