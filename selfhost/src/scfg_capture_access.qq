@@ -1,6 +1,6 @@
 /// Check the storage accessed through a call's hidden and visible inputs.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import scfg_slots.*
-import scfg_alias;import scfg_reach;import safety_util;import std/vec
+import scfg_string_fields;import scfg_call_loans;import scfg_alias;import scfg_reach;import safety_util;import std/vec
 import scfg_alias_read_fields;import scfg_element_address;import scfg_capture
 
 struct Site: key uint,visible bool
@@ -226,24 +226,66 @@ pkg overlap(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op S
    for t in group: if keys_overlap(t,k): return true
  false
 
-_method(sm *Sema,sid uint,ce ExprInfo) uint:
+// Snapshot the physical receivers before a callback changes their bindings.
+pkg receivers(cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<uint>) uses alloc:
+ scfg_reach.follow(&st.deps,out,place_key(cfg,op.src),scfg_reach.BACKING)
+
+pkg receiver_method(sm *Sema,cfg const *Scfg,root uint,ce ExprInfo) uint:
+ ty=scfg_element_address.owner_type(sm,cfg,root)
+ sid=if ty<sm.tys.len: sm.struct_of(ty) elif root==((SC_ROOT_PARAM as uint)<<56): sm.fns[cfg.fn_id].recv else: NO
+ if sid>=sm.structs.len: return NO
  for im in sm.iimpls:
   if im.sid==sid&&im.iid==ce.r1&&ce.r2<im.fids_n: return sm.tids[im.fids_s+ce.r2]
  NO
 
 pkg receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
- op ScfgOp,ce ExprInfo,fallback ScfgFnSum) bool uses alloc:
- if op.target==0: return false
- receiver=place_key(cfg,op.src)
- if receiver==NO: return false
- for di..st.deps.len:
-  d=st.deps[di]
-  if d.place!=receiver||!dep_physical(d)||d.kind!=1: continue
-  root=d.target
-  ty=scfg_element_address.owner_type(sm,cfg,root)
-  sid=if ty<sm.tys.len: sm.struct_of(ty) elif root==((SC_ROOT_PARAM as uint)<<56): sm.fns[cfg.fn_id].recv else: NO
-  fid=if sid<sm.structs.len: _method(sm,sid,ce) else: NO
+ op ScfgOp,fallback ScfgFnSum) bool uses alloc:
+ if op.origin_expr>=sm.ctx.exprs.len||op.target==0: return false
+ if op.place==NO&&op.target==1&&fallback.glob_mut==0: return false
+ ex=sm.ctx.exprs[op.origin_expr]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return false
+ ce=sm.einfo[ex.a]
+ if ce.rk!=RK_IFACE_CALL: return false
+ use choices=vec.new<uint>()
+ receivers(cfg,st,op,&choices)
+ for root in choices:
+  fid=receiver_method(sm,cfg,root,ce)
   cs=if fid<sum.fns.len: sum.fns[fid] else: fallback
   use roots=vec.new<uint>();roots.push(root)
   if overlap(sm,cfg,st,sum,op,cs,fid,&roots,slot_facts(sum,cs,0).write_flags()!=0): return true
  false
+
+pkg argument_place(sm *Sema,cfg const *Scfg,op ScfgOp,receiver,slot uint) uint:
+ if slot==0: return receiver
+ if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_CALL: return NO
+ i=scfg_call_loans.argument_index(sm,op.origin_expr,op.target,slot) else return NO
+ if op.aux+i<cfg.values.len: place_key(cfg,cfg.values[op.aux+i]) else: NO
+
+pkg argument_view(sm *Sema,cfg const *Scfg,st const *ScfgState,ae,callback,index uint) bool:
+ if index==0||ae>=sm.einfo.len||key_root_kind(scfg_alias.expr_place_key(sm,cfg.fn_id,ae))!=SC_ROOT_PARAM: return false
+ at=sm.einfo[ae].ty
+ if at>=sm.tys.len||sm.tys[at].kind!=K_CLOSURE: return false
+ t=sm.tys[at]
+ if index>t.b||!is_view_ty(sm,sm.tids[t.a+index-1]): return false
+ for d in st.deps: if d.place==callback&&scfg_capture.marker(d): return false
+ true
+
+// Siblings of the invoked field remain inputs to the call. The active
+// closure's own captures are already accounted for by its write summary.
+pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
+ receiver,active uint,keys *Vec<uint>,changes bool) uses alloc:
+ use deps=vec.new<ScfgDep>()
+ for pos..op.target+1:
+  arg=receiver
+  if pos!=0:
+   if op.aux+pos-1>=cfg.values.len: break
+   arg=place_key(cfg,cfg.values[op.aux+pos-1])
+  if arg==NO||arg==active: continue
+  same=keys_overlap(arg,active)
+  if !same&&(pos==0||!changes): continue
+  collect_source_deps(&st.deps,arg,&deps)
+  literal=same&&scfg_string_fields.copied_literal(cfg,st,active)
+  for d in deps:
+   if !dep_lifetime(d)||d.place==active&&!saturated_path(active): continue
+   if literal&&scfg_string_fields.mirrored_capture(st,active,d): continue
+   if !safety_util.has_u(keys,d.target): keys.push(d.target)

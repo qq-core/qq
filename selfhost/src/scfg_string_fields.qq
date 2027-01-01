@@ -37,6 +37,77 @@ pkg sibling_backing(cfg const *Scfg,st const *ScfgState,field uint,moved ?*Sema=
   bound=true
  bound
 
+// A local address used directly as an operand cannot have replaced the
+// record. After a call or an indirect write the initializer is no proof.
+_exposed(cfg const *Scfg,start,at uint) bool:
+ if at==0||at>cfg.ops.len||start>=at||cfg.ops[start].block!=cfg.ops[at-1].block: return true
+ for i in start+1..at-1:
+  op=cfg.ops[i]
+  if op.kind in SC_COPY,SC_BORROW: continue
+  if op.kind!=SC_ASSIGN||op.dst>=cfg.places.len||cfg.places[op.dst].projection_n!=0: return true
+ false
+
+// A field can be initialized from a named record. Follow only unique
+// whole-value definitions and stop on any exposure of that local.
+_literal_source(cfg const *Scfg,key,at uint) uint:
+ end=cfg.ops.len
+ while key!=NO:
+  kind=key_root_kind(key)
+  if key!=key_root_only(key)||!(kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return NO
+  def=NO
+  for i..cfg.ops.len:
+   op=cfg.ops[i]
+   dst=place_key(cfg,op.dst)
+   if dst==key:
+    if def!=NO||i>=end: return NO
+    def=i
+   elif kind==SC_ROOT_LOCAL:
+    if key_root_only(dst)==key: return NO
+    if op.kind!=SC_COPY&&key_root_only(place_key(cfg,op.place))==key:
+     if op.kind==SC_BORROW:
+      if _exposed(cfg,i,at): return NO
+     elif op.kind!=SC_CALL||i+1!=at: return NO
+    if op.kind==SC_SWAP&&key_root_only(place_key(cfg,op.src))==key: return NO
+  if def==NO: return NO
+  bind=cfg.ops[def]
+  if kind==SC_ROOT_TEMP:
+   if bind.kind==SC_ASSIGN&&bind.src==NO&&bind.target!=0: return bind.dst
+   if bind.kind!=SC_COPY: return NO
+  elif bind.kind!=SC_ASSIGN: return NO
+  end=def
+  key=place_key(cfg,bind.src)
+ NO
+
+// A helper can return an unprojected loan even if a child repeats it.
+// Trace each enclosing literal through the copy that initialized its field.
+_literal_path(cfg const *Scfg,src,path uint) uint:
+ if path==0: return src
+ parent=_literal_path(cfg,src,parent_tag(path))
+ if parent==NO: return NO
+ field=compose_field_key(place_key(cfg,parent),last_field(path))
+ source=NO
+ for op in cfg.ops:
+  if place_key(cfg,op.dst)!=field: continue
+  if op.kind!=SC_COPY||source!=NO: return NO
+  source=op.src
+ _literal_source(cfg,place_key(cfg,source),0)
+
+// An unprojected dependency from a constructor or later store can be
+// independent of the closure. Require literal values at every level.
+pkg copied_literal(cfg const *Scfg,st const *ScfgState,field uint) bool:
+ if st.saturated||key_field_tag(field)==0||saturated_path(field)||(field & (1<<52))!=0: return false
+ src=_literal_source(cfg,key_root_only(field),st.current_op)
+ src!=NO&&_literal_path(cfg,src,parent_tag(key_field_tag(field)))!=NO
+
+// Independent fields remain operands even when both point to the same owner.
+pkg mirrored_capture(st const *ScfgState,field uint,row ScfgDep) bool:
+ if (row.flags & 2)!=0||saturated_path(row.place)||(row.place & (1<<52))!=0: return false
+ if key_field_tag(row.place)>=key_field_tag(field)||!keys_overlap(row.place,field): return false
+ row.place=field
+ for d in st.deps:
+  if d==row: return true
+ false
+
 // The evaluated address reaches the field itself. The remaining loans name siblings.
 pkg addressed_scalar_vector(sm *Sema,cfg const *Scfg,st const *ScfgState,eid,key uint) bool:
  if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||key_field_tag(key)==0||saturated_path(key): return false

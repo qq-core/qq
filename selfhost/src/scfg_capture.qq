@@ -175,6 +175,7 @@ struct _Call:
  st *ScfgState
  sum const *ScfgSum
  op ScfgOp
+ receiver uint
  emit bool
  out *Vec<ScfgDiag>
 
@@ -224,12 +225,7 @@ pkg argument_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgS
 // An interface call also reads or writes its hidden receiver.
 pkg receiver_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  op ScfgOp,cs ScfgFnSum) bool uses alloc:
- if op.origin_expr>=sm.ctx.exprs.len||op.target==0: return false
- if op.place==NO&&op.target==1&&cs.glob_mut==0: return false
- ex=sm.ctx.exprs[op.origin_expr]
- if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return false
- ce=sm.einfo[ex.a]
- ce.rk==RK_IFACE_CALL&&scfg_capture_access.receiver(sm,cfg,st,sum,op,ce,cs)
+ scfg_capture_access.receiver(sm,cfg,st,sum,op,cs)
 
 _Call.targets(key *uint,keys *Vec<uint>,write ScfgCaptureWrite) bool uses alloc:
  scfg_capture_access.targets(sm,st,key,keys,write)
@@ -240,21 +236,18 @@ _Call.write(key,active uint,w ScfgCaptureWrite) uses alloc:
  selected=targets(&key,&keys,w)
  if !selected {keys.clear();keys.push(key)}
  if !w.store||!selected: scfg_reach.extend(&st.deps,&keys,0,scfg_reach.POINTEE)
+ use operands=vec.new<uint>()
+ // Direct calls already checked their hidden and explicit operands together.
+ if emit&&active!=NO:
+  changes=(w.flags & (SLOT_MUTATE|SLOT_CLOSE|SLOT_RESET))!=0
+  scfg_capture_access.operand_loans(cfg,st,op,receiver,active,&operands,changes)
  for target in keys:
+  for k in operands:
+   if keys_overlap(k,target):
+    emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,key,sp,sp,sp)
+    break
   if (w.flags & SLOT_SCALAR)!=0: scfg_call_loans.scalar_write(st,target,sp)
   if (w.flags & (SLOT_MUTATE|SLOT_CLOSE|SLOT_RESET))==0: continue
-  // Direct operands were checked together before the transfer.
-  if emit&&active!=NO:
-   for i..op.target:
-    if op.aux+i>=cfg.values.len: break
-    arg=place_key(cfg,cfg.values[op.aux+i])
-    if arg==active: continue
-    use deps=vec.new<ScfgDep>()
-    collect_source_deps(&st.deps,arg,&deps)
-    for d in deps:
-     if dep_lifetime(d)&&keys_overlap(d.target,target):
-      emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,key,sp,sp,sp)
-      break
   st.kill_splits_touching(target)
   if (w.flags & SLOT_CLOSE)!=0 {st.mark_closed(target,sp);st.end_lifetime(target,sp)}
   else: st.invalidate_deps_on_except(target,key,sp,(w.flags & SLOT_RESET)!=0)
@@ -276,12 +269,6 @@ _Call.slot(keys const *Vec<uint>,base,i uint,indirect bool,callback_args const *
   return NO
  if i<2||op.aux+i-2>=cfg.values.len: return NO
  place_key(cfg,cfg.values[op.aux+i-2])
-
-_Call.argument_place(slot uint) uint:
- if slot==0: return place_key(cfg,op.place)
- if op.origin_expr>=sm.ctx.exprs.len||sm.ctx.exprs[op.origin_expr].kind!=EK_CALL: return NO
- i=scfg_call_loans.argument_index(sm,op.origin_expr,op.target,slot) else return NO
- if op.aux+i<cfg.values.len: place_key(cfg,cfg.values[op.aux+i]) else: NO
 
 _closure_result(sm *Sema,op ScfgOp) bool:
  if op.dst==NO||op.origin_expr>=sm.einfo.len: return false
@@ -441,7 +428,7 @@ _Call.apply(returned *Returned,active uint,indirect bool,callback_args const *Ve
 pkg apply_owned(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,fid uint,out *Vec<ScfgDiag>) uses alloc:
  if !owned.is_invoke(sm,fid): return
  eff=slot_facts(sum,sum.fns[fid],0)
- call=_Call{sm cfg st sum op emit=false out=out}
+ call=_Call{sm cfg st sum op receiver=place_key(cfg,op.place) emit=false out=out}
  key=place_key(cfg,op.place)
  call.writes(key,key,eff,fid,0)
 
@@ -450,46 +437,62 @@ pkg invoke(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,returned *R
  ex=sm.ctx.exprs[op.origin_expr]
  if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return
  ty=sm.einfo[ex.a].ty;direct=ty<sm.tys.len&&sm.tys[ty].kind==K_CLOSURE
- has_callback=false
- for i..op.target:
-  if i>=ex.ival||op.aux+i>=cfg.values.len: break
-  pi=safety_util.arg_to_param(sm,op.origin_expr,i)
-  if slot_facts(sum,cs,pi+1).invoke_p: has_callback=true
+ callbacks=cs.invoke_p!=0||cs.wide!=0
  returns=!direct&&sum.return_closures.len!=0&&_closure_result(sm,op)
- fid=if returns||has_callback: resolved_callee_fid(sm,op.origin_expr) else: NO
- has_factory=returns&&fid<sum.return_closures.len&&sum.return_closures[fid].len!=0
- if !direct&&!has_factory&&!has_callback: return
- call=_Call{sm cfg st sum op emit=emit&&st.trust_depth==0 out=out}
+ if !direct&&!callbacks&&!returns: return
+ fid=if returns||callbacks: resolved_callee_fid(sm,op.origin_expr) else: NO
+ call=_Call{sm cfg st sum op receiver=place_key(cfg,op.place) emit=emit&&st.trust_depth==0 out=out}
  empty=vec.new<_InvokeArgVal>()
  if direct: call.apply(returned,place_key(cfg,op.src),false,&empty)
- elif has_factory:
+ elif returns&&fid<sum.return_closures.len&&sum.return_closures[fid].len!=0:
   use keys=vec.new<uint>()
   call.install_return(returned,fid,&keys)
- if !has_callback: return
+ if !callbacks: return
  target=invoke_target(sm,op.origin_expr,fid)
- n=invoke_count(sum,target)
- for i..op.target:
-  if i>=ex.ival||op.aux+i>=cfg.values.len: break
-  pi=safety_util.arg_to_param(sm,op.origin_expr,i)
-  if !slot_facts(sum,cs,pi+1).invoke_p: continue
-  callback_slot=pi+1;found=false
+ ce=sm.einfo[ex.a]
+ if ce.rk==RK_IFACE_CALL:
+  use choices=vec.new<uint>()
+  scfg_capture_access.receivers(cfg,st,op,&choices)
+  if choices.len!=0:
+   for root in choices:
+    call.receiver=root
+    method=scfg_capture_access.receiver_method(sm,cfg,root,ce)
+    if method<sum.fns.len: call.callbacks(returned,method,sum.fns[method])
+    else: call.callbacks(returned,target,cs)
+   return
+ call.callbacks(returned,target,cs)
+
+_Call.callbacks(returned *Returned,target uint,cs ScfgFnSum) uses alloc:
+ ex=sm.ctx.exprs[op.origin_expr]
+ empty=vec.new<_InvokeArgVal>()
+ sources,n=invoke_count(sum,target)
+ // Slot zero is the receiver. Other slots follow the callee's parameter order.
+ for pos..op.target+1:
+  callback_slot=0
+  arg=receiver
+  ae=NO
+  if pos!=0:
+   i=pos-1
+   if i>=ex.ival||op.aux+i>=cfg.values.len: break
+   callback_slot=safety_util.arg_to_param(sm,op.origin_expr,i)+1
+   arg=place_key(cfg,cfg.values[op.aux+i])
+   ae=sm.ctx.cargs[ex.d+i].val
+  if arg==NO||!slot_facts(sum,cs,callback_slot).invoke_p: continue
+  found=false
   for ri..n:
-   edge=sum.invoke_args[target][ri]
+   edge=invoke_edge(sum,target,sources,ri)
    if edge.callback_slot!=callback_slot: continue
-   found=true;source=call.argument_place(edge.source_slot)
+   found=true
+   callback=_project(arg,edge.callback_path)
+   if edge.source_slot==NO:
+    apply(returned,callback,true,&empty)
+    continue
+   source=scfg_capture_access.argument_place(sm,cfg,op,receiver,edge.source_slot)
    if source==NO: continue
    args=vec.new<_InvokeArgVal>()
    args.push(_InvokeArgVal{slot=edge.callback_arg+1 place=_project(source,edge.source_path)})
-   callback=_project(place_key(cfg,cfg.values[op.aux+i]),edge.callback_path)
    // A caller-supplied closure can keep a view in its environment.
-   ae=sm.ctx.cargs[ex.d+i].val
-   if call.emit&&edge.callback_arg!=0&&ae<sm.einfo.len&&key_root_kind(expr_place_key(sm,cfg.fn_id,ae))==SC_ROOT_PARAM:
-    at=sm.einfo[ae].ty
-    if at<sm.tys.len&&sm.tys[at].kind==K_CLOSURE:
-     t=sm.tys[at]
-     if edge.callback_arg<=t.b&&is_view_ty(sm,sm.tids[t.a+edge.callback_arg-1]):
-      bound=false
-      for d in st.deps {if d.place==callback&&marker(d) {bound=true;break}}
-      if !bound: call.forward(NO,source,false,false)
-   call.apply(returned,callback,true,&args)
-  if !found: call.apply(returned,place_key(cfg,cfg.values[op.aux+i]),true,&empty)
+   if emit&&scfg_capture_access.argument_view(sm,cfg,st,ae,callback,edge.callback_arg):
+    forward(NO,source,false,false)
+   apply(returned,callback,true,&args)
+  if !found: apply(returned,arg,true,&empty)

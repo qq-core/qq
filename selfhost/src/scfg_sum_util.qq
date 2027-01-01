@@ -36,6 +36,9 @@ pkg struct ScfgReturnGlobal: target,ty,callee,entry uint
 
 pkg struct ScfgClosePath: slot, path, callback, arg uint
 
+// A callback can run without taking a view of any caller storage.
+pkg struct ScfgInvokePath: slot,path uint
+
 pkg struct ScfgInvokeArg:
  callback_slot, callback_path, callback_arg uint
  source_slot, source_path uint
@@ -56,6 +59,7 @@ struct ScfgSum:
  stores Vec<ScfgStoreEdge>
  return_globals Vec<Vec<ScfgReturnGlobal>>
  invoke_args Vec<Vec<ScfgInvokeArg>>
+ invoke_paths Vec<Vec<ScfgInvokePath>>
  capture_writes Vec<Vec<ScfgCaptureWrite>>
  return_closures Vec<Vec<uint>>
  close_paths Vec<Vec<ScfgClosePath>>
@@ -71,6 +75,7 @@ struct ScfgSum:
 
 ScfgSum.close() uses alloc:
  slots.close(); fns.close(); extern_sums.close(); iface_sums.close(); iface_has.close(); iface_stores.close(); stores.close(); return_globals.close()
+ invoke_paths.close()
  invoke_args.close(); close_paths.close(); capture_writes.close(); return_closures.close()
  store_s.close(); store_n.close(); intra_edges.close(); fnptr_tys.close(); fnptr_sums.close(); fnptr_stores.close()
  scalar_projections.close();read_records.close();stable_records.close()
@@ -332,8 +337,24 @@ pkg invoke_target(sm *Sema,call_eid,fid uint) uint:
  if fid!=NO||call_eid>=sm.einfo.len: return fid
  boxed_iface_target(sm,call_eid)
 
-pkg invoke_count(sum const *ScfgSum,fid uint) uint:
- if fid<sum.invoke_args.len: sum.invoke_args[fid].len else: 0
+pkg record_invoke_path(w *SumWalk,slot,path uint) uses alloc:
+ row=ScfgInvokePath{slot path}
+ while w.sum.invoke_paths.len<=w.fid: w.sum.invoke_paths.push(vec.new<ScfgInvokePath>())
+ for old in w.sum.invoke_paths[w.fid]: if old==row: return
+ w.sum.invoke_paths[w.fid].push(row)
+ w.changed=true
+
+// Recursive calls can append arguments while the summary walk visits the saved paths.
+pkg invoke_count(sum const *ScfgSum,fid uint) (uint,uint):
+ if fid>=sum.invoke_args.len: return (0,0)
+ args=sum.invoke_args[fid].len
+ paths=if fid<sum.invoke_paths.len: sum.invoke_paths[fid].len else: 0
+ (args,args+paths)
+
+pkg invoke_edge(sum const *ScfgSum,fid,n,i uint) ScfgInvokeArg:
+ if i<n: return sum.invoke_args[fid][i]
+ row=sum.invoke_paths[fid][i-n]
+ ScfgInvokeArg{callback_slot=row.slot callback_path=row.path source_slot=NO}
 
 call_summary(sm *Sema,sum const *ScfgSum,call_eid uint,resolved ?uint=none) ScfgFnSum:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len: return ScfgFnSum{}

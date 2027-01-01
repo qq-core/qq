@@ -128,7 +128,9 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  cei0=sm.einfo[ex.a]
  indirect=cei0.ty<sm.tys.len && (sm.tys[cei0.ty].kind in K_FNPTR,K_CLOSURE)
  invoked=if indirect: _expr_masks(w,ce_id) else: SumMask{}
- if indirect: mark_effect(w, invoked, SLOT_INVOKE)
+ if indirect:
+  mark_effect(w,invoked,SLOT_INVOKE)
+  if ex.ival==0: record_invoke_args(w,invoked,ce_id,0,0,SumMask{},NO,0)
  if cei0.rk==RK_BUILTIN&&(cei0.r1 in BI_STORE,BI_VOLATILE_STORE,BI_MEMCPY)&&ex.ival>=2:
   a0=sm.ctx.cargs[ex.d].val; a1=sm.ctx.cargs[ex.d+1].val
   dm=_expr_masks(w, a0); sm0=_expr_masks(w, a1)
@@ -146,7 +148,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  w.has_calls=true
  efid=resolved_callee_fid(sm,eid)
  target=invoke_target(sm,eid,efid)
- inherited_n=invoke_count(w.sum,target)
+ inherited_args,inherited_n=invoke_count(w.sum,target)
  cs=scfg_slot_load.call_summary_in(sm,w.sum,eid,w.fid,resolved=efid)
  if cs.has_defer: w.cur.has_defer=true
  callee_m=if cei0.ty!=NO && cei0.ty<sm.tys.len && sm.tys[cei0.ty].kind==K_CLOSURE: _expr_masks(w, ex.a) else: SumMask{}
@@ -222,6 +224,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   if (rm&2)!=0:
    if ce.kind==EK_FIELD: mark_param0_mut(w, ce.a)
    else: w.cur.mut_p0_fmask|=1<<63
+ if (cs.invoke_p & 1)!=0: mark_effect(w,recv,SLOT_INVOKE)
  if (cs.glob_p & 1)!=0: mark_effect(w, recv, SLOT_GLOBAL)
  out=scfg_nested.invoke(w,invoked.lambdas)
  if efid<w.sum.return_globals.len: scfg_return_globals.inherit(w,efid,&out)
@@ -285,7 +288,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  w.closed=union_closes(w,w.closed,pending)
  if invoked.lambdas.end>0: scfg_nested.invoke_stores(w, invoked.lambdas, &act_sl, &act_m)
  for ri..inherited_n:
-  edge=w.sum.invoke_args[target][ri]
+  edge=invoke_edge(w.sum,target,inherited_args,ri)
   cb=SumMask{}; cbe=NO; src=SumMask{}; srce=NO
   if edge.callback_slot==0 { cb=recv; cbe=recv_base }
   if edge.source_slot==0 { src=recv; srce=recv_base }
@@ -449,6 +452,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
   for i..sum.iface_sums.len: sum.iface_sums[i]=scfg_top_sum()
   for i..sum.fnptr_sums.len: sum.fnptr_sums[i]=scfg_top_sum()
   sum.stores.clear(); sum.iface_stores.clear(); sum.fnptr_stores.clear(); sum.intra_edges.clear()
+  sum.invoke_paths.clear()
   sum.invoke_args.clear(); sum.close_paths.clear(); sum.capture_writes.clear(); sum.return_closures.clear()
   sum.field_writes.clear()
   rebuild_store_index(&sum, nf)
