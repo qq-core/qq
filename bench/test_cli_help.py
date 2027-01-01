@@ -35,18 +35,30 @@ def check_codegen_help(pages):
         assert name in pages["run"], name
 
 
+SEED_BUILD_TARGETS = {"native", "c11"}
+
+
+def target_names(page):
+    names = re.search(r"^Targets\n((?:  [^\n]+\n)+)", page.decode(), re.M)
+    if not names:
+        raise AssertionError("missing target list")
+    return {item.partition(" (")[0].strip() for item in names[1].split(",")}
+
+
 def check_target_docs(pages, diagnostic):
     """Compare the target list and verified test modes with both manuals."""
     spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
     targets = spec.split("## Compilers & Targets\n", 1)[1].split("### Verifying output\n", 1)
-    names = re.search(r"^Targets\n((?:  [^\n]+\n)+)", pages["build"].decode(), re.M)
-    if not names:
-        raise AssertionError("missing qq build target list")
-    supported = set(re.split(r",\s*", names[1].strip()))
+    supported = target_names(pages["build"])
     labels = re.findall(r"^- \*\*(.+?)\*\*", targets[0], re.M)
     documented = set(re.findall(r"`([\w-]+)`", " ".join(labels)))
     if missing := supported - documented:
         raise AssertionError(("missing build targets in SPEC.md", missing))
+
+    bootstrap = spec.partition("### Bootstrap compiler\n")[2].partition("\n### ")[0]
+    listed = set(re.findall(r"`([\w-]+)`", bootstrap))
+    if missing := supported - SEED_BUILD_TARGETS - listed:
+        raise AssertionError(("missing delegated targets in SPEC.md", missing))
 
     test = pages["test"].decode()
     modes = test.split("[-t ", 1)[1].split("]", 1)[0].split("|")
@@ -320,7 +332,7 @@ def check_seed_codegen(pure, seed, root, run):
 
     # Compare target sets and long options with the installed driver's help.
     def targets(row):
-        return set(row.split(b"[-t ", 1)[1].split(b"]", 1)[0].split(b"|"))
+        return set(row.decode().split("[-t ", 1)[1].split("]", 1)[0].split("|"))
 
     def options(text):
         return set(re.findall(rb"--[a-z][a-z-]*", text))
@@ -329,12 +341,7 @@ def check_seed_codegen(pure, seed, root, run):
         page = run(pure, "help", cmd)[1]
         synopsis = b" ".join(takewhile(lambda line: line.startswith((b"usage:", b"  [")), page.splitlines()))
         commands = [row for row in rows if row.startswith(f"qq {cmd} ".encode())]
-        if cmd == "test":
-            advertised = targets(synopsis)
-        else:
-            table = page.split(b"\nTargets\n", 1)[1]
-            names = b" ".join(takewhile(lambda line: line.startswith(b"  "), table.splitlines()))
-            advertised = {name.split()[0] for name in names.split(b",")}
+        advertised = targets(synopsis) if cmd == "test" else target_names(page)
         actual = targets(commands[0])
         flags = options(synopsis) ^ options(b" ".join(commands))
         if actual != advertised or flags:
@@ -453,7 +460,14 @@ def check_stage0_topics(qq, qqc, root):
     check_operands(pure)
     check_operands(seed)
     check_tooling_forwarding(pure, seed, root, run)
+    supported = target_names(run(pure, "help", "build")[1])
     pure.unlink()
+    # A bad flag stops before code generation and keeps the dispatch decision visible.
+    for target in sorted(supported):
+        code, out, err = run(seed, "build", "-t", target, "--bogus")
+        delegated = b"'build' is implemented in pure qq" in err
+        if code != 2 or out or delegated != (target not in SEED_BUILD_TARGETS):
+            raise AssertionError((target, code, out, err))
     init_usage()
     check_operands(seed)
     native = run(seed, "help", "check")
