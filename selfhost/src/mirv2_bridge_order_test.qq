@@ -1,5 +1,4 @@
 import ast
-import chk
 import mir2/ir
 import mir2/storage: Storage
 import mir2/verify
@@ -115,11 +114,7 @@ main() int!missing:
 "
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="order.qq" =src})
- use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- use report=scfg_cutover.run(&sm)
- assert(ctx.errs==0&&report.complete)
- drop_emit.materialize_views(&sm)
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
  use live=reach.compute(&sm,sm.main_fn,false)
  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
  checked=0 as uint
@@ -332,11 +327,7 @@ main() int:
 "
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="paths.qq" =src})
- use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- use report=scfg_cutover.run(&sm)
- assert(ctx.errs==0&&report.complete&&report.summaries_converged&&report.legacy_safety_runs==0)
- drop_emit.materialize_views(&sm)
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
  use live=reach.compute(&sm,sm.main_fn,false)
  use layouts=Storage{}
  assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))

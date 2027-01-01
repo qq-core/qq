@@ -17,9 +17,12 @@ pkg parse(ctx *ast.Ctx,file ast.File) uses alloc mem:
  _=parse_module(ctx,"app",file)
 
 // Keep the context in the caller until the checked program is closed.
-pkg check(ctx *ast.Ctx) tys.Sema uses alloc mem:
- sm=chk.check(ctx)
+pkg check(ctx *ast.Ctx,cutover bool=false) tys.Sema uses alloc mem:
+ sm=chk.check_ex(ctx,false,false,false,0,safety_cfg_cutover=cutover)
  assert(sm.ctx.errs==0&&sm.main_fn!=ast.NO)
+ if cutover:
+  use report=scfg_cutover.run(&sm)
+  assert(sm.ctx.errs==0&&report.complete&&report.summaries_converged&&report.legacy_safety_runs==0)
  drop_emit.materialize_views(&sm)
  sm
 
