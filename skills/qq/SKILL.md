@@ -8,12 +8,20 @@ Write `const LIMIT:uint=8` at file scope and `n uint=LIMIT` in functions. Use th
 
 - Use `//` for comments. `import std/fs` at file scope. `use f=fs.open(path)?` closes on exit. For `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
 - Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Slices `[]T` and `bytes` are writable, `const []T` read-only. `str` and `const []byte` coerce both ways. Bytes include `'a'` and `'\n'`.
-- After `:` write one statement or indent one space. Inside braces, nest `if ok { ... }`, `match` arms `pat { ... }` or `catch` arms `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i..n:`. Indent after `move ||:`. Brace multiline closure arguments.
+- After `:` write one statement or indent one space. In braces use `if ok { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i..n:`. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain with `elif`. Re-export with `pub import parse: decode`.
 - `rbuf byte[16384]` starts zeroed. List each array element.
 - `opt ?? v` defaults to `v`. After `??` use `return v`, `fail tag`, `break`, `continue` or `{ ... }` ending in an exit.
 - `enum E: a b(uint)`. Fieldless enums support `==` and `!=`. `a|b` needs identical bindings. `opt==none` avoids moving. For `p const *Row`, `if x=p.item:` borrows the payload. Call `encode(&x)` for `encode(v const *T)`.
-- `type E=a|b`, `R!E`, `fail tag`. Propagate with `f()?` even for matching sets. `!_: ...` catches all. E112 means unhandled. `fail bad(3)` raises `bad(uint)`. `!bad(n): n` binds it. Owner payloads move to handlers. `maybe() ?uint: read() catch return none` converts errors to `none`. Fallible callbacks need tags (`Fn() uint!E`).
+- `type E=a|b`, `R!E`, `fail a`, `Fn() uint!E`. Propagate with `f()?` even for matching sets. E112 means unhandled. `!_:` catches all. `f() catch return none` maps errors to `none`. Owner payloads move to handlers. Omit `!` under `catch:`.
+
+```text
+f() uint!bad(uint): fail bad(3)
+one() uint: f() !bad(n): n
+two() uint: f() catch:
+ bad(n): n
+```
+
 - Compare `str` with `==`. Match strings or byte ranges. Raw strings span lines. Use `r#"{"x":1}"#` for JSON. `f"{x:08x}"` creates a `Buf` with `uses alloc`.
 
 ## Ownership and effects
