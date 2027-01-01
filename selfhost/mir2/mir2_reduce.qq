@@ -158,6 +158,8 @@ Loop.change(m const *Mir,g const *Flow,id uint) ?Step:
   last=bottom+stride*(if up: trips-1 else: 1)
   return Step{op=MUL base=next scale=~0 complete=true loc=head.term.loc linear=Linear{offset=last}}
  v=m.code[next]
+ if v.op==SHR&&(v.ty in I64,U64)&&source(m,v.x)==id&&m.code[v.y].op==LIT:
+  return Step{op=SHR base=v.x scale=v.y loc=v.loc}
  if v.op==MUL&&v.ty in I64,U64:
   x=v.x
   factor=v.y
@@ -333,7 +335,7 @@ _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
    continue
   // A displaced difference may cancel altogether. It cannot by
   // itself pay for expanding a separate sum on a short interval.
-  if step.op==MUL||step.displaced: continue
+  if (step.op in MUL,SHR)||step.displaced: continue
   if first==~0: first=id
   elif id!=first: shared=true
   if step.series: series=true

@@ -330,6 +330,17 @@ pkg Series.apply(m const *Mir,out *Mir,ids const []uint,step Step,seed ?uint,
    arg=out.add(Inst{op=BIT_AND =ty x=n y=arg loc=step.loc})
    rotate=false
   return out.add(Inst{op=step.op =ty x=ids[step.base] y=arg loc=step.loc})
+ if step.op==SHR:
+  // Mask each count before combining shifts. At 64 trips even a
+  // one-bit shift has filled the word. Avoid multiplying a huge count.
+  count=m.code[step.scale].x&63
+  if count==0: return ids[step.base]
+  bits=if trips>=64: 64 else: count*trips
+  if bits>=64:
+   if ty==U64: return out.add(Inst{op=LIT =ty loc=step.loc})
+   bits=63
+  shift=out.add(Inst{op=LIT =ty x=bits loc=step.loc})
+  return out.add(Inst{op=SHR =ty x=ids[step.base] y=shift loc=step.loc})
  delta=n
  if trips!=0:
   value=trips
