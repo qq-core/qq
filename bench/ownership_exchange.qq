@@ -1,3 +1,4 @@
+import std/box
 import std/cell
 import std/collections
 import std/mem
@@ -290,6 +291,22 @@ _protected_retirement<T>(make fn() T) uses alloc sync panic:
  _=removed
  assert(_protected_drops.load()==7)
 
+_zero_box() uses alloc sync panic:
+ _protected_drops.store(0)
+ if true:
+  b=box.new(_ProtectedZero{})
+  p=b.as_ref() as uint
+  prior=box.new(b.replace(_ProtectedZero{}))
+  assert(b.as_ref() as uint==p&&_protected_drops.load()==0)
+  b.set(_ProtectedZero{})
+  assert(_protected_drops.load()==1)
+  last=box.new(b.take())
+  b.close()
+  assert(_protected_drops.load()==1)
+  last.close()
+  assert(_protected_drops.load()==2&&prior.as_ref() as uint!=0)
+ assert(_protected_drops.load()==3)
+
 _zero_deque() uses alloc sync panic:
  _protected_drops.store(0)
  q=collections.deque_with_cap<_ProtectedZero>(8)
@@ -381,6 +398,7 @@ check() uses alloc state panic sync:
  _wrapped()
  _closed_once(7)
  assert(_ProtectedZero.size==0&&_ProtectedZero.align==uint.align)
+ _zero_box()
  _zero_deque()
  _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
  _protected_retirement<_ProtectedRecord>(_protected_record)
