@@ -471,4 +471,43 @@ read(i uint) uses alloc:
             ),
         )
     ),
+    *[
+        Case(
+            "enum_view_" + label, "temporal", "check", expected,
+            f"""struct Page: buf Vec<byte>, part []byte
+enum Packet: Left(Page, Page), Right(Page, Page)
+main() uses alloc:
+ p = Page{{}}
+ p.part = p.buf.as_slice()
+ packet = Packet.{ctor}
+ match packet:
+  Left(_, item) | Right(item, _):
+   item.buf.reserve(1)
+   _ = item.part.len
+""",
+            selfhost_strict=True,
+        )
+        for label, ctor, expected in (
+            ("first", "Left(Page{}, p)", "err:E130"),
+            ("second", "Right(p, Page{})", "err:E130"),
+            ("ignored", "Left(p, Page{})", "pass"),
+        )
+    ],
+    Case(
+        "enum_view_nested_temporary", "temporal", "check", "err:E130",
+        """struct Page: buf Vec<byte>, part []byte
+enum Item: Data(key uint, page Page)
+enum Bundle: Wrap(Item)
+main() uses alloc:
+ p = Page{}
+ p.part = p.buf.as_slice()
+ match Bundle.Wrap(Item.Data(page=p, key=2)):
+  Wrap(item):
+   match item:
+    Data(_, p):
+     p.buf.reserve(1)
+     _ = p.part.len
+""",
+        selfhost_strict=True,
+    ),
 ]

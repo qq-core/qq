@@ -90,7 +90,7 @@ struct StmtInfo: var_id, var2_id, var_ty, extra uint, is_new, flag bool, closure
 struct PatBind: var_id, ty uint
 struct PatInfo: vid, b_s, b_n uint, is_const, is_str bool
 // Closure thunks restore the field offsets and strides recorded at capture.
-struct IntraPos: off,step,spread uint,paired bool
+struct IntraPos: off,step,spread uint,paired bool,tags u32
 struct ClosureIntra: thunk,ci,kind uint,dst IntraPos,dst_sz,src,src_sz,elem,own uint,arena bool,loc SourceLoc
 
 struct Sema:

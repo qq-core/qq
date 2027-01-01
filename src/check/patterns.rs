@@ -358,6 +358,9 @@ impl Checker<'_> {
         };
         let alts = match &a.pat { Pattern::Or(ps) => ps.as_slice(), p => std::slice::from_ref(p) };
         let Some(first) = alts.first() else { return };
+        // Snapshot before a binding can shadow the scrutinee.
+        let input = (!st.intra.is_empty() && pat_binds(first))
+            .then(|| self.intra_match_input(arena, arm.0, sum, sc, st));
         let readonly = borrowed && self.is_const_rooted(arena, arm.0, sum, sc);
         let en = &self.types.enums[eid.0 as usize];
         let takes = !borrowed && binding_layout(first, en).any(|(b, t)| b != "_" && sum.is_move_ty(&self.types, t));
@@ -390,6 +393,17 @@ impl Checker<'_> {
             if owners.0.is_empty() && let Some(v) = root && let Ty::Ptr { inner, .. } = *self.types.get(ty)
                 && sum.is_owning_ty(&self.types, inner) { owners.0.insert(v); }
             st.bind(bv, esc, pa, owners);
+            if let Some(input) = &input && !input.is_empty() {
+                let sz = self.intra_ty_size(ty);
+                for p in alts {
+                    let Pattern::Variant { name, binds, .. } = p else { continue };
+                    let Some(vi) = en.variant_index(name) else { continue };
+                    let Some(j) = binds.iter().position(|n| n == b) else { continue };
+                    if let Some(&(_, _, off)) = en.variants[vi].fields.get(j) {
+                        input.bind_payload(st, bv, off as usize, sz, vi as u32, en.variants.len() as u32);
+                    }
+                }
+            }
             self.note_const_view(bv, ty, st);
         });
         if bad_interior {

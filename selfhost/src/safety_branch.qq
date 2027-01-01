@@ -114,6 +114,10 @@ pkg safety_match(sc *SCtx, scrut, a_s, a_n uint, st *State, dest byte) bool uses
  se = safety_expr.safety_expr(sc, scrut, st, sd)
  sown = if any_b: expr_owners(sc, scrut, st) else: own_new()
  sty = sm.einfo[scrut].ty
+ eid=if any_b&&sty!=NO: sc.sm.enum_of(sty) else: NO
+ use es=vec.new<safety_intra.IntraEdge>()
+ use ivs=vec.new<safety_intra.IntraInv>()
+ if eid!=NO: safety_intra.match_input(sc,scrut,st,&es,&ivs)
  acc = safety_defer.state_take_new(sc); has_acc = false; esc = false; rsnap = safety_defer.rsnap_new()
  for i..a_n:
   ar = &sm.ctx.arms[a_s + i]; ap_s = ar.p_s; ap_n = ar.p_n; ab_s = ar.b_s; ab_n = ar.b_n; a_fi = sm.ctx.exprs[scrut].file; a_ln = ar.line; a_col = ar.col
@@ -125,6 +129,19 @@ pkg safety_match(sc *SCtx, scrut, a_s, a_n uint, st *State, dest byte) bool uses
      pb = sm.pbinds[pb_s + bi]; if pb.var_id == NO: continue
      safety_loop.mark_born(sc, pb.var_id); sc.splits.register(pb.var_id,sc.splits.depth+1); safety_index.note_const_view(sc, pb.var_id, pb.ty)
      if patterns.bind_payload(sc, &sa, pb, scrut, se, spa, &sown) { binds_own = true; drop_live.reg_elig(sc, &sa, pb.var_id, pb.ty, a_fi, a_ln, a_col, false, false) }
+     if es.len!=0||ivs.len!=0:
+      // The same name can occupy different fields in each alternative.
+      meta=sc.sm
+      en=meta.enums[eid]
+      sz=safety_intra.ty_size(meta,pb.ty)
+      for pid in ap_s..(ap_s+ap_n):
+       tag=meta.pinfo[pid].vid
+       if tag>=en.v_n: continue
+       v=meta.evars[en.v_s+tag]
+       bj=patterns.bind_index(meta,ap_s+j,pid,bi)
+       if bj<v.f_n:
+        off=meta.vfields[v.f_s+bj].off
+        safety_intra_place.bind_payload(&sa,pb.var_id,off,sz,tag,en.v_n,&es,&ivs)
    if binds_own { ok = sc.dl.br_kind; oky = sc.dl.br_key; sc.dl.br_kind = drop_live.AK_MATCH; sc.dl.br_key = a_s + i; safety.consume_place(sc, scrut, &sa); sc.dl.br_kind = ok; sc.dl.br_key = oky; drop_live.note_match_ignores(sc, &sa, scrut, a_s + i, ap_s, ap_n, a_fi, a_ln, a_col) }
   // If no payload moved into a binding, the arm owns the whole temporary.
   if !binds_own && sd==drop_live.DEST_MOVE: drop_live.note_unpack_ignore(sc,&sa,scrut,drop_plan.MATCH_UNP_TAG|(a_s+i),NO,sty,a_fi,a_ln,a_col)

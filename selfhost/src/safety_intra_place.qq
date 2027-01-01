@@ -213,7 +213,7 @@ pkg swapped(e IntraEdge,a,sz,b,n uint) ?IntraEdge:
  if e.dst.paired:
   e.src+=lo
   e.src_sz+=hi-lo
- e.dst=IntraPos{off=b}
+ e.dst=IntraPos{off=b tags=e.dst.tags}
  e.dst_sz=n
  e
 
@@ -227,8 +227,8 @@ pkg project(pos,rows IntraPos,width,sz uint) ?IntraPos:
  if pos.off>rows.off+rows.spread: lo=pos.off-rows.off-rows.spread
  elif step!=0: lo=(pos.off%step+step-rows.off%step)%step
  if lo>hi: return none
- if step==0||hi-lo<step: return IntraPos{off=lo}
- IntraPos{lo step (hi-lo)/step*step pos.paired}
+ if step==0||hi-lo<step: return IntraPos{off=lo tags=pos.tags}
+ IntraPos{lo step (hi-lo)/step*step pos.paired pos.tags}
 
 pkg project_edge(e IntraEdge,rows IntraPos,width uint) ?IntraEdge:
  if e.dst.paired:
@@ -253,3 +253,39 @@ pkg project_edge(e IntraEdge,rows IntraPos,width uint) ?IntraEdge:
   e.src_sz=end-start
   return e
  none
+
+// Each enum uses its variant count as the radix. Zero accepts any tag.
+// If the path fills up, retain the outer tag and forget deeper choices.
+pkg push_tag(pos *IntraPos,tag,count uint):
+ n=pos.tags as uint
+ if n>(4294967295-tag-1)/count: n=0
+ pos.tags=(n*count+tag+1) as u32
+
+_select_tag(pos *IntraPos,tag,count uint) bool:
+ if pos.tags==0: return true
+ n=(pos.tags as uint)-1
+ pos.tags=(n/count) as u32
+ n%count==tag
+
+pkg bind_payload(st *State,vid,off,sz,tag,count uint,es const *Vec<IntraEdge>,ivs const *Vec<IntraInv>) uses alloc:
+ rows=IntraPos{off=off}
+ for item in *es:
+  edge=item
+  if !_select_tag(&edge.dst,tag,count): continue
+  if edge.elem!=0:
+   if edge.elem>off&&edge.elem-off<=sz:
+    edge.vid=vid
+    edge.elem-=off
+    add_edge(st,edge)
+  elif e=project_edge(edge,rows,sz):
+   e.vid=vid
+   add_edge(st,e)
+ for item in *ivs:
+  iv=item
+  if !_select_tag(&iv.dst,tag,count): continue
+  if iv.elem!=0:
+   if iv.elem>off&&iv.elem-off<=sz:
+    iv.vid=vid
+    iv.elem-=off
+    _=add_inv(st,iv)
+  elif dst=project(iv.dst,rows,sz,iv.dst_sz): _=add_inv(st,IntraInv{vid dst iv.dst_sz 0 iv.loc})

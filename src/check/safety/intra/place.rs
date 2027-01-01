@@ -124,6 +124,7 @@ pub(in super::super::super) struct IntraPos {
     pub step: usize,
     pub spread: usize,
     pub paired: bool,
+    pub tags: u32,
 }
 
 impl IntraPos {
@@ -180,8 +181,8 @@ impl IntraPos {
             lo = (self.off % step + step - rows.off % step) % step;
         }
         if lo > hi { return None; }
-        if step == 0 || hi - lo < step { return Some(Self::fixed(lo)); }
-        Some(Self { off: lo, step, spread: (hi - lo) / step * step, paired: self.paired })
+        if step == 0 || hi - lo < step { return Some(Self { tags: self.tags, ..Self::fixed(lo) }); }
+        Some(Self { off: lo, step, spread: (hi - lo) / step * step, ..self })
     }
 
     fn subset(mut self, lo: usize, hi: usize) -> Self {
@@ -265,7 +266,7 @@ impl IntraEdge {
         let (lo, hi) = self.dst.clip(self.dst_sz, IntraPos::fixed(a), sz)?;
         let src = if self.dst.paired { self.src + lo } else { self.src };
         let src_sz = if self.dst.paired { self.src_sz + hi - lo } else { self.src_sz };
-        Some(Self { dst: IntraPos::fixed(b), dst_sz: len, src, src_sz, ..self })
+        Some(Self { dst: IntraPos { tags: self.dst.tags, ..IntraPos::fixed(b) }, dst_sz: len, src, src_sz, ..self })
     }
 }
 
@@ -309,5 +310,69 @@ impl IntraPlace {
             }
             ib.add_inv(iv);
         }
+    }
+}
+
+// Enum variants share byte offsets. Encode nested tags from the inside out,
+// using the number of variants at each level as its radix. Zero accepts
+// any tag, so losing deeper tags on overflow only broadens the projection.
+impl IntraPos {
+    fn push_tag(&mut self, tag: u32, count: u32) {
+        self.tags = self.tags.checked_mul(count).and_then(|n| n.checked_add(tag + 1)).unwrap_or(tag + 1);
+    }
+
+    fn select_tag(&mut self, tag: u32, count: u32) -> bool {
+        if self.tags == 0 { return true; }
+        let n = self.tags - 1;
+        self.tags = n / count;
+        n % count == tag
+    }
+}
+
+impl IntraBorrow {
+    pub(super) fn add_payload(&mut self, mut input: Self, tag: u32, count: u32) {
+        for e in &mut input.edges { e.dst.push_tag(tag, count); }
+        for iv in &mut input.invalid { iv.dst.push_tag(tag, count); }
+        self.union_from(&input);
+    }
+
+    pub(in super::super::super) fn bind_payload(
+        &self, st: &mut State, vid: VarId, off: usize, sz: usize, tag: u32, count: u32,
+    ) {
+        let field = IntraPlace { vid, off, sz, elem: 0, slots: 1, spread: 0, stride: 0, expanded: 0 };
+        let mut out = Self::default();
+        field.transfer(self, 0, 0, &mut out);
+        // Indirect locations encode the containing field offset plus one.
+        let inside = |elem| off < elem && elem - off <= sz;
+        for &e in &self.edges {
+            if inside(e.elem) { out.add_edge(IntraEdge { elem: e.elem - off, ..e }); }
+        }
+        for &iv in &self.invalid {
+            if inside(iv.elem) { out.add_inv(IntraInv { elem: iv.elem - off, ..iv }); }
+        }
+        out.edges.retain_mut(|e| e.dst.select_tag(tag, count));
+        out.invalid.retain_mut(|iv| iv.dst.select_tag(tag, count));
+        if !out.is_empty() { st.intra.entry(vid).and_modify(|x| x.union_from(&out)).or_insert(out); }
+    }
+}
+
+impl Checker<'_> {
+    pub(in super::super::super) fn intra_match_input(
+        &self, arena: &Arena, scrut: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State,
+    ) -> IntraBorrow {
+        let mut input = IntraBorrow::default();
+        let base = peel_casts(arena, scrut);
+        let id = if let Expr::AddrOf(p) = *arena.get_expr(base).0 { p } else { base };
+        if let Expr::Ident(n) = arena.get_expr(id).0 && self.is_local_expr(id)
+            && let Some(v) = sc.lookup(n) && self.expr_ty[id.0 as usize] != NO_TY
+            && matches!(self.types.get(self.expr_ty[id.0 as usize]), Ty::Ptr { .. })
+        {
+            for b in self.intra_bases(v, st) {
+                if let Some(ib) = st.intra.get(&b) { input.union_from(ib); }
+            }
+        } else {
+            self.collect_transferred_intra(arena, id, 0, None, sum, sc, st, &mut input, 0);
+        }
+        input
     }
 }

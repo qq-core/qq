@@ -83,7 +83,9 @@ fn push_loc_src(out: &mut Vec<IntraLocal>, l: IntraLocal) {
 }
 
 impl Checker<'_> {
-    pub(super) fn intra_ty_size(&self, ty: TyId) -> usize { if ty == NO_TY { 1 } else { (self.types.layout(ty).size as usize).max(1) } }
+    pub(in super::super) fn intra_ty_size(&self, ty: TyId) -> usize {
+        if ty == NO_TY { 1 } else { (self.types.layout(ty).size as usize).max(1) }
+    }
 
     pub(super) fn intra_src_owns(&self, ty: TyId, sum: &SafetySummaries) -> bool {
         ty != NO_TY && (sum.is_owning_ty(&self.types, ty) || matches!(self.types.get(ty), Ty::Array { .. })
@@ -268,6 +270,19 @@ impl Checker<'_> {
                         self.collect_transferred_intra(arena, a.value, shift, elem_ov, sum, sc, st, out, d + 1);
                     }
                 }
+            } else if let Some(&ExprRes::EnumConstruct(eid, vi)) = self.expr_res.get(&id) {
+                let variants = &self.types.enums[eid.0 as usize].variants;
+                let fields = &variants[vi as usize].fields;
+                let mut payload = IntraBorrow::default();
+                for (ai, a) in args.iter().enumerate() {
+                    let pi = self.call_arg_order.get(&id).and_then(|o| o.get(ai).copied()).unwrap_or(ai);
+                    if let Some(&(_, _, off)) = fields.get(pi) {
+                        self.collect_transferred_intra(
+                            arena, a.value, shift + off as usize, elem_ov, sum, sc, st, &mut payload, d + 1,
+                        );
+                    }
+                }
+                out.add_payload(payload, vi, variants.len() as u32);
             },
             _ => {}
         }

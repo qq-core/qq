@@ -255,6 +255,30 @@ pkg collect_transferred(sc *SCtx, id, shift, elem_ov uint, st const *State, es *
    for ai..ex.ival:
     pi = arg_to_param(sm, id, ai); av = ctx.cargs[ex.d + ai].val
     if (pi >= 63 || (fm & (1 << (pi + 1))) != 0) && sm.einfo[av].ty == ity: collect_transferred(sc, av, shift, elem_ov, st, es, ivs, d + 1)
+  elif cei.rk==RK_ENUM_VAL:
+   ei=sm.enums[cei.r1]
+   tag=cei.r2
+   v=sm.evars[ei.v_s+tag]
+   start_e,start_i=(es.len,ivs.len)
+   for ai..ex.ival:
+    pi=arg_to_param(sm,id,ai)
+    if pi<v.f_n:
+     off=sm.vfields[v.f_s+pi].off
+     collect_transferred(sc,ctx.cargs[ex.d+ai].val,shift+off,elem_ov,st,es,ivs,d+1)
+   for i in start_e..es.len: push_tag(&(*es)[i].dst,tag,ei.v_n)
+   for i in start_i..ivs.len: push_tag(&(*ivs)[i].dst,tag,ei.v_n)
+
+pkg match_input(sc *SCtx,scrut uint,st const *State,es *Vec<IntraEdge>,ivs *Vec<IntraInv>) uses alloc:
+ if st.intra_e.len==0&&st.intra_i.len==0: return
+ sm=sc.sm
+ id=unwrap_addr(sm.ctx,peel_casts(sm.ctx,scrut))
+ ei=sm.einfo[id]
+ if ei.rk==RK_LOCAL&&ei.ty!=NO&&sm.is_ptr(ei.ty):
+  use bs=vec.new<uint>()
+  bases(ei.r1,st,&bs)
+  for e in st.intra_e: if _has_u(&bs,e.vid): es.push(e)
+  for iv in st.intra_i: if _has_u(&bs,iv.vid): ivs.push(iv)
+ else: collect_transferred(sc,id,0,NO,st,es,ivs,0)
 
 record_local(sc *SCtx, vid, val uint, st *State) uses alloc:
  if val == NO || !is_escape_expr_ty(sc.sm, val): return
