@@ -1,0 +1,123 @@
+import std/bytes
+import elf64: BASE_VA,PAGE_X64,emit_elf64
+import verify_mc_rv64: verify_elf64
+
+_SUB=0x4085_0fb3
+_BNEZ=0x000f_9463
+_STOP=0x0010_0073
+_NOP=0x13
+_SD=0x0095_3023
+
+// Save ra, s0 and s1 in the top 24 bytes. Publish fp-40 through a1 and call a leaf.
+// The store through the returned a0 must exclude every byte of all three slots.
+_check(limit uint,store uint=_SD,sub uint=_SUB,branch uint=_BNEZ,stop uint=_STOP,
+ before uint=_NOP,after uint=_NOP,next uint=_NOP,source uint=0x038000ef) str uses alloc mem:
+ use text=str.buf_new()
+ cmp=((4096-limit)<<20)|0xfbf93
+ for w in [0xfc010113,0x02113c23,0x02813823,0x02913423,0x04010413,0xfd840613,0x00c5b023,source,
+  before,sub,cmp,branch,stop,store,after,next,0x02813483,0x03013403,0x03813083,0x04010113,0x8067,0x8067]:
+  bytes.push_u32_le(&text,w)
+ use img=emit_elf64(243,BASE_VA,PAGE_X64,0,text.as_str(),"","",0)
+ verify_elf64(img.as_str()).err
+
+_ERR="untracked store may overwrite RV64 saved register"
+
+test "a guarded RV64 store covers its full width through the lowest saved word":
+ for f..4:
+  lim=23+(1<<f)
+  st=0x0095_0023|(f<<12)
+  assert(_check(lim,st)==""&&_check(lim-1,st)==_ERR)
+ assert(_check(31,0x00a2_b023,sub=0x4082_8fb3)=="") // Destination reloaded in t0
+ assert(_check(31,_SD,sub=0x4082_8fb3)==_ERR)
+ assert(_check(31,_SD|0x80)==_ERR) // Nonzero displacement
+ assert(_check(31,_SD|0x8000)==_ERR) // A different base
+
+test "a pointer loaded after publication needs the full range check even before a call":
+ load=0x0005_b503 // ld a0,0(a1) instead of calling the leaf
+ assert(_check(31,source=load)=="")
+ assert(_check(30,source=load)==_ERR)
+ assert(_check(31,source=load,after=_SD)==_ERR)
+ assert(_check(31,source=load,before=0xfc24_3c23,after=0xfd84_3583,next=0x0095_b023)==_ERR)
+
+test "only the path through the complete RV64 check proves the immediately following store":
+ assert(_check(31,sub=_NOP)==_ERR&&_check(31,stop=_NOP)==_ERR)
+ assert(_check(31,branch=0x000f_8463)==_ERR)
+ assert(_check(31,before=0x0005_1a63)==_ERR) // Another edge reaches the store directly.
+ assert(_check(31,before=0x0301_0413)==_ERR) // fp no longer points to the top of the frame
+ assert(_check(31,after=_SD)==_ERR)
+
+test "a guarded RV64 store can change a later local pointer reload":
+ // Spill sp at fp-40. The store can alias this spill, so a1 cannot keep its exact address.
+ assert(_check(31,before=0xfc24_3c23,after=0xfd84_3583,next=0x0095_b023)==_ERR)
+
+test "a checked RV64 loop store still needs its local alternative inside the frame":
+ // On the backedge a0 becomes fp-32, fp-31 or fp-65. Only the first word fits.
+ back=0xfe05_94e3 // bnez a1,-24
+ assert(_check(31,after=0xfe04_0513,next=back)=="")
+ assert(_check(31,after=0xfe14_0513,next=back)==_ERR)
+ assert(_check(31,after=0xfbf4_0513,next=back)=="RV64 store outside allocated stack frame")
+
+_emit(body str) uses alloc mem:
+ use buf=str.buf_new()
+ buf.push(r"mut slots uint[2]=[0,0]
+cell(i uint) *uint uses state:
+ assert(i<2)
+ &slots[i]
+main() uses state:
+ x=0;v=(&x) as uint
+")
+ buf.push(body)
+ _verify(buf.as_str())
+
+_verify(src str) uses alloc mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="store.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for release in [false,true]:
+  use out=rv64_gen.emit_linux_elf_ex(&sm,sm.main_fn,release,false,false,trap_table.Options{})
+  assert(out.ok&&verify_elf64(out.data.as_str()).ok)
+
+test "RV64 stores through a pointer reassigned at the end of the loop":
+ _emit(r" p=cell(0)
+ for i..2:
+  *p=v
+  p=cell(1)
+ assert(slots[0]==v&&slots[1]==v)
+")
+
+test "RV64 loop stores through a local pointer and then a returned pointer":
+ _emit(r" t=0;p=&t
+ for i..2:
+  *p=i+7
+  *p=v
+  p=cell(1)
+ assert(t==v&&slots[1]==v)
+")
+
+test "RV64 publication inside the argument of a pointer result":
+ _emit(r" p=cell(0)
+ q=cell(if slots[0]==0 {*p=v;1} else: 0)
+ *q=7
+ assert(slots[0]==v&&slots[1]==7)
+")
+
+test "RV64 conditional values can publish a local address and select the next destination":
+ _emit(r" p=cell(0)
+ *p=if slots[0]==0: v else: 0
+ q=if slots[0]==v: cell(1) else: cell(0)
+ *q=7
+ assert(slots[0]==v&&slots[1]==7)
+")
+
+test "RV64 loop in a one-shot bound preserves the outer loop's pointer assignment":
+ _emit(r" p=cell(0);*p=v
+ n=0
+ for i..(if slots[0]==v {for j..2 {n+=1};n} else: 0):
+  *p=i+7
+  p=cell(1)
+ assert(slots[0]==7&&slots[1]==8)
+")

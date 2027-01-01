@@ -211,9 +211,11 @@ _emit_fn(g *RGen,fid uint):
  base=(2+g.n_saved)*8
  try_fl=!g.a.bt.symbols&&g.is_leaf&&g.n_saved==0&&g.tmax==base&&nslots<=8&&!any_agg&&(!hs||g.sret_reg!=0)&&tco_k!=2
  fn_s=g.a.pos();fx_s=g.a.fixups.len;t0=g.tcur;m0=g.tmax;p0=g.tpin
- overflow=g.a.overflow
+ overflow=g.a.overflow;sites=g.a.bt.sites.len
  _emit_fn_once(g,fid,&params,hs,any_agg,try_fl,tco_k)
- if try_fl&&g.used_fp:
+ // A backedge may reach an earlier call after the first address publication.
+ if (try_fl&&g.used_fp)||g.stores.repeat_at!=NO:
+  g.a.bt.sites.len=sites;g.stores.values.clear();g.stores.published=false
   g.a.words.len=fn_s;g.a.fixups.len=fx_s;g.a.overflow=overflow
   g.clean.len=0;g.loops.len=0;g.brks.len=0;g.cnts.len=0
   g.tcur=t0;g.tmax=m0;g.tpin=p0

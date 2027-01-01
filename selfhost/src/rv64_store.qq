@@ -1,0 +1,401 @@
+/// Select indirect scalar stores that need a saved-register range check.
+import ast.*;import tys.*;import rv_common.*;import rv64_asm.*
+
+pkg struct Facts:
+ values Vec<byte>
+ loop,loop_fn,repeat_at,call_at,stable,after,bound,at,reg uint
+ receiver byte
+ published,fresh,split bool
+
+pkg Facts.reset():
+ values.clear();published=false
+ loop=NO;loop_fn=NO
+ receiver=0;bound=NO;reg=NO
+ repeat_at=NO;call_at=NO
+
+// A loop in a one-shot bound ends before the outer backedge starts.
+pkg emit(g *RGen,sid uint,direct bool) uses alloc mem:
+ if g.is_leaf||g.is_raw {rv_stmt.emit(g,sid);return}
+ k=g.sm.ctx.stmts[sid].kind
+ // The verifier remembers one incoming spill. An exact local survives unrelated statements.
+ if !g.stores.published||(g.stores.reg!=NO&&k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER): g.stores.bound=NO
+ if g.a.loop_depth==0&&k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+  // Record a call on the backedge only if this loop emits one.
+  start=g.a.words.len
+  if sid==g.stores.repeat_at&&!g.stores.published {g.stores.published=true;g.stores.after=start}
+  if sid==g.stores.call_at: g.stores.after=NO
+  if g.stores.call_at!=NO: g.stores.bound=NO
+  watch=!g.stores.published||!_crossed_call(g)||g.stores.bound!=NO
+  prev=g.stores.loop;fid=g.stores.loop_fn
+  g.stores.loop=sid;g.stores.loop_fn=g.cur_fn;g.stores.stable=NO
+  rv_stmt.emit(g,sid)
+  g.stores.loop=prev;g.stores.loop_fn=fid;g.stores.stable=NO
+  if watch&&g.stores.published&&g.stores.call_at==NO&&_calls(g,start):
+   g.stores.call_at=sid
+   if g.stores.repeat_at==NO: g.stores.repeat_at=sid
+  return
+ rv_stmt.emit(g,sid)
+ // An argument or branch can publish an address before the result is bound.
+ sm=g.sm
+ st=&sm.ctx.stmts[sid];si=&sm.sinfo[sid]
+ lid=si.var_id
+ if k==SK_ASSIGN&&si.is_new: _mark(g,lid,st.c)
+ elif k==SK_DECL&&st.b!=NO: _mark(g,lid,st.b)
+ elif k in SK_USE,SK_WITH:
+  if lid==NO: return
+  id=st.a;flags=_source(g,id)
+  _remember(g,lid,flags)
+  if k==SK_WITH&&direct&&g.stores.published&&!g.a.bt.symbols:
+   g.stores.bound=lid
+   g.stores.at=g.a.words.len;g.stores.fresh=true;g.stores.split=false
+   g.stores.reg=if flags==_LOCAL_ADDR: NO else: 0
+   if flags==0&&g.sm.ctx.exprs[id].kind==EK_IDENT: g.stores.reg=rv_reg.pinned_read(g,id)
+ elif k==SK_ASSIGN&&st.b==AO_SET:
+  ei=&sm.einfo[st.a]
+  if ei.rk==RK_LOCAL {_update(g,ei.r1,st.c,direct);return}
+  if g.stores.published||sm.ty_size(ei.ty)!=8: return
+  rhs=st.c
+  if _place(sm,st.a)!=NO&&(_source(g,rhs)&_LOCAL_ADDR)!=0:
+   g.stores.published=true;g.stores.after=g.a.words.len
+   if g.a.loop_depth!=0: g.stores.repeat_at=g.stores.loop
+
+// Follow inline fields and fixed arrays to the first indirect address.
+_place(sm *Sema,id uint) uint:
+ while id!=NO:
+  ei=&sm.einfo[id];ex=&sm.ctx.exprs[id]
+  if ex.kind==EK_DEREF||ei.rk==RK_SELF_FIELD||(ei.rk in RK_FIELD,RK_WITH_FIELD&&ei.r3!=0): return id
+  next=bk_util.storage_step(sm,id)
+  if next==id: break
+  id=next
+ NO
+
+// These marks only select stores for an extra check. The verifier derives
+// the protected byte range independently from the live save slots.
+_LOCAL_ADDR=1
+_CHECK_BASE=2
+_DERIVED=4
+
+// A later assignment can supply the base for an earlier store on the next iteration.
+// Inline arguments are sampled with the caller's local IDs before rebinding.
+_carried(g *RGen,lid uint) bool:
+ f=&g.stores
+ if g.a.loop_depth==0||f.loop_fn!=g.cur_fn||f.loop==NO||f.stable==lid: return false
+ st=&g.sm.ctx.stmts[f.loop]
+ start=st.c;n=st.d;head uint=st.filter
+ if st.kind==SK_WHILE {start=st.b;n=st.c;head=st.a}
+ elif st.kind==SK_FOR_ITER: head=st.b
+ if reg_alloc.active_inv(st,g.release)||reg_alloc.has_blk_expr(g.sm,head): return true
+ if reg_alloc.loc_mutated_in_stmts(g.sm,lid,start,n,g.release): return true
+ f.stable=lid
+ false
+
+// Only the value-producing tails contribute to a conditional result.
+_tail(g *RGen,s,n uint) byte:
+ if n==0: return 0
+ ctx=g.sm.ctx
+ st=&ctx.stmts[ctx.ids[s+n-1]]
+ if st.kind==SK_EXPR: return _source(g,st.a)
+ if st.kind==SK_TRUST: return _tail(g,st.a,st.b)
+ if st.kind==SK_IF: return _branches(g,st.a)
+ if st.kind==SK_MATCH: return _arms(g,st.b,st.c)
+ 0
+
+_branches(g *RGen,id uint) byte:
+ ctx=g.sm.ctx;b=&ctx.ifs[id]
+ flags=_tail(g,b.th_s,b.th_n)|_tail(g,b.eb_s,b.eb_n)
+ for i..b.el_n:
+  arm=&ctx.elifs[b.el_s+i]
+  flags|=_tail(g,arm.b_s,arm.b_n)
+ _choice(flags)
+
+_arms(g *RGen,s,n uint) byte:
+ flags byte=0
+ for i..n:
+  arm=&g.sm.ctx.arms[s+i]
+  flags|=_tail(g,arm.b_s,arm.b_n)
+ _choice(flags)
+
+_local(g *RGen,lid uint,ptr bool) byte:
+ flags byte=0
+ if lid<g.stores.values.len: flags=g.stores.values[lid]
+ // Stack arguments arrive by load, even if the allocator pins the local.
+ if ptr&&lid>=6&&g.cur_fn!=NO&&flags==0:
+  f=&g.sm.fns[g.cur_fn]
+  if lid<f.par_n:
+   shift=((f.recv!=NO) as uint)+(fn_has_sret(g,f.ret,f.fallible) as uint)
+   if lid+shift>=8: flags=_DERIVED
+ if g.stores.bound==lid&&lid!=NO: _refresh(g)
+ if ptr&&(flags&_CHECK_BASE)==0&&g.stores.published:
+  // A call can invalidate a spilled base before it is copied into a register.
+  spilled=lid>=g.loc_reg.len||g.loc_reg[lid]==0
+  recent=g.stores.bound==lid&&g.stores.fresh
+  if _carried(g,lid)||(spilled&&!recent&&_crossed_call(g)): flags|=_CHECK_BASE
+ flags
+
+_origin(g *RGen,place,base uint) byte:
+ if base!=NO: return _source(g,base)
+ ei=&g.sm.einfo[place]
+ if ei.rk==RK_WITH_FIELD: _local(g,ei.r1,true) else: g.stores.receiver
+
+_address(g *RGen,addr uint) byte:
+ sm=g.sm;root=bk_util.storage_root(sm,addr)
+ if root!=NO&&sm.einfo[root].rk==RK_LOCAL: return _LOCAL_ADDR
+ place=_place(sm,addr)
+ if place==NO: return 0
+ base=_base(sm,place);flags=_origin(g,place,base)
+ if flags==_LOCAL_ADDR||(addr==place&&_zero(g,place,base)): return flags
+ flags|_DERIVED
+
+_source(g *RGen,id uint) byte:
+ sm=g.sm
+ if sm.ctx.exprs[id].kind==EK_CAST:
+  id=reg_alloc.peel_cast(sm,id)
+  if id==NO: return 0
+ ex=&sm.ctx.exprs[id]
+ if ex.kind==EK_ADDROF: return _address(g,ex.a)
+ if ex.kind==EK_IDENT:
+  ei=&sm.einfo[id]
+  if ei.rk==RK_LOCAL: return _local(g,ei.r1,sm.is_ptr(ei.ty))
+  if ei.rk==RK_SELF: return g.stores.receiver
+ elif ex.kind==EK_IF: return _branches(g,ex.a)
+ elif ex.kind==EK_MATCH: return _arms(g,ex.b,ex.c)
+ elif ex.kind==EK_TRUST: return _tail(g,ex.a,ex.b)
+ // Loading a pointer does not give it the identity of its incoming base.
+ if sm.is_ptr(sm.einfo[id].ty): return if g.stores.published: _CHECK_BASE else: _DERIVED
+ 0
+
+// A join can lose the address of a local even if every branch selects a local.
+_choice(flags byte) byte:
+ if (flags&_LOCAL_ADDR)!=0: flags|_DERIVED else: flags
+
+_mark(g *RGen,lid,id uint) uses alloc:
+ if lid==NO: return
+ flags=_source(g,id)
+ _remember(g,lid,flags)
+
+// Only an unconditional overwrite can kill a mark from a different path.
+_update(g *RGen,lid,id uint,direct bool) uses alloc:
+ flags=_source(g,id)
+ if direct&&(flags==_LOCAL_ADDR||g.sm.ctx.exprs[id].kind==EK_INT):
+  if lid<g.stores.values.len {g.stores.values[lid]=flags;return}
+ else:
+  if lid<g.stores.values.len: flags|=g.stores.values[lid]
+  flags=_choice(flags)
+ _remember(g,lid,flags)
+
+_remember(g *RGen,lid uint,flags byte) uses alloc:
+ if flags==0: return
+ while g.stores.values.len<=lid: g.stores.values.push(0)
+ g.stores.values[lid]|=flags
+
+// Inlined locals reuse the caller's low IDs. Publication belongs to the physical frame.
+pkg struct InlineMarks: len,keep uint,saved byte[8],receiver byte
+
+pkg save_locals(g *RGen,sv *rv64_tco.RvInlSave,ex const *Expr,nloc uint) InlineMarks uses alloc:
+ for i..sv.keep:
+  sv.ty[i]=g.loc_ty[i];sv.off[i]=g.loc_off[i]
+  sv.reg[i]=g.loc_reg[i];sv.np[i]=g.loc_nopin[i]
+ m=InlineMarks{len=g.stores.values.len receiver=g.stores.receiver}
+ if g.is_leaf||g.is_raw: return m
+ args byte[4]
+ for i..ex.ival: args[i]=_source(g,g.sm.ctx.cargs[ex.d+i].val)
+ ci=&g.sm.einfo[ex.a]
+ if ci.rk==RK_METHOD&&ci.r2==0:
+  base=g.sm.ctx.exprs[ex.a].a
+  flags=if g.sm.is_ptr(g.sm.einfo[base].ty): _source(g,base) else: _address(g,base)
+  g.stores.receiver=flags
+ g.stores.bound=NO
+ m.keep=if m.len<nloc: m.len else: nloc
+ for i..m.keep {m.saved[i]=g.stores.values[i];g.stores.values[i]=0}
+ for i..ex.ival: _remember(g,i,args[i])
+ m
+
+pkg restore_locals(g *RGen,sv const *rv64_tco.RvInlSave,m const *InlineMarks):
+ for i..sv.keep:
+  g.loc_ty[i]=sv.ty[i];g.loc_off[i]=sv.off[i]
+  g.loc_reg[i]=sv.reg[i];g.loc_nopin[i]=sv.np[i]
+ for i..m.keep: g.stores.values[i]=m.saved[i]
+ g.stores.values.len=m.len;g.stores.receiver=m.receiver;g.stores.bound=NO
+
+// A nonzero field displacement can stop identifying an incoming pointer after a call.
+// Only inspect code emitted since the last check. On a backedge the call may be later in the loop.
+_crossed_call(g *RGen) bool:
+ start=g.stores.after
+ if start==NO: return true
+ if _calls(g,start) {g.stores.after=NO;return true}
+ g.stores.after=g.a.words.len
+ false
+
+_calls(g *RGen,start uint) bool:
+ i=g.a.fixups.len
+ while i!=0:
+  i--;fx=&g.a.fixups[i]
+  if fx.idx<start: break
+  if !fx.tail&&fx.kind in FX_FN,FX_RT: return true
+ for k in start..g.a.words.len:
+  if (g.a.words[k]&0xfff) in 0x0e7,0x0ef: return true // jalr or jal with link
+ false
+
+_no_store(g *RGen,start uint,binding bool=false) bool:
+ for i in start..g.a.words.len:
+  op=g.a.words[i]&0x7f
+  if op in 0x23,0x27,0x2f: return false
+  if binding&&op in 0x63,0x67,0x6f: g.stores.split=true
+ true
+
+// A reloaded pointer can lose its incoming identity after a call, even at offset zero.
+_pinned(g *RGen,ei ExprInfo,base uint) bool:
+ if ei.rk==RK_SELF_FIELD: return g.self_reg!=0
+ if ei.rk==RK_WITH_FIELD: return g.stores.bound==ei.r1||(ei.r1<g.loc_reg.len&&g.loc_reg[ei.r1]!=0)
+ rv_reg.pinned_read(g,base)!=0
+
+_base(sm const *Sema,place uint) uint:
+ if sm.einfo[place].rk in RK_SELF_FIELD,RK_WITH_FIELD: NO else: sm.ctx.exprs[place].a
+
+_zero(g *RGen,place,base uint) bool:
+ sm=g.sm;ei=sm.einfo[place]
+ if !_pinned(g,ei,base): return false
+ if !(ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD): return true
+ sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
+ sm.sfields[sm.structs[sid].f_s+ei.r2].off==0
+
+_needs(g *RGen,id,place,base,rhs uint) bool:
+ if !g.stores.published: return false
+ flags=_origin(g,place,base)
+ // The computed address is saved across the RHS even when the base is pinned.
+ if (flags&_CHECK_BASE)!=0||!rv64_mem.is_call_free(g.sm,rhs): return true
+ if flags==_LOCAL_ADDR: return false
+ if (flags&_DERIVED)==0&&_zero(g,place,base):
+  // An explicit dereference can have more inline fields at the same address.
+  while id!=place:
+   ei=&g.sm.einfo[id]
+   if ei.rk!=RK_FIELD||g.sm.sfields[g.sm.structs[ei.r1].f_s+ei.r2].off!=0: break
+   id=g.sm.ctx.exprs[id].a
+  if id==place: return false
+ _crossed_call(g)
+
+pkg checked_step(g *RGen,id,ty uint) bool uses alloc:
+ if g.is_raw||g.is_leaf||g.frameless||!g.stores.published: return false
+ place=_place(g.sm,id)
+ if place==NO||rv_packed_opt.byte_field(g,id,ty): return false
+ if !_needs(g,id,place,_base(g.sm,place),NO): return false
+ guarded(g,A0,T0,g.sm.ty_size(ty))
+ true
+
+// The register used by a with initializer can be reassigned after that expression.
+_unchanged(g *RGen,start,reg uint) bool:
+ if reg==0||start==NO: return false
+ i=g.a.fixups.len
+ while i!=0:
+  i--;fx=&g.a.fixups[i]
+  if fx.idx<start: break
+  if fx.kind!=FX_TRAP: return false
+ for j in start..g.a.words.len:
+  w=g.a.words[j] as uint
+  if (w&0x7f) in 0x67,0x6f||(gpr_rw(w).1&(1<<reg))!=0: return false
+ true
+
+_reg(g *RGen,id,base uint) uint:
+ ei=&g.sm.einfo[id]
+ if ei.rk==RK_SELF_FIELD: return g.self_reg
+ if ei.rk==RK_WITH_FIELD: return if g.stores.bound==ei.r1&&g.stores.reg!=NO: g.stores.reg else: 0
+ if base!=NO&&g.sm.ctx.exprs[base].kind==EK_IDENT: return rv_reg.pinned_read(g,base)
+ 0
+
+// An exact local survives until a call. For an incoming base, track the most
+// recent spill and its source register independently, up to the next backedge.
+_refresh(g *RGen):
+ if g.stores.at==g.a.words.len: return
+ if _calls(g,g.stores.at) {g.stores.bound=NO;return}
+ if g.stores.reg!=NO:
+  if g.stores.reg!=0&&!_unchanged(g,g.stores.at,g.stores.reg): g.stores.reg=0
+  if g.stores.fresh&&!_no_store(g,g.stores.at,true): g.stores.fresh=false
+  if !g.stores.fresh&&g.stores.reg==0: g.stores.bound=NO
+ g.stores.at=g.a.words.len
+
+// A simple address can be saved across a compound or scalar RHS.
+pkg save(g *RGen,id uint) (uint,bool):
+ if g.a.bt.symbols: return (NO,false)
+ place=_place(g.sm,id);base=_base(g.sm,place)
+ if _needs(g,id,place,base,NO): return (NO,false)
+ (g.a.words.len,_origin(g,place,base)==_LOCAL_ADDR)
+
+pkg check(g *RGen,start uint,local bool,bound bool=false) bool:
+ if start==NO||_calls(g,start): return true
+ if local: return false
+ if bound: return !_no_store(g,start)
+ // Skip the destination spill, including a materialized frame offset.
+ for i in start..g.a.words.len:
+  if (g.a.words[i]&0x7f)==0x23: return !_no_store(g,i+1)
+ true
+
+pkg checked_assign(g *RGen,sid uint,st Stmt,si StmtInfo) bool uses alloc mem:
+ if g.is_raw||g.is_leaf||g.frameless||si.is_new||st.b==AO_QQ: return false
+ sm=g.sm;place=_place(sm,st.a)
+ if place==NO: return false
+ ty=sm.einfo[st.a].ty
+ if !is_scalar(sm,ty): return false
+ base=_base(sm,place)
+ addr=if place==st.a: base else: st.a
+ late=addr!=NO&&(reg_alloc.has_blk_expr(sm,addr)||(g.stores.published&&!rv64_mem.is_call_free(sm,addr)))
+ plain=!late&&!_needs(g,st.a,place,base,st.c)
+ implicit=st.a==place&&sm.einfo[place].rk==RK_WITH_FIELD
+ held=if implicit&&_zero(g,place,base): _reg(g,place,base) else: 0
+ reuse=implicit&&g.stores.bound==sm.einfo[place].r1&&g.stores.split&&g.stores.fresh
+ if plain:
+  if !g.stores.published||_origin(g,place,base)==_LOCAL_ADDR||!_crossed_call(g): return false
+  // A call-free RHS can spill an intermediate before a branch.
+  if rv_reg.can_simple(g,st.c,ty)&&(!implicit||held!=0&&!reuse&&g.stores.fresh): return false
+  if rv64_opt.try_assign_fast(g,sid,st,si): return true
+ width=g.sm.ty_size(ty)
+ ra=if st.b==AO_SET: drop_plan.rep_act(g.sm,sid,0) else: drop_plan.RepAct{lid=NO}
+ if width==0||rv_packed_opt.byte_field(g,st.a,ty)||ra.lid!=NO: return false
+ // A zero-offset with field already has a saved address. A second spill can
+ // redirect the final reload to the older slot across a branch.
+ bound=reuse&&_zero(g,place,base)
+ direct=held!=0&&(bound||!g.stores.fresh)
+ slot=if bound||direct: g.loc_off[g.sm.einfo[place].r1] else: NO
+ if slot==NO: rv64_expr.emit_addr(g,st.a)
+ // Computing the destination can publish an address or make a call. Never evaluate it twice.
+ if late&&!_needs(g,st.a,place,base,st.c) {rv_stmt.assign_addr(g,st,ty,ra);return true}
+ dst=if direct: held else: A0;src=ZERO
+ simple=if st.b==AO_SET: !bound else: !g.sm.is_float(ty)&&!(st.b in AO_MAX,AO_MIN)
+ if simple&&rv_reg.can_simple(g,st.c,ty):
+  src=rv_reg.pinned_read(g,st.c)
+  if src==ZERO&&rv_reg.try_emit_simple(g,st.c,T1): src=T1
+ if bound&&!direct&&src!=ZERO: ld_w_fp(g,A0,slot)
+ if st.b!=AO_SET:
+  if src==ZERO:
+   rv_stmt.assign_addr(g,st,ty,ra,true,slot);return true
+  g.a.load_sz(T2,dst,0,width,g.sm.is_signed(ty))
+  rv_int.emit_int_rr(g,ao_to_bo(st.b),ty,T2,T2,src)
+  src=T2
+ elif src==ZERO:
+  if slot!=NO:
+   start=g.a.words.len
+   fresh=bound&&!_needs(g,st.a,place,base,NO)
+   rv64_expr.emit_coerce(g,st.c,ty,0)
+   if _unchanged(g,start,held) {rv_packed_opt.st_field(g,st.a,ty,A0,held);return true}
+   ld_w_fp(g,T0,slot)
+   if fresh&&!check(g,start,false,true) {rv_packed_opt.st_field(g,st.a,ty,A0,T0);return true}
+  else:
+   start,local=save(g,st.a)
+   reg=if start!=NO&&!local&&st.a==place&&_zero(g,place,base): _reg(g,place,base) else: 0
+   rv_stmt.scalar_rhs(g,st.c,ty)
+   if !check(g,start,local) {rv_packed_opt.st_field(g,st.a,ty,A0,T0);return true}
+   if reg!=0&&_unchanged(g,start,reg) {rv_packed_opt.st_field(g,st.a,ty,A0,reg);return true}
+  dst=T0;src=A0
+ if dst!=T0&&(plain||direct): rv_packed_opt.st_field(g,st.a,ty,src,dst)
+ else: guarded(g,dst,src,width)
+ true
+
+pkg guarded(g *RGen,dst,src,width uint) uses alloc:
+ // A write intersects [fp - saved, fp) exactly when its unsigned
+ // distance from fp is at least -(saved + width - 1).
+ g.stores.bound=NO
+ limit=(2+g.n_saved)*8+width-1
+ g.a.sub(T6,dst,FP)
+ g.a.sltiu(T6,T6,0-(limit as int))
+ g.a.bcc(BR_NE,T6,ZERO,2)
+ g.a.ebreak()
+ g.a.store_sz(src,dst,0,width)

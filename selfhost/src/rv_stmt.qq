@@ -31,7 +31,7 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
     if st.flag {g.a.addi(T0,T0,1);g.a.seqz(T2,T0);g.a.add(T1,T1,T2)}
     else {g.a.seqz(T2,T0);g.a.addi(T0,T0,-1);g.a.sub(T1,T1,T2)}
    else {g.a.addi(T0,T0,inc);norm_reg(g,T0,tt)}
-   st_field(g,st.a,tt,T0,A0,T1)
+   if !wide||!rv64_store.checked_step(g,st.a,tt): st_field(g,st.a,tt,T0,A0,T1)
   emit_stmt_acts(g,sid)
  elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
  elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
@@ -150,11 +150,11 @@ pkg emit_value(g *RGen,k byte,a,b,c,ty,dst uint) uses alloc mem:
  _arms(g,kind as byte,a,b,c,slot,ty)
  if agg: fp_addr(g,A0,slot)
 
-pkg sequence(g *RGen,s,n uint) uses alloc mem:
+pkg sequence(g *RGen,s,n uint,direct bool=false) uses alloc mem:
  for i..n:
   sid=g.sm.ctx.ids[s+i]
   if g.a.rv64:
-   rv64_stmt.emit_stmt(g,sid)
+   rv64_stmt.emit_stmt(g,sid,direct)
    if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
   else: emit(g,sid)
 
@@ -181,7 +181,7 @@ emit_block_val(g *RGen,s,n,slot,ty uint,bbase uint=NO) uses alloc mem:
    m=g.tcur;tail(g,sid,slot,ty)
    if k==SK_EXPR: reset_tmp(g,m)
   else:
-   if wide: rv64_stmt.emit_stmt(g,sid) else: emit(g,sid)
+   if wide: rv64_stmt.emit_stmt(g,sid,false) else: emit(g,sid)
    zero=ty!=T_VOID&&!(k in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
  if zero&&slot==VAL_A0 {g.a.li(A0,0);if pair: g.a.li(A1,0)}
  save=slot==VAL_A0&&g.clean.len>base;tmp=0
@@ -199,7 +199,7 @@ _coerce(g *RGen,eid,ty,dst uint) uses alloc mem:
  if g.a.rv64: rv64_expr.emit_coerce(g,eid,ty,dst) else: rv32_expr.emit_coerce(g,eid,ty,dst)
 
 // A local uses its register or frame slot. Other destinations have a saved address.
-pkg assign_bound(g *RGen,st Stmt,tt uint,slot uint=NO) uses alloc mem:
+pkg assign_bound(g *RGen,st Stmt,tt uint,slot uint=NO,checked bool=false) uses alloc mem:
  lid=g.sm.einfo[st.a].r1;upper=st.b==AO_MAX
  _coerce(g,st.c,tt,0)
  if is_pair(g,tt):
@@ -222,6 +222,7 @@ pkg assign_bound(g *RGen,st Stmt,tt uint,slot uint=NO) uses alloc mem:
   if g.sm.is_signed(tt): g.a.slt(T2,l,r) else: g.a.sltu(T2,l,r)
  g.a.bcc(BR_EQ,T2,ZERO,2);g.a.mv(T0,A0)
  if slot==NO: st_loc_from(g,T0,lid,tt)
+ elif checked {g.a.mv(A0,T1);rv64_store.guarded(g,A0,T0,g.sm.ty_size(tt))}
  else: st_field(g,st.a,tt,T0,T1)
 
 // The RHS can still read the old value, even when the destination is a local.
@@ -248,18 +249,26 @@ _assign_aggregate(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
  if hosted&&ts<=2048&&n<=inline_bytes(g): rv_inline_copy.emit(&g.a,T0,FP,n,offsets,0,-(ts as int))
  else {fp_addr(g,T1,ts);emit_copy(g,T0,T1,n,offsets)}
 
-// Evaluate the destination once and save its address across the right-hand side.
-pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
- if st.b==AO_SET&&!is_scalar(g.sm,tt) {_assign_aggregate(g,st,tt,ra);return}
+// Evaluate a scalar RHS into a0 and recover the destination address in t0.
+pkg scalar_rhs(g *RGen,eid,ty uint) uses alloc mem:
  slot=alloc_w(g);st_w_fp(g,A0,slot)
+ _coerce(g,eid,ty,0)
+ ld_w_fp(g,T0,slot)
+
+pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct,checked bool=false,slot uint=NO) uses alloc mem:
+ if st.b==AO_SET&&!is_scalar(g.sm,tt) {_assign_aggregate(g,st,tt,ra);return}
  if st.b==AO_SET:
-  _coerce(g,st.c,tt,0)
-  ld_w_fp(g,T0,slot)
+  scalar_rhs(g,st.c,tt)
   st_field(g,st.a,tt,A0,T0)
   return
+ start=NO;local=false
+ if checked: start,local=rv64_store.save(g,st.a)
+ bound=slot!=NO
+ if !bound {slot=alloc_w(g);st_w_fp(g,A0,slot)}
+ elif !g.stores.fresh: start=NO
  if st.b==AO_QQ {emit_opt_assign(g,st,tt,slot);return}
  if !g.a.rv64&&g.sm.is_float(tt) {set_err(g,"riscv32-raw: floating-point not supported on RV32IM");return}
- if st.b in AO_MAX,AO_MIN {assign_bound(g,st,tt,slot);return}
+ if st.b in AO_MAX,AO_MIN {assign_bound(g,st,tt,slot,checked);return}
  bop=ao_to_bo(st.b);if bop==0: bop=BO_ADD
  pair=is_pair(g,tt);pair_rhs=pair&&!(bop in BO_SHL,BO_SHR)
  if g.a.rv64: rv64_expr.emit_coerce(g,st.c,bk_util.fp_rhs(tt),0)
@@ -271,4 +280,5 @@ pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
  if g.a.rv64: rv64_expr.emit_bin_op(g,bop,tt)
  elif pair: rv32_expr.emit_bin64(g,bop,tt)
  else: rv32_expr.emit_bin32(g,bop,tt)
- ld_w_fp(g,base,slot);st_field(g,st.a,tt,A0,base)
+ if checked&&rv64_store.check(g,start,local,bound) {ld_w_fp(g,T0,slot);rv64_store.guarded(g,T0,A0,g.sm.ty_size(tt))}
+ else {ld_w_fp(g,base,slot);st_field(g,st.a,tt,A0,base)}

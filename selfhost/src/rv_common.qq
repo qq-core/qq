@@ -39,6 +39,7 @@ struct Asm:
 
 struct RGen:
  packed_refs bk_packed.Refs
+ stores rv64_store.Facts
  sm *Sema; a Asm; ro Buf; ro_map map.StrMap
  glob_off, fn_pos, fn_end, fn_fxs, fn_fxe, ca_off, vtbl_off, loc_off, loc_ty, loc_reg, loc_wt, iter_slot, sc_s, sc_e, sc_cpts, brks, cnts Vec<uint>
  loc_nopin, fn_inl Vec<byte>
@@ -353,6 +354,7 @@ pub import rv_slice: intern_ro
 emit_str_eq_lit_a0(g *RGen, lit str) uses alloc mem { ld_fat_pair(&g.a, A0, A1, A0); ro = intern_ro(g, lit); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, lit.len); call_rt(g, RT_STR_EQ) }
 
 reset_fn(g *RGen, fid uint):
+ g.stores.reset()
  g.cur_fn = fid; g.fn_fx_start = g.a.fixups.len; g.fn_nodes = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear()
  g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.iter_slot.clear()
  g.n_saved = 0; g.self_reg = 0; g.sret_reg = 0; g.is_leaf = false; g.frameless = false; g.used_fp = false; g.has_frame_temp = false; g.tco_pos = NO; g.tco_acc_reg = 0

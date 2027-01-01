@@ -120,6 +120,36 @@ _countdown(p const *byte,off,n,pc,dest,w uint,st,nx *RvState):
  arm.countdown=st.index.limit-1
  rv_set_reg(arm,r,3,st.addr_lo[r],hi)
 
+// Only the checked path reaches this store with a known distance from FP.
+// A branch into the sequence visits each remaining instruction normally.
+_guarded_store(st *RvState,p const *byte,off,n,pc,base uint,is_fn *Vec<uint>) bool:
+ if pc+4>=n||!st.nonlocal_frame||!st.fp_ok||st.fp!=0||st.sv==0||st.countdown!=0: return false
+ for j in 1..5:
+  if rv_bget(is_fn,pc+j): return false
+ pos=off+pc*4
+ // SUB t6,base,s0 followed by SLTIU t6,t6,-distance and BNEZ t6,+8.
+ cmp=rvt.read(p,pos+4)
+ if (cmp&0xfffff)!=0xfbf93||rvt.read(p,pos+8)!=0x000f_9463||rvt.read(p,pos+12)!=0x0010_0073: return false
+ store=rvt.read(p,pos+16)
+ if (store&0xfe0f_cfff)!=((base<<15)|0x23): return false
+ width=(1<<((store>>12)&3)) as int
+ floor=rv_save_floor(st)
+ if rv_sext(cmp>>20,12)+width-1>floor: return false
+ // A loop may join a local pointer with a call result. Check its entire local range.
+ k,blo,bhi=rv_store_base(st,base)
+ // A pointer loaded after publication can already need this proof before the first call.
+ if !st.addr_uncertain&&k!=2: return false
+ if k==1||k==3&&(blo<st.sp||bhi>floor-width): return false
+ ok,first=rv_add_off(st.sp,1-width)
+ if !ok: return false
+ // The write can still change any local spill below the saved words.
+ rv_set_reg(st,31,0,0,0)
+ st.index=bounds.Index{}
+ rv_forget_recent_store(st)
+ vk,lo,hi=rv_reg_info(st,(store>>20)&31)
+ if floor>st.sp: rv_mem_store_bound(st,first,floor-width,width,vk,lo,hi)
+ true
+
 /// Checks reachable RV64 paths for aligned calls and balanced saved-register frames.
 _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVerifyRes uses alloc mem:
  n=size/4
@@ -152,6 +182,8 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
     andi=st.andi
     st.andi=rv_next_andi(andi,w)
     rv_offset_step(&st,w)
+    if w in 0x4085_0fb3,0x4082_8fb3&&_guarded_store(&st,p,off,n,pc,(w>>15)&31,is_fn):
+     pc+=5;st.pc=pc;continue
     if op==0x63:
      t=((pc * 4) as int)+_bimm(w)
      single=st.countdown==1

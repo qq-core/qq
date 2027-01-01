@@ -25,3 +25,70 @@ _mix(base int) int:
 
 test "conditional arithmetic widens signed locals on either side":
  assert(_mix(10)==3&&_mix(-10)==-3)
+
+struct Stats: count uint,bins uint[2]
+struct Task: next uint,stats Stats
+struct Queue: current *Task
+
+Task.record(n uint): next=n
+
+_advance(t *Task,n uint) uint:
+ assert(t.next!=0)
+ t.stats.count+=n
+ 7
+
+_select(calls *uint) uint:
+ *calls+=1
+ 1
+
+_step(t *Task,q *Queue,n uint):
+ pending=0
+ t.next=(&pending) as uint
+ q.current.stats.count+=1
+ t.stats.count+=_advance(t,n)
+ (*t).stats.count++
+ calls=0
+ t.stats.bins[_select(&calls)]+=t.stats.count
+ q.current.record(t.stats.count)
+ assert(calls==1)
+ t.next=0
+
+test "field updates read the new count and evaluate the index once":
+ task=Task{0,Stats{6,[2,3]}}
+ other=Task{0,Stats{0,[0,0]}}
+ q=Queue{current=&other}
+ _step(&task,&q,14)
+ assert(other.next==28&&other.stats.count==1)
+ assert(task.next==0&&task.stats.count==28&&task.stats.bins==[2,31])
+
+_record_indexed(owner,t *Task,n uint):
+ pending=0
+ owner.next=(&pending) as uint
+ delta=_advance(owner,n)
+ values=[1,2,3,4,delta]
+ with t
+ next+=values[n]*n/values[n-1]
+ owner.next=0
+
+test "a bound field keeps its destination across an indexed division":
+ owner=Task{0,Stats{1,[2,3]}}
+ task=Task{11,Stats{2,[3,4]}}
+ _record_indexed(&owner,&task,4)
+ assert(task.next==18&&owner.stats.count==5&&owner.next==0)
+
+Task.record_groups(owner *Task,a,b,c,d,e,f uint,last *Task):
+ dst=last
+ pending=0
+ owner.next=(&pending) as uint
+ delta=_advance(owner,a+b+c)
+ if d!=0: dst.next=d+e+f+delta
+ self.stats.count+=delta
+ owner.next=0
+
+test "a copied stack argument remains the destination after a call":
+ task=Task{3,Stats{1,[2,3]}}
+ owner=Task{0,Stats{2,[3,4]}}
+ last=Task{11,Stats{3,[4,5]}}
+ task.record_groups(&owner,1,2,3,4,5,6,&last)
+ assert(owner.next==0&&owner.stats.count==8)
+ assert(task.next==3&&task.stats.count==8&&last.next==22)

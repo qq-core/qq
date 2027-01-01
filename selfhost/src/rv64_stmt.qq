@@ -17,7 +17,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  for pi..f.par_n: push_imp(g, pi, true)
  rv_stmt.requirements(g,fid)
  if f.body_n==0 {_emit_default_ret(g);return}
- rv_stmt.sequence(g,f.body_s,f.body_n-1)
+ rv_stmt.sequence(g,f.body_s,f.body_n-1,true)
  lsid=g.sm.ctx.ids[f.body_s+f.body_n-1]
  lst=g.sm.ctx.stmts[lsid]
  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
@@ -99,16 +99,18 @@ pkg emit_return(g *RGen,eid uint) uses alloc mem:
   _finish_ret_slot(g, rs, sk)
  else { if eid != NO { rv64_expr.emit_val(g, eid, 0) }; _emit_default_ret(g) }
 
-emit_stmt(g *RGen, sid uint) uses alloc mem:
- if !g.a.bt.locations() {rv_stmt.emit(g,sid);return}
+// Function and inline bodies emit direct statements. Nested blocks pass their own reachability.
+emit_stmt(g *RGen,sid uint,direct bool=true) uses alloc mem:
+ if !g.a.bt.locations() {rv64_store.emit(g,sid,direct);return}
  saved = g.a.bt.here; st = g.sm.ctx.stmts[sid]
  rv64_cfi.statement(g,st)
- rv_stmt.emit(g,sid)
+ rv64_store.emit(g,sid,direct)
  g.a.bt.here = saved
 
 pkg emit_assign(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
  te = g.sm.ctx.exprs[st.a]
  if te.kind == EK_IDENT && te.s == "_" { rv64_expr.emit_val(g, st.c, 0); return }
+ if rv64_store.checked_assign(g,sid,st,si): return
  if rv64_opt.try_assign_fast(g, sid, st, si): return
  if si.is_new { if is_scalar(g.sm, si.var_ty) { rv64_expr.emit_val(g, st.c, 0); st_loc(g, si.var_id, si.var_ty) } else: rv64_expr.emit_val(g, st.c, g.loc_off[si.var_id]); return }
  tt = g.sm.einfo[st.a].ty; aei = g.sm.einfo[st.a]
