@@ -118,6 +118,20 @@ put(d *collections.Deque<Token>,i uint) bool uses state: d.set(i,Token{})
     locks = {"sync.Mutex.acquire", "sync.Mutex.release"}
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     assert sites == locks | {"par.LockGuard.close"}, sites
+    # Swapping an integer, boolean, plain enum or function pointer needs only the mutex operations.
+    d = report("""import std/par
+enum Phase: Idle,Ready
+step(n uint) uint: n+1
+swap(i *par.Locked<uint>,b *par.Locked<bool>,p *par.Locked<Phase>,
+ g *par.Locked<fn(uint) uint>) uses sync:
+ _=i.swap(1)
+ _=b.swap(true)
+ _=p.swap(Phase.Ready)
+ _=g.swap(step)
+""")
+    sites = sorted(r["fn"] for r in d["reachable_trust_sites"])
+    if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != sorted(locks):
+        raise AssertionError(sites)
     # Writers wake existing waiters without allocating a condition variable.
     d = report("import std/par\nset(v *par.SharedLock<uint>) uses sync: v.set(7)\n")
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
