@@ -88,25 +88,25 @@ pkg arithmetic(g *CGen,ty byte,id,lhs,rhs uint,op byte) uses alloc mem:
  _finish(g,ty,id)
 
 pkg shift(g *CGen,v ir.Inst,id uint) uses alloc mem:
- _start(g,v.ty,id)
  if v.op==ir.SHR&&types.signed(v.ty):
-  // Unsigned operations give a sign-filled right shift for negative inputs.
+  // The shared helper masks the count and keeps the result in the input range.
+  decl(g,v.ty,id)
+  w(g,"=(")
+  w(g,scalar(v.ty))
+  cgen.shift_right(g,false)
   name(g,v.x)
-  w(g,"<0?~(~(uint64_t)")
-  name(g,v.x)
-  w(g,">>")
-  _count(g,v.y)
-  w(g,"):")
+  w(g,"),(uint64_t)(")
+  name(g,v.y)
+  w(g,"));\n")
+  return
+ _start(g,v.ty,id)
  w(g,"(uint64_t)")
  name(g,v.x)
  w(g,if v.op==ir.SHL: "<<" else: ">>")
- _count(g,v.y)
- _finish(g,v.ty,id)
-
-_count(g *CGen,id uint) uses alloc mem:
  w(g,"((uint64_t)")
- name(g,id)
+ name(g,v.y)
  w(g,"&63u)")
+ _finish(g,v.ty,id)
 
 pkg cast(g *CGen,v ir.Inst,id uint) uses alloc mem:
  _start(g,v.ty,id)
