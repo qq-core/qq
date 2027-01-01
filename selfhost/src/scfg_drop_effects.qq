@@ -250,6 +250,8 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   dst=_local(cfg,o.dst,n)
   if dst>=lc.nloc||lc.elig[dst]!=0: continue
   ty=sm.einfo[o.origin_expr].ty
+  // An unpack move names the tuple and carries its field index in aux.
+  if o.subkind==1: ty=struct_field(sm,ty,LitField{},o.aux)
   if is_owns_ty(sm,ty): _bind(lc,dst,ty,o.span.file,o.span.line,o.span.col,false)
  if !lc.active&&!discards:
   possible=false
@@ -269,7 +271,7 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   // already recorded their explicit cleanup during type checking.
   if o.kind==SC_DROP&&o.subkind==0:
    i=_local(cfg,o.place,n)
-   if i<lc.nloc&&(o.aux>=sm.ctx.stmts.len||!(sm.ctx.stmts[o.aux].kind in SK_ASSIGN,SK_DECL)): lc.elig[i]=0
+   if i<lc.nloc&&(o.aux>=sm.ctx.stmts.len||!(sm.ctx.stmts[o.aux].kind in SK_ASSIGN,SK_DECL,SK_UNPACK)): lc.elig[i]=0
   // An owned optional payload has its own type and cleanup site, even without a declaration.
   if o.kind==SC_MOVE&&o.flags==SC_BIND_PAYLOAD:
    i=_local(cfg,o.dst,n)

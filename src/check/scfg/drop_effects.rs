@@ -212,17 +212,18 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
     for (i, &(_, ty, _)) in f.params.iter().enumerate() {
         if facts.owns(ty) { owners[i] = Some(Owner::new(f.id, f.span, ty)); }
     }
-    // Keep the first store's declaration site, including for a later replacement.
-    for &op in &cfg.ops {
-        if op.kind != SC_MOVE || op.origin_expr == SC_NO { continue; }
-        let Some(dst) = slot(op.dst) else { continue };
-        if owners[dst].is_some() { continue; }
-        let ty = c.ty_of(ExprId(op.origin_expr));
-        if facts.owns(ty) { owners[dst] = Some(Owner::new(f.id, site(op), ty)); }
-    }
     if owners.iter().all(Option::is_none) && !cfg.ops.iter().any(|o| o.kind == SC_DROP && o.subkind == 2
         || o.kind == SC_MOVE || o.kind == SC_EXIT && o.subkind == SC_BRANCH && o.flags == SC_PROPAGATE) { return; }
-    let mut sites = vec![None; size];
+    let mut sites = vec![(SC_NO, 0); size]; // (cleanup statement, unpack field)
+    for &op in &cfg.ops {
+        if op.kind != SC_MOVE || op.origin_expr == SC_NO { continue; }
+        let Some(dst) = slot(op.dst).filter(|&i| owners[i].is_none()) else { continue };
+        let ty = if op.subkind == 1 {
+            sites[dst].1 = op.aux;
+            solve::unpack_ty(c, op).unwrap_or(c.types.error)
+        } else { c.ty_of(ExprId(op.origin_expr)) };
+        if facts.owns(ty) { owners[dst] = Some(Owner::new(f.id, site(op), ty)); }
+    }
     let mut writes = vec![0; size];
     writes[..n].fill(1);
     let mut operands = Operands::new(cfg);
@@ -232,10 +233,9 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         // already recorded their explicit cleanup during type checking.
         if op.kind == SC_DROP && op.subkind == 0 && let Some(i) = slot(op.place) {
             match c.program.arena.stmts.get(op.aux as usize) {
-                Some((Stmt::Assign { .. } | Stmt::DeclVar { value: Some(_), .. }, _)) => {
-                    if op.flags == 0 && owners[i].is_some_and(|owner| owner.ty.0 == op.target) { sites[i] = Some(StmtId(op.aux)); }
-                }
-                Some((Stmt::DeclVar { .. }, _)) => {}
+                Some((Stmt::Assign { .. } | Stmt::Unpack { .. } | Stmt::DeclVar { value: Some(_), .. }, _))
+                    if op.flags == 0 && owners[i].is_some_and(|owner| owner.ty.0 == op.target) => sites[i].0 = op.aux,
+                Some((Stmt::Assign { .. } | Stmt::Unpack { .. } | Stmt::DeclVar { .. }, _)) => {}
                 _ => owners[i] = None,
             }
         }
@@ -273,7 +273,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         // Keep normal receiver reads and borrows live. Only whole-value transfers
         // disarm a binding. Partial moves and replacement need separate field plans.
         let mut invalidate = |pid: u32| {
-            if let Some(p) = cfg.places.get(pid as usize) && p.root_kind == SC_ROOT_LOCAL { sites[p.root as usize] = None; }
+            if let Some(p) = cfg.places.get(pid as usize) && p.root_kind == SC_ROOT_LOCAL { sites[p.root as usize].0 = SC_NO; }
         };
         let mut id = op.origin_expr;
         let transfer = match op.kind {
@@ -308,7 +308,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             _ => None,
         };
         if let Some(i) = transfer && owners[i].is_some() {
-            if id == SC_NO { sites[i] = None; }
+            if id == SC_NO { sites[i].0 = SC_NO; }
             else { disarms.entry(i).or_default().push(ExprId(id)); }
         }
         if matches!(op.kind, SC_ASSIGN | SC_COPY) && let Some(i) = slot(op.dst) {
@@ -418,7 +418,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             let mut owner = owners[i].unwrap();
             if exits & (1 << (i - base)) != 0 { owner.trusted &= scope[i]; }
             let site_of = |i: usize| if i < n { Some(Binding::Param(f.id, i)) }
-                else { sites.get(i).copied().flatten().map(|sid| Binding::Local(sid, 0)) };
+                else { sites.get(i).and_then(|&(sid, k)| (sid != SC_NO).then_some(Binding::Local(StmtId(sid), k as usize))) };
             let binding = site_of(i);
             let field = fields.get(i).and_then(|(parent, member)| Some((site_of(parent)?, member, owners[parent]?)));
             let mut disarm = Vec::new();

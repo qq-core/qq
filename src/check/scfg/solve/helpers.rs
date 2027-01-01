@@ -64,7 +64,7 @@ pub(super) fn copy_dep_place(place: u64, dst: u64, src: u64) -> Option<u64> {
     if tag != source { return None; }
     Some(suffix[..len].iter().rev().fold(dst, |key, &field| compose_field(key, field)))
 }
-pub(super) fn unpack_ty(c: &Checked, op: ScfgOp) -> Option<crate::types::TyId> {
+pub(in crate::check::scfg) fn unpack_ty(c: &Checked, op: ScfgOp) -> Option<crate::types::TyId> {
     let Ty::Struct(s) = c.types.get(c.ty_of(ExprId(op.origin_expr))) else { return None };
     c.types.structs[s.0 as usize].fields.get(op.aux as usize).map(|f| f.ty)
 }

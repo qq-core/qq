@@ -6,7 +6,7 @@ pub(super) mod drop_mut;
 mod captured_close;
 use captured_close::{DIAG_CAPTURE_CLOSE, DIAG_OWNED_CLOSE, DIAG_CAPTURE_ELEMENT, DIAG_CAPTURE_MOVE};
 mod helpers;
-pub(super) use helpers::place_key;
+pub(super) use helpers::{place_key, unpack_ty};
 mod diagnostic_sites;
 pub(super) mod diag_timeline;
 use diagnostic_sites::{emit, emit_view_read};
