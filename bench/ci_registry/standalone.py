@@ -215,6 +215,7 @@ def suites(c):
         ("test_wasm_parity_metadata", []),
         ("test_wasm_runner_paths", c.sh),
         ("test_wasm_wasi_argc", c.both),
+        ("test_whole_programs", c.sh),
         ("test_win_c11_mkdir", [*c.both]),
         ("test_win_c11_positioned_io", [*c.pair, "--allow-missing"]),
         ("test_win_env_names", [*c.sh, "--allow-build-only"]),

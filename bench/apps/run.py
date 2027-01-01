@@ -13,13 +13,12 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-import fixtures
-
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import split_qq_tests, tokenize_batch
 from direct_host import unique_fields
 from measure import ROOT, RUN_A64, require_tools, round_orders, run
+from apps import fixtures
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
 TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
