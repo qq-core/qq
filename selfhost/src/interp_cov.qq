@@ -3,7 +3,7 @@
 import std/cell
 
 pkg struct Session:
- functions,initializers,failures,statements,branches,loops,arms,tags Vec<uint>
+ functions,initializers,failures,statements,branches,loops,arms,subjects,tags Vec<uint>
  errors Vec<cli_cov.Errors>
  hits Vec<byte>
  complete bool
@@ -11,7 +11,7 @@ pkg struct Session:
 pkg empty_session() Session:
  Session{
   functions=vec.new<uint>() initializers=vec.new<uint>() failures=vec.new<uint>() statements=vec.new<uint>()
-  branches=vec.new<uint>() loops=vec.new<uint>() arms=vec.new<uint>() tags=vec.new<uint>()
+  branches=vec.new<uint>() loops=vec.new<uint>() arms=vec.new<uint>() subjects=vec.new<uint>() tags=vec.new<uint>()
   errors=vec.new<cli_cov.Errors>() hits=vec.new<byte>()
  }
 
@@ -21,7 +21,7 @@ pkg prepare(plan *cli_cov.Plan) Session uses alloc mem:
  Session{
   functions=plan.functions.take() initializers=plan.initializers.take()
   failures=plan.failures.take() statements=plan.statements.take()
-  branches=plan.branches.take() loops=plan.loops.take() arms=plan.arms.take()
+  branches=plan.branches.take() loops=plan.loops.take() arms=plan.arms.take() subjects=plan.subjects.take()
   errors=plan.errors.take() =tags hits=vec.zeros<byte>(plan.sites.len)
  }
 
@@ -29,7 +29,7 @@ pkg Session.take(finished bool) Session:
  Session{complete=finished
   functions=functions.take() initializers=initializers.take()
   failures=failures.take() statements=statements.take()
-  branches=branches.take() loops=loops.take() arms=arms.take()
+  branches=branches.take() loops=loops.take() arms=arms.take() subjects=subjects.take()
   errors=errors.take() tags=tags.take() hits=hits.take()
  }
 
@@ -41,6 +41,7 @@ pkg Session.close() uses alloc:
  branches.close()
  loops.close()
  arms.close()
+ subjects.close()
  errors.close()
  tags.close()
  hits.close()
@@ -68,6 +69,7 @@ pkg Session.enter(fid uint): _mark(&hits,&functions,fid)
 pkg Session.initializer(gi uint): _mark(&hits,&initializers,gi)
 pkg Session.stmt(sid uint): _mark(&hits,&statements,sid)
 pkg Session.failure(sid uint): _mark(&hits,&failures,sid)
+pkg Session.match_subject(start uint,entering bool): _mark(&hits,&subjects,start,entering)
 pkg Session.arm(index uint): _mark(&hits,&arms,index)
 pkg Session.branch(eid uint,taken bool): _mark(&hits,&branches,eid,taken)
 pkg Session.loop(sid uint,taken bool): _mark(&hits,&loops,sid,taken)

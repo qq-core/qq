@@ -37,32 +37,39 @@ _branches(out *Buf,rows const []Site,tested *Vec<DecisionLine>) uses alloc mem:
  use edges=vec.new<DecisionEdge>()
  reorder=false
  for i,s in rows:
-  if !(s.kind in "match_arm","branch"): continue
+  if !(s.kind in "match_arm","branch","subject","match_test"): continue
   if s.decision_line!=0: reorder=true
   edges.push(DecisionEdge{idx=i,line=_line(&rows[i]),col=_col(&rows[i]),function=s.function,outcome=s.outcome,branch=s.kind=="branch"})
  // Restore decision order for nested matches and multiline operands.
  if reorder: sort.sort_by(edges[..],_cmp_edge)
  i=0;block=0;hit=0
+ found=0
  while i<edges.len:
   start=i
   first=edges[i]
   seen=false;separate=false
+  entered=false
   while i<edges.len&&_decision(first,edges[i])==0:
    edge=&rows[edges[i].idx]
-   seen|=edge.hit
+   if edge.kind=="subject": entered|=edge.hit
+   else: seen|=edge.hit
    separate|=edge.decision_line!=0&&edge.decision_line!=edge.line
    i++
   // A multiline match expression can have no other probe on the decision line.
-  if separate: tested.push(DecisionLine{first.line seen})
+  if separate: tested.push(DecisionLine{first.line seen||entered})
+  ordinal=0
   for j in start..i:
    edge=&rows[edges[j].idx]
+   if edge.kind in "subject","match_test": continue
    taken=edge.hit
    if taken: hit++
    out.push("BRDA:");out.push_u64(first.line);out.push_byte(',')
-   out.push_u64(block);out.push_byte(',');out.push_u64(j-start)
+   out.push_u64(block);out.push_byte(',');out.push_u64(ordinal)
+   ordinal++
    out.push(if taken: ",1\n" elif seen: ",0\n" else: ",-\n")
+  found+=ordinal
   block++
- _count(out,"BRF:",edges.len);_count(out,"BRH:",hit)
+ _count(out,"BRF:",found);_count(out,"BRH:",hit)
 
 _record(out *Buf,rows const []Site) uses alloc mem:
  out.push("SF:");out.push(rows[0].file);out.push_byte('\n')

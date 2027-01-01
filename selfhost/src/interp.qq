@@ -405,12 +405,15 @@ exec_if_val(vm *Vm,id,rslot,rty uint,tail bool=false) uses alloc mem io sync net
  if d.eb_n > 0: exec_block_val(vm,d.eb_s,d.eb_n,rslot,rty,NO,tail)
 
 exec_match_val(vm *Vm,scrut,a_s,a_n,rslot,rty uint,tail bool=false) uses alloc mem io sync net:
+ measured=a_n>0&&a_s<vm.coverage.subjects.len
+ if measured: vm.coverage.match_subject(a_s,true)
  sm=vm.sm;sty,is_ep=bk_match.subject(sm,scrut)
  sa=vm.temp_slot(sty)
  if vm.flow!=FL_NONE: return
  if is_ep {pa=eval_val(vm,scrut,NO);if vm.flow==FL_NONE: mem_copy(vm,sa,pa,vm.sm.ty_size(sty),0,vm.last_prov)}
  else: eval_into(vm,scrut,sty,sa)
  if vm.flow!=FL_NONE: return
+ if measured: vm.coverage.match_subject(a_s,false)
  for i..a_n:
   arm_idx=a_s+i;ar=&sm.ctx.arms[arm_idx];hit=NO
   for j..ar.p_n {if pat_hit(vm,sa,sty,ar.p_s+j) {hit=j;break};if vm.flow!=FL_NONE: return}

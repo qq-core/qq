@@ -191,6 +191,8 @@ pkg Report.finish(opts const *cli_coverage_flags.Options,json bool,extra *Buf) b
   written=ok&&sites.len>0&&cli_coverage_lcov.write(opts.lcov,sites[..],files[..])
   artifact=written
   ok=written
+  // A match subject contributes line and decision hits only in LCOV.
+  sites.retain(|s|!(s.kind in "subject","match_test"))
  if json: _append_json(extra,opts.minimum,artifact)
  elif empty: io.eprintln("Coverage unavailable: no tests selected")
  else: _print_summary(opts.minimum)

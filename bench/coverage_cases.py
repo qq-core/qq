@@ -150,6 +150,47 @@ def check_lcov(check, root):
         if not set(expected).issubset(lines):
             raise AssertionError(lines)
 
+    # A partial match can evaluate the first operand and select no arm.
+    subject = """\
+mut calls int=0
+mark(b bool) bool uses state:
+ calls+=1
+ b
+choose(x int) int uses state:
+ if x<0: return 0
+ m int=(
+  match (
+   mark(x>0)&&
+   mark(x>1)
+  ) {true => 1}
+ )
+ m
+test "bypass": assert(choose(-1)==0&&calls==0)
+test "skip": assert(choose(0)==0&&calls==1)
+test "both": assert(choose(2)==1&&calls==2)
+"""
+    for case, left, right, taken in (('bypass', 0, 0, '-'), ('skip', 1, 0, '0'), ('both', 1, 1, '1')):
+        partial = check(subject, '-k', case, '--lcov', info)
+        if partial['total'] != 15 or kind_counts(partial, 'match_arm') != (right, 1):
+            raise AssertionError(partial)
+        require(records(), f'DA:8,{left}', f'DA:9,{left}', f'DA:10,{right}', f'BRDA:8,1,0,{taken}', 'BRF:5')
+
+    # Entering the subject can return from the function before any pattern runs.
+    early = """\
+choose(n ?int) int:
+ m int=(
+  match (
+   n ?? return 7
+  ) {0 => 11}
+ )
+ m
+test "exit": assert(choose(none)==7)
+test "miss": assert(choose(2)==0)
+"""
+    for case, taken in (('exit', '-'), ('miss', '0')):
+        check(early, '-k', case, '--lcov', info)
+        require(records(), 'DA:3,1', 'DA:4,1', f'BRDA:3,0,0,{taken}')
+
     coverage = check(MULTILINE, '-k', 'skip', '--lcov', info)
     lines = records()
     # A skipped operand is still a branch hit. A separate operator or

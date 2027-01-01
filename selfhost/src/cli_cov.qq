@@ -14,12 +14,12 @@ struct Plan:
  strings pool.Pool
  file,function str
  sites Vec<Site>
- measures_sdk bool
- functions,initializers,failures,statements,branches,loops,arms Vec<uint>
+ measures_sdk,lcov bool
+ functions,initializers,failures,statements,branches,loops,arms,subjects Vec<uint>
  instances Vec<Instance>
  errors Vec<Errors>
 
-pkg new() Plan: Plan{strings=pool.pool_new()}
+pkg new(lcov bool) Plan: Plan{strings=pool.pool_new() =lcov}
 
 Plan.close() uses alloc:
  sites.close()
@@ -31,6 +31,7 @@ Plan.close() uses alloc:
  branches.close()
  loops.close()
  arms.close()
+ subjects.close()
  instances.close()
  errors.close()
 
@@ -169,6 +170,21 @@ Plan.add(kind str,line,col uint,error str="",outcome str="") uint uses alloc:
  sites.push(Site{=file =function =kind =line =col error=label =outcome})
  id
 
+// The subject can return before any pattern is tested. Keep its entry
+// separate from reaching the arms, which may all miss in a partial match.
+Plan.match_subject(ctx const *Ctx,eid,start,n,source_file uint) uses alloc:
+ if !lcov||n==0||arms[start]==NO: return
+ value=&ctx.exprs[eid]
+ at=arms[start]
+ if value.file!=source_file||value.line==0||value.col==0: return
+ subjects.grow_fill(start+1,NO)
+ if subjects[start]!=NO: return
+ id=add("subject",value.line,value.col)
+ subjects[start]=id
+ sites[id].decision_line=sites[at].decision_line
+ sites[id].decision_col=sites[at].decision_col
+ _=add("match_test",sites[at].decision_line,sites[at].decision_col)
+
 // A grouped handler can run for just one of its tags. Use the token span
 // when available, otherwise keep the source location of the operation.
 Plan.tag(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str) uses alloc mem:
@@ -274,7 +290,8 @@ Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc m
   loops[sid]=first
   if k==SK_FOR_RANGE: condition(ctx,st.filter)
   elif k==SK_FOR_ITER: condition(ctx,st.b)
- if k==SK_FAIL||(k==SK_GUARD&&st.b==GK_FAIL):
+ if k==SK_MATCH: match_subject(ctx,st.a,st.b,st.c,st.file)
+ elif k==SK_FAIL||(k==SK_GUARD&&st.b==GK_FAIL):
   failures[sid]=sites.len
   tag(src,lines,st.s,st.line,st.col,"fail")
   if k==SK_FAIL&&st.b!=0:
@@ -290,7 +307,9 @@ Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses all
   // The generated owner selection repeats the optional or catch decision.
   if ex.flag: return
   if_sites(ctx,ex.a)
- elif k==EK_MATCH: match_sites(ctx,ex.b,ex.c,ex.line,ex.col)
+ elif k==EK_MATCH:
+  match_sites(ctx,ex.b,ex.c,ex.line,ex.col)
+  match_subject(ctx,ex.a,ex.b,ex.c,ex.file)
  elif k==EK_BINARY:
   // The right operand identifies the skipped expression even in a chain.
   rhs=ctx.exprs[ex.c]

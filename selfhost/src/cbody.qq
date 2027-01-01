@@ -342,11 +342,16 @@ emit_match_val(g *CGen,scrut,a_s,a_n,rk,rid,rty,line uint) uses alloc mem:
  outer=g.line_site
  file=if g.has_lines(): g.sm.ctx.exprs[scrut].file else: NO
  if file!=NO: cgen_line_rows.restore(g,SourceLoc{=file =line})
+ subject=NO
+ if a_n>0: if plan=g.coverage:
+  if a_s<plan.subjects.len: subject=plan.subjects[a_s]
+ if subject!=NO: cov_emit.hit(g,subject)
  m=g.eb.len;sty=c_packed.scrutinee(g,scrut)
  wb(g,'{');st=cframe.value_lhs(g,scrut,if sty==tys.T_VOID: tys.T_U64 else: sty)
  if sty == tys.T_VOID: wb(g, '0')
  else: eb_flush(g,m)
  w(g, ";\n")
+ if subject!=NO: cov_emit.hit(g,subject+1)
  for i..a_n:
   arm_idx = a_s + i; ar = g.sm.ctx.arms[arm_idx]; b0 = g.clean.len
   if file!=NO: emit_line_dir(g,file,ar.line)

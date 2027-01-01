@@ -377,7 +377,7 @@ _cmd_test(st,n uint,cmd str) int:
   if !shared: fi++
   fpath=group[0]
   if check_paths && fs.is_file(fpath) && source_path.duplicate(&paths,&roots,fpath): continue
-  use coverage=cli_cov.new()
+  use coverage=cli_cov.new(fl.coverage.lcov.len>0)
   // A failed test can report valid hits. A root that failed before the first case cannot.
   before=failed
   started=false
