@@ -3,7 +3,7 @@ mod memory;
 use memory::{emit_addr, emit_load, emit_memop, emit_store, write_ptr_off};
 use super::extern_abi::extern_repr;
 use super::analyze::{FnInfo, LK, LoopOp, analyze_fn, bin_result_kind, branch_layout, is_self_recursive, un_result_kind};
-use super::{Intrinsic, push_u64, u64_params};
+use super::{Intrinsic, Used, push_u64, u64_params};
 use crate::mir::{ExternTy, Inst, Local, MBinOp, MUnOp, MirFn, MirProgram, RuntimeFn, Term};
 
 pub(super) fn declare(unit: &mut super::Unit, prog: &MirProgram, f: &MirFn, f_ptr_params: &[bool]) {
@@ -33,7 +33,7 @@ fn emit_sig(s: &mut String, f: &MirFn, f_ptr_params: &[bool]) {
 }
 
 pub(crate) fn emit_fn(
-    s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: &[Vec<bool>], callbacks: &[bool],
+    s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: &[Vec<bool>], used: &mut Used,
     symbols: Option<&crate::mir::Symbols>,
 ) {
     let fpp = &ptr_params[f.id.0 as usize];
@@ -88,7 +88,7 @@ pub(crate) fn emit_fn(
         if !first { s.push_str(";\n"); }
     }
     if let Some(names) = symbols { super::trap::enter(s, names, f.id); }
-    let mut ctx = Ctx { info: &info, callbacks, symbols, exprs: vec![None; f.locals as usize] };
+    let mut ctx = Ctx { info: &info, used, symbols, exprs: vec![None; f.locals as usize] };
     for (bi, bb) in f.blocks.iter().enumerate() {
         if info.label_used[bi] {
             s.push_str("bb"); push_u64(s, u64::from(bb.id.0)); s.push_str(":\n");
@@ -107,7 +107,7 @@ pub(crate) fn emit_fn(
 
 struct Ctx<'a> {
     info: &'a FnInfo,
-    callbacks: &'a [bool],
+    used: &'a mut Used,
     symbols: Option<&'a crate::mir::Symbols>,
     exprs: Vec<Option<(LK, String)>>,
 }
@@ -219,7 +219,7 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
         Inst::GlobalDataAddr(d, o) => emit_addr(s, ctx, *d, *o, "qq_globals", "(&qq_globals["),
         Inst::StackAddr(d, o) => emit_addr(s, ctx, *d, *o, "frame", "(&frame["),
         Inst::FnAddr(d, fid) => ctx.emit_def(s, *d, LK::Int, |c, out| {
-            let thunk = prog.callbacks.by_fn.get(fid).is_some_and(|&n| c.callbacks[n]);
+            let thunk = prog.callbacks.by_fn.get(fid).is_some_and(|&n| c.used.callbacks[n]);
             out.push_str(if thunk { "(uint64_t)(uintptr_t)&qq_cbfn" } else { "(uint64_t)(uintptr_t)&qq_f" });
             push_u64(out, u64::from(fid.0));
         }),
@@ -229,6 +229,7 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
                 match plan {
                     LoopOp::Product => {}
                     LoopOp::ScaledSum { acc, x, shift } => ctx.emit_def(s, *dst, LK::Int, |c, out| {
+                        c.used.scaled_sum = true;
                         out.push_str("qq_add_scaled(");
                         c.write_val(out, LK::Int, acc);
                         out.push(',');
@@ -277,7 +278,7 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
             }
         }
         Inst::CallIndirect { dst, callee, sig, args } => {
-            if let Some(&n) = sig.fn_ptr.and_then(|t| prog.callbacks.by_type.get(&t)) && ctx.callbacks[n] {
+            if let Some(&n) = sig.fn_ptr.and_then(|t| prog.callbacks.by_type.get(&t)) && ctx.used.callbacks[n] {
                 let cb = &prog.callbacks.sigs[n];
                 emit_foreign(ctx, s, *dst, args, &cb.params, cb.ret, (n as u32, Some(*callee)));
                 return;

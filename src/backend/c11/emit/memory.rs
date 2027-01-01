@@ -109,7 +109,13 @@ pub(super) fn write_ptr_off(c: &mut Ctx<'_>, out: &mut String, base: Local, off:
         c.write_val(out, LK::Ptr, base);
         return;
     }
-    out.push_str(if is_sub { "qq_ptr_sub(" } else { "qq_ptr_add(" });
+    if is_sub {
+        c.used.ptr_sub = true;
+        out.push_str("qq_ptr_sub(");
+    } else {
+        c.used.ptr_add = true;
+        out.push_str("qq_ptr_add(");
+    }
     c.write_val(out, LK::Ptr, base);
     out.push(',');
     c.write_val(out, LK::Int, off);
@@ -119,6 +125,7 @@ pub(super) fn write_ptr_off(c: &mut Ctx<'_>, out: &mut String, base: Local, off:
 pub(super) fn allocation_offset(
     c: &mut Ctx<'_>, out: &mut String, base: Local, off: Local, w: super::super::ptr_params::Window,
 ) {
+    c.used.extent = true;
     let extent = |c: &mut Ctx<'_>, s: &mut String| {
         s.push_str("(QQ_EXTENT(");
         c.write_val(s, LK::Ptr, base);

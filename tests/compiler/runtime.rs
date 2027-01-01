@@ -76,6 +76,51 @@ fn c_allocation_and_socket_calls() {
 }
 
 #[test]
+fn c11_address_helpers_follow_lowered_operations() {
+    let emit = |src| {
+        let (_, _, mir) = compile_src(src).unwrap();
+        c11::emit_c(&mir, mir.main_fn, false)
+    };
+    let zero = emit("main() uint uses mem:\n a byte[2]\n p=a.ptr\n _=p+1\n *(p+0) as uint\n");
+    assert!(!zero.contains("qq_ptr_") && !zero.contains("QQ_EXTENT") && !zero.contains("qq_add_scaled"));
+    let sub = emit("main() uint uses mem:\n a byte[2]\n p=&a[1]\n *(p-1) as uint\n");
+    assert!(sub.contains("*qq_ptr_add(") && sub.contains("*qq_ptr_sub("));
+    let scaled = emit("compute(a *uint,n uint) uint uses mem:
+ v=0
+ for i..n: v=v+(*(a+(i<<3))*5+1)
+ v
+main() uint uses mem:
+ x uint[2]=[2,3]
+ compute(x.ptr,x.len)
+");
+    assert!(scaled.contains("#define QQ_EXTENT(") && scaled.contains("uint64_t qq_add_scaled("));
+    assert!(!scaled.contains("qq_ptr_sub("));
+}
+
+#[test]
+fn c11_atomic_helpers_include_only_required_dependencies() {
+    for (op, needed) in [
+        ("load(&x)", "take ld"),
+        ("store(&x,2)\n x", "put st"),
+        ("add(&x,2)", "take put add"),
+        ("sub(&x,2)", "take put add sub"),
+        ("xchg(&x,2)", "take put xchg"),
+        ("cas(&x,3,2)", "take put cas"),
+    ] {
+        let src = format!("main() uint uses sync mem:\n x uint=3\n atomic_{op}\n");
+        let (_, _, mir) = compile_src(&src).unwrap();
+        let c = c11::emit_c(&mir, mir.main_fn, false);
+        for name in ["take", "put", "ld", "st", "add", "sub", "xchg", "cas"] {
+            let prefix = if name == "cas" { "qq_" } else { "qq_at_" };
+            let ret = if matches!(name, "put" | "st") { "void" } else { "uint64_t" };
+            let decl = format!("static inline {ret} {prefix}{name}(");
+            let expected = usize::from(needed.split_whitespace().any(|n| n == name));
+            assert_eq!(c.matches(&decl).count(), expected, "{op} {name}");
+        }
+    }
+}
+
+#[test]
 fn unix_ms_uses_wall_clock() {
     let (_, _, p) = compile_src("main() uint uses io: if 946684800000 <= sys_unix_ms() < 4102444800000: 1 else: 0\n").unwrap();
     run_all_backends("unix_ms", &p, 1, None);

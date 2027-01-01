@@ -90,6 +90,26 @@ fn emit_table(s: &mut String, table: &[(bool, &str)]) {
     }
 }
 
+// Local kind inference and loop lowering select these calls while emitting the body.
+// Keep their definitions in the common header when the C is split into multiple units.
+pub(super) fn address_helpers(u: &Used) -> String {
+    let mut helpers = String::new();
+    emit_table(&mut helpers, &[
+        (u.ptr_add, "static inline uint8_t *qq_ptr_add(uint8_t *p, uint64_t o) { return p ? p + (int64_t)o : (uint8_t*)(uintptr_t)o; }\n"),
+        (u.ptr_sub, "static inline uint8_t *qq_ptr_sub(uint8_t *p, uint64_t o) { return p ? p - (int64_t)o : (uint8_t*)(uintptr_t)(0ULL - o); }\n"),
+        // Type 2 gives the minimum remaining extent and zero for unknown sizes.
+        // Other compilers always use the integer path.
+        (u.extent, "#if defined(__has_builtin)\n#if __has_builtin(__builtin_dynamic_object_size)\n\
+                    #define QQ_EXTENT(p) ((uint64_t)__builtin_dynamic_object_size(p,2))\n#endif\n#endif\n\
+                    #ifndef QQ_EXTENT\nstatic inline uint64_t qq_unknown_extent(const void *p) { (void)p; return 0; }\n\
+                    #define QQ_EXTENT(p) qq_unknown_extent(p)\n#endif\n"),
+        (u.scaled_sum, "static inline uint64_t qq_add_scaled(uint64_t a,uint64_t x,unsigned k){\n\
+                    #if defined(__GNUC__) && !defined(__clang__)\n\
+                    return (a+x)+(x<<k);\n#else\nreturn a+x*((1ULL<<k)+1);\n#endif\n}\n"),
+    ]);
+    helpers
+}
+
 pub(super) fn emit_rt_helpers(
     s: &mut String, u: &Used, report_mode: bool, library: bool, layout: &mut super::Layout,
 ) {
@@ -99,17 +119,6 @@ pub(super) fn emit_rt_helpers(
         // declared precision when GCC's target already includes SSE2.
         s.push_str("#if defined(__GNUC__) && !defined(__clang__) && defined(__SSE2__) && __FLT_EVAL_METHOD__ == 2\n\
                     #pragma GCC target(\"fpmath=sse\")\n#endif\n");
-    }
-    if u.mem {
-        // Type 2 gives the minimum remaining extent and zero for unknown sizes.
-        // Other compilers always use the integer path.
-        s.push_str("#if defined(__has_builtin)\n#if __has_builtin(__builtin_dynamic_object_size)\n\
-                    #define QQ_EXTENT(p) ((uint64_t)__builtin_dynamic_object_size(p,2))\n#endif\n#endif\n\
-                    #ifndef QQ_EXTENT\nstatic inline uint64_t qq_unknown_extent(const void *p) { (void)p; return 0; }\n\
-                    #define QQ_EXTENT(p) qq_unknown_extent(p)\n#endif\n\
-                    static inline uint64_t qq_add_scaled(uint64_t a,uint64_t x,unsigned k){\n\
-                    #if defined(__GNUC__) && !defined(__clang__)\n\
-                    return (a+x)+(x<<k);\n#else\nreturn a+x*((1ULL<<k)+1);\n#endif\n}\n");
     }
     let write_fd = u.has(WriteFd);
     let exit_code = if report_mode {
@@ -239,23 +248,24 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
             let _ = writeln!(s, "#pragma pop_macro(\"{name}\")");
         }
         s.push_str("#endif\n");
-        s.push_str(
-            "\
-             static inline uint64_t qq_at_take(uint64_t p){uint64_t v;qq_at_enter();memcpy(&v,(const void*)(uintptr_t)p,8);return v;}\n\
-             static inline void qq_at_put(uint64_t p,uint64_t v){memcpy((void*)(uintptr_t)p,&v,8);qq_at_leave();}\n\
-             #if defined(__GNUC__) || defined(__clang__)\n\
+        let add = u.any(&[AtomicAdd, AtomicSub]);
+        let update = add || u.any(&[AtomicXchg, AtomicCas]);
+        s.push_str("#if defined(__GNUC__) || defined(__clang__)\n\
              #define QQ_AT_FAST(p,op) if(!QQ_UNLIKELY((p)&7)){op;}\n\
              #else\n\
              #define QQ_AT_FAST(p,op)\n\
-             #endif\n\
-             static inline uint64_t qq_at_ld(uint64_t p){QQ_AT_FAST(p,return __atomic_load_n((const uint64_t*)(uintptr_t)p,__ATOMIC_SEQ_CST))uint64_t v=qq_at_take(p);qq_at_leave();return v;}\n\
-             static inline void qq_at_st(uint64_t p,uint64_t v){QQ_AT_FAST(p,__atomic_store_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST);return)qq_at_enter();qq_at_put(p,v);}\n\
-             static inline uint64_t qq_at_add(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_fetch_add((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,old+v);return old;}\n\
-             static inline uint64_t qq_at_sub(uint64_t p,uint64_t v){return qq_at_add(p,0-v);}\n\
-             static inline uint64_t qq_at_xchg(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_exchange_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,v);return old;}\n\
-             static inline uint64_t qq_cas(uint64_t p,uint64_t e,uint64_t d){QQ_AT_FAST(p,__atomic_compare_exchange_n((uint64_t*)(uintptr_t)p,&e,d,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return e)uint64_t old=qq_at_take(p);if(old==e)qq_at_put(p,d);else qq_at_leave();return old;}\n\
-             #undef QQ_AT_FAST\n",
-        );
+             #endif\n");
+        emit_table(s, &[
+            (update || u.has(AtomicLoad), "static inline uint64_t qq_at_take(uint64_t p){uint64_t v;qq_at_enter();memcpy(&v,(const void*)(uintptr_t)p,8);return v;}\n"),
+            (update || u.has(AtomicStore), "static inline void qq_at_put(uint64_t p,uint64_t v){memcpy((void*)(uintptr_t)p,&v,8);qq_at_leave();}\n"),
+            (u.has(AtomicLoad), "static inline uint64_t qq_at_ld(uint64_t p){QQ_AT_FAST(p,return __atomic_load_n((const uint64_t*)(uintptr_t)p,__ATOMIC_SEQ_CST))uint64_t v=qq_at_take(p);qq_at_leave();return v;}\n"),
+            (u.has(AtomicStore), "static inline void qq_at_st(uint64_t p,uint64_t v){QQ_AT_FAST(p,__atomic_store_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST);return)qq_at_enter();qq_at_put(p,v);}\n"),
+            (add, "static inline uint64_t qq_at_add(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_fetch_add((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,old+v);return old;}\n"),
+            (u.has(AtomicSub), "static inline uint64_t qq_at_sub(uint64_t p,uint64_t v){return qq_at_add(p,0-v);}\n"),
+            (u.has(AtomicXchg), "static inline uint64_t qq_at_xchg(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_exchange_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,v);return old;}\n"),
+            (u.has(AtomicCas), "static inline uint64_t qq_cas(uint64_t p,uint64_t e,uint64_t d){QQ_AT_FAST(p,__atomic_compare_exchange_n((uint64_t*)(uintptr_t)p,&e,d,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return e)uint64_t old=qq_at_take(p);if(old==e)qq_at_put(p,d);else qq_at_leave();return old;}\n"),
+        ]);
+        s.push_str("#undef QQ_AT_FAST\n");
     }
     if mu {
         s.push_str(

@@ -58,6 +58,18 @@ impl Unit {
 
     pub(super) fn declaration_count(&self) -> usize { self.layout.declarations.len() }
 
+    // Only the function spans move. Storage precedes the insertion point.
+    pub(super) fn insert_helpers(&mut self, helpers: &str) {
+        if helpers.is_empty() { return; }
+        let layout = &mut self.layout;
+        let Some(first) = layout.declarations.first() else { return; };
+        self.source.insert_str(first.span.start, helpers);
+        for f in layout.declarations.iter_mut().chain(&mut layout.bodies) {
+            f.span.start += helpers.len();
+            f.span.end += helpers.len();
+        }
+    }
+
     pub(super) fn define(&mut self, index: usize, body: impl FnOnce(&mut String)) {
         let decl = &self.layout.declarations[index];
         let start = self.source.len();
@@ -155,10 +167,17 @@ fn split_preserves_declaration_order_and_moves_only_inline_bodies() {
     for i in (0..17).rev() {
         unit.define(i, |s| writeln!(s, " {{ return {i}; }}").unwrap());
     }
+    let helper = "static inline int helper(void) { return 1; }\n";
+    unit.insert_helpers(helper);
     assert!(unit.layout.split(&unit.source, "0").is_none());
-    unit.source.push_str("int main(void) { return worker_0(); }\n");
+    let main = "int main(void) { return worker_0(); }\n";
+    unit.source.push_str(main);
     let plain = unit.layout.split(&unit.source, "0").unwrap();
     let opt = unit.layout.split(&unit.source, "2").unwrap();
+    for split in [&plain, &opt] {
+        assert_eq!(split.hdr.matches(helper).count(), 1);
+        assert_eq!(&unit.source[split.tail..], main);
+    }
     assert_eq!(plain.fns.len(), 17);
     assert_eq!(opt.fns.len(), 16);
     assert!(plain.hdr.contains("extern int\nworker_0(void);\nextern int\nworker_1(void);"));

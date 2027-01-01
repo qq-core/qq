@@ -40,6 +40,10 @@ pub(crate) struct Used {
     sdiv: bool,
     srem: bool,
     shrs: bool,
+    ptr_add: bool,
+    ptr_sub: bool,
+    extent: bool,
+    scaled_sum: bool,
     mem: bool,
     vol_mem: bool,
     mmio: bool,
@@ -152,7 +156,7 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
 enum Driver { Program, Test, Library }
 
 fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver) -> (Unit, Used) {
-    let used = scan_used(prog, live);
+    let mut used = scan_used(prog, live);
     let ptr_params = compute_ptr_params(prog, live);
     let thunks = extern_abi::live_thunks(prog, live, &used.callbacks);
     let mut unit = Unit::new(live.iter().filter(|&&b| b).count() + thunks.len());
@@ -165,8 +169,9 @@ fn emit_unit(prog: &MirProgram, live: &[bool], report_mode: bool, driver: Driver
     }
     extern_abi::emit_thunks(&mut unit, prog, &thunks);
     for (index, (_, f)) in functions.enumerate() {
-        unit.define(index, |s| emit::emit_fn(s, prog, f, &ptr_params, &used.callbacks, symbols));
+        unit.define(index, |s| emit::emit_fn(s, prog, f, &ptr_params, &mut used, symbols));
     }
+    unit.insert_helpers(&rt::address_helpers(&used));
     (unit, used)
 }
 
@@ -353,7 +358,7 @@ fn emit_preamble(
             s.push_str("typedef float qq_f32t; typedef double qq_f64t;\n");
         }
     }
-    s.push_str("#endif\nstatic inline uint8_t *qq_ptr_add(uint8_t *p, uint64_t o) { return p ? p + (int64_t)o : (uint8_t*)(uintptr_t)o; }\nstatic inline uint8_t *qq_ptr_sub(uint8_t *p, uint64_t o) { return p ? p - (int64_t)o : (uint8_t*)(uintptr_t)(0ULL - o); }\n");
+    s.push_str("#endif\n");
 
     let trap_code = if report_mode {
         "QQ_COLD static _Noreturn void qq_trap(uint32_t c) { fflush(stdout); fprintf(stderr, \"\\x1eQQ_TRAP %u\\n\", c); exit(128 + (int)(c & 63)); }\n"
