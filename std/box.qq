@@ -1,7 +1,6 @@
 /// Unique heap owner `Box<T>` for recursive structs, enums, and large values.
 
 import std/_core_unsafe as raw
-import std/mem
 
 /// Unique heap-allocated owner for a single `T`. Drops `T` and frees storage on scope exit or `close()`.
 struct Box<T>: _p *T
@@ -40,7 +39,9 @@ Box<T>.set(v T):
 /// Replace the boxed value in place and return ownership of the previous value.
 Box<T>.replace(v T) T:
  assert((_p as uint)!=0)
- mem.replace(_p,v)
+ // A zero-sized slot stays live. Transfer one logical value without touching its storage.
+ if T.size==0: return v
+ trust {old=load(_p);*_p=v;old}
 
 /// Move the inner value out of the box, freeing its heap storage and leaving the box empty.
 Box<T>.take() T uses alloc:
