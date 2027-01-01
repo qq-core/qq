@@ -82,6 +82,7 @@ EXPECTED = Counter({
     ("tests/qq/gzip_verify.qq", "single gzip member accepts exact output limits including zero"): 1,
     ("tests/qq/gzip_verify.qq", "single gzip member rejects every suffix before processing another member"): 1,
     ("tests/qq/gzip_verify.qq", "single gzip member preserves first-member errors with a suffix"): 1,
+    ("tests/qq/gzip_verify.qq", "single gzip append restores the prefix after a suffix, limit or checksum error"): 1,
 })
 
 

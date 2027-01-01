@@ -372,6 +372,11 @@ decompress(data const []byte,max_out uint) str.Buf!badgzip|bomb|crc uses alloc: 
 decompress_single(data const []byte,max_out uint) str.Buf!badgzip|bomb|crc uses alloc:
  frame.decompress(data,max_out,true)?
 
+/// Appends exactly one gzip member to a separate buffer, up to `max_out` new bytes.
+/// Trailing bytes fail with `badgzip`. On error the buffer keeps its original contents.
+decompress_single_into(data const []byte,out *str.Buf,max_out uint)!badgzip|bomb|crc uses alloc:
+ frame.decompress_into(data,out,max_out,true)?
+
 /// Encodes `data` into a new raw DEFLATE buffer without a gzip header.
 deflate(data const []byte) str.Buf uses alloc: enc.deflate(data)
 /// Encodes the string's bytes as a raw DEFLATE stream in a new buffer.

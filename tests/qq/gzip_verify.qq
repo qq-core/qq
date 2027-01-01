@@ -124,3 +124,15 @@ test "single gzip member preserves first-member errors with a suffix":
  both[_SINGLE_MEMBER.len-4]^=1
  assert(_single_status(both[.._SINGLE_MEMBER.len],4)==1)
  assert(_single_status(_SINGLE_MEMBER[.._SINGLE_MEMBER.len-1],4)==1)
+
+test "single gzip append restores the prefix after a suffix, limit or checksum error":
+ out=str.buf_from("prefix")
+ gzip.decompress_single_into(_SINGLE_MEMBER,&out,4)?
+ pair=str.buf_from(_SINGLE_MEMBER)
+ pair.push(_SINGLE_EMPTY)
+ errors=0
+ gzip.decompress_single_into(pair[..],&out,4) !badgzip: errors++ !_: trap()
+ gzip.decompress_single_into(_SINGLE_MEMBER,&out,3) !bomb: errors++ !_: trap()
+ pair[_SINGLE_MEMBER.len-8]^=1
+ gzip.decompress_single_into(pair[..],&out,4) !crc: errors++ !_: trap()
+ assert(errors==3&&out=="prefixa\x00\xffb")
