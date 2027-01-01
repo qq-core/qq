@@ -145,7 +145,8 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq map [--json] [--summary] [--module m] [--no-verify] [--lines] [files...]\n  \
            qq verify [--json|--brief] [--no-tests] [--smt-dir dir] [files...]\n  \
            qq doc [-o out.md] [files...]\n  \
-           qq fmt [--pretty|--dense|--write|--check] <files...>\n  \
+           qq api-check (--snapshot | --baseline file) [--] [files...] (via bin/qq)\n  \
+           qq fmt [--canon|--pretty|--dense] [--check|-w|--write] [files...] (via bin/qq)\n  \
            qq lint [--fix] [--json] [--export Name]... [files...] (via bin/qq)\n  \
            qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
            qq refactor extract <file> <start> <end> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \

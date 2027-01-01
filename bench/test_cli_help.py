@@ -321,6 +321,18 @@ def check_seed_codegen(pure, seed, root, run):
 
     usage = run(seed, "--help")[1]
     rows = [line.strip() for line in usage.splitlines()]
+    for cmd, flag in (("api-check", b"--baseline"), ("fmt", b"--write")):
+        page = run(pure, "help", cmd)
+        prefix = f"qq {cmd} ".encode()
+        if page[0] or page[2] or not page[1].startswith(b"usage: " + prefix):
+            raise AssertionError((cmd, page))
+        form = page[1].splitlines()[0].removeprefix(b"usage: ")
+        commands = [row for row in rows if row.startswith(prefix)]
+        if flag not in form or commands != [form + b" (via bin/qq)"]:
+            raise AssertionError(("delegated usage", form, commands))
+        for args in (("help", cmd), (cmd, "-h"), (cmd, "--help")):
+            if run(seed, *args) != page:
+                raise AssertionError(args)
     for cmd in (b"qqc ir ", b"qqc check --jsonl", b"qqc build -t native|c11 --json", b"qqc test -t native|interp --jsonl"):
         if not any(row.startswith(cmd) for row in rows):
             raise AssertionError((cmd, usage))
