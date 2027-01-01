@@ -187,11 +187,17 @@ pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  if src.has_cleanup_or_dispatch&&!dst.has_cleanup_or_dispatch {dst.has_cleanup_or_dispatch=true;chg=true}
  chg
 
-fnptr_summary(sm *Sema, sum const *ScfgSum, ty uint) ScfgFnSum:
- if ty==NO || ty>=sm.tys.len || !(sm.tys[ty].kind in K_FNPTR,K_CLOSURE):
-  return scfg_top_sum()
+import scfg_read
+
+// A local reader can share its signature with a writer. Only narrow the
+// copy used at this call, including when summarizing the caller.
+fnptr_summary(sm *Sema,sum const *ScfgSum,callee uint) ScfgFnSum:
+ ty=sm.einfo[callee].ty
  for i..sum.fnptr_tys.len:
-  if sum.fnptr_tys[i]==ty: return sum.fnptr_sums[i]
+  if sum.fnptr_tys[i]!=ty: continue
+  cs=sum.fnptr_sums[i]
+  if cs.glob_p!=0&&!cs.glob_all&&cs.wide==0&&scfg_read.closure_observer(sm,callee): cs.glob_p=0
+  return cs
  scfg_top_sum()
 
 iface_summary(sm *Sema, sum const *ScfgSum, iid, midx uint) ScfgFnSum:
@@ -364,7 +370,7 @@ call_summary(sm *Sema, sum const *ScfgSum, call_eid uint) ScfgFnSum:
  if cei.rk==RK_EXTERN:
   if cei.r1<sum.extern_sums.len: return sum.extern_sums[cei.r1]
   return ScfgFnSum{ret_b=~0 mut_p=~0 glob_p=~0 glob_mut=~0}
- if cei.ty<sm.tys.len && (sm.tys[cei.ty].kind in K_FNPTR,K_CLOSURE): return fnptr_summary(sm, sum, cei.ty)
+ if cei.ty<sm.tys.len&&(sm.tys[cei.ty].kind in K_FNPTR,K_CLOSURE): return fnptr_summary(sm,sum,ce_id)
  ScfgFnSum{}
 
 pkg rebuild_store_index(sum *ScfgSum, nf uint) uses alloc:

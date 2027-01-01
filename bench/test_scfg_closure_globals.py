@@ -42,8 +42,51 @@ def wide_inputs():
         yield "wide_nested", prefix + inner + nested + reject
 
 
+def local_observers():
+    yield "copied_reader", """mut spare str
+measure(p const *uint,bias uint) uint:
+ read=|x const *uint| *x+bias
+ copy=read
+ copy(p)
+main():
+ n uint=8
+ _=measure(&n,1)
+"""
+    # Both closures have the same type. Only the writer keeps its argument.
+    yield "reader_and_writer", """mut saved ?const *uint
+mut fixed uint
+measure(p,q const *uint,bias uint) uint uses state:
+ read=|x const *uint| *x+bias+fixed
+ write=|x const *uint| {
+  saved=x
+  *x+bias
+ }
+ n=read(p)
+ n+write(q)
+main() uses state:
+ a uint=8
+ _=measure(&a,&fixed,1)
+ _=@measure(&fixed,&a,1)
+"""
+    yield "rebound_reader", """mut saved ?const *uint
+mut fixed uint
+measure(p const *uint,bias uint) uint uses state:
+ f=|x const *uint| *x+bias+fixed
+ if bias>0:
+  f=|x const *uint| {
+   saved=x
+   *x+bias
+  }
+ f(p)
+main() uses state:
+ n uint=8
+ _=@measure(&n,1)
+"""
+
+
 def cases(*, selfhost_only=False):
     if selfhost_only:
+        yield from local_observers()
         yield from wide_inputs()
     yield "captured_scalar", """mut count uint
 read() uint:
