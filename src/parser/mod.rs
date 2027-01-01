@@ -8,7 +8,6 @@ mod hints;
 mod let_else;
 mod module;
 mod move_closure;
-mod snapshot;
 pub use module::parse_module;
 pub(crate) use module::parse_module_with_source;
 mod stmt;
@@ -82,12 +81,54 @@ pub struct Parser<'a> {
     pub diags: &'a mut DiagBag,
 }
 
+/// Restoring a speculative parse must also discard its type annotations.
+struct Mark {
+    list_body: (usize, usize),
+    pos: usize,
+    prev_span: Span,
+    diags_len: usize,
+    type_tail: Option<Token>,
+    inline_if: bool,
+    value_end: u8,
+    depth: u32,
+    has_payload_type: bool,
+    callable_sites_len: usize,
+}
+
 pub(crate) fn is_upper_ident(s: &str) -> bool {
     let b = s.as_bytes();
     b.first().is_some_and(u8::is_ascii_uppercase) || (b.first() == Some(&b'_') && b.get(1).is_some_and(u8::is_ascii_uppercase))
 }
 
 impl Parser<'_> {
+    fn save(&self) -> Mark {
+        Mark {
+            list_body: self.list_body,
+            pos: self.pos,
+            prev_span: self.prev_span,
+            diags_len: self.diags.items.len(),
+            type_tail: self.type_tail.clone(),
+            inline_if: self.inline_if,
+            value_end: self.value_end,
+            depth: self.depth,
+            has_payload_type: self.arena.has_payload_type,
+            callable_sites_len: self.arena.callable_sites.len(),
+        }
+    }
+
+    fn restore(&mut self, m: Mark) {
+        self.list_body = m.list_body;
+        self.pos = m.pos;
+        self.prev_span = m.prev_span;
+        self.type_tail = m.type_tail;
+        self.inline_if = m.inline_if;
+        self.value_end = m.value_end;
+        self.depth = m.depth;
+        self.arena.has_payload_type = m.has_payload_type;
+        self.arena.callable_sites.truncate(m.callable_sites_len);
+        self.diags.items.truncate(m.diags_len);
+    }
+
     pub(super) fn in_inline_if(&self) -> bool { self.inline_if }
     pub(super) fn set_in_inline_if(&mut self, v: bool) { self.inline_if = v; }
     pub(super) fn val_end(&self) -> u8 { self.value_end }
