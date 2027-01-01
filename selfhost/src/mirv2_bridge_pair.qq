@@ -8,10 +8,14 @@ import mir2/signatures: Signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
-_fields(sm *Sema,ty uint) ?uint:
+pkg fields(sm const *Sema,ty uint) ?uint:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||sm.tys[ty].a>=sm.structs.len: return none
  sid=tuple_chk.tuple_sid(sm,ty)
- if sid==NO||sm.structs[sid].f_n!=2: return none
- first=sm.structs[sid].f_s
+ if sid==NO: return none
+ info=sm.structs[sid]
+ if info.f_n!=2||info.is_opaque||info.is_packed: return none
+ first=info.f_s
+ if first>sm.sfields.len||sm.sfields.len-first<2: return none
  for i in first..first+2:
   if scalar(sm.sfields[i].ty)==types.VOID: return none
  first
@@ -21,7 +25,7 @@ pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses allo
  if fid>=sm.fns.len||fid>=table.entries.len||table.entries[fid].present: return false
  f=sm.fns[fid]
  if f.fallible||f.body_n==0||!mirv2_bridge_calls.eligible(sm,fid,false): return false
- if _fields(sm,f.ret)==none: return false
+ if fields(sm,f.ret)==none: return false
  use params=vec.with_cap<uint>(f.par_n)
  for i in f.par_s..f.par_s+f.par_n:
   tag=scalar(sm.fparams[i].ty)
@@ -33,9 +37,12 @@ pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses allo
 
 pkg matches(sm *Sema,source,result uint,layouts ?*Storage) bool:
  table=layouts else: return false
+ matches_layout(sm,source,result,table)
+
+pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
  layout=table.lookup(result) else: return false
  if layout.kind!=RECORD||layout.fields.count!=2: return false
- first=_fields(sm,source) else: return false
+ first=fields(sm,source) else: return false
  for i in 0..2:
   if table.field(result,i)!=(scalar(sm.sfields[first+i].ty) as uint): return false
  true
@@ -48,7 +55,7 @@ pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  if si.var_id==NO||si.extra!=2||sm.einfo[eid].ty!=si.var_ty: return false
  if sm.ctx.exprs[eid].kind!=EK_CALL||sm.einfo[sm.ctx.exprs[eid].a].rk!=RK_FN: return false
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0||drop_plan.unp_drops_of(sm,sid).1!=0: return false
- first=_fields(sm,si.var_ty) else: return false
+ first=fields(sm,si.var_ty) else: return false
  live=b.initialized.len
  call=mirv2_bridge_calls.lower(b,eid,loc) else: return false
  result=b.m.code[call].y

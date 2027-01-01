@@ -233,18 +233,22 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage,
  w(g,";\n")
 
 pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
- _type(g,layouts,if v.op==ir.CAPTURE: m.places[m.code[v.x].x].ty else: v.x)
+ ty=match v.op:
+  ir.CAPTURE: m.places[m.code[v.x].x].ty
+  ir.CALL: v.y
+  _: v.x
+ _type(g,layouts,ty)
  wb(g,' ')
  name(g,id)
+ wb(g,'=')
  match v.op:
-  ir.OPT_NONE: w(g,"={0}")
+  ir.CALL: return // The call emitter supplies the initializer.
+  ir.OPT_NONE: w(g,"{0}")
   ir.OPT_SOME:
-   w(g,"={.ok=1,.v=")
+   w(g,"{.ok=1,.v=")
    name(g,v.y)
    wb(g,'}')
-  ir.CAPTURE:
-   wb(g,'=')
-   write(g,m,v.x)
+  ir.CAPTURE: write(g,m,v.x)
  w(g,";\n")
 
 pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc mem:
@@ -256,7 +260,7 @@ pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc 
    _type(g,layouts,m.places[m.code[v.x].x].ty)
    w(g,"){0}")
   ir.COPY:
-   if m.code[v.y].op in ir.CAPTURE,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
+   if m.code[v.y].op in ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
    else: write(g,m,v.y)
   _: name(g,v.y)
  w(g,";\n")

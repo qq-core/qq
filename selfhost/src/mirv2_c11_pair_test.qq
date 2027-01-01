@@ -1,0 +1,60 @@
+import ast
+import mir2/storage: Storage
+
+test "MirV2 C11 uses the declared pair across discarded results and a signed rebinding":
+ src=r"struct Pair: lo i8,hi int
+other(a,b int) Pair: Pair{lo=a as i8 hi=b}
+split(a,b int) (i8,int): (a as i8,b)
+probe(use_large bool) int:
+ x int=42
+ n byte=250
+ x,z=split(b=n,a=if use_large: x+213 else: 3)
+ _,tail=split(x,z)
+ x+tail-207
+relay() (i8,int): split(b=0,a=probe(true))
+main() int:
+ x,y=relay()
+ (x as int)+y
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pair.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ selected=0 as uint
+ entry=sm.main_fn
+ text=cgen.emit_c_ex(sm,entry,false,false,false,strict_mir=&selected)
+ assert(text.len!=0&&selected==4)
+ // A direct return has no record slot to check the nominal type.
+ use f=mirv2_bridge_fixture.declare(sm)
+ use layouts=Storage{}
+ helper=ast.NO
+ relay=ast.NO
+ other=ast.NO
+ for id,item in sm.fns:
+  if item.name=="split": helper=id
+  if item.name=="relay": relay=id
+  if item.name=="other": other=id
+ assert(helper!=ast.NO&&relay!=ast.NO&&other!=ast.NO)
+ assert(mirv2_bridge_pair.declare(sm,helper,&f.table,&layouts))
+ ty=sm.fns[helper].ret
+ use tags=vec.zeros<uint>(sm.tys.len)
+ tags[ty]=f.table.entries[helper].result
+ assert(layouts.register(tags[..]))
+ assert(mirv2_bridge_pair.declare(sm,relay,&f.table,&layouts))
+ use m=mirv2_bridge_fixture.lower(sm,relay,&f.table,&layouts)
+ assert(m.slots.len==0&&m.calls.len==2)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ for id in [helper,relay]:
+  sm.fns[id].ret=sm.fns[other].ret
+  assert(!mirv2_c11.emit(&g,&m,&f.table,relay,1,&layouts))
+  assert(g.out.len==0&&g.eb.len==0)
+  sm.fns[id].ret=ty
+ field=sm.structs[sm.tys[ty].a].f_s
+ saved=sm.sfields[field].ty
+ sm.sfields[field].ty=tys.T_U8
+ assert(!mirv2_c11.emit(&g,&m,&f.table,relay,1,&layouts))
+ assert(g.out.len==0&&g.eb.len==0)
+ sm.sfields[field].ty=saved
+ assert(mirv2_c11.emit(&g,&m,&f.table,relay,1,&layouts))
