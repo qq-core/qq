@@ -1,5 +1,4 @@
-/// WASM32 Phase 2 per-function bytecode peephole, zero-init pruning, global copy-prop,
-/// local type specialization (`i64->f64/f32/i32`), general `base+const` hoisting, and 4-type local compaction.
+/// WebAssembly instruction folding, local specialization and compact encoding.
 import wasm_enc.*
 
 DEL byte=0xfe
@@ -72,31 +71,6 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
   i++
  if ch: compact_insns(ins)
  ch
-
-/// Deletes redundant leading zero-initializations of non-param locals (Wasm zero-inits all locals).
-pass_zero_init(ins *Vec<WInsn>,np,nloc uint,dirty,stk *Vec<byte>) bool uses alloc mem:
- dirty.reset_zeros(nloc);for k..np {if k < nloc: dirty[k]=1}
- stk.clear();ld=0;ch=false;n=ins.len;ip=ins.ptr;i=0
- while i < n:
-  op=trust {ip[i].op as uint}
-  if op==BLOCK||op==LOOP||op==IF {stk.push(op as byte);if op==LOOP {ld++};i++;continue}
-  if op==END {if stk.len > 0 {if stk[stk.len - 1]==(LOOP as byte)&&ld > 0 {ld--};stk.len--};i++;continue}
-  if ld==0&&i+1 < n:
-   a=trust {ip[i].a}
-   iz=(op==I32_CONST&&(a as i32)==0)||((op==I64_CONST||op==0x43||op==0x44)&&a==0)
-   if iz:
-    op2=trust {ip[i+1].op as uint};loc=trust {ip[i+1].a}
-    if (op2==LSET||op2==LTEE)&&loc < nloc&&dirty[loc]==0:
-     trust {if op2==LSET {ip[i].op=DEL};ip[i+1].op=DEL}
-     ch=true;i+=2;continue
-  if op==LSET||op==LTEE {loc=trust {ip[i].a};if loc < nloc: dirty[loc]=1}
-  i++
- if ch: compact_insns(ins)
- ch
-
-/// Whole-function immutable copy propagation for single-def top-level locals.
-pass_global_cprop(ins *Vec<WInsn>,np,nloc uint,wcnt,defi,frd *Vec<uint>) bool uses alloc:
- mirv2_wasm_local.propagate(ins,np,nloc,wcnt,defi,frd)
 
 /// Specializes non-param `I64` locals to native `F64`, `F32`, or `I32` when all reads/writes match box/unbox pairs.
 pass_spec_locals(ins *Vec<WInsn>,np uint,lvt,flg *Vec<byte>) bool uses alloc mem:

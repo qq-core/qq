@@ -220,7 +220,7 @@ narrow_i64_params(m *ModIR) bool uses alloc mem:
      nrts.extend_slice(m.rtypes[rs..rs+m.type_nr[tid]])
      ntid=intern_type(m,lvt[..np],nrts[..]);m.fn_tid[f]=ntid
     if pass_peep(&ins,&tmp): _=pass_peep(&ins,&tmp)
-    if pass_global_cprop(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
+    if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
     if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
     if mirv2_wasm_address.hoist(&ins,np,&lvt,&wcnt,&defi,&keys,&cnts,&hloc,&ord,&tmp): _=pass_peep(&ins,&tmp)
     compact_locals_4(&ins, np, &lvt, &wcnt, &defi, &ord, &nbuf)
@@ -333,7 +333,7 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
    np=m.type_np[m.fn_tid[f]]
    if elig[f]!=0 {ntid=intern_type(m,lvt[..np],[I32 as byte]);m.fn_tid[f]=ntid}
    if pass_peep(&ins,&tmp): _=pass_peep(&ins,&tmp)
-   if pass_global_cprop(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
+   if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
    if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
    compact_locals_4(&ins, np, &lvt, &wcnt, &defi, &ord, &nbuf)
    encode_insns(&nbuf, &ins, &bt)

@@ -3,6 +3,30 @@ import ast: NO
 import wasm_enc.*
 import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns
 
+// A local starts at zero. Only a loop can revisit an earlier write.
+pkg zeros(ins *Vec<WInsn>,np,nloc uint,dirty *Vec<byte>) uses alloc mem:
+ if np>=nloc: return
+ dirty.reset_zeros(nloc)
+ ip=ins[..]
+ nest=0;i=0;w=0
+ while i<ip.len:
+  j=i;op=ip[i].op as uint;i++
+  if op==LOOP||nest!=0&&(op in BLOCK,IF): nest++
+  elif op==END&&nest!=0: nest--
+  elif op in LSET,LTEE:
+   x=ip[j].a
+   if x<nloc: dirty[x]=1
+  elif I32_CONST<=op<=0x44&&nest==0&&i<ip.len:
+   a=ip[j].a
+   if a==0||op==I32_CONST&&(a as i32)==0:
+    next=ip[i].op as uint;x=ip[i].a
+    if next in LSET,LTEE&&np<=x<nloc&&dirty[x]==0:
+     i++
+     if next==LSET: continue
+  if w!=j: ip[w]=ip[j]
+  w++
+ ins.truncate(w)
+
 // A tee defines a base for hoisting, but its value also stays on the stack.
 pkg definitions(ip const []WInsn,nloc uint,writes,defs *Vec<uint>,reads []uint=[]) uses alloc:
  writes.reset_zeros(nloc);defs.clear();defs.grow_fill(nloc,NO)

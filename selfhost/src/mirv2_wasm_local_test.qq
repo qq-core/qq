@@ -1,5 +1,6 @@
-import wasm_enc: LGET,LSET
-import wasm_peep: WInsn,decode_body,pass_global_cprop
+import wasm_enc: LGET,LSET,I32_CONST,I32_ADD
+import wasm_peep: WInsn,decode_body
+import mirv2_wasm_local: propagate,zeros
 
 test "WebAssembly copy chains stop at the initial value and the last stable source":
  use ins=vec.new<WInsn>()
@@ -10,12 +11,29 @@ test "WebAssembly copy chains stop at the initial value and the last stable sour
  // Local 3 is read before its assignment. Copies 2 and 1 see only the new value.
  chain="\x20\x03\x20\x00\x21\x03\x20\x03\x21\x02\x20\x02\x21\x01\x20\x01\x73\x0b"
  assert(decode_body(chain.ptr,0,chain.len,&ins,&bt))
- assert(pass_global_cprop(&ins,1,4,&writes,&defs,&reads))
+ assert(propagate(&ins,1,4,&writes,&defs,&reads))
  assert(ins.len==6&&ins[0].op==LGET&&ins[0].a==3&&ins[2].op==LSET&&ins[2].a==3)
  assert(ins[3].op==LGET&&ins[3].a==3)
  // A later parameter write cannot change the saved value.
  ins.clear()
  saved="\x20\x00\x21\x02\x20\x02\x21\x01\x41\x01\x21\x00\x20\x01\x0b"
  assert(decode_body(saved.ptr,0,saved.len,&ins,&bt))
- assert(pass_global_cprop(&ins,1,3,&writes,&defs,&reads))
+ assert(propagate(&ins,1,3,&writes,&defs,&reads))
  assert(ins.len==6&&ins[1].op==LSET&&ins[1].a==2&&ins[4].op==LGET&&ins[4].a==2)
+
+test "WebAssembly keeps loop resets and the value of an initial tee":
+ use ins=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ use writes=vec.new<uint>()
+ use defs=vec.new<uint>()
+ use reads=vec.new<uint>()
+ // Parameter 0 requests a second iteration. Local 1 must restart at zero even after the inner loop ends.
+ body="\x03\x40\x03\x40\x0b\x41\x00\x21\x01\x20\x01\x41\x01\x6a\x21\x01\x20\x00\x41\x00\x21\x00\x0d\x00\x0b\x20\x01\x41\x00\x22\x02\x6a\x0b"
+ assert(decode_body(body.ptr,0,body.len,&ins,&bt))
+ assert(!propagate(&ins,1,3,&writes,&defs,&reads)&&ins.len==19)
+ // Only the tee disappears. The copy pass has no change to report.
+ use dirty=vec.new<byte>()
+ zeros(&ins,1,3,&dirty)
+ assert(!propagate(&ins,1,3,&writes,&defs,&reads))
+ assert(ins.len==18&&ins[4].op==LSET&&ins[4].a==1&&ins[11].op==LSET&&ins[11].a==0)
+ assert(ins[15].op==I32_CONST&&ins[15].a==0&&ins[16].op==I32_ADD)
