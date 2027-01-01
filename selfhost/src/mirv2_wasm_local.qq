@@ -1,7 +1,7 @@
 /// Index local definitions once for address hoisting and for copy propagation.
 import ast: NO
 import wasm_enc.*
-import wasm_peep: WInsn,sleb_len,is_ctrl
+import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns
 
 // A tee defines a base for hoisting, but its value also stays on the stack.
 pkg definitions(ip const []WInsn,nloc uint,writes,defs *Vec<uint>,reads []uint=[]) uses alloc:
@@ -56,8 +56,8 @@ pkg propagate(ins *Vec<WInsn>,np,nloc uint,writes,defs,reads *Vec<uint>) bool us
 
 // A set follows the resolved get. Either local changing or a control boundary ends the copy.
 // Wasm numbers control instructions below the three consecutive local opcodes.
-pkg forward(ip []WInsn,nloc uint,last *Vec<uint>) bool uses alloc:
- last.reset_zeros(nloc)
+_forward(ip []WInsn,reads []uint,last *Vec<uint>) bool uses alloc:
+ nloc=reads.len;last.reset_zeros(nloc)
  boundary=0;changed=false
  for i..ip.len:
   op=ip[i].op as uint
@@ -69,7 +69,79 @@ pkg forward(ip []WInsn,nloc uint,last *Vec<uint>) bool uses alloc:
   if x>=nloc: continue
   if op!=LGET {last[x]=i;continue}
   j=last[x]
-  if j<=boundary||ip[j-1].op!=LGET: continue
-  src=ip[j-1].a
-  if src<nloc&&last[src]<j {ip[i].a=src;changed=true}
+  if j>boundary&&ip[j-1].op==LGET:
+   src=ip[j-1].a
+   if src<nloc&&last[src]<j {ip[i].a=src;x=src;changed=true}
+  reads[x]++
  changed
+
+_move(ip const []WInsn,def,read uint) bool:
+ if read - def > 12||read+1>=ip.len||ip[def].op!=LSET: return false
+ op=ip[read+1].op as uint
+ if !(op in I32_ADD,I32_MUL,I32_AND,I32_OR,I32_XOR,I32_EQ,I32_NE||
+  op in I64_ADD,I64_MUL,I64_AND,I64_OR,I64_XOR,I64_EQ,I64_NE): return false
+ // The other operand must build its own stack without changing evaluation order.
+ depth=0
+ for i in (def+1)..read:
+  depth=expr_depth(ip[i].op as uint,depth)
+  if depth==0: return false
+ depth==1
+
+_ends(ip const []WInsn,read,x uint) bool:
+ start=read+1;lim=start+12;lim min=ip.len
+ for i in start..lim:
+  op=ip[i].op as uint
+  if ip[i].a==x:
+   if op==LGET: return false
+   if op in LSET,LTEE: return true
+  if op in RET,UNREACHABLE||op==END&&i+1==ip.len: return true
+  if is_ctrl(op): break
+ // Otherwise every remaining read must follow a write in its own region.
+ if ip.len>128: return false
+ written=false
+ for i,v in ip:
+  op=v.op as uint
+  if is_ctrl(op): written=false
+  elif v.a==x:
+   if op in LSET,LTEE: written=true
+   elif op==LGET:
+    if !written: return false
+    if i==read: written=false
+ true
+
+// A read consumes its last local definition. Control boundaries forget them all.
+pkg prune(ins *Vec<WInsn>,nloc uint,reads,last *Vec<uint>,copy bool=false) bool uses alloc mem:
+ if nloc==0: return false
+ ip=ins[..];reads.reset_zeros(nloc)
+ copied=copy&&_forward(ip,reads[..],last)
+ if !copy: for i..ip.len: if ip[i].op==LGET&&ip[i].a<nloc: reads[ip[i].a]++
+ last.reset_zeros(nloc)
+ pending=last[..];totals=reads[..]
+ boundary=0;changed=false
+ for i..ip.len:
+  op=ip[i].op as uint
+  if op>LTEE: continue
+  if op<LGET:
+   if is_ctrl(op): boundary=i+1
+   continue
+  x=ip[i].a
+  if x>=nloc: continue
+  // No reads means this write is dead. Otherwise a write can only hide an earlier one.
+  at=i
+  if totals[x]!=0:
+   j=pending[x]
+   if op==LGET:
+    pending[x]=0
+    if j>boundary&&_move(ip,j-1,i)&&(totals[x]==1||_ends(ip,i,x)):
+     ip[j-1].op=DEL;ip[i].op=DEL;changed=true
+    continue
+   pending[x]=i+1
+   if j<=boundary: continue
+   at=j-1;op=ip[at].op as uint
+  if op==LTEE: ip[at].op=DEL
+  elif at!=0&&is_pure_push(ip[at-1].op as uint) {ip[at-1].op=DEL;ip[at].op=DEL}
+  elif at==i: ip[i].op=DROP as byte
+  else: continue
+  changed=true
+ if changed: compact_insns(ins)
+ copied||changed

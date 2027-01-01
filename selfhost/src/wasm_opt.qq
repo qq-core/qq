@@ -22,78 +22,6 @@ _pass_unreach(ins *Vec<WInsn>) bool:
  if ch: compact_insns(ins)
  ch
 
-_reset_map(ids *Vec<uint>, n uint) uses alloc { ids.clear(); ids.grow_fill(n, ast.NO) }
-
-_can_forward_loc(ip const []WInsn,def,read uint) bool:
- if def>=read||read - def > 12||read+1>=ip.len||ip[def].op!=(LSET as byte): return false
- op=ip[read+1].op as uint
- if !(op in I32_ADD,I32_MUL,I32_AND,I32_OR,I32_XOR,I32_EQ,I32_NE||
-  op in I64_ADD,I64_MUL,I64_AND,I64_OR,I64_XOR,I64_EQ,I64_NE): return false
- // The intervening operand must build its own stack. Evaluation order and traps stay the same.
- depth=0
- for i in (def+1)..read:
-  depth=expr_depth(ip[i].op as uint,depth)
-  if depth==0: return false
- depth==1
-
-// Each branch target starts a region. After removing the forwarded store and
-// read, every remaining read must follow a write in its own region.
-_region_local(ip const []WInsn,read,loc uint) bool:
- if ip.len>128: return false
- written=false
- for i,v in ip:
-  op=v.op as uint
-  if is_ctrl(op): written=false
-  elif v.a==loc:
-   if op in LSET,LTEE: written=true
-   elif op==LGET:
-    if !written: return false
-    if i==read: written=false
- true
-
-// A straight suffix can finish this local's lifetime even when an older value was read.
-_ends_local(ip const []WInsn,read,loc uint) bool:
- start=read+1;lim=start+12;lim min=ip.len
- for i in start..lim:
-  v=ip[i];op=v.op as uint
-  if v.a==loc:
-   if op==LGET: return false
-   if op in LSET,LTEE: return true
-  if op in RET,UNREACHABLE: return true
-  if is_ctrl(op): return op==END&&i+1==ip.len||_region_local(ip,read,loc)
- _region_local(ip,read,loc)
-
-_pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool uses alloc:
- rcnt.reset_zeros(nloc); _reset_map(ldef, nloc); act.clear()
- ip = ins.ptr; n = ins.len; ch = false
- for i..n { if trust { ip[i].op } == (LGET as byte) { a = trust { ip[i].a }; if a < nloc: rcnt[a] += 1 } }
- for i..n:
-  op = trust { ip[i].op as uint }; loc = trust { ip[i].a }
-  if op == LTEE && loc < nloc && rcnt[loc] == 0 { trust { ip[i].op = DEL }; ch = true; continue }
-  if op == LSET && loc < nloc && rcnt[loc] == 0:
-   trust:
-    if i > 0 && ip[i - 1].op != DEL && is_pure_push(ip[i - 1].op as uint) { ip[i - 1].op = DEL; ip[i].op = DEL }
-    else: ip[i].op = DROP as byte
-   ch = true; continue
-  if is_ctrl(op) { for k..act.len { ldef[act[k]] = ast.NO }; act.clear(); continue }
-  if op==LGET&&loc < nloc:
-   prev=ldef[loc]
-   if prev!=ast.NO&&_can_forward_loc(ins[..],prev,i):
-    if rcnt[loc]==1||_ends_local(ins[..],i,loc):
-     trust {ip[prev].op=DEL;ip[i].op=DEL}
-     ch=true
-   ldef[loc]=ast.NO;continue
-  if (op == LSET || op == LTEE) && loc < nloc:
-   prev = ldef[loc]
-   if prev != ast.NO:
-    trust:
-     if ip[prev].op == (LTEE as byte) { ip[prev].op = DEL; ch = true }
-     elif ip[prev].op == (LSET as byte) && prev > 0 && ip[prev - 1].op != DEL && is_pure_push(ip[prev - 1].op as uint) { ip[prev - 1].op = DEL; ip[prev].op = DEL; ch = true }
-   else: act.push(loc)
-   ldef[loc] = i
- if ch: compact_insns(ins)
- ch
-
 _pass_fp_fold(ins *Vec<WInsn>) bool:
  n = ins.len; ip = ins.ptr; fp = ast.NO; pro = 0; fsz = 0
  trust:
@@ -181,10 +109,9 @@ _opt_one_body(p const *byte, s, e, np uint, ptypes const *Vec<byte>, pt_s uint, 
  if pass_peep(ins,tmp) {_=_pass_unreach(ins);_=pass_peep(ins,tmp)}
  _= pass_zero_init(ins, np, lvt.len, flg, stk)
  c0 = pass_global_cprop(ins, np, lvt.len, rcnt, ldef, lmap)
- c1=mirv2_wasm_local.forward(ins[..],lvt.len,rcnt)
- c2 = _pass_dead_locs(ins, lvt.len, rcnt, ldef, lmap)
- if c0||c1||c2 {if pass_peep(ins,tmp) {_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}}
- if pass_spec_locals(ins,np,lvt,flg) {_=pass_peep(ins,tmp);_=_pass_dead_locs(ins,lvt.len,rcnt,ldef,lmap)}
+ c1=mirv2_wasm_local.prune(ins,lvt.len,rcnt,ldef,copy=true)
+ if c0||c1 {if pass_peep(ins,tmp) {_=mirv2_wasm_local.prune(ins,lvt.len,rcnt,ldef)}}
+ if pass_spec_locals(ins,np,lvt,flg) {_=pass_peep(ins,tmp);_=mirv2_wasm_local.prune(ins,lvt.len,rcnt,ldef)}
  if _pass_fp_fold(ins) {_=pass_peep(ins,tmp)}
  if mirv2_wasm_address.hoist(ins,np,lvt,rcnt,ldef,keys,cnts,hloc,lmap,tmp) {_=pass_peep(ins,tmp)}
  _= _pass_hoist_c(ins, np, lvt, keys, cnts, hloc, rcnt, ldef, tmp)
