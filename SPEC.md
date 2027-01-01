@@ -674,14 +674,16 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 
 - `qq -V|--version|version`
 - `qq help [COMMAND]`
-- `qq init [--lib] <name>`
+- `qq init [--lib] <name> [--json]`
 - `qq check|c [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] [--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--no-installed-sdk] [--timings] [files...]`
 - `qq explain E### [--json]`
 - `qq lint [--fix] [--json] [--export Name]... [files...]`
 - `qq fmt [--canon|--pretty|--dense] [--check|-w|--write] [files...]`
-- `qq bench`
-- `qq doctor`
-- `qq refactor`
+- `qq bench [--warmup N] [--runs N] [--json] [-t TARGET] FILE.qq [-- args...]`
+- `qq bench [--warmup N] [--runs N] [--json] -- COMMAND [args...]`
+- `qq doctor [--json]`
+- `qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json]`
+- `qq refactor extract <file> <start> <end> <name> [--dry-run|--write] [--json]`
 - `qq serve [files...]`
 - `qq lsp`
 - `qq dap [--adapter auto|lldb|gdb] [--formatters DIR]`
@@ -690,6 +692,12 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 `qq fmt greeting.qq` prints the canonical form, with one space per level. Use `--pretty` for four spaces or `--dense` for a compact view.
 
 Try `qq fmt --pretty --check greeting.qq` on [the first program](#a-program-and-a-test). It lists `greeting.qq` and exits with status 1. The file still uses one space. Run `qq fmt --pretty -w greeting.qq` to write the changes. Now the same check prints nothing and exits with status 0. To restore the original style, run `qq fmt --canon -w greeting.qq`.
+
+Run `qq refactor rename greeting.qq 0 doubled` on [the first program](#a-program-and-a-test) to preview a rename. Byte 0 is the `t` in `twice`. You’ll see three edits, one for the definition and one for each call. The test name `"twice four"` stays the same. Add `--write` to apply the edits.
+
+Offsets count UTF-8 bytes from zero. For `extract`, start at the first byte of the expression and stop just past its last byte.
+
+`qq bench greeting.qq` builds the program once with `--release`. Each run includes process startup and output capture. To time an existing command, put it after `--`.
 
 #### Manage dependencies
 
@@ -772,7 +780,8 @@ Add `--min-coverage 51` and run the command again. The test still passes, but th
 - By default, `Map`, `U64Map`, `StrMap`, `OwnedStrMap` and `StrSet` get their hash seeds from `sys_hash_seed()`. For a fresh seed from the OS, use `map.new_random`, `map.u64_new_random`, `map.str_new_random` or `owned_map.new_random`. These calls can fail with `rand`.
 - For trusted keys, `std/map` offers deterministic hashing with `new_fast`, `u64_new_fast` and `str_new_fast`. To choose the seeds yourself for an `OwnedStrMap` or a `StrSet`, use `owned_map.new_keyed` or `collections.str_set_keyed`.
 - Package cache verification (`qq.lock` SHA-256) defends against tampering of cached trees. Initial unpinned registry fetches trust the registry at resolution time (TOFU), after which the digest is locked. Neither compiler nor stdlib has undergone a formal third-party security audit.
-- `qq safety --json` reports load and parse errors without counters. After parsing it counts `trust` and `trust arena` blocks in `unsafe_blocks` and explicit effect declarations in `uses_mem`, `uses_mmio` and `uses_state`. The corresponding [`root_` counts](STABILITY.md#qq-safety---json-stable-v07) cover only the requested files. The report also includes counts of typed memory operations across generic instances, `E131` leak hints, ownership errors and verification results. Inspect `proved`, `disproved`, `unresolved_obligations` and `assumed` even when `ok` is true. Check errors skip verification and set `unchecked_operations` and `unresolved_obligations` to `null`.
+- `qq safety --json` reports load and parse errors without counters. After parsing, `unsafe_blocks` counts `trust` and `trust arena` blocks, `@zero_valid` declarations and each test that directly calls a `mem` or `mmio` builtin outside those blocks. These tests count even without `--tests`. See [the JSON fields](STABILITY.md#qq-safety---json-stable-v07) for effect counts and the `root_` totals for the requested files.
+- The report also includes counts of typed memory operations across generic instances, `E131` leak hints, ownership errors and verification results. A disproved obligation sets `ok` to `false`. Even when `ok` is `true`, check `unresolved_obligations` and `assumed`. Check errors skip verification and set `unchecked_operations` and `unresolved_obligations` to `null`.
 
 ## Compilers & Targets
 

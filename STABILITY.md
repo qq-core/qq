@@ -140,7 +140,9 @@ Look up one registered `E` code with three decimal digits. The compiler reads it
 - Load and parse errors return `{"ok":false,"errors":[Diag]}` without counters. After parsing, one object covers the requested modules and their dependencies. It has the form `{"ok": bool, "unsafe_blocks": uint, "trust_arena": uint, "uses_mem": uint, "uses_mmio": uint, "uses_state": uint, "root_unsafe_blocks": uint, "root_uses_mem": uint, "root_uses_mmio": uint, "root_uses_state": uint, "root_extern": uint, "extern": uint, "axioms": uint, "ownership_errors": uint, "possible_leaks": uint, "unchecked_operations": uint|null, "unresolved_obligations": uint|null, "reachable_trust_count": uint|null, "reachable_extern_count": uint|null}` plus optional `"errors": [Diag]` and `"warnings": [Diag]`.
 - `--tests` includes development dependencies and follows calls from tests in the requested files. The files must belong to one project.
 - When the project declares native links, `--json` can include `native_link`. Each entry has a string `package` and string arrays `libs`, `pkg_config`, `search`, `c_sources` and `include_dirs`. An entry that requests installed headers also has `pkg_config_headers`, an array of module names. The report shows declarations without running `pkg-config` or the linker.
-- `unsafe_blocks` counts `trust` and `trust arena` blocks. `uses_mem`, `uses_mmio` and `uses_state` count functions and methods that explicitly declare each effect. `extern` counts external function declarations. The corresponding `root_` fields count declarations and blocks in the requested files, including unused ones. They exclude imports.
+- `unsafe_blocks` counts `trust` blocks, `trust arena` blocks and `@zero_valid` declarations. Each test that directly calls a `mem` or `mmio` builtin outside those blocks adds one, even without `--tests`. `trust_arena` counts just the arena blocks.
+- `uses_mem`, `uses_mmio` and `uses_state` count functions and methods that declare each effect. This includes external functions and interface methods. A test also counts once per effect for direct calls to `mem` or `mmio` builtins outside a trust block.
+- `extern` counts external function declarations. The corresponding `root_` fields cover only the requested files, including unused code. They exclude imports.
 - `root_unresolved_obligations`, `std_unresolved_obligations` and `dependency_unresolved_obligations` split `unresolved_obligations` by source. The compiler counts SDK code under `std`, other requested files under `root` and remaining imports under `dependency`. Each count is an unsigned integer when checking succeeds. Their sum equals `unresolved_obligations`.
 - The optional `root_unresolved_locations` field gives source locations for the checks counted in `root_unresolved_obligations`. Each row has `file`, `line`, `column`, `kind` and `span`. Line and column start at 1, and columns count UTF-8 bytes. A span is a pair of zero-based UTF-8 byte offsets with an exclusive end. A missing column or byte range is `null`.
 - `root_unresolved_locations` is `[]` when no root checks remain unresolved and `null` when a parsed program fails checking. Load and parse errors omit it, as does v0.8.21.
@@ -156,7 +158,17 @@ Save `identity(n uint) uint ens ret>n: n` as `identity.qq` and run `qq safety --
 
 ### `qq audit --json` (`Evolving`)
 
-The audit counts source declarations and calls, including unused code. Its JSON summary fields are `files`, `lines`, `trust`, `trust_arena`, `uses_mem`, `uses_mmio`, `asm_u32`, `extern`, `axioms` and `tcb_files`. Without `--summary`, the object also has an `items` array. Each item contains `file`, `line`, `kind` and `name`. Kinds are `trust`, `trust_arena`, `uses_mem`, `uses_mmio`, `asm_u32` and `extern`. Use `--summary` for totals alone or `--no-deps` to count only the requested files.
+The audit counts source declarations, blocks and calls, including unused code. On success, the summary fields are `files`, `lines`, `trust`, `trust_arena`, `uses_mem`, `uses_mmio`, `asm_u32`, `extern`, `axioms` and `tcb_files`. Use `--summary` for totals alone or `--no-deps` to count only the requested files.
+
+Without `--summary`, the object also has an `items` array. Each item contains `file`, `line`, `kind` and `name`. Three kinds contribute to `trust`.
+
+- `trust` for each `trust` block.
+- `zero_valid` for each `@zero_valid` declaration.
+- `test_trust` once per test that directly calls a `mem` or `mmio` builtin outside a trust block.
+
+The other kinds are `trust_arena`, `uses_mem`, `uses_mmio`, `asm_u32` and `extern`. For the same modules, add `trust` and `trust_arena` to get `unsafe_blocks` in [the safety report](#qq-safety---json-stable-v07).
+
+Suppose a test calls `load` twice and `volatile_load` once outside a trust block. It adds one `test_trust`, one `uses_mem` and one `uses_mmio`. The v0.8.24 SDK reports no items for these calls and rejects `@zero_valid`.
 
 ### `qq cost --json` (`Stable v0.7+`)
 
