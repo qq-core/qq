@@ -2,6 +2,7 @@
 """Compare saved source resolution with independent Linux release builds."""
 
 import argparse
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 
 from test_mod_cache_build import Build, change
 from test_mod_cache_bundle import ROOT, require
+from test_mod_cache_reach import watched
 from test_mod_cache_x64_image import CORE, ENTRY, damage, images, same, stamp
 
 
@@ -97,6 +99,39 @@ def replay(trial):
     require(trial.build(True) == initial and record.read_bytes() == original, 'failed to repair the resolution')
 
 
+def parallel(trial):
+    flags = ('--verify-output', '--receipt', '-')
+    trial.settings['QQ_CLANG_JOBS'] = '2'
+    trial.compare(*flags, exit_code=1)
+    require(not images(trial, 'x64load'), 'small verified build recorded a resolution')
+    if len(os.sched_getaffinity(0)) < 2:
+        return
+    # Cross the parser worker threshold without adding any reachable calls.
+    padding = ''.join(f'item{i}(x uint) uint: (x+{i})&255\n' for i in range(14400))
+    change(trial.main, ENTRY + padding)
+    change(trial.core, CORE)
+    trial.settings['QQ_CLANG_JOBS'] = '1'
+    initial = trial.compare(*flags, exit_code=128)
+    require(not images(trial, 'x64load'), 'single-worker verification recorded a resolution')
+    trial.settings['QQ_CLANG_JOBS'] = '2'
+    require(trial.build(True, *flags) == initial, 'job count changed a verified build')
+    saved = images(trial, 'x64load')
+    require(len(saved) == 1, 'large verified build lost its resolution')
+    record, = saved
+    require(watched(trial, record, True, *flags) == initial, 'repeated verification changed')
+    require(not images(trial), 'verified build saved an image')
+    same(trial, 128)
+    image, = images(trial)
+    require(watched(trial, image, False, *flags) == initial, 'verification reused an image')
+    original = record.read_bytes()
+    damage(record)
+    require(trial.compare(*flags, exit_code=128) == initial, 'resolution recovery changed output')
+    require(record.read_bytes() == original, 'verified build missed the damaged resolution')
+    change(trial.core, '// changed digest\n' + CORE)
+    edited = trial.compare(*flags, exit_code=128)
+    require(edited[1] == initial[1] and edited[0][1] != initial[0][1], 'comment edit lost its source digest')
+
+
 def redirect(trial):
     # Keep both targets loaded in the same order. Only the manifest changes which one the peer denotes.
     root = trial.root
@@ -182,6 +217,9 @@ def main():
         other = root / 'paths'
         other.mkdir()
         redirect(Build(other, args.qq.resolve()))
+        large = root / 'parallel'
+        large.mkdir()
+        parallel(Build(large, args.qq.resolve()))
         labels(root / 'labels', args.qq.resolve())
         sdk(root, args.qq.resolve())
     print('PASS saved module resolution, implicit peers, SDK selection and parser recovery')

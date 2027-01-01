@@ -26,23 +26,23 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  // Timings report the number of functions actually selected by MIR.
  direct=x64&&fl.debug.record==0&&fl.link_libs.len==0&&fl.link_dirs.len==0&&fl.files.len!=0
  if fl.mir&&fl.timings: direct=false
- image=if direct&&mod_cache_x64_image.running_build(): disk.compiler(sp) else: ""
+ // Large builds can restore checked rows during parsing even without an image.
+ resolve=direct||cache&&fl.files.len!=0&&mod_cache_c_jobs.limit(2)>=2
+ image=if resolve&&mod_cache_x64_image.running_build(): disk.compiler(sp) else: ""
  request=_request(sp,fl,image)
  use replay=mod_cache_load.Replay{pool=pool_new()}
  saved=replay.read(sp,request,ctx,&fl.files,fl.no_installed_sdk)
  use plan=query_cache.new(!saved&&request.len!=0)
  plan.snapshot=cache
  plan.no_installed_sdk=fl.no_installed_sdk
- if !saved&&!replay.load_files(sp,ctx,&fl.files,&plan): return none
+ if !saved&&!replay.load_files(sp,ctx,&fl.files,&plan,direct): return none
  stamp=os.now_ns()
  checked.live.sm.reach_state.parts.requested=x64
  mir_image=direct&&fl.mir
  checked.live.sm.reach_state.parts.mir_image=mir_image
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
-  fl.freestanding,fl.has_sl,fl.stack_limit,lib,image,native=true,request=if direct: &fl.files else: none,
+  fl.freestanding,fl.has_sl,fl.stack_limit,lib,image,native=true,roots=&fl.files,direct=direct,
   hashes=replay.hashes[..])
- // Verification and receipts can reuse checked bodies, but must emit from them.
- if !fl.debug.x64_opt_reuse: checked.live.sm.reach_state.origin.stamp.valid=false
  if checked.input_error: return none
  // A graph miss resets both requests before checking from source.
  checked.live.sm.reach_state.parts.requested=x64
@@ -50,7 +50,9 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  origin=&checked.live.sm.reach_state.origin
  if image.len!=0: origin.compiler=image
  replay.seal(sp,request,origin)
- if checked.executable.len!=0: mod_cache_load.write(sp,origin)
+ if !direct||checked.executable.len!=0: mod_cache_load.write(sp,origin)
+ // Verification and receipts can reuse checked bodies, but must emit from them.
+ if !fl.debug.x64_opt_reuse: origin.stamp.valid=false
  stamp
 
 pkg write(image const *Buf,out str,timings bool,t0,t1 uint) int uses io alloc mem:

@@ -458,7 +458,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
 
 pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
- limit uint,lib bool,image str="",native bool=false,request ?const *Vec<str>=none,
+ limit uint,lib bool,image str="",native bool=false,roots ?const *Vec<str> =none,direct bool=false,
  hashes const []str=[]) uses io alloc mem sync:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
@@ -474,7 +474,7 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
-  if _replay(plan,sp,key,image,native,unchecked,request,hashes): return
+  if _replay(plan,sp,key,image,native,unchecked,if direct: roots else: none,hashes): return
   // The loader restores every file, including the edited one.
   if current.len!=0: parser.file=ast.NO
   mod_cache_load.restore(live.sm.ctx,&current)
@@ -484,7 +484,7 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  if hashes.len!=0&&plan.boundaries.len==0&&!mod_cache_load.parse(live.sm.ctx,plan):
   // Discard a mismatched descriptor and start with a fresh loader.
   key=""
-  files=request else {input_error=true;return}
+  files=roots else {input_error=true;return}
   if !load.load_plan(live.sm.ctx,files,[],plan) {input_error=true;return}
  live.sm.library_mode=lib
  if key.len==0:

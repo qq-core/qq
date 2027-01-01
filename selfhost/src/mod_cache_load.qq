@@ -115,7 +115,7 @@ pkg restore(ctx *ast.Ctx,files *Vec<ast.File>):
  for i,f in *files: ctx.files[i].src=f.src
  files.clear()
 
-pkg parse(ctx *ast.Ctx,plan *query_cache.Plan,current ?*Vec<ast.File>=none) bool uses alloc mem io:
+pkg parse(ctx *ast.Ctx,plan *query_cache.Plan,current ?*Vec<ast.File> =none) bool uses alloc mem io:
  if ctx.files.len==0: return false
  if _parse(ctx,plan): return true
  if files=current: restore(ctx,files)
@@ -211,12 +211,16 @@ pkg Replay.read(sp *Pool,key str,ctx *ast.Ctx,files const *Vec<str>,
  changed=false
  false
 
-pkg write(sp *Pool,origin const *mod_cache_reach.Origin) uses io alloc mem:
- if origin.resolution.len!=0: disk.write(sp,origin.request,"x64load",origin.resolution)
+pkg write(sp *Pool,origin *mod_cache_reach.Origin) uses io alloc mem:
+ if origin.resolution.len==0: return
+ disk.write(sp,origin.request,"x64load",origin.resolution)
+ origin.resolution=""
 
-pkg Replay.load_files(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,plan *query_cache.Plan) bool uses alloc mem io:
+pkg Replay.load_files(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,plan *query_cache.Plan,
+ direct bool) bool uses alloc mem io:
  if !plan.keep: return load.load_plan(ctx,files,[],plan)
  use snap=load_overlay.Snapshot{pool=pool_new()}
  if !load.load_plan(ctx,files,[],plan,paths=&snap): return false
- if plan.keep: _pack(sp,ctx,plan,&snap)
+ if plan.keep&&(direct||mod_cache_prefetch.fits(ctx.files.len,query_cache.counts(ctx))):
+  _pack(sp,ctx,plan,&snap)
  true
