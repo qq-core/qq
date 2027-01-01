@@ -1,69 +1,76 @@
 /// String scanning helpers for `std/str`.
 
 import std/str as text
-import std/_bit_repr: r_u64_le
 
-_case_bit(c byte) byte: (((c|32) - 'a' < 26) as byte) <<5
+_fold_mask(c uint) uint: (((c|32) - 'a'<26) as uint)<<5
 
 _eq_byte(a,b byte) bool:
  d=a^b
  if d==0: return true
  if d!=32: return false
- _case_bit(a)!=0
-
-// All callers prove eight live bytes at offset i. The read may be unaligned.
-_word(s str,i uint) uint: trust {r_u64_le(s.ptr,i)}
+ _fold_mask(a as uint)!=0
 
 _contains_byte(h str,c byte) bool:
- bit=_case_bit(c);want=c|bit
- i=0
+ bit=_fold_mask(c as uint);want=c as uint|bit
  if h.len>=8:
-  if (h[0]|bit)==want: return true
-  end=h.len - 7
-  pat=text.splat_byte(want);mask=text.splat_byte(bit)
-  while true:
-   x=_word(h,i)
-   if text.zero_byte_hits((x|mask)^pat)!=0: return true
-   i+=8
-   if i>=end: break
- for j in i..h.len:
-  if (h[j]|bit)==want: return true
+  if (h[0] as uint|bit)==want: return true
+  i=0
+  end=h.len - 8
+  ones=0x0101_0101_0101_0101
+  pat=want*ones;mask=bit*ones
+  // An initial stride of one to eight leaves only whole words.
+  step=h.len - ((h.len-1)&~7)
+  while i<=end:
+   x=((h[i] as uint)|((h[i+1] as uint)<<8)|((h[i+2] as uint)<<16)|((h[i+3] as uint)<<24)|
+    ((h[i+4] as uint)<<32)|((h[i+5] as uint)<<40)|((h[i+6] as uint)<<48)|((h[i+7] as uint)<<56))
+   diff=(x|mask)^pat
+   if (diff-ones)&~diff&0x8080_8080_8080_8080!=0: return true
+   i+=step
+   step=8
+  return false
+ for j..h.len:
+  if (h[j] as uint|bit)==want: return true
  false
 
 pkg contains_ascii_folded(h,q str) bool:
  n=q.len
+ if n>=h.len: return n==h.len&&text.eq_ignore_ascii(h,q)
  if n==0: return true
- if n>h.len: return false
  if n==1: return _contains_byte(h,q[0])
- if n==h.len: return text.eq_ignore_ascii(h,q)
- first=q[0];b0=_case_bit(first);first|=b0
- span=n - 1
- last=q[span]
- while span > 1&&(last|b0)==first {span--;last=q[span]}
- b1=_case_bit(last);last|=b1
- lim=h.len - n+1;i=0
+ first=q[0] as uint;b0=_fold_mask(first);first|=b0
+ span=n - 1;lim=h.len-span
+ last=q[span] as uint
+ if (last|b0)==first:
+  while span>1:
+   span--
+   last=q[span] as uint
+   if (last|b0)!=first: break
+ b1=_fold_mask(last);last|=b1
+ i=0
  if lim>=8:
-  end=lim - 7;cost=0
-  p0=text.splat_byte(first);m0=text.splat_byte(b0)
-  p1=text.splat_byte(last);m1=text.splat_byte(b1)
+  // Moving span left keeps the second window inside h.
+  b=h[span..span+lim]
+  end=lim-8;cost=0
+  ones=0x0101_0101_0101_0101
+  p0=first*ones;m0=b0*ones
+  p1=last*ones;m1=b1*ones
   // A block of eight candidate starts has eight readable bytes at both anchors.
-  while i<end:
-   x=_word(h,i)
-   y=_word(h,i+span)
+  while i<=end:
+   x=((h[i] as uint)|((h[i+1] as uint)<<8)|((h[i+2] as uint)<<16)|((h[i+3] as uint)<<24)|
+    ((h[i+4] as uint)<<32)|((h[i+5] as uint)<<40)|((h[i+6] as uint)<<48)|((h[i+7] as uint)<<56))
+   y=((b[i] as uint)|((b[i+1] as uint)<<8)|((b[i+2] as uint)<<16)|((b[i+3] as uint)<<24)|
+    ((b[i+4] as uint)<<32)|((b[i+5] as uint)<<40)|((b[i+6] as uint)<<48)|((b[i+7] as uint)<<56))
    hits=text.zero_byte_hits(((x|m0)^p0)|((y|m1)^p1))
    if hits==0 {i+=8;continue}
-   i+=ctz(hits)>>3
    if n==2: return true
-   if n<8:
-    k=1
-    while k<n&&_eq_byte(h[i+k],q[k]): k++
-    if k==n: return true
-   elif text.eq_ignore_ascii(h[i..i+n],q): return true
+   i+=ctz(hits)>>3
+   if text.eq_ignore_ascii(h[i..i+n],q): return true
    // Bound time spent verifying candidates before switching to Two-Way.
    if n>=64&&cost>=lim: return two_way<bool>(h,q,i+1,false)!=none
-   cost+=n;i++
+   cost+=n
+   i++
  for j in i..lim:
-  if (h[j]|b0)==first&&(h[j+span]|b1)==last&&(n==2||text.eq_ignore_ascii(h[j..j+n],q)): return true
+  if (h[j] as uint|b0)==first&&(h[j+span] as uint|b1)==last&&(n==2||text.eq_ignore_ascii(h[j..j+n],q)): return true
  false
 
 pkg u64_at(s str,i uint) uint:
@@ -93,7 +100,7 @@ pkg two_way<Case>(h,q str,start uint,back bool) ?uint:
   a=0;b=0;k=1;p=1
   while b+k < n:
    x=q[q0+(b+k)*step];y=q[q0+(a+k - 1)*step]
-   if Case.kind=="bool" {x|=_case_bit(x);y|=_case_bit(y)}
+   if Case.kind=="bool" {x|=_fold_mask(x as uint) as byte;y|=_fold_mask(y as uint) as byte}
    if x==y {if k==p {b+=p;k=1} else: k++}
    elif (x < y)==(rev==0) {b+=k;k=1;p=b+1 - a}
    else {b++;a=b;k=1;p=1}
