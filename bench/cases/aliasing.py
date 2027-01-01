@@ -19,6 +19,18 @@ addr_of_r(alt const *vec.Vec<Row>, rows const *vec.Vec<Row>, choose bool) uint u
 """
 
 CASES = [
+    Case("e132_heap_shared_view", "temporal", "check", "pass", """import std/collections
+import std/str
+
+before(a,b (str,uint)) bool: str.cmp(a.0,b.0)<0
+
+main() uses alloc panic:
+ b=str.buf_from("za")
+ h=collections.heap_new<(str,uint)>(before)
+ for i..b.len: h.push((b.as_str()[i..i+1],i))
+ item=h.pop() else trap()
+ assert(item.1==1)
+""", selfhost_strict=True),
     *[
         Case(
             f"e132_multi_owner_order_{first}_{arg}", "temporal", "check", "err:E132",

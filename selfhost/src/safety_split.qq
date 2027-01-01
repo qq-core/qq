@@ -260,6 +260,8 @@ _view_storage(sc *SCtx,ty uint,budget *uint,write bool=false) bool:
  *budget-=1
  sm=sc.sm;t=sm.tys[ty]
  if t.kind!=K_STRUCT:
+  // A bare function has no captured storage. Keep the returned-address check unchanged.
+  if t.kind==K_FNPTR: return !write
   return (t.kind in K_INT,K_FLOAT,K_BOOL,K_STR)||(!write&&sm.is_const_slice(ty))
  elem=sm.vec_buf_elem(ty)
  if elem!=NO:

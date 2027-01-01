@@ -1,5 +1,6 @@
 /// Everyday safe collections: ring-buffer `Deque<T>`, binary `Heap<T>`, `StrSet`, and `U64Set`.
 
+import std/_sort_core as sort
 import std/iter
 import std/map
 import std/vec
@@ -145,13 +146,17 @@ Deque<T>.iter() DequeIter<T>:
  else: DequeIter<T>{_src=_buf.as_slice() _head=_head _len=_len}
 
 /// Binary heap for non-owning `T`. The least element under `less(a, b)` is at the root.
-struct Heap<T>:
- _data vec.Vec<T>
- _less fn(T,T) bool
+struct Heap<T>: _data vec.Vec<T>,_less fn(T,T) bool
 _lt_u64(a,b uint) bool: a < b
 _gt_u64(a,b uint) bool: a > b
 _lt_i64(a,b int) bool: a < b
 _gt_i64(a,b int) bool: a > b
+_rank_less<K,T>(a,b (K,T)) bool: if K.kind=="bool": !a.0&&b.0 else: sort.cmp_key<K>(a.0,b.0)<0
+/// Creates a min-heap of non-owning `(key, value)` pairs. Push `(names[i], i)` to order indices by name.
+/// Keys follow `Vec.sort` order. Values with equal keys can come out in any order.
+heap_by_key<K,T>() Heap<(K,T)>:
+ if K.kind=="str"||K.kind=="bool"||K.is_int||K.is_float: heap_new<(K,T)>(_rank_less<K,T>)
+ else: comptime_error("heap_by_key requires a str, integer, float, or bool key type")
 /// Creates an empty `Heap<T>` for non-owning `T`, ordered by `less`.
 heap_new<T>(less fn(T,T) bool) Heap<T>:
  if T.has_close: comptime_error("Heap does not support owning element types")

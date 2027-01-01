@@ -279,6 +279,8 @@ impl Checker<'_> {
         if ty == NO_TY || *budget == 0 { return false; }
         *budget -= 1;
         match *self.types.get(ty) {
+            // A bare function has no captured storage. Keep the returned-address check unchanged.
+            Ty::FnPtr { .. } => !write,
             Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str => true,
             Ty::Struct(sid) => {
                 if let Some((_, _, elem)) = self.vec_buf_elem(ty) {
