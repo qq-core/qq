@@ -1,5 +1,5 @@
 /// PE32+ named imports. Runtime and C calls share one contiguous import address table.
-import a64_asm: put16,put32,put64
+import std/bytes
 import x64_asm: Asm,FX_EXT,FX_IAT,FX_IAT_BC,FX_IAT_WS
 import x64_gen: XGen,X64Out,patch_windows
 import x64_rt_linux: RtOut
@@ -224,27 +224,29 @@ _name(b *Buf,s str):
  if (b.len&1)!=0: b.push_byte(0)
 
 pkg Plan.emit(rva uint) Buf uses alloc:
- out=str.buf_with_cap(tot)
+ use w=bytes.writer_with_cap(tot)
  for d..dlls.len:
   lib=&dlls[d]
   if lib.names.len==0: continue
-  put32(&out,rva+ilt_off+lib.tab);put32(&out,0);put32(&out,0)
-  put32(&out,rva+lib.off);put32(&out,rva+iat_off+lib.tab)
- // Terminate the directory and align both null-terminated thunk arrays.
- while out.len<ilt_off: out.push_byte(0)
- for _..2:
-  cur=hn_off
-  for d..dlls.len:
-   if dlls[d].names.len==0: continue
-   for n in dlls[d].names:
-    put64(&out,rva+cur)
-    cur=pool.align_u(cur+3+n.len,2)
-   put64(&out,0)
+  w.u32_le(rva+ilt_off+lib.tab)
+  w.u64_le(0)
+  w.u32_le(rva+lib.off)
+  w.u32_le(rva+iat_off+lib.tab)
+ w.zeros(ilt_off-w.len())
+ cur=hn_off
  for d..dlls.len:
-  if dlls[d].names.len!=0 {out.push(dlls[d].stem);_name(&out,".dll")}
+  if dlls[d].names.len==0: continue
+  for n in dlls[d].names:
+   w.u64_le(rva+cur)
+   cur=pool.align_u(cur+3+n.len,2)
+  w.u64_le(0)
+ // Both tables start with the same name RVAs and per-library terminators.
+ w.buf.extend_from_within(ilt_off,iat_off)
  for d..dlls.len:
-  for n in dlls[d].names {put16(&out,0);_name(&out,n)}
- out
+  if dlls[d].names.len!=0 {w.str(dlls[d].stem);_name(&w.buf,".dll")}
+ for d..dlls.len:
+  for n in dlls[d].names {w.u16_le(0);_name(&w.buf,n)}
+ w.into_buf()
 
 pkg emit(g *XGen,sm *tys.Sema,rt *RtOut,entry uint,
  link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses io alloc mem:
