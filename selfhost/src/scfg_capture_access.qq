@@ -92,10 +92,17 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
    steps.push(ei.r2)
    if _pointer(sm,ex.a)&&sm.einfo[ex.a].rk!=RK_SELF: steps.push(NO)
    id=ex.a
-  elif access&&ex.kind==EK_INDEX&&ex.a<sm.einfo.len:
+  elif ex.kind==EK_INDEX&&!ex.flag&&ex.a<sm.einfo.len:
    ty=sm.einfo[ex.a].ty
-   if ty>=sm.tys.len||sm.tys[ty].kind!=K_SLICE: return false
-   steps.push(NO);id=ex.a
+   if ty>=sm.tys.len: return false
+   if access&&sm.tys[ty].kind==K_SLICE: steps.push(NO)
+   elif !access&&sm.tys[ty].kind==K_ARRAY:
+    // A place ends at the containing array. A pointer inside an
+    // element can instead lead outside that storage.
+    for step in steps: if step==NO: return false
+    steps.clear()
+   else: return false
+   id=ex.a
   elif ex.kind==EK_DEREF {steps.push(NO);id=ex.a}
   elif ex.kind==EK_ADDROF&&steps.len!=0&&steps[steps.len-1]==NO {_=steps.pop();id=ex.a}
   elif ex.kind==EK_MATCH&&selected.len!=0:
@@ -106,6 +113,7 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
    id=ex.b
   else: return false
  use next=vec.new<Site>()
+ depth=steps.len
  while step=steps.pop():
   if step!=NO:
    for i..group.len:
@@ -122,7 +130,11 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
     else:
      use out=vec.new<uint>()
      scfg_reach.follow(deps,&out,t.key,scfg_reach.POINTER)
-     if out.len==0: return false
+     if out.len==0:
+      // An incoming pointer without a local binding already names its target.
+      if steps.len+1!=depth||!_pointer(sm,id): return false
+      if key_root_kind(t.key)!=SC_ROOT_PARAM||key_root_only(t.key)!=t.key: return false
+      out.push(t.key)
      for k in out: _add(&next,Site{key=k})
    group.clear()
    for t in next: group.push(t)

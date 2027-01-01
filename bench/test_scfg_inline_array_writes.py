@@ -452,6 +452,31 @@ read(h *Holder,a,b *Box,x,y,z *Leaf,f bool):
             yield label + "_" + owner, code, "E132" if owner == source else None
 
 
+    for mode, body, rejects in (
+        ("invoked", "change()", True),
+        ("copied", "run=change\n run()", True),
+        ("unused", "_=change", False),
+    ):
+        yield "array_method_" + mode, f"""import std/str
+sample(i uint) uint uses alloc:
+ use buffers=[str.buf_from("west"),str.buf_from("east")]
+ v=buffers[0].as_str()
+ change=||: buffers[i].clear()
+ {body}
+ v.len
+""", "E130" if rejects else None
+
+    for field in ("left", "right"):
+        yield "array_capture_" + field, f"""import std/str
+struct Batch: left,right str.Buf[2]
+sample(p *Batch) uint uses alloc:
+ v=p.{field}[0].as_str()
+ reset=||: p.left[0].clear()
+ reset()
+ v.len
+""", "E130" if field == "left" else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)

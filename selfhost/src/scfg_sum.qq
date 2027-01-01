@@ -155,13 +155,18 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
  recv=SumMask{}; recv_glob=0; recv_base=NO
  field=ce.kind==EK_FIELD&&!fn_field(sm,ex.a)
  if field&&ce.a<sm.einfo.len:
-  // A computed receiver can have a type without its own name resolution.
+  // An element of a fixed array shares the storage of its owner.
   current=w.sm
-  rk=current.einfo[ce.a].rk
-  kind=current.ctx.exprs[ce.a].kind
-  ty=current.einfo[ce.a].ty
-  projected=ty<current.tys.len&&((kind in EK_DEREF,EK_ADDROF,EK_CALL,EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE)||(kind==EK_INDEX&&current.is_ptr(ty)))
-  if projected || !(rk in RK_NONE,RK_FN,RK_METHOD,RK_BUILTIN,RK_EXTERN,RK_ENUM_VAL,RK_CONST,RK_CONST_STR,RK_CONST_ARR):
+  info=current.einfo[ce.a]
+  node=current.ctx.exprs[ce.a]
+  rk=info.rk
+  ty=info.ty
+  projected=node.kind in EK_DEREF,EK_ADDROF,EK_CALL,EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE
+  if node.kind==EK_INDEX&&ty<current.tys.len:
+   owner=if !node.flag&&node.a<current.einfo.len: current.einfo[node.a].ty else: NO
+   projected=current.is_ptr(ty)||owner<current.tys.len&&current.tys[owner].kind==K_ARRAY
+  named=!(rk in RK_NONE,RK_FN,RK_METHOD,RK_BUILTIN,RK_EXTERN,RK_ENUM_VAL,RK_CONST,RK_CONST_STR,RK_CONST_ARR)
+  if named||projected&&ty<current.tys.len:
    recv=_expr_masks(w, ce.a); recv_glob=global_root_bit(sm, ce.a); recv_base=ce.a
  impl_recv=ce.kind==EK_IDENT && efid!=NO && efid<sm.fns.len && sm.fns[efid].recv!=NO
  if impl_recv: recv=sum_self()
