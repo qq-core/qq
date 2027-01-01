@@ -19,19 +19,41 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.gzip import measurements
-from apps.gzip.measurements import compare, run_job, summary_rows, write_report
+from apps.gzip.measurements import compare, measurement_storage, run_job, summary_rows, write_report
 from apps.gzip.report import replay
-from apps.gzip.run import measurement_storage, python_codec, python_jobs
+from apps.gzip.run import python_codec, python_jobs
 from apps.gzip.test_report import recorded
 
 
 class Measurements(unittest.TestCase):
+    def test_elapsed_ratios_follow_rounds_across_rotating_positions(self):
+        for operation in ("compress", "decompress"):
+            report = recorded(operation)
+            for i, row in enumerate(report["rounds"]):
+                for sample in row:
+                    shift = {"qq": 0, "gzip": 1, "zlib-ng-native": -1}[sample["program"]]
+                    sample["wall_ns"] = 100 << ((i + shift) % 3)
+            # Equal marginal times. In each round the reference can be on either side of qq.
+            size = report["input"]["bytes"]
+            summary = summary_rows(report, report["programs"], size)
+            report["summary"] = summary
+            self.assertEqual({row["median_wall_ns"] for row in summary.values()}, {200})
+            expected = {"gzip": 0.5, "zlib-ng-native": 2.0}
+            self.assertEqual(replay(report).get("median_qq_over_reference_time"), expected)
+            with redirect_stdout(StringIO()) as out:
+                measurements.print_summary(summary, size, operation == "decompress", report["rounds"])
+            rows = [line.split() for line in out.getvalue().splitlines() if line.startswith("median ")]
+            self.assertEqual([row[1] for row in rows].count("qq"), 1)
+            ratios = {row[1]: float(field.split("=")[1]) for row in rows for field in row
+                      if field.startswith("median_qq_over_reference_time=")}
+            self.assertEqual(ratios, expected)
+
     def test_compression_cannot_time_the_same_path_on_two_mounts(self):
         mount = dict(mount_id=41, device="8:1", filesystem="ext4", vfs_options=["rw"])
         other = dict(mount, mount_id=42)
         storage = dict(input=mount, timed_input=other, output=mount)
-        with (patch("apps.gzip.run.sys.platform", "linux"),
-              patch("apps.gzip.run.mount_identity", side_effect=storage.values())):
+        with (patch("apps.gzip.measurements.sys.platform", "linux"),
+              patch("apps.gzip.measurements.mount_identity", side_effect=storage.values())):
             with self.assertRaisesRegex(ValueError, "inconsistent mounts"):
                 measurement_storage(Path("plain"), Path("plain"), Path("out"))
         report = recorded("compress", schema=2)

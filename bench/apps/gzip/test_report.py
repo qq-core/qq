@@ -103,6 +103,7 @@ class GzipReportTest(unittest.TestCase):
     def test_replay_uses_recorded_order_and_saved_samples(self):
         report = json.loads(json.dumps(recorded(), sort_keys=True))
         self.assertEqual(replay(report), dict(operation="decompress", rounds=12, balanced=True,
+                                             median_qq_over_reference_time={"gzip": 1.0, "zlib-ng-native": 1.0},
                                              summary=report["summary"]))
         compression = recorded("compress")
         compression["rounds"][0][0]["output_sha256"] = "c" * 64

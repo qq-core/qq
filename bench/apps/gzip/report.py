@@ -16,7 +16,7 @@ from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_P
                                 check_gzip_version, gnu_args, inline_stage, native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
                                     check_corpus, check_storage, comparison_ready, compression_size_comparison,
-                                    schedule, schedule_kind, summary_rows)
+                                    paired_times, schedule, schedule_kind, summary_rows)
 from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
 from verify_receipts import COUNTERS, KEYS, NUMBERS
@@ -280,8 +280,10 @@ def replay(report, *, require_isolation=False):
         result["diagnostic"] = issue
     if verdict is not None:
         result[isolation.VERDICT] = verdict
-    if result["summary"] is not None and operation == "compress":
-        result["size_comparison"] = compression_size_comparison(summary)
+    if result["summary"] is not None:
+        result["median_qq_over_reference_time"] = paired_times(rounds)
+        if operation == "compress":
+            result["size_comparison"] = compression_size_comparison(summary)
     return result
 
 

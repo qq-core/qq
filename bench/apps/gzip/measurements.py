@@ -7,12 +7,15 @@ import pathlib
 import stat
 import statistics
 import subprocess
+import sys
 import tempfile
 import zlib
 from contextlib import contextmanager, nullcontext
+from fractions import Fraction
 
 from apps.driver_inputs import SHARED
-from apps.flagship import digest, order, pause_reason, rss_page_size, valid_mount_records, valid_rss, vmhwm
+from apps.flagship import (digest, mount_identity, order, pause_reason, rss_page_size, valid_mount_records,
+                           valid_rss, vmhwm)
 from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
 from measure import round_orders
@@ -43,6 +46,21 @@ def driver_inputs(runner, native, python_cli, inspect_runtime):
     # The runtime key also promises a live library record in Linux reports.
     files["runtime" if inspect_runtime else "runtime-source"] = bench / "apps/runtime.py"
     return files
+
+
+def measurement_storage(corpus, source, output):
+    storage = {}
+    for name, path in (("input", corpus), ("timed_input", source), ("output", output)):
+        mount = None
+        if sys.platform == "linux":
+            try:
+                mount = mount_identity(path)
+            except (OSError, ValueError):
+                pass
+        storage[name] = mount
+    check_storage(storage, same_input=corpus == source, generated_input=corpus == output / "mixed.bin",
+                  generated_archive=source == output / "reference.gz")
+    return storage
 
 
 def check_storage(mounts, *, same_input, generated_input, generated_archive):
@@ -231,12 +249,25 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
     return results
 
 
+def wall_times(rounds):
+    # Each validated round contains one sample per program, in a rotating order.
+    times = {}
+    for row in rounds:
+        for sample in row:
+            times.setdefault(sample["program"], []).append(sample["wall_ns"])
+    return times
+
+
+def paired_times(rounds):
+    times = wall_times(rounds)
+    qq = times.pop("qq")
+    return {name: float(statistics.median(Fraction(q, r) for q, r in zip(qq, refs, strict=True)))
+            for name, refs in times.items()}
+
+
 def summary_rows(results, programs, expected_size):
     warmup = {row["program"]: row for row in results["warmup"]}
-    times = {name: [] for name in programs}
-    for round_ in results["rounds"]:
-        for sample in round_:
-            times[sample["program"]].append(sample["wall_ns"])
+    times = wall_times(results["rounds"])
     rows = {}
     for name in programs:
         q1, median, q3 = statistics.quantiles(times[name], n=4, method="inclusive")
@@ -264,15 +295,17 @@ def compression_size_comparison(summary):
                 all_references_within_limit=all(row["within_limit"] for row in references.values()))
 
 
-def print_summary(summary, expected_size, decode):
+def print_summary(summary, expected_size, decode, rounds):
+    paired = paired_times(rounds)
     references = {} if decode else compression_size_comparison(summary)["references"]
     for name, row in summary.items():
         size, peak = row["output_bytes"], row["vmhwm_kib"]
         median, speed = row["median_wall_ns"], row["bytes_per_second"]
         ratio = "" if decode else f" ratio={size / expected_size:.9f}"
+        relative = "" if name == "qq" else f" median_qq_over_reference_time={paired[name]:.6g}"
         print(f"median {name} output_bytes={size}{ratio} wall_s={median / 1e9:.6f} "
               f"MB_s={speed / 1e6:.2f} MiB_s={speed / MIB:.2f} "
-              f"sampled_VmHWM_KiB={peak or 'unavailable'} verified=all")
+              f"sampled_VmHWM_KiB={peak or 'unavailable'}{relative} verified=all")
         if name in references:
             ref = references[name]
             print(f"reference={name} qq_minus_reference_bytes={ref['qq_minus_reference_bytes']:+d} "

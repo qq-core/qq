@@ -20,14 +20,14 @@ ROOT = RUNNER.parents[3]
 APP = RUNNER.with_name("main.qq")
 
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (SAFETY_CHECKS, check_compiler, check_qq, check_safety_counts, digest, mount_identity,
+from apps.flagship import (SAFETY_CHECKS, check_compiler, check_qq, check_safety_counts, digest,
                            parse_build_json, source_revision)
 from apps.gzip import isolation
 from apps.gzip.commands import (LEVELS, REFERENCE_ENCODERS, check_executables, gnu_args, inline_stage,
                                 native_args, probe_gzip, python_codec)
 from apps.gzip.measurements import (CHUNK, MIB, MIN_COMPARISON_ROUNDS, MIN_CORPUS_MIB, OUTPUT_MODE, PROFILES,
-                                    ROUND_TRANSITIONS, MeasurementPaused, check_corpus, check_storage,
-                                    balance_block, checkpoint, compare, comparison_ready, driver_inputs,
+                                    ROUND_TRANSITIONS, MeasurementPaused, balance_block, check_corpus,
+                                    checkpoint, compare, comparison_ready, driver_inputs, measurement_storage,
                                     print_summary, schedule_kind, summary_rows, verify, write_report)
 from apps.release import check_release_receipt
 from apps.rg.isolation import COUNTER_NOTE
@@ -200,21 +200,6 @@ def zlib_ng_cli_job(cli, level, source, temp, jobs, modules, child_env):
     output = temp / "zlib-ng.out"
     jobs["python-zlib-ng"] = ([*command, *native_args(source, output, level)], output, False)
     return identity
-
-
-def measurement_storage(corpus, source, output):
-    storage = {}
-    for name, path in (("input", corpus), ("timed_input", source), ("output", output)):
-        mount = None
-        if sys.platform == "linux":
-            try:
-                mount = mount_identity(path)
-            except (OSError, ValueError):
-                pass
-        storage[name] = mount
-    check_storage(storage, same_input=corpus == source, generated_input=corpus == output / "mixed.bin",
-                  generated_archive=source == output / "reference.gz")
-    return storage
 
 
 def main() -> int:
@@ -456,7 +441,7 @@ def main() -> int:
             write_report(args.json, report)
         # Display results only once the requested report is saved.
         if summary is not None:
-            print_summary(summary, expected_size, args.decode)
+            print_summary(summary, expected_size, args.decode, results["rounds"])
         elif not issue:
             print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
                   "for a comparison.")
