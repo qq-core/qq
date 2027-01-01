@@ -16,6 +16,19 @@ struct Parser: src str,pos,depth uint
 parser(s str) Parser: Parser{src=s}
 /// Returns the next byte without consuming it, or `none` at end of input.
 Parser.peek() ?byte: src?[pos]
+/// The six kinds of JSON values.
+enum Kind: null,bool_,number,str_,array,object
+/// Looks past JSON whitespace without moving the cursor. Returns `none` if no value can start here.
+/// Only the first byte is checked. Use `skip_val` or a typed read to check the value.
+Parser.peek_kind() ?Kind:
+ c=src?[_ws(src,pos)]?
+ if c=='"': Kind.str_
+ elif c=='{': Kind.object
+ elif c=='[': Kind.array
+ elif c=='n': Kind.null
+ elif c=='t'||c=='f': Kind.bool_
+ elif c=='-'||str.is_digit(c): Kind.number
+ else: none
 /// Moves forward by `n` bytes, even across UTF-8 boundaries. Returns false without moving if fewer bytes remain.
 Parser.advance(n uint) bool:
  if pos>src.len||n>src.len-pos: return false

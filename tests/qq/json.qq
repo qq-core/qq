@@ -61,6 +61,17 @@ _after_delimiter(s str,out *str.Buf) bool uses alloc:
 test "json cursor leaves failed advances and mismatched delimiters unconsumed":
  out=str.buf_new()
  assert(_after_delimiter("x , \"ok\"",&out)&&out.as_str()=="ok")
+ p=parser(" \t[\nfalse, -2, null, \"s\", {} ]")
+ assert(p.peek_kind()==Kind.array&&p.peek()==' ')
+ p.skip_ws()
+ assert(p.skip_byte('[')&&p.peek_kind()==Kind.bool_&&p.parse_bool()==false)
+ assert(p.skip_byte(',')&&p.peek_kind()==Kind.number&&p.parse_i64()==-2)
+ assert(p.skip_byte(',')&&p.peek_kind()==Kind.null&&p.parse_null())
+ assert(p.skip_byte(',')&&p.peek_kind()==Kind.str_&&p.parse_raw_str()=="s")
+ assert(p.skip_byte(',')&&p.peek_kind()==Kind.object&&p.skip_val())
+ assert(p.peek_kind()==none&&p.peek()==' ')
+ bad=parser("\rtru")
+ assert(bad.peek_kind()==Kind.bool_&&bad.parse_bool()==none&&bad.pos==0)
 
 test "json shortest finite floats and nonfinite rollback":
  raw=[0x0,0x8000000000000000,0x3f847ae147ae147b,0x408f400000000000,0x44b52d02c7e14af6,0x400921fb54442d18,0x4310000000000001,0x4310000000000003,0x1,0x10000000000000,0x7fefffffffffffff]
