@@ -1,4 +1,4 @@
 name = "qqc"
-version = "0.8.24"
+version = "0.8.25"
 entry = "src/main.qq"
 src = "src"

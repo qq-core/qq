@@ -1,4 +1,4 @@
-# `qq` Language Specification (v0.8.24)
+# `qq` Language Specification (v0.8.25)
 
 qq is a general-purpose programming language for coding agents. It uses static types. This specification follows the checkout. For a release, read the version that matches your compiler.
 
@@ -349,8 +349,6 @@ main() uses io alloc:
 ```
 
 Run `qq run -t interp counter.qq`. The counter starts at `3`. After the increment, closing the map prints `4`.
-
-If you use the qq 0.8.24 SDK, keep `get_or_put` and skip the next two steps. That release accepts `entry` here and doesn’t recognise `@zero_valid`.
 
 Replace `counts.get_or_put(7,Counter{3})` with `counts.entry(7)` and run `qq check counter.qq`. You get `E133`. For a missing key, `entry` fills the value with zeros. The compiler needs to know whether `Counter.close` can handle that state.
 
@@ -825,7 +823,7 @@ The [primary compiler](selfhost/src/) is written in qq and builds itself. It can
 - **`x86_64-raw`** — flat freestanding raw x86-64 machine code with entry at offset 0, verified live under Unicorn.
 - **`riscv64-raw`** (`rv64-raw`) — flat freestanding raw RISC-V 64-bit machine code with entry at offset 0. The NS16550A UART kernel was verified live under Unicorn.
 - **`riscv32-raw`** (`rv32-raw`) — flat freestanding raw RISC-V 32-bit (`RV32IM`) MCU machine code (position-independent `auipc+addi`, 64-bit `(a0, a1)` pair ALU and native 32-bit fast paths). The NS16550A CRC-32 kernel in `examples/kernel_rv32.qq` was verified live under Unicorn `UC_MODE_RISCV32`.
-- **`thumbv7em-raw`** builds a Cortex-M4 flash image for the Arm MPS2 AN386. You need `--freestanding`, Clang and LLD. The 0.8.24 SDK doesn’t include this target. Save `main() int: 0` as `main.qq`, then run `qq build -t thumbv7em-raw --freestanding main.qq`. The first two words of `a.bin` hold the initial stack pointer and the reset vector. Add `--stack-limit 4096` to check that thread mode uses at most 4096 bytes of stack. Allow extra space for hardware exception frames.
+- **`thumbv7em-raw`** builds a Cortex-M4 flash image for the Arm MPS2 AN386. You need `--freestanding`, Clang and LLD. Save `main() int: 0` as `main.qq`, then run `qq build -t thumbv7em-raw --freestanding main.qq`. The first two words of `a.bin` hold the initial stack pointer and the reset vector. Add `--stack-limit 4096` to check that thread mode uses at most 4096 bytes of stack. Allow extra space for hardware exception frames.
 
 ### Library outputs, C and the interpreter
 
@@ -836,7 +834,7 @@ The [primary compiler](selfhost/src/) is written in qq and builds itself. It can
 
 ### Verifying output
 
-`--verify-output` checks machine code on supported targets. For raw images, it accepts `aarch64-raw`, `riscv32-raw` and `thumbv7em-raw`. On these three targets, `--stack-limit` also runs the verifier. With the 0.8.24 SDK, pass `--verify-output` explicitly.
+`--verify-output` checks machine code on supported targets. For raw images, it accepts `aarch64-raw`, `riscv32-raw` and `thumbv7em-raw`. On these three targets, `--stack-limit` also runs the verifier.
 
 For WebAssembly, qq checks the module structure. The engine still validates the module when it loads it.
 

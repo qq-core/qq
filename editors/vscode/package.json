@@ -2,7 +2,7 @@
   "name": "qq",
   "displayName": "qq",
   "description": "Edit qq with the compiler’s language server. Read, run, test and debug qq programs.",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "publisher": "a1eksis",
   "icon": "media/icon.png",
   "galleryBanner": { "color": "#153d37", "theme": "dark" },

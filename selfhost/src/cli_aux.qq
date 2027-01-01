@@ -2,7 +2,7 @@
 
 import pool.*
 
-qq_version() str: "0.8.24"
+qq_version() str: "0.8.25"
 
 pkg version_args(n uint) int uses io:
  if n>2&&(n!=3||!(os.argv(2) in "-h","--help")):

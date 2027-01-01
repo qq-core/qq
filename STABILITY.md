@@ -168,7 +168,7 @@ Without `--summary`, the object also has an `items` array. Each item contains `f
 
 The other kinds are `trust_arena`, `uses_mem`, `uses_mmio`, `asm_u32` and `extern`. For the same modules, add `trust` and `trust_arena` to get `unsafe_blocks` in [the safety report](#qq-safety---json-stable-v07).
 
-Suppose a test calls `load` twice and `volatile_load` once outside a trust block. It adds one `test_trust`, one `uses_mem` and one `uses_mmio`. The v0.8.24 SDK reports no items for these calls and rejects `@zero_valid`.
+Suppose a test calls `load` twice and `volatile_load` once outside a trust block. It adds one `test_trust`, one `uses_mem` and one `uses_mmio`.
 
 ### `qq cost --json` (`Stable v0.7+`)
 
@@ -301,8 +301,6 @@ The compiler checks the machine code before writing `hello`. The `-` after `--re
 You can check direct executables for Linux, macOS and Windows. The Clang build (`-t native`) rejects `--verify-output`.
 
 For raw images, use `aarch64-raw`, `riscv32-raw` or `thumbv7em-raw`. On these targets, `--stack-limit` also runs the verifier.
-
-The 0.8.24 SDK supports the first two raw targets. With that SDK, pass `--verify-output` even if you set a stack limit.
 
 For `wasm32`, `wasm32-wasi` and `web`, qq checks the module structure. Your engine still validates the module.
 
