@@ -416,18 +416,15 @@ _catch_binding_close(p *Parser,i uint,recover bool=false) ?uint:
   i++
  none
 
-_catch_payload_binding(p *Parser,tag str,grouped bool,malformed *bool) ?str uses alloc mem io:
+_catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io:
  ol=p.cur_line();oc=p.cur_col();p.bump()
  ln=p.cur_line();col=p.cur_col();named=p.at_id();at=named as uint
  if named&&p.peek_kind(at)==TK_RPAREN:
   name=p.expect_id("payload binding name");p.bump()
-  if name=="_"||tag=="_":
-   msg=if tag=="_": "write '_' without parentheses in a catch-all arm"
-   elif grouped||p.at(TK_PIPE): "bind the same name on every tag or omit all payload bindings in this arm"
-   else: "omit '(_)' after the error tag to ignore its payload"
-   err_code(p.ctx,"E116",p.file,ln,col,msg)
+  if tag=="_":
+   err_code(p.ctx,"E116",p.file,ln,col,"write '_' without parentheses in a catch-all arm")
    *malformed=true;return ""
-  return name
+  return if name=="_": "" else: name
  if close=_catch_binding_close(p,at,true):
   if close==0 {ln=ol;col=oc}
   else {site=p.peek(at);ln=site.line;col=site.col}
@@ -456,7 +453,10 @@ pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
  while p.at_id()||diag_hints.eat_catch_tag_bang(p):
   pos=p.cur(); tag=p.expect_id("error tag"); name=""
   if p.at(TK_LPAREN):
-   name=_catch_payload_binding(p,tag,p.sc.strs.len!=mark,&malformed) else {p.sc.strs.truncate(mark);return none}
+   name=_catch_payload_binding(p,tag,&malformed) else {
+    p.sc.strs.truncate(mark)
+    return none
+   }
   if tag=="_":
    if !wild&&(p.sc.strs.len!=mark||p.at(TK_PIPE)): err_code(p.ctx,"E010",p.file,pos.line,pos.col,"wildcard '_' must stand alone in a catch arm")
    wild=true;arm.wild_end=marker_end(pos.start);p.sc.strs.truncate(mark)

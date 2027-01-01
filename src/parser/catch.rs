@@ -154,22 +154,19 @@ impl Parser<'_> {
         }
     }
 
-    fn catch_payload_binding(&mut self, tag: &str, grouped: bool, malformed: &mut bool) -> Option<Option<String>> {
+    fn catch_payload_binding(&mut self, tag: &str, malformed: &mut bool) -> Option<Option<String>> {
         let open = self.prev_span;
         let named = self.at_ident();
         let at = usize::from(named);
         if named && self.peek(at).kind == TokKind::RParen {
             let (name, span) = self.expect_ident("payload binding name");
             self.bump();
-            if name == "_" || tag == "_" {
-                let msg = if tag == "_" { "write '_' without parentheses in a catch-all arm" }
-                    else if grouped || self.at(&TokKind::Pipe) { "bind the same name on every tag or omit all payload bindings in this arm" }
-                    else { "omit '(_)' after the error tag to ignore its payload" };
-                self.diags.error("E116", span, msg);
+            if tag == "_" {
+                self.diags.error("E116", span, "write '_' without parentheses in a catch-all arm");
                 *malformed = true;
                 return Some(None);
             }
-            return Some(Some(name));
+            return Some((name != "_").then_some(name));
         }
         if let Some(close) = self.catch_binding_close(at, true) {
             let (site, msg) = if close == 0 {
@@ -221,7 +218,7 @@ impl Parser<'_> {
         while self.at_ident() || self.eat_catch_tag_bang() {
             let (tag, span) = self.expect_ident("error tag");
             let name = if self.eat(&TokKind::LParen) {
-                self.catch_payload_binding(&tag, !arm.tags.is_empty(), &mut malformed)?
+                self.catch_payload_binding(&tag, &mut malformed)?
             } else { None };
             if tag == "_" {
                 if !wildcard && (!arm.tags.is_empty() || self.at(&TokKind::Pipe)) {

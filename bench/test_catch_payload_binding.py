@@ -46,18 +46,15 @@ field(s Fallback) uint: read() catch { _: s.get() }
 SCHEMA = "type Read=wide(byte)|bad(uint)|missing\nread() uint!Read: fail bad(41)\n"
 OPEN = "opaque() uint!: 7\n"
 GROUP = "read() uint!one(uint)|two(uint)|three(uint): fail one(4)\n"
-IGNORE_GROUP = "bind the same name on every tag or omit all payload bindings in this arm"
+GROUP_BINDING = "every grouped tag must bind the same payload name"
 PAYLOAD_TYPES = (
-    (GROUP + "f() uint: read() catch {one(n)|@two(m)|three(n): n}\n",
-     "every grouped tag must bind the same payload name"),
-    (GROUP + "f() uint: read() catch {one(n)|two(@_)|three(n): n}\n", IGNORE_GROUP),
-    (GROUP + "f() uint: read() catch {one(@_)|two(n)|three(n): n}\n", IGNORE_GROUP),
-    (GROUP + "f() uint: read() catch {one(@_) as tag: 0, _: 1}\n",
-     "omit '(_)' after the error tag to ignore its payload"),
+    (GROUP + "f() uint: read() catch {one(n)|@two(m)|three(n): n}\n", GROUP_BINDING),
+    (GROUP + "f() uint: read() catch {one(n)|@two(_)|three(n): n}\n", GROUP_BINDING),
+    (GROUP + "f() uint: read() catch {one(_)|@two(n)|three(n): n}\n", GROUP_BINDING),
     (GROUP + "f() uint: read() catch {one(n)|two(n) as @tag: n, _: 1}\n",
      "choose a payload binding or an 'as' tag binding"),
-    (SCHEMA + "f() uint: read() !bad(@_): 1 !missing: 0 !wide: 2\n",
-     "omit '(_)' after the error tag to ignore its payload"),
+    (SCHEMA + "f() uint: read() catch {_(@_): 0}\n",
+     "write '_' without parentheses in a catch-all arm"),
     (SCHEMA + "f() uint: read() catch {_(@p): 0}\n",
      "write '_' without parentheses in a catch-all arm"),
     (SCHEMA + "f() uint: @read() catch {bda(n): n, _: 0}\n",
@@ -110,6 +107,8 @@ first_trust() uint: return trust: 7 !next_trust(a,b): a>b else fail bad
 bare() uint!missing: fail missing
 main() uses alloc:
  assert((discardable() !discarded: 9)==9)
+ assert((discardable() !discarded(_): 8)==8)
+ assert((discardable() catch {discarded(_) as tag: tag.len})==9)
  n=discardable() !discarded(msg): { msg.len }
  assert(n==7 && pick(1 !positive(n) {3})==1 && before()==7)
  after(n) !bad: { assert(false) }
@@ -177,7 +176,8 @@ def check(exe, directory):
 
     source = directory / "valid.qq"
     source.write_text(HEAD + VALID + SCHEMA.replace("read()", "read_mixed()")
-                      + "mixed() uint: read_mixed() catch {bad(n): n, missing: 0, wide(n): n as uint}\n",
+                      + "mixed() uint: read_mixed() catch {bad(n): n, missing: 0, wide(n): n as uint}\n"
+                      + "skip() uint: read_mixed() catch {bad(_)|wide(_)|missing: 0}\n",
                       encoding="utf-8")
     result = run(source, "check", "--json", "--no-cache")
     if result.returncode != 0 or not json.loads(result.stdout)["ok"]:
