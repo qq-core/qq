@@ -198,18 +198,18 @@ pkg Page.rebase_tag(t Tag,pos uint) Tag:
  end=pos-1;attrs=end-t.raw.len
  Tag{src[attrs-t.name.len..attrs] src[attrs..end]}
 
+_attr_start(s str,i uint) uint:
+ while i<s.len&&(_space(s[i])||s[i]=='/'): i++
+ i
+
 /// First raw value, distinguishing absent from present but empty.
 Tag.attr(key str) ?str:
  s=raw;i=0;n=s.len;kl=key.len;k0=if kl>0: key[0] else: 0
  while i<n:
-  while i<n {c=s[i];if c>'='||!(_space(c)||c=='/'||c=='='): break;i++}
+  i=_attr_start(s,i)
   if i>=n: return none
   start=i
-  while i<n:
-   c=s[i]
-   if c>'>': i++
-   elif c=='='||c=='/'||_space(c): break
-   else: i++
+  i=_attr_name_end(s,start)
   hit=i-start==kl&&(kl==0||(_ci_eq(s[start],k0)&&str.eq_ignore_ascii(s[start..i],key)))
   while i<n&&s[i]<=' '&&_space(s[i]): i++
   v=""
@@ -228,7 +228,9 @@ Tag.attr(key str) ?str:
   if hit: return v
  none
 
-_attr_name_end(s str,i uint) uint:
+// A leading '=' belongs to the name. Only a later '=' begins the value.
+_attr_name_end(s str,start uint) uint:
+ i=start+1
  n=s.len
  while i<n {c=s[i];if c<='>'&&(c=='='||c=='/'||_space(c)): break;i++}
  i
@@ -249,9 +251,11 @@ Tag.next_attr(it *Attrs,low ?*str.Buf=none,dec ?*str.Buf=none) ?Attr uses alloc:
  sd=it._sd;k0=sd^0x736f_6d65_7073_6575;k1=(sd*0x9e37_79b9_7f4a_7c15)^0x646f_7261_6e64_6f6d
  while it.pos<n:
   i=it.pos
-  while i<n {c=s[i];if c>'='||!(_space(c)||c=='/'||c=='='): break;i++}
+  i=_attr_start(s,i)
   if i>=n {it.pos=n;return none}
-  start=i;has_up=false
+  start=i
+  has_up=s[i]-'A'<26
+  i++
   while i<n:
    c=s[i]
    if c>'>' {if c-'A'<26: has_up=true;i++}
@@ -310,7 +314,11 @@ Tag.next_attr(it *Attrs,low ?*str.Buf=none,dec ?*str.Buf=none) ?Attr uses alloc:
    it._n=0
   h=_attr_hash(k0,k1,key);dup=false
   while it.names.get(h) as p:
-   if p<=n {pe=_attr_name_end(s,p);if str.eq_ignore_ascii(s[p..pe],key) {dup=true;break}}
+   if p<n:
+    pe=_attr_name_end(s,p)
+    if str.eq_ignore_ascii(s[p..pe],key):
+     dup=true
+     break
    h++
   if !dup:
    if i<n: it.names.set(h,start)
@@ -425,6 +433,17 @@ test "decode numeric Unicode scalars and preserve unknown references":
  b.clear();b.push("pre:")
  push_decoded(&b,"?a=1&b=2&amp;c=&#51;&unknown;&#X26;d&")
  assert(b.as_str()=="pre:?a=1&b=2&c=3&unknown;&d&")
+
+test "a leading equals sign belongs to the attribute name even after the cursor grows":
+ page=parse("<x =Foo='a>b' Foo=two a b c d e f g =foo=dup ==last>")
+ pos=0
+ let t=page.next(&pos) else: assert(false)
+ assert((t.attr("=foo")??"")=="a>b"&&(t.attr("foo")??"")=="two"&&(t.attr("=")??"")=="last")
+ use it=attrs()
+ for key in ["=Foo","Foo","a","b","c","d","e","f","g","="]:
+  let a=t.next_attr(&it) else: assert(false)
+  assert(a.key==key&&a.value==(t.attr(key)??"!"))
+ assert(t.next_attr(&it)==none)
 
 test "a wide tag does not retain stale keys or offsets":
  b=str.buf_new();for i..160: b.push(f" k{i}=v")
