@@ -141,6 +141,7 @@ pkg bind_while(g *RGen,sid,eid,lid,ty uint) (uint,uint) uses alloc mem:
  end,slot=_bind_test(g,eid)
  push_loop(g);base=g.clean.len;emit_stmt_acts(g,sid)
  rv_packed_opt.bind_opt_cond(g,eid,lid,ty,slot);push_imp(g,lid,true)
+ if g.a.rv64: rv64_values.binding(g,eid,lid,ty)
  (end,base)
 
 // Only an unmatched register result needs a zero before the successful arms rejoin.
@@ -160,6 +161,7 @@ _if_arm(g *RGen,cond,s,n,rslot,rty,mark uint,bind,more bool,kind,id,lid,ty uint,
  miss,slot=_bind_test(g,cond)
  base=g.clean.len;flag=drop_plan.branch_act(g.sm,kind,id);if flag!=NO: set_drop_flag(g,flag,0)
  rv_packed_opt.bind_opt_cond(g,cond,lid,ty,slot)
+ if g.a.rv64: rv64_values.binding(g,cond,lid,ty)
  push_imp(g,lid,true);reset_tmp(g,mark);rv_stmt.emit_block_val(g,s,n,rslot,rty,base)
  if more: ends.push(g.a.j_fwd())
  g.a.patch_j_here(miss)
@@ -194,7 +196,7 @@ pkg emit_match_val(g *RGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
    pid=ar.p_s+j;more=j+1 < ar.p_n
    if more&&!bind {hit=_pat_branch(g,sslot,sty,pid,tagged,true);if hit!=NO {hits.push(hit)};continue}
    miss=_pat_branch(g,sslot,sty,pid,tagged,false)
-   if bind: bind_match(g,sslot,sty,ar.p_s,pid)
+   if bind: bind_match(g,scrut,sslot,sty,ar.p_s,pid)
    if more {hits.push(g.a.j_fwd());if miss!=NO: g.a.patch_j_here(miss)}
   for h in hits: g.a.patch_j_here(h)
   mb=g.clean.len;ba=drop_plan.branch_act(g.sm,drop_plan.BR_MATCH,a_s+i);if ba!=NO {set_drop_flag(g,ba,0)}

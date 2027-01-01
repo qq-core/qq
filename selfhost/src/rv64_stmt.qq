@@ -131,7 +131,9 @@ pkg emit_assign(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
  te = g.sm.ctx.exprs[st.a]
  if te.kind == EK_IDENT && te.s == "_" { rv64_expr.emit_val(g, st.c, 0); return }
  if rv64_store.checked_assign(g,sid,st,si): return
- if rv64_opt.try_assign_fast(g, sid, st, si): return
+ // Projected globals use the common store path once an address has left this frame.
+ if (si.is_new||!g.stores.published||!rv64_store_range.global_place(g,st.a))&&rv64_opt.try_assign_fast(g,sid,st,si):
+  return
  if si.is_new { if is_scalar(g.sm, si.var_ty) { rv64_expr.emit_val(g, st.c, 0); st_loc(g, si.var_id, si.var_ty) } else: rv64_expr.emit_val(g, st.c, g.loc_off[si.var_id]); return }
  tt = g.sm.einfo[st.a].ty; aei = g.sm.einfo[st.a]
  ra = if st.b == AO_SET: drop_plan.rep_act(g.sm, sid, 0) else: drop_plan.RepAct{lid=NO}

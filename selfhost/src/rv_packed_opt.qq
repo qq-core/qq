@@ -27,7 +27,7 @@ pkg val_width(g *RGen,ty uint) uint:
 
 _aligned(off,width uint) bool: off!=NO&&(off & (width - 1))==0
 
-_unaligned_branch(g *RGen,base,width uint) uint uses alloc:
+pkg unaligned_branch(g *RGen,base,width uint) uint uses alloc:
  mask=if base==T2: T3 else: T2
  g.a.andi(mask,base,(width - 1) as int)
  g.a.b_fwd(BR_NE,mask,ZERO)
@@ -37,7 +37,7 @@ pkg ld_opt_addr(g *RGen,addr,ty,off uint) uses alloc:
  if width <=1||_aligned(off,width) {ld_val_addr(g,addr,ty);return}
  done=NO
  if off==NO:
-  slow=_unaligned_branch(g,addr,width)
+  slow=unaligned_branch(g,addr,width)
   ld_val_addr(g,addr,ty)
   done=g.a.j_fwd();g.a.patch_j_here(slow)
  _ld_val_bytes(g,A0,addr,0,ty,width)
@@ -143,7 +143,9 @@ pkg st_frame(g *RGen,rs,off,ty,width uint) uses alloc:
 pkg st_opt_val_fp(g *RGen,off,ty uint) uses alloc: st_val_fp(g,off,ty)
 
 pkg st_field(g *RGen,eid,ty,src,base uint,hi uint=A1) uses alloc:
- if byte_field(g,eid,ty): _st_val_bytes(g,base,0,ty,val_width(g,ty),src,hi)
+ bytes=byte_field(g,eid,ty)
+ if g.a.rv64&&g.stores.published&&rv64_store_range.field(g,eid,ty,base,src,bytes): return
+ if bytes: _st_val_bytes(g,base,0,ty,val_width(g,ty),src,hi)
  elif is_pair(g,ty): g.a.store64(src,hi,base,0)
  else: st_sc_addr(g,src,base,ty)
 
@@ -152,7 +154,7 @@ pkg st_opt_val_addr(g *RGen,base,ty,off uint) uses alloc:
  if width <=1||_aligned(off,width) {st_val_addr(g,base,ty);return}
  done=NO
  if off==NO:
-  slow=_unaligned_branch(g,base,width)
+  slow=unaligned_branch(g,base,width)
   st_val_addr(g,base,ty)
   done=g.a.j_fwd();g.a.patch_j_here(slow)
  _st_val_bytes(g,base,0,ty,width)
@@ -163,7 +165,7 @@ pkg st_opt_tag(g *RGen,base,rs,isz,off uint) uses alloc:
  if _aligned(off,8) {g.a.store_sz(rs,base,isz as int,8);return}
  done=NO
  if off==NO:
-  slow=_unaligned_branch(g,base,8)
+  slow=unaligned_branch(g,base,8)
   g.a.store_sz(rs,base,isz as int,8)
   done=g.a.j_fwd();g.a.patch_j_here(slow)
  if isz <=2040: _st_tag_bytes(g,base,rs,isz)
@@ -186,7 +188,7 @@ _st_opt_pair(g *RGen,base,off uint) uses alloc:
  if _aligned(off,8) {g.a.sd(A0,base,0);g.a.sd(T1,base,8);return}
  done=NO
  if off==NO:
-  slow=_unaligned_branch(g,base,8)
+  slow=unaligned_branch(g,base,8)
   g.a.sd(A0,base,0);g.a.sd(T1,base,8)
   done=g.a.j_fwd();g.a.patch_j_here(slow)
  _st_bytes(g,base,A0,0,8)

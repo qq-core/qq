@@ -1,5 +1,6 @@
 /// Select indirect scalar stores that need a saved-register range check.
 import ast.*;import tys.*;import rv_common.*;import rv64_asm.*
+import rv64_values: LOCAL_ADDR,DERIVED,choice
 
 pkg struct Facts:
  values rv64_values.Locals
@@ -39,7 +40,13 @@ pkg emit(g *RGen,step rv64_values.Step) uses alloc mem:
   return
  rv_stmt.emit(g,sid)
  if step.direct&&k==SK_IF&&!g.stores.published: rv64_values.join(g,g.sm.ctx.stmts[sid].a)
- if !(k in SK_ASSIGN,SK_DECL,SK_USE,SK_WITH): return
+ if k==SK_EXPR:
+  if g.stores.published: return
+  ex=&g.sm.ctx.exprs[g.sm.ctx.stmts[sid].a]
+  if ex.kind!=EK_CALL: return
+  ci=&g.sm.einfo[ex.a]
+  if ci.rk!=RK_BUILTIN||ci.r1!=BI_STORE: return
+ elif !(k in SK_ASSIGN,SK_DECL,SK_USE,SK_WITH,SK_UNPACK): return
  if !g.stores.published&&g.a.loop_depth!=0:
   g.stores.values.transfers.push(step)
  _observe(g,step)
@@ -48,7 +55,7 @@ pkg emit(g *RGen,step rv64_values.Step) uses alloc mem:
 pkg bind_element(g *RGen,id,lid uint) uses alloc:
  if g.is_leaf||g.is_raw||g.stores.published: return
  if g.a.loop_depth!=0: g.stores.values.transfers.push(rv64_values.Step{id=id lid=lid event=.element})
- if rv64_values.iteration(g,lid,id): _remember(g,lid,_LOCAL_ADDR|_DERIVED)
+ if rv64_values.iteration(g,lid,id): g.stores.values.remember(lid,LOCAL_ADDR|DERIVED)
 
 // A read can precede the write that supplies it on a later iteration.
 // Revisit only emitted assignments, without generating code or killing earlier marks.
@@ -58,7 +65,8 @@ _close_loop(g *RGen,sid uint) uses alloc:
   saved InlineMarks
   for i..g.stores.values.transfers.len:
    step=g.stores.values.transfers[i]
-   if step.event==.element: bind_element(g,step.id,step.lid)
+   if step.event==.bind: rv64_values.bind(g,step)
+   elif step.event==.element: bind_element(g,step.id,step.lid)
    elif step.event==.enter:
     ex=g.sm.ctx.exprs[step.id]
     saved=_bind(g,step.id,g.sm.fns[g.sm.einfo[ex.a].r1].nlocals)
@@ -73,30 +81,41 @@ _observe(g *RGen,step rv64_values.Step) uses alloc:
  sm=g.sm
  st=&sm.ctx.stmts[sid];si=&sm.sinfo[sid]
  lid=si.var_id
- if k==SK_ASSIGN&&si.is_new: _mark(g,lid,st.c)
- elif k==SK_DECL&&st.b!=NO: _mark(g,lid,st.b)
+ if k==SK_EXPR:
+  // The builtin copies the pointee, including addresses in later fields.
+  args=sm.ctx.exprs[st.a].d
+  dst=sm.ctx.cargs[args].val
+  ty=sm.tys[sm.einfo[dst].ty].a
+  if rv64_values.assign(g,NO,NO,sm.ctx.cargs[args+1].val,ty,false): _publish(g)
+ elif k==SK_UNPACK: rv64_values.unpack(g,step)
+ elif k==SK_ASSIGN&&si.is_new: _=_mark(g,lid,st.c,si.var_ty)
+ elif k==SK_DECL&&st.b!=NO: _=_mark(g,lid,st.b,si.var_ty)
  elif k in SK_USE,SK_WITH:
   if lid==NO: return
-  id=st.a;flags=_source(g,id)
-  _remember(g,lid,flags)
+  id=st.a
+  flags=_mark(g,lid,id,si.var_ty)
   if k==SK_WITH&&direct&&g.stores.published&&!g.a.bt.symbols:
    g.stores.bound=lid
    g.stores.at=g.a.words.len;g.stores.fresh=true;g.stores.split=false
-   g.stores.reg=if flags==_LOCAL_ADDR: NO else: 0
+   g.stores.reg=if flags==LOCAL_ADDR: NO else: 0
    if flags==0&&g.sm.ctx.exprs[id].kind==EK_IDENT: g.stores.reg=rv_reg.pinned_read(g,id)
- elif k==SK_ASSIGN&&st.b in AO_SET,AO_ADD,AO_SUB:
+ elif k==SK_ASSIGN:
   dst=st.a;rhs=st.c;replace=direct&&st.b==AO_SET
   ty=sm.einfo[dst].ty
   if sm.einfo[dst].rk==RK_LOCAL&&is_scalar(sm,ty):
-   _update(g,sm.einfo[dst].r1,rhs,replace)
+   flags=_source(g,rhs)
+   g.stores.values.write(sm.einfo[dst].r1,flags,replace)
    return
   if sm.ty_size(ty)<8: return
-  local=_place(sm,dst)==NO
+  local=_place(sm,dst)==NO&&!rv64_store_range.global_place(g,dst)
   if !local&&g.stores.published: return
-  sent=rv64_values.assign(g,NO,if local: dst else: NO,rhs,replace)
-  if sent&&!g.stores.published&&(local||!rv64_values.replaced(g,step)):
-   g.stores.published=true;g.stores.after=g.a.words.len
-   if g.a.loop_depth!=0: g.stores.repeat_at=g.stores.loop
+  sent=rv64_values.assign(g,NO,if local: dst else: NO,rhs,ty,replace)
+  if sent&&!g.stores.published&&(local||!rv64_values.replaced(g,step)): _publish(g)
+
+_publish(g *RGen):
+ g.stores.published=true
+ g.stores.after=g.a.words.len
+ if g.a.loop_depth!=0: g.stores.repeat_at=g.stores.loop
 
 // Follow inline fields and fixed arrays to the first indirect address.
 _place(sm *Sema,id uint) uint:
@@ -108,11 +127,7 @@ _place(sm *Sema,id uint) uint:
   id=next
  NO
 
-// These marks only select stores for an extra check. The verifier derives
-// the protected byte range independently from the live save slots.
-_LOCAL_ADDR=1
 _CHECK_BASE=2
-_DERIVED=4
 
 // A later assignment can supply the base for an earlier store on the next iteration.
 // Inline arguments are sampled with the caller's local IDs before rebinding.
@@ -145,14 +160,14 @@ _branches(g *RGen,id uint) byte:
  for i..b.el_n:
   arm=&ctx.elifs[b.el_s+i]
   flags|=_tail(g,arm.b_s,arm.b_n)
- _choice(flags)
+ choice(flags)
 
 _arms(g *RGen,s,n uint) byte:
  flags byte=0
  for i..n:
   arm=&g.sm.ctx.arms[s+i]
   flags|=_tail(g,arm.b_s,arm.b_n)
- _choice(flags)
+ choice(flags)
 
 _local(g *RGen,lid uint,ptr bool) byte:
  flags byte=0
@@ -162,7 +177,7 @@ _local(g *RGen,lid uint,ptr bool) byte:
   f=&g.sm.fns[g.cur_fn]
   if lid<f.par_n:
    shift=((f.recv!=NO) as uint)+(fn_has_sret(g,f.ret,f.fallible) as uint)
-   if lid+shift>=8: flags=_DERIVED
+   if lid+shift>=8: flags=DERIVED
  if g.stores.bound==lid&&lid!=NO: _refresh(g)
  if ptr&&(flags&_CHECK_BASE)==0&&g.stores.published:
   // A call can invalidate a spilled base before it is copied into a register.
@@ -178,74 +193,70 @@ _origin(g *RGen,place,base uint) byte:
 
 _address(g *RGen,addr uint) byte:
  sm=g.sm;root=bk_util.storage_root(sm,addr)
- if root!=NO&&sm.einfo[root].rk==RK_LOCAL: return _LOCAL_ADDR
+ if root!=NO:
+  ei=sm.einfo[root]
+  if ei.rk==RK_LOCAL||ei.rk==RK_WITH_FIELD&&ei.r3==0: return LOCAL_ADDR
  place=_place(sm,addr)
  if place==NO: return 0
  base=_base(sm,place);flags=_origin(g,place,base)
- if flags==_LOCAL_ADDR||(addr==place&&_zero(g,place,base)): return flags
- flags|_DERIVED
+ if flags==LOCAL_ADDR||(addr==place&&_zero(g,place,base)): return flags
+ flags|DERIVED
 
 _source(g *RGen,id uint) byte:
  sm=g.sm
  if sm.ctx.exprs[id].kind==EK_CAST:
   id=reg_alloc.peel_cast(sm,id)
   if id==NO: return 0
+ if sm.ctx.exprs[id].kind==EK_IDENT:
+  if sm.einfo[id].rk==RK_SELF: return g.stores.receiver
+  if sm.einfo[id].rk==RK_LOCAL&&is_scalar(sm,sm.einfo[id].ty):
+   return _local(g,sm.einfo[id].r1,sm.is_ptr(sm.einfo[id].ty))
  ex=&sm.ctx.exprs[id]
  if ex.kind==EK_ADDROF: return _address(g,ex.a)
- if ex.kind==EK_IDENT:
-  ei=&sm.einfo[id]
-  if ei.rk==RK_LOCAL: return _local(g,ei.r1,sm.is_ptr(ei.ty))
-  if ei.rk==RK_SELF: return g.stores.receiver
  elif ex.kind==EK_IF: return _branches(g,ex.a)
  elif ex.kind==EK_MATCH: return _arms(g,ex.b,ex.c)
  elif ex.kind==EK_TRUST: return _tail(g,ex.a,ex.b)
  // A pointer loaded from a field cannot inherit its base's identity.
  ty=sm.einfo[id].ty;flags byte=0
- if sm.is_ptr(ty): flags=if g.stores.published: _CHECK_BASE else: _DERIVED
- if ex.kind==EK_BINARY&&ex.a in BO_ADD,BO_SUB&&sm.ty_size(ty)==8:
-  if carries(g,ex.b)||(ex.a==BO_ADD&&carries(g,ex.c)): flags|=_LOCAL_ADDR|_DERIVED
+ if sm.is_ptr(ty): flags=if g.stores.published: _CHECK_BASE else: DERIVED
+ if ex.kind==EK_BINARY&&sm.ty_size(ty)==8:
+  if carries(g,ex.b)||carries(g,ex.c): flags|=LOCAL_ADDR|DERIVED
+ elif ex.kind==EK_UNARY&&sm.ty_size(ty)==8:
+  if carries(g,ex.b): flags|=LOCAL_ADDR|DERIVED
+ elif ex.kind==EK_COALESCE: return choice(_source(g,ex.a)|_source(g,ex.b)|flags)
+ elif ex.kind==EK_TRY: return choice(_source(g,ex.a)|flags)
+ elif ex.kind==EK_SLICE||sm.einfo[id].rk==RK_SLICE_PTR:
+  // Only the leading word of a slice represents the address of its data.
+  if sm.tys[sm.einfo[ex.a].ty].kind==K_ARRAY:
+   if array_local(g,ex.a): flags|=LOCAL_ADDR|DERIVED
+   return flags
+  return choice(_source(g,ex.a)|flags)
  elif ex.kind==EK_CALL:
-  for call in g.stores.values.returned {if call==id: return flags|_LOCAL_ADDR|_DERIVED}
+  for call in g.stores.values.returned {if call==id: return flags|LOCAL_ADDR|DERIVED}
  elif ex.kind in EK_FIELD,EK_INDEX,EK_IDENT:
-  if rv64_values.marked(g,id): flags|=_LOCAL_ADDR|_DERIVED
+  if rv64_values.marked(g,id): flags|=LOCAL_ADDR|DERIVED
  flags
 
-pkg carries(g *RGen,id uint) bool: (_source(g,id)&_LOCAL_ADDR)!=0
+pkg array_local(g *RGen,id uint) bool:
+ bk_util.has_array_frame_temp(g.sm,id)||(_address(g,id)&LOCAL_ADDR)!=0
+
+pkg carries(g *RGen,id uint) bool: (_source(g,id)&LOCAL_ADDR)!=0
 
 // Capture the scalar return while the callee's locals still name the evaluated arguments.
 _inline_result(g *RGen,id uint) uses alloc:
  ex=g.sm.ctx.exprs[id];f=g.sm.fns[g.sm.einfo[ex.a].r1]
- if f.ret==T_VOID||(_tail(g,f.body_s,f.body_n)&_LOCAL_ADDR)==0: return
+ if f.ret==T_VOID||(_tail(g,f.body_s,f.body_n)&LOCAL_ADDR)==0: return
  for prev in g.stores.values.returned {if prev==id: return}
  g.stores.values.returned.push(id)
 
-// A join can lose the address of a local even if every branch selects a local.
-_choice(flags byte) byte:
- if (flags&_LOCAL_ADDR)!=0: flags|_DERIVED else: flags
-
-_mark(g *RGen,lid,id uint) uses alloc:
- if lid==NO: return
- if !is_scalar(g.sm,g.sm.einfo[id].ty):
-  _=rv64_values.assign(g,lid,NO,id,false)
-  return
+_mark(g *RGen,lid,id,ty uint) byte uses alloc:
+ if lid==NO: return 0
+ if !is_scalar(g.sm,ty):
+  _=rv64_values.assign(g,lid,NO,id,ty,false)
+  return 0
  flags=_source(g,id)
- _remember(g,lid,flags)
-
-// Only an unconditional overwrite can kill a mark from a different path.
-_update(g *RGen,lid,id uint,direct bool) uses alloc:
- flags=_source(g,id)
- if direct&&(flags==_LOCAL_ADDR||g.sm.ctx.exprs[id].kind==EK_INT):
-  if lid<g.stores.values.flags.len {g.stores.values.flags[lid]=flags;return}
- else:
-  if lid<g.stores.values.flags.len: flags|=g.stores.values.flags[lid]
-  flags=_choice(flags)
- _remember(g,lid,flags)
-
-_remember(g *RGen,lid uint,flags byte) uses alloc:
- if flags==0: return
- while g.stores.values.flags.len<=lid: g.stores.values.flags.push(0)
- if (flags&_LOCAL_ADDR)!=0&&(g.stores.values.flags[lid]&_LOCAL_ADDR)==0: g.stores.values.changed=true
- g.stores.values.flags[lid]|=flags
+ g.stores.values.remember(lid,flags)
+ flags
 
 // Inlined locals reuse the caller's low IDs. Publication belongs to the physical frame.
 pkg struct InlineMarks: id,len,keep uint,saved byte[8],receiver byte,changed bool
@@ -271,7 +282,7 @@ _bind(g *RGen,id,nloc uint) InlineMarks uses alloc:
  g.stores.bound=NO
  m.keep=if m.len<nloc: m.len else: nloc
  for i..m.keep {m.saved[i]=g.stores.values.flags[i];g.stores.values.flags[i]=0}
- for i..ex.ival: _remember(g,i,args[i])
+ for i..ex.ival: g.stores.values.remember(i,args[i])
  m
 
 pkg restore_locals(g *RGen,sv const *rv64_tco.RvInlSave,m const *InlineMarks) uses alloc:
@@ -336,8 +347,8 @@ _needs(g *RGen,id,place,base,rhs uint) bool:
  flags=_origin(g,place,base)
  // The computed address is saved across the RHS even when the base is pinned.
  if (flags&_CHECK_BASE)!=0||!rv64_mem.is_call_free(g.sm,rhs): return true
- if flags==_LOCAL_ADDR: return false
- if (flags&_DERIVED)==0&&_zero(g,place,base):
+ if flags==LOCAL_ADDR: return false
+ if (flags&DERIVED)==0&&_zero(g,place,base):
   // An explicit dereference can have more inline fields at the same address.
   while id!=place:
    ei=&g.sm.einfo[id]
@@ -390,7 +401,7 @@ pkg save(g *RGen,id uint) (uint,bool):
  if g.a.bt.symbols: return (NO,false)
  place=_place(g.sm,id);base=_base(g.sm,place)
  if _needs(g,id,place,base,NO): return (NO,false)
- (g.a.words.len,_origin(g,place,base)==_LOCAL_ADDR)
+ (g.a.words.len,_origin(g,place,base)==LOCAL_ADDR)
 
 pkg check(g *RGen,start uint,local bool,bound bool=false) bool:
  if start==NO||_calls(g,start): return true
@@ -415,7 +426,7 @@ pkg checked_assign(g *RGen,sid uint,st Stmt,si StmtInfo) bool uses alloc mem:
  held=if implicit&&_zero(g,place,base): _reg(g,place,base) else: 0
  reuse=implicit&&g.stores.bound==sm.einfo[place].r1&&g.stores.split&&g.stores.fresh
  if plain:
-  if !g.stores.published||_origin(g,place,base)==_LOCAL_ADDR||!_crossed_call(g): return false
+  if !g.stores.published||_origin(g,place,base)==LOCAL_ADDR||!_crossed_call(g): return false
   // A call-free RHS can spill an intermediate before a branch.
   if rv_reg.can_simple(g,st.c,ty)&&(!implicit||held!=0&&!reuse&&g.stores.fresh): return false
   if rv64_opt.try_assign_fast(g,sid,st,si): return true
@@ -461,14 +472,12 @@ pkg checked_assign(g *RGen,sid uint,st Stmt,si StmtInfo) bool uses alloc mem:
  else: guarded(g,dst,src,width)
  true
 
-_saved_bytes(g *RGen) uint: (2+g.n_saved)*8
-
 // A call after publishing a local address leaves only the unmodified result pointer
 // known to be incoming. Check this after evaluating the value and running cleanups.
 pkg result_saved(g *RGen) uint:
  if !g.stores.published||g.is_leaf||g.is_raw||g.frameless||!_crossed_call(g): return 0
  g.stores.bound=NO
- _saved_bytes(g)
+ rv64_store_range.saved_bytes(g)
 
 // The leading word uses the incoming pointer. The rest are already loaded in T2 through T4.
 pkg result_tail(g *RGen,size uint) uses alloc:
@@ -483,18 +492,8 @@ pkg result_at(a *Asm,base,src uint,off int,width,saved uint) uses alloc:
  if saved==0 {a.store_sz(src,base,off,width);return}
  addr=if base==A0: T0 else: A0
  a.addi(addr,base,off)
- _guarded(a,addr,src,width,saved)
+ rv64_store_range.emit(a,addr,src,width,saved)
 
 pkg guarded(g *RGen,dst,src,width uint) uses alloc:
  g.stores.bound=NO
- _guarded(&g.a,dst,src,width,_saved_bytes(g))
-
-_guarded(a *Asm,dst,src,width,saved uint) uses alloc:
- // A write intersects [fp - saved, fp) exactly when its unsigned
- // distance from fp is at least -(saved + width - 1).
- limit=saved+width-1
- a.sub(T6,dst,FP)
- a.sltiu(T6,T6,0-(limit as int))
- a.bcc(BR_NE,T6,ZERO,2)
- a.ebreak()
- a.store_sz(src,dst,0,width)
+ rv64_store_range.emit(&g.a,dst,src,width,rv64_store_range.saved_bytes(g))

@@ -313,6 +313,50 @@ main() uses io:
 """
 
 
+# A saved local address can reach a builtin store on the next iteration.
+BUILTIN_STORE = """\
+mut _slots uint[2]
+cell(i uint) *uint uses state:
+ assert(i<2)
+ &_slots[i]
+
+main() uses io state:
+ x uint=0
+ STORE
+ q=cell(1)
+ *q=7
+ assert(_slots[0]==(&x) as uint)
+ print_u(_slots[1])
+"""
+
+
+# Evaluate the destination once, then the value. Preserve both neighboring bytes.
+PACKED_STORE = """\
+packed struct Row: left byte,value uint,right byte
+mut _row Row
+mut _word uint=0
+mut _order uint=0
+cell(i uint) *uint uses state mem:
+ _order=_order*10+i
+ if i==1: return &_word
+ &_row.value
+
+next() uint uses state:
+ _order=_order*10+3
+ 7
+
+main() uses io state mem:
+ x uint=0
+ _row=Row{11,0,22}
+ trust:
+  store(cell(1),(&x) as uint)
+  store(cell(2),next())
+ assert(_order==123&&_word==(&x) as uint)
+ assert(_row.left==11&&_row.right==22)
+ print_u(_row.value)
+"""
+
+
 # A loop backedge joins two cursor states before the checked frame access.
 HISTOGRAM = """\
 main() uses io:
@@ -349,6 +393,10 @@ def computed_float_slots(image, size_code):
 def cases():
     yield SOURCE, "--release", b"931\n", None
     for mode in (None, "--release"):
+        yield PACKED_STORE, mode, b"7\n", None
+        for store in ("p=cell(0)\n trust: store(p,(&x) as uint)",
+                      "v=0\n for _..2:\n  trust: store(cell(0),v)\n  v=(&x) as uint"):
+            yield BUILTIN_STORE.replace("STORE", store), mode, b"7\n", None
         yield REASSIGN, mode, b"5\n8\n", None
         for ty, value in (("uint", "pair(v)"), ("uint", "missing() ?? pair(v)"), ("byte", "local")):
             yield FIELD.replace("SIZE", ty).replace("VALUE", value), mode, b"42\n", None

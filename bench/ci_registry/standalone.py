@@ -137,6 +137,7 @@ def suites(c):
         ("test_record_shorthand_hint", c.both),
         ("test_release_frames", c.sh),
         ("test_release_traps", c.sh),
+        ("test_riscv_address_values", [*c.sh, "--require-emu"]),
         ("test_riscv_match_cleanup", c.sh),
         ("test_rv64_callee_restore", [*c.sh, "--require-emu"]),
         ("test_rv64_descriptor_forward", [*c.sh, "--require-emu"]),

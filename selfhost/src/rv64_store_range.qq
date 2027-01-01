@@ -1,0 +1,64 @@
+/// Emit RV64 stores whose destination can alias the current frame.
+import ast.*
+import tys.*
+import rv_common.*
+import rv64_asm.*
+
+pkg saved_bytes(g *RGen) uint: (2+g.n_saved)*8
+
+pkg global_place(g *RGen,id uint) bool:
+ root=bk_util.storage_root(g.sm,id)
+ root!=NO&&g.sm.einfo[root].rk==RK_GLOBAL
+
+// Inline projections retain their root. A packed field reached indirectly
+// still needs the same byte-width checks as a builtin store.
+pkg field(g *RGen,id,ty,dst,src uint,bytes bool) bool uses alloc:
+ if !global_place(g,id)&&!bytes: return false
+ saved=rv64_store.result_saved(g)
+ if saved==0: return false
+ _checked(g,dst,src,g.sm.ty_size(ty),saved,bytes)
+ true
+
+// Builtin operands are already evaluated. Keep the original packed fallback.
+pkg scalar(g *RGen,dst,src,ty uint) uses alloc:
+ width=g.sm.ty_size(ty)
+ if width==0: return
+ packed_ref=width>1&&g.packed_refs.has(ty)
+ saved=rv64_store.result_saved(g)
+ if saved==0:
+  if packed_ref: rv_packed_opt.st_opt_val_addr(g,dst,ty,NO)
+  else: g.a.store_sz(src,dst,0,width)
+  return
+ _checked(g,dst,src,width,saved,packed_ref)
+
+_checked(g *RGen,dst,src,width,saved uint,packed_ref bool) uses alloc:
+ // Only the two scratch operands may advance in the byte loop.
+ if dst!=A0&&dst!=T0:
+  reg=if src==T0: A0 else: T0
+  g.a.mv(reg,dst)
+  dst=reg
+ if !packed_ref:
+  emit(&g.a,dst,src,width,saved)
+  return
+ slow=rv_packed_opt.unaligned_branch(g,dst,width)
+ emit(&g.a,dst,src,width,saved)
+ done=g.a.j_fwd()
+ g.a.patch_j_here(slow)
+ g.a.li(T2,width)
+ start=g.a.pos()
+ emit(&g.a,dst,src,1,saved)
+ g.a.addi(dst,dst,1)
+ g.a.srli(src,src,8)
+ g.a.addi(T2,T2,-1)
+ g.a.b_pos(BR_NE,T2,ZERO,start)
+ g.a.patch_j_here(done)
+
+pkg emit(a *Asm,dst,src,width,saved uint) uses alloc:
+ // A write intersects [fp - saved, fp) exactly when its unsigned
+ // distance from fp is at least -(saved + width - 1).
+ limit=saved+width-1
+ a.sub(T6,dst,FP)
+ a.sltiu(T6,T6,0-(limit as int))
+ a.bcc(BR_NE,T6,ZERO,2)
+ a.ebreak()
+ a.store_sz(src,dst,0,width)

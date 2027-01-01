@@ -481,11 +481,13 @@ emit_match_drops(g *RGen, arm_idx, sslot, sty, p_n uint) uses alloc:
   if p_n > 1 && ud.idx != NO { ld_fp_sc(g, T0, sslot, g.sm.enums[g.sm.tys[sty].a].tag_ty()); g.a.li(T1, vid); j_sk = g.a.b_fwd(BR_NE, T0, T1) }
   call_close_slot(g, sslot - foff, ud.cfid, false); if j_sk != NO: g.a.patch_j_here(j_sk)
 
-bind_match(g *RGen, sslot, sty, first, pid uint) uses alloc:
+bind_match(g *RGen,scrut,sslot,sty,first,pid uint) uses alloc:
  sm = g.sm; pi = sm.pinfo[pid]; base = sm.pinfo[first]; if pi.vid == NO || pi.is_const: return
  v = sm.evars[sm.enums[sm.tys[sty].a].v_s + pi.vid]
  for bi..base.b_n:
   pb = sm.pbinds[base.b_s + bi]; if pb.var_id == NO || sm.ty_size(pb.ty) == 0: continue
   bj = patterns.bind_index(sm, first, pid, bi); if bj == NO || bj >= v.f_n { set_err(g, "invalid riscv match binding"); return }
-  off = sslot - sm.vfields[v.f_s + bj].off
+  pos=sm.vfields[v.f_s+bj].off
+  if g.a.rv64: rv64_values.binding(g,scrut,pb.var_id,pb.ty,pos)
+  off=sslot-pos
   if is_scalar(sm, pb.ty) { ld_val_fp(g, off, pb.ty); st_loc(g, pb.var_id, pb.ty) } else: emit_copy_fp(g, g.loc_off[pb.var_id], off, sm.ty_size(pb.ty))

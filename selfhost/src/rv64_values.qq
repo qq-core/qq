@@ -1,11 +1,12 @@
-/// Track address-sized words through copies of records and fixed arrays on RV64.
+/// Track address-sized words through RV64 scalar and aggregate bindings.
 import ast.*;import tys.*;import rv_common.*
 
 // Possible byte offsets first..=last in steps of stride. A single offset has stride zero.
 struct Slot: lid,first,last,stride uint
 
 // Callees temporarily reuse the low local IDs during a loop transfer.
-pkg enum Event: statement,enter,leave,element
+pkg enum Event: statement,enter,leave,element,bind
+// Statement steps use start and n for the preceding statements. Bindings store payload offset and type.
 pkg struct Step: id,lid,start,n uint,event Event,direct bool
 
 pkg struct Locals:
@@ -18,6 +19,26 @@ pkg struct Locals:
 pkg Locals.clear():
  flags.clear();returned.clear();slots.clear()
  pending.clear();transfers.clear();changed=false
+
+// A register holding one exact local address can lose its identity at a join.
+// Only the output verifier derives the protected range from the live save slots.
+pkg const LOCAL_ADDR=1
+pkg const DERIVED=4
+
+pkg choice(v byte) byte: if (v&LOCAL_ADDR)!=0: v|DERIVED else: v
+
+pkg Locals.remember(lid uint,v byte) uses alloc:
+ if v==0: return
+ while flags.len<=lid: flags.push(0)
+ if (v&LOCAL_ADDR)!=0&&(flags[lid]&LOCAL_ADDR)==0: changed=true
+ flags[lid]|=v
+
+// A conditional assignment includes the old value. An unconditional one replaces it.
+pkg Locals.write(lid uint,v byte,direct bool) uses alloc:
+ if lid<flags.len:
+  if direct: flags[lid]=0
+  else: v|=flags[lid]
+ remember(lid,if direct: v else: choice(v))
 
 // Nested array projections keep the alignment shared by both strides.
 _stride(a,b uint) uint:
@@ -80,10 +101,16 @@ pkg Choice.source(sm *Sema,id uint) ?uint uses alloc:
  none
 
 // Snapshot the source before clearing a destination that may overlap it.
-_collect(g *RGen,id,off uint) uses alloc:
- sm=g.sm;ty=sm.einfo[id].ty;size=sm.ty_size(ty)
+_collect(g *RGen,id,off uint,to uint=NO) uses alloc:
+ sm=g.sm
+ ty=sm.einfo[id].ty
+ // An array converted to a view contributes its address, even if it holds fewer than eight bytes.
+ if to!=NO&&sm.tys[ty].kind==K_ARRAY&&sm.is_slice_like(sm.unwrap_opts(to)):
+  if rv64_store.array_local(g,id): g.stores.values.pending.push(Slot{NO,off,off,0})
+  return
+ size=sm.ty_size(ty)
  if size<8: return
- if is_scalar(sm,ty):
+ if is_scalar(sm,ty)||sm.ctx.exprs[id].kind==EK_SLICE:
   if rv64_store.carries(g,id): g.stores.values.pending.push(Slot{NO,off,off,0})
   return
  ex=&sm.ctx.exprs[id]
@@ -94,20 +121,38 @@ _collect(g *RGen,id,off uint) uses alloc:
    fi=g.sm.tids[order+i]
    if fi==NO: continue
    child=g.sm.ctx.lfields[start+i].val
-   pos=off+g.sm.sfields[first+fi].off
-   _collect(g,child,pos)
+   field=g.sm.sfields[first+fi]
+   _collect(g,child,off+field.off,field.ty)
+ elif ex.kind==EK_CALL&&sm.einfo[ex.a].rk==RK_ENUM_VAL:
+  ci=sm.einfo[ex.a]
+  ei=sm.einfo[id]
+  v=sm.evars[sm.enums[ci.r1].v_s+ci.r2]
+  start=ex.d
+  n=ex.ival
+  for i..n:
+   fi=g.sm.arg_slot(ei.ord_s,ei.ord_n,i)
+   field=g.sm.vfields[v.f_s+fi]
+   child=g.sm.ctx.cargs[start+i].val
+   _collect(g,child,off+field.off,field.ty)
+ elif ex.kind==EK_CAST:
+  _collect(g,ex.b,off,ty)
+ elif ex.kind in EK_COALESCE,EK_TRY:
+  left=ex.a
+  right=if ex.kind==EK_COALESCE: ex.b else: NO
+  _collect(g,left,off)
+  if right!=NO: _collect(g,right,off,ty)
  elif ex.kind==EK_ARRAY:
   stride=sm.ty_size(sm.tys[ty].a)
   if stride<8: return
   start=ex.a;n=ex.b
   for i..n:
    child=g.sm.ctx.ids[start+i]
-   _collect(g,child,off+i*stride)
+   _collect(g,child,off+i*stride,g.sm.tys[ty].a)
  elif ex.kind in EK_IF,EK_MATCH,EK_TRUST:
   // Visit the arm tails before collecting their fields, which can recurse into another choice.
   use results=Vec<uint>{}
   _=callback_input.find_source(sm,id,Choice{&results})
-  for child in results: _collect(g,child,off)
+  for child in results: _collect(g,child,off,ty)
  elif g.stores.values.slots.len!=0:
   base=_place(g,id)
   if base.lid==NO: return
@@ -124,7 +169,8 @@ _clear(slots *Vec<Slot>,base Slot,size uint) uses alloc:
  while i!=0:
   i--;s=slots[i]
   if s.lid!=base.lid||s.last<base.first||s.first>end: continue
-  slots[i]=slots[slots.len-1];slots.len--
+  slots[i]=slots[slots.len-1]
+  slots.truncate(slots.len-1)
   if s.first<base.first:
    last=s.first+(base.first-s.first-1)/s.stride*s.stride
    slots.push(Slot{s.lid,s.first,last,if s.first==last: 0 else: s.stride})
@@ -151,6 +197,53 @@ pkg iteration(g *RGen,lid,id uint) bool uses alloc:
    _add(&g.stores.values,word)
  false
 
+// All destinations of a tuple read the same snapshot, including swaps.
+pkg unpack(g *RGen,step Step) uses alloc:
+ si=g.sm.sinfo[step.id]
+ if si.var_id==NO||si.var_ty==NO||g.sm.tys[si.var_ty].kind!=K_STRUCT: return
+ fs=g.sm.structs[g.sm.tys[si.var_ty].a].f_s
+ id=g.sm.ctx.stmts[step.id].c
+ g.stores.values.pending.clear()
+ _collect(g,id,0)
+ for i..si.extra:
+  lid=g.sm.tids[si.var_id+i]
+  if lid==NO: continue
+  field=g.sm.sfields[fs+i]
+  ty=g.sm.unpack_ty(si,i)
+  _project(g,lid,ty,field.off,g.sm.ty_size(field.ty),step.direct)
+
+// Optional payloads start at zero. Variant fields use their actual layout offsets.
+pkg binding(g *RGen,id,lid,ty uint,off uint=0) uses alloc:
+ if g.is_leaf||g.is_raw||g.stores.published||lid==NO||g.sm.ty_size(ty)<8: return
+ step=Step{id lid start=off n=ty event=.bind}
+ if g.a.loop_depth!=0: g.stores.values.transfers.push(step)
+ bind(g,step)
+
+pkg bind(g *RGen,step Step) uses alloc:
+ g.stores.values.pending.clear()
+ _collect(g,step.id,0)
+ _project(g,step.lid,step.n,step.start,g.sm.ty_size(step.n),false)
+
+_project(g *RGen,lid,ty,off,width uint,direct bool) uses alloc:
+ size=g.sm.ty_size(ty)
+ if size<8: return
+ sc=is_scalar(g.sm,ty)
+ found=false
+ if direct&&!sc: _clear(&g.stores.values.slots,Slot{lid=lid},size)
+ if width<size: size=width
+ for i..g.stores.values.pending.len:
+  if size<8: break
+  s=g.stores.values.pending[i]
+  if word=_relative(s,Slot{NO,off,off,0},size):
+   found=true
+   if sc: break
+   word.lid=lid
+   _add(&g.stores.values,word)
+ if sc:
+  // A projected word has no register identity, even when copied from a plain local.
+  v byte=if found: LOCAL_ADDR|DERIVED elif g.sm.is_ptr(ty): DERIVED else: 0
+  g.stores.values.write(lid,v,direct)
+
 // Indexed writes can use a computed base even for a local array.
 // Without a checked stride the verifier cannot distinguish that base from an indirect one.
 _computed(g *RGen,id uint) bool:
@@ -166,16 +259,17 @@ _computed(g *RGen,id uint) bool:
   id=next
  false
 
-pkg assign(g *RGen,lid,dst,id uint,direct bool) bool uses alloc:
- sm=g.sm;ty=sm.einfo[id].ty
- if sm.ty_size(ty)<8: return false
- if dst==NO&&lid==NO&&is_scalar(sm,ty): return rv64_store.carries(g,id)
+pkg assign(g *RGen,lid,dst,id,to uint,direct bool) bool uses alloc:
+ sm=g.sm
+ size=sm.ty_size(to)
+ if size<8: return false
+ if dst==NO&&lid==NO&&is_scalar(sm,sm.einfo[id].ty): return rv64_store.carries(g,id)
  base=if dst==NO: Slot{lid=lid} else: _place(g,dst)
  if dst!=NO&&base.lid==NO: return false
  g.stores.values.pending.clear()
- _collect(g,id,0)
+ _collect(g,id,0,to)
  if base.lid==NO: return g.stores.values.pending.len!=0
- if direct&&base.stride==0: _clear(&g.stores.values.slots,base,sm.ty_size(ty))
+ if direct&&base.stride==0: _clear(&g.stores.values.slots,base,size)
  for i..g.stores.values.pending.len:
   word=g.stores.values.pending[i]
   s=Slot{base.lid,base.first+word.first,base.last+word.last,_stride(base.stride,word.stride)}
@@ -195,7 +289,7 @@ _overwrite(g *RGen,start,n uint) ?Slot:
  base
 
 pkg join(g *RGen,id uint) uses alloc:
- if g.stores.values.slots.len==0: return
+ if g.stores.values.slots.len==0&&g.stores.values.flags.len==0: return
  b=g.sm.ctx.ifs[id]
  if left=_overwrite(g,b.th_s,b.th_n):
   if right=_overwrite(g,b.eb_s,b.eb_n):
@@ -205,7 +299,11 @@ pkg join(g *RGen,id uint) uses alloc:
     if mid=_overwrite(g,arm.b_s,arm.b_n):
      if mid!=left: return
     else: return
-   _clear(&g.stores.values.slots,left,8)
+   sid=g.sm.ctx.ids[b.th_s]
+   target=g.sm.einfo[g.sm.ctx.stmts[sid].a]
+   // An inlined scalar can share a local ID with an aggregate in the caller.
+   if target.rk!=RK_LOCAL: _clear(&g.stores.values.slots,left,8)
+   elif !g.sm.is_ptr(target.ty): g.stores.values.write(left.lid,0,true)
 
 _literal(sm *Sema,id uint) bool:
  ex=sm.ctx.exprs[id]
