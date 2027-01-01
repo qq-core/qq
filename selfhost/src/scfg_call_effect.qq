@@ -2,6 +2,7 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*
 import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
 import safety_flags;import safety_util;import std/vec
+import scfg_split;import scfg_alias_proof;import scfg_typed_path;import scfg_element_address
 import scfg_assign;import scfg_ops;import scfg_stable_records;import scfg_store_order
 import scfg_call_loans;import scfg_sum_field_writes: call_field_writes
 
@@ -127,32 +128,94 @@ _close_input(sm *Sema,ty uint) bool uses alloc:
  use seen=vec.new<uint>()
  record_storage.contains_ptr(sm,ty,&seen,sdk=false,closing=true)
 
-// Copies retain a field loan and its aggregate fallback. Walk the field
-// once with its own qualifier. An unmatched fallback still covers every payload.
+// A returned record can carry the same loan on the field and the whole value.
+_projection(st const *ScfgState,d ScfgDep) uint:
+ for other in st.deps:
+  if other.place==d.place||key_root_only(other.place)!=d.place: continue
+  edge=d;edge.place=other.place
+  if edge==other: return other.place
+ NO
+
+// Walk the projected field once with its own qualifier.
 _copy_input(sm *Sema,st const *ScfgState,ty uint,d ScfgDep) bool uses alloc:
  if saturated_path(d.place): return true
  tag=key_field_tag(d.place)
- if tag==0&&!st.saturated:
-  for other in st.deps:
-   if other.place==d.place||key_root_only(other.place)!=d.place: continue
-   edge=d;edge.place=other.place
-   if edge==other: return false
+ if tag==0&&!st.saturated&&_projection(st,d)!=NO: return false
  field=_inline_field_type(sm,ty,tag,unwrap=true)
  _close_input(sm,if field==NO: ty else: field)
 
-// A mutable address permits writes to a non-owning record. Only its
-// reachable owners can be closed, so preserve the record's other fields.
-_record_address(sm *Sema,cfg const *Scfg,d ScfgDep) uint:
+// Recover the type of the local storage at the borrow, before any copies.
+_local_storage(sm *Sema,cfg const *Scfg,d ScfgDep,kind uint) uint:
  if key_root_kind(d.target)!=SC_ROOT_LOCAL||key_root_only(d.target)!=d.target||d.storage_place!=0: return NO
  for op in cfg.ops:
   if op.kind!=SC_BORROW||op.subkind!=0||op.span!=d.origin||place_key(cfg,op.place)!=d.target: continue
   if op.origin_expr>=sm.ctx.exprs.len: return NO
   e=sm.ctx.exprs[op.origin_expr]
-  if e.kind!=EK_ADDROF||e.a>=sm.einfo.len: return NO
-  ty=sm.einfo[e.a].ty
-  if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&!owns_type(sm,ty): return ty
-  return NO
+  if e.kind!=kind||e.a>=sm.einfo.len: return NO
+  return sm.einfo[e.a].ty
  NO
+
+_record_address(sm *Sema,cfg const *Scfg,d ScfgDep) uint:
+ ty=_local_storage(sm,cfg,d,EK_ADDROF)
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&!owns_type(sm,ty): ty else: NO
+
+// An element write cannot replace the storage of a local array of values.
+_array_loan(sm *Sema,cfg const *Scfg,d ScfgDep,elem uint) bool:
+ if !scfg_alias_proof.plain_slice(d)||is_view_ty(sm,elem)||owns_type(sm,elem): return false
+ ty=_local_storage(sm,cfg,d,EK_SLICE)
+ ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==elem
+
+// A split point must survive evaluation of every operand in this call.
+_write_interval(sm *Sema,cfg const *Scfg,st const *ScfgState,arg uint) ?ScfgSplit:
+ if st.splits.len==0||st.saturated||st.current_op==0||st.current_op>cfg.ops.len: return none
+ op=cfg.ops[st.current_op-1];id=op.origin_expr
+ if op.kind!=SC_CALL||id>=sm.ctx.exprs.len: return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return none
+ ce=sm.einfo[ex.a]
+ if !(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sm.fns.len: return none
+ impl_self=ce.rk==RK_METHOD&&ce.r2==1&&op.place==NO
+ if !scfg_alias_proof.dynamic_split_ok(sm,ex,ce,impl_self): return none
+ scfg_split.resolve_expr_split(sm,cfg.fn_id,st,arg,true)
+
+// The call checks its own operands for conflicts. Carry the write forward
+// to saved slices and their record fields, including the aggregate edge.
+_slice_write(sm *Sema,cfg const *Scfg,st *ScfgState,arg,key,exc,elem,target uint,sp ScfgSpan) uses alloc:
+ place=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,arg)
+ writer=if place.path.unknown: key else: exc
+ interval=_write_interval(sm,cfg,st,arg);changed=false
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.target!=target||d.place==writer||d.place==key_root_only(writer): continue
+  if key_root_kind(d.place)!=SC_ROOT_LOCAL: continue
+  if window=interval:
+   si=st.find_split(d.place)
+   if si!=NO&&split_disjoint(window,st.splits[si]): continue
+  if !_array_loan(sm,cfg,d,elem): continue
+  ty=scfg_element_address.owner_type(sm,cfg,d.place)
+  if ty<sm.tys.len&&!(sm.tys[ty].kind in K_STRUCT,K_SLICE,K_BYTES): continue
+  st.deps[i].gen=st.current_op+1
+  changed=true
+ if changed: st.record_inval(target,sp)
+
+// Resolve the local record before the first hop expires its evaluated address.
+_writer_record(sm *Sema,st const *ScfgState,arg,pk,root uint) uint:
+ if root!=key_root_only(root)||key_root_kind(root)!=SC_ROOT_LOCAL||st.saturated||st.trust_depth!=0: return NO
+ t=sm.tys[sm.einfo[arg].ty]
+ if t.flag||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT||scfg_assign.local_address(&st.deps,pk)!=root: return NO
+ t.a
+
+// Preserve only the slice used by this writer. Other copies still expire.
+_slice_writer(sm *Sema,cfg const *Scfg,st const *ScfgState,ty,root uint,d ScfgDep) uint:
+ field=if d.place==root: _projection(st,d) else: d.place
+ if field==NO||saturated_path(field)||key_root_only(field)!=root: return root
+ ft=_inline_field_type(sm,ty,key_field_tag(field))
+ if ft>=sm.tys.len||sm.tys[ft].kind!=K_SLICE||sm.tys[ft].flag: return root
+ if !_array_loan(sm,cfg,d,sm.tys[ft].a): return root
+ for other in st.deps:
+  if key_root_only(other.place)!=root||other.place in root,field: continue
+  if keys_overlap(other.target,d.target): return root
+ field
 
 struct EffectSlot: key,ty uint
 _queued(frontier const *Vec<EffectSlot>,key uint) bool:
@@ -174,6 +237,11 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
   t=sm.tys[sm.einfo[arg_eid].ty];direct_ptr=t.kind==K_PTR
   iface_ptr=direct_ptr&&sm.is_iface(t.a)
   owner_slice=t.kind==K_SLICE&&!t.flag&&owns_type(sm,t.a)
+  if do_mut&&!do_close&&t.kind==K_SLICE&&!t.flag&&!owner_slice:
+   for i..st.deps.len:
+    d=st.deps[i]
+    if d.place!=pk||!_array_loan(sm,cfg,d,t.a): continue
+    _slice_write(sm,cfg,st,arg_eid,pk,exc,t.a,d.target,sp)
  is_iface=!direct_ptr&&arg_eid < sm.einfo.len&&sm.is_iface(sm.einfo[arg_eid].ty)
  is_ptr=direct_ptr||is_iface||scfg_reach.has_ptr_base(sm,arg_eid)
  if key_root_kind(rk)!=SC_ROOT_TEMP:
@@ -218,6 +286,7 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
      if indexed!=NO: active.push(indexed)
  initial=frontier.len;fi=0
  record_ty=if do_mut&&!do_close&&!st.saturated: _addressed_record_type(sm,cfg,arg_eid,epk) else: NO
+ writer_ty=if do_mut&&!do_close&&direct_ptr&&!inc_ar: _writer_record(sm,st,arg_eid,pk,epk) else: NO
  while fi<frontier.len:
   if do_close&&direct_ptr&&!indirect&&fi>=initial: break
   current=frontier[fi].key;ty=frontier[fi].ty;fi++
@@ -245,7 +314,8 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    frontier.push(EffectSlot{key=tgt ty=NO})
    if do_close {scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out)}
    elif do_mut:
-    st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,
+    writer=if writer_ty!=NO&&current==epk&&tgt==d.target: _slice_writer(sm,cfg,st,writer_ty,exc,d) else: exc
+    st.invalidate_deps_on_except(tgt,writer,sp,inc_ar,if direct_write: pk else: NO,
      if tgt==epk: saved elif active.len!=0: &active else: none,owner)
 
 // A trailing argument cannot supply another pointer to the record or its storage.
