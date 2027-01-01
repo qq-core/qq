@@ -293,18 +293,20 @@ def pooled(binary, tmp):
 
         child = subprocess.Popen([binary, roots, *urls[:2], escaped, *urls[3:], urls[2]])
         try:
-            peers = []
-            for i, authority in enumerate(authorities):
-                peer = accept(i)
+            peers = [None] * len(authorities)
+            # Reuse the first socket so insertion order and last use select different peers.
+            for i in (3, 0, 1, 2, 3, 4):
+                if peers[i] is None:
+                    peers[i] = accept(i)
                 # Only the third peer uses the override CA. The next dial waits for this response.
                 if i in (1, 2):
                     pending = roots.with_suffix(".new")
                     pending.write_bytes(override_roots if i == 1 else default_roots)
                     pending.replace(roots)
-                one_exchange(peer, b"POST", b"/upload", authority.encode())
-                peers.append(peer)
-            if peers[0].recv(1):
-                raise AssertionError("oldest origin remained active after pool eviction")
+                one_exchange(peers[i], b"POST", b"/upload", authorities[i].encode())
+            ready, _, _ = select.select(peers[:4], [], [], 7)
+            if ready != [peers[0]] or peers[0].recv(1):
+                raise AssertionError("pool must retire the least recently used connection")
             for i in range(len(peers) - 1, 0, -1):
                 one_exchange(peers[i], b"GET", b"/?x=1", authorities[i].encode(), keep=i <= 2)
             for peer in peers[1:]:
@@ -321,7 +323,7 @@ def pooled(binary, tmp):
                     raise AssertionError("missing POST payload")
             peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nx")
             peer.close()
-            if child.wait(timeout=8) or names != [None, "localhost", "localhost", None, None, None]:
+            if child.wait(timeout=8) or names != [None, None, "localhost", "localhost", None, None]:
                 raise AssertionError(f"unexpected pool SNI {names!r} or client status {child.returncode}")
             if select.select(listeners, [], [], 0)[0]:
                 raise AssertionError("unexpected retry after incomplete POST response")

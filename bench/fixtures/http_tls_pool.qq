@@ -6,7 +6,8 @@ main() int uses io alloc net:
  refused=false
  _=c.request("GET","http://localhost/") !badurl: refused=true
  if !refused: return 2
- for i..5:
+ // Reuse the first connection at capacity. The next dial must evict the second.
+ for step,i in [3,0,1,2,3,4]:
   ep=os.argv(i+2)
   address=f"{ep}/upload"
   ip=if i==2: "127.0.0.1" else: ""
@@ -14,7 +15,7 @@ main() int uses io alloc net:
   if post.status!=201||post.body()!="created": return 3
   invalid=false
   _=c.request("POST",address,"Content-Length: 7","hello",64,5000) !badhttp: invalid=true
-  if !invalid||c.idle()!=(if i<4: i+1 else: 4): return 4
+  if !invalid||c.idle()!=(if step<4: step+1 else: 4): return 4
  for i..4:
   ep=os.argv(if i==2: 7 else: 6-i)
   address=f"{ep}?x=1#local"
