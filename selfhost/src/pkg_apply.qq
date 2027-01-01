@@ -1,31 +1,106 @@
 /// Resolve the type of a call after visiting its arguments.
 import ast.*
 
+pkg request(syms *pkg_pointer.Symbols,ctx const *Ctx,id uint) uint uses alloc:
+ table=syms.typed else return 0
+ if table.len==0: table.grow_zeros(ctx.tys.len)
+ code=table[id]
+ if code==0:
+  table[id]=NO
+  if ctx.tys[id].kind==TE_GENERIC: _arguments(syms,ctx,ctx.tys[id])
+ if code==NO: 0 else: code
+
+// The second walk may project through several imported arguments before
+// reaching a scalar. Request their declarations with the outer instance.
+_arguments(syms *pkg_pointer.Symbols,ctx const *Ctx,t TyExpr) uses alloc:
+ if (t.kind in TE_FNPTR,TE_CLOSURE)&&t.c!=NO: _argument(syms,ctx,t.c)
+ for i..t.b: _argument(syms,ctx,ctx.ids[t.a+i])
+
+_argument(syms *pkg_pointer.Symbols,ctx const *Ctx,id uint) uses alloc:
+ while ctx.tys[id].kind in TE_ARRAY,TE_PTR,TE_OPT,TE_SLICE: id=ctx.tys[id].a
+ arg=ctx.tys[id]
+ if arg.kind in TE_TUPLE,TE_FNPTR,TE_CLOSURE: _arguments(syms,ctx,arg)
+ elif (arg.kind in TE_GENERIC,TE_QUAL)||arg.kind==TE_NAMED&&tys.scalar_by_name(arg.s)==NO:
+  _=request(syms,ctx,id)
+
+// Resolve once per type in the caller's file, retaining its own arguments.
+pkg resolve(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source) peer_refs.Source uses alloc mem:
+ if src.ty==NO: return src
+ id=src.ty
+ if ctx.tys[id].kind==TE_PTR: id=ctx.tys[id].a
+ t=ctx.tys[id]
+ if t.kind==TE_NAMED:
+  if syms.scope.imp_n==0||syms.is_type(ctx,t.s)||tys.scalar_by_name(t.s)!=NO||syms.lexical.slot(id)!=0: return src
+ elif t.kind==TE_GENERIC:
+  if t.s.len==0&&syms.is_type(ctx,t.s2): return src
+ elif t.kind!=TE_QUAL: return src
+ code=request(syms,ctx,id)
+ if code==0: return src
+ imported(syms,ctx,src,t,code)
+
+// Resolve a type from the caller's file using the import table from the first walk.
+pkg imported(syms *pkg_pointer.Symbols,ctx const *Ctx,
+ src peer_refs.Source,t TyExpr,code uint) peer_refs.Source uses alloc:
+ link=if t.kind==TE_GENERIC: syms.explicit(ctx,NO,t.a,t.b,src.record) else: 0
+ syms.foreign(code,link)
+
 pkg field(w *peer_refs.Walk,ctx const *Ctx,id uint,call uint=NO) peer_refs.Source uses alloc mem:
  with w
  e=ctx.exprs[id]
+ // A call can instantiate a method even if its result is discarded.
+ if call!=NO&&symbols.lexical.active&&symbols.layouts.enabled&&symbols.heads.has(e.s):
+  pkg_arithmetic.operand(&symbols,ctx,sources,call,true)
  src=pkg_pointer.receiver(ctx,sources,e.a)
+ if symbols.lexical.active&&src.ty!=NO:
+  t=ctx.tys[src.ty]
+  if symbols.lexical.slot(if t.kind==TE_PTR: t.a else: src.ty)!=0:
+   return peer_refs.Source{NO if call==NO: id else: call}
  if src.ty!=NO&&returns.len!=0&&returns[id-first]>tys.T_BYTES&&sites[id-first]!=peer_refs.FREE:
   t=ctx.tys[src.ty]
   if t.kind==TE_PTR: t=ctx.tys[t.a]
-  if t.kind==TE_GENERIC&&(t.s.len!=0||!symbols.is_type(ctx,t.s2)):
-   link=symbols.explicit(ctx,NO,t.a,t.b,src.record)
-   src=symbols.foreign(returns[id-first],link)
-  elif t.kind==TE_QUAL||t.kind==TE_NAMED&&!symbols.is_type(ctx,t.s)&&!peer_field_types.formal(w,ctx,t.s):
-   src=symbols.foreign(returns[id-first])
+  if (t.kind==TE_GENERIC&&(t.s.len!=0||!symbols.is_type(ctx,t.s2))||t.kind==TE_QUAL||
+   t.kind==TE_NAMED&&!symbols.is_type(ctx,t.s)&&!peer_field_types.formal(w,ctx,t.s)):
+   src=imported(&symbols,ctx,src,t,returns[id-first])
  recv=if fn_idx==NO: "" else: ctx.fndecls[fn_idx].recv
  symbols.field(ctx,sources,src,recv,e.s,call)
+
+// Keep inferred element types for later indexing, generic calls and view casts.
+_value(ctx const *Ctx,call Expr) uint:
+ for i..call.ival:
+  ca=ctx.cargs[call.d+i]
+  if (ca.has_name&&ca.name=="val")||(!ca.has_name&&i==1): return ca.val
+ NO
+
+pkg factory(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,id uint) peer_refs.Source uses alloc mem:
+ call=ctx.exprs[id]
+ name=ctx.exprs[call.a].s
+ elem=peer_refs.Source{NO NO 0 tys.T_U8}
+ if call.c==1: elem=syms.project(ctx,peer_refs.Source{NO NO syms.layouts.scope},ctx.ids[call.b])
+ elif name=="from"&&call.ival==1:
+  base=ctx.cargs[call.d].val
+  src=pkg_arithmetic.argument(syms,ctx,sites,base)
+  elem,_,_=syms.element(ctx,sites,src)
+  elem=pkg_arithmetic.select(syms,elem,base,EK_INDEX)
+ elif name=="filled":
+  val=_value(ctx,call)
+  if val!=NO: elem=pkg_arithmetic.argument(syms,ctx,sites,val)
+ syms.arguments.push(elem)
+ peer_refs.Source{ty=NO init=id container=syms.arguments.len as word}
+
+_factory(w *peer_refs.Walk,ctx const *Ctx,id uint) peer_refs.Source uses alloc mem:
+ with w
+ factory(&symbols,ctx,sources,id)
 
 pkg call(w *peer_refs.Walk,ctx const *Ctx,id uint,e Expr,base peer_refs.Source) peer_refs.Source uses alloc mem:
  c=ctx.exprs[e.a]
  src=peer_refs.Source{NO NO}
- if w.sites[id-w.first]==peer_refs.FREE&&peer_field_types.sdk_factory(ctx,w.md,c):
-  return w.symbols.factory(ctx,w.sources,id)
+ if w.sites[id-w.first]==peer_refs.FREE&&peer_field_types.sdk_factory(ctx,w.md,c,w.symbols.origins[..]):
+  return _factory(w,ctx,id)
  if c.kind==EK_FIELD: src=field(w,ctx,e.a,id)
  with w
  if c.kind!=EK_FIELD&&sources[id].member&&fn_idx!=NO:
   src=symbols.method(ctx,sources,peer_refs.Source{NO NO member=true},ctx.fndecls[fn_idx].recv,c.s,id)
- elif c.kind!=EK_FIELD&&base.init!=NO: src=symbols.result(ctx,sources,base.init,e)
+ elif c.kind!=EK_FIELD&&base.init!=NO: src=symbols.result(ctx,sources,base.init,e,id)
  elif (c.kind==EK_IDENT&&sites[e.a-first]==peer_refs.FREE&&e.ival==1&&
   tys.scalar_by_name(c.s)!=NO&&(returns.len==0||returns[e.a-first]==0)):
   src.init=id
@@ -60,13 +135,13 @@ pkg parameter(syms const *pkg_pointer.Symbols,ctx const *Ctx,expected peer_refs.
 tail(ctx const *Ctx,sites const []peer_refs.Source,s,n uint) peer_refs.Source:
  if n!=0:
   st=ctx.stmts[ctx.ids[s+n-1]]
-  if st.kind==SK_EXPR: return sites[st.a]
+  if st.kind==SK_EXPR: return pkg_arithmetic.source(sites,st.a)
  peer_refs.Source{NO NO}
 
 // A diverging arm supplies no value. Keep the wider read-only qualification.
 _join(ctx const *Ctx,sites const []peer_refs.Source,a,b peer_refs.Source) peer_refs.Source:
- if a.ty==NO&&a.init==NO&&a.scalar==0: return b
- if b.ty==NO&&b.init==NO&&b.scalar==0: return a
+ if a.ty==NO&&a.init==NO&&a.scalar==0&&a.selection==0: return b
+ if b.ty==NO&&b.init==NO&&b.scalar==0&&b.selection==0: return a
  if pkg_view_cast.prefer(ctx,sites,a,b): b else: a
 
 pkg branches(ctx const *Ctx,sites const []peer_refs.Source,e Expr) peer_refs.Source:
@@ -83,6 +158,13 @@ pkg branches(ctx const *Ctx,sites const []peer_refs.Source,e Expr) peer_refs.Sou
   src=_join(ctx,sites,src,tail(ctx,sites,arm.b_s,arm.b_n))
  src
 
+pkg lexical(syms *pkg_pointer.Symbols,link uint) uint uses alloc:
+ if link==0||syms.records[link-1].lexical: return link
+ r=syms.records[link-1]
+ r.lexical=true
+ syms.records.push(r)
+ syms.records.len
+
 // Bind an inferred result in its defining scope, including any enclosing
 // substitutions on nested fields. Reuse a shared argument only once per call.
 struct _Scope:
@@ -92,6 +174,15 @@ struct _Scope:
 _Scope.close() uses alloc: seen.close()
 
 _Scope._actual(syms *pkg_pointer.Symbols,ctx const *Ctx,value peer_refs.Source) peer_refs.Source uses alloc:
+ // A factory result keeps its element outside the record list. Preserve
+ // the original slot for other instantiations of the same expression.
+ if value.container!=0:
+  item=syms.arguments[value.container-1]
+  actual=_actual(syms,ctx,item)
+  if !same_result(item,actual,syms):
+   syms.arguments.push(actual)
+   value.container=syms.arguments.len as word
+  return value
  if value.record!=0:
   value.record=_record(syms,ctx,value.record)
   return value
@@ -104,6 +195,13 @@ _Scope._record(syms *pkg_pointer.Symbols,ctx const *Ctx,link uint) uint uses all
  if id=seen.get(link): return id
  r=syms.records[link-1]
  if r.outer!=0: r.outer=_record(syms,ctx,r.outer)
+ elif r.enclosing!=0&&receiver!=0:
+  // An implicit call keeps the callee's receiver names for explicit returns.
+  parent=syms.records[receiver-1]
+  if parent.outer!=0: parent=syms.records[parent.outer-1]
+  syms.records.push(pkg_pointer.Record{r.enclosing-1 parent.args parent.count})
+  r.outer=syms.records.len
+  r.enclosing=0
  start=syms.arguments.len
  for i..r.count: syms.arguments.push(peer_refs.Source{NO NO})
  for i..r.count:
@@ -117,9 +215,16 @@ _Scope._record(syms *pkg_pointer.Symbols,ctx const *Ctx,link uint) uint uses all
 
 pkg specialize(syms *pkg_pointer.Symbols,ctx const *Ctx,value peer_refs.Source,method,receiver uint) peer_refs.Source uses alloc:
  if method==0: return value
- if value.record==0: return syms.project(ctx,peer_refs.Source{NO NO method},value.ty)
+ if value.record==0&&value.container==0: return syms.project(ctx,peer_refs.Source{NO NO method},value.ty)
  use scope=_Scope{method receiver map.u64_new_fast()}
  scope._actual(syms,ctx,value)
+
+pkg inferred_result(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ f FnDecl,link uint,value peer_refs.Source,site uint,id uint=NO,receiver uint=0) peer_refs.Source uses alloc mem:
+ resolved=result(syms,ctx,sites,value,link,receiver)
+ selected=pkg_arithmetic.returned(syms,ctx,sites,f,link,value,site,id)
+ if resolved.pointee!=0: selected.pointee=resolved.pointee
+ selected
 
 // A local variable can outlive the record table that selected the pointed-to
 // type. Keep the concrete syntax ID for cleanup, including inferred addresses.
@@ -149,6 +254,7 @@ pkg literal(ctx const *Ctx,n,id uint) uint:
 struct _Compare:
  records const []pkg_pointer.Record
  arguments const []peer_refs.Source
+ steps const []pkg_arithmetic.Step
  seen map.U64Map
 _Compare.close() uses alloc: seen.close()
 
@@ -157,6 +263,7 @@ _Compare._equal(a,b uint) bool uses alloc:
  if a==0||b==0: return false
  if other=seen.get(a): if other==b: return true
  x=records[a-1];y=records[b-1]
+ if x.lexical!=y.lexical||x.enclosing!=y.enclosing||x.body!=y.body: return false
  if x.params!=y.params||x.count!=y.count||!_equal(x.outer,y.outer): return false
  for i..x.count:
   l=arguments[x.args+i];r=arguments[y.args+i]
@@ -164,19 +271,131 @@ _Compare._equal(a,b uint) bool uses alloc:
  seen.set(a,b)
  true
 
-_same(a,b peer_refs.Source) bool:
+_same(a,b peer_refs.Source,steps const []pkg_arithmetic.Step) bool:
+ if a.selection!=b.selection:
+  if a.selection==0||b.selection==0: return false
+  x=steps[a.selection-1];y=steps[b.selection-1]
+  if x.kind!=y.kind||x.id!=y.id||x.index!=y.index||x.pattern!=y.pattern: return false
  (a.ty==b.ty&&a.init==b.init&&a.scalar==b.scalar&&a.member==b.member&&a.frozen==b.frozen&&
   a.packed==b.packed&&a.captured==b.captured&&a.pointee==b.pointee)
 
 // Factory calls append a new element slot on every visit.
 _Compare._match(a,b peer_refs.Source) bool uses alloc:
- if !_same(a,b)||!_equal(a.record,b.record): return false
+ if !_same(a,b,steps)||!_equal(a.record,b.record): return false
  if a.container==b.container: return true
  if a.container==0||b.container==0: return false
  _match(arguments[a.container-1],arguments[b.container-1])
 
-pkg same_result(a,b peer_refs.Source,records const []pkg_pointer.Record,arguments const []peer_refs.Source) bool uses alloc:
- if !_same(a,b): return false
- if a.record==b.record&&a.container==b.container: return true
- use cmp=_Compare{records arguments map.u64_new_fast()}
+// A concrete Row<U> from another declaration can have the same spelling
+// as a caller's Row<U>. Compare bindings after matching the syntax.
+pkg same_slots(ctx const *Ctx,slots const []word,a,b uint,closed bool=false) bool:
+ if !closed&&a==b||slots.len==0||a==NO: return true
+ x=ctx.tys[a];y=ctx.tys[b]
+ if x.kind==TE_NAMED: return slots[a]==(if closed: 0 else: slots[b])
+ if x.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return same_slots(ctx,slots,x.a,y.a,closed)
+ if x.kind in TE_FNPTR,TE_CLOSURE:
+  if !same_slots(ctx,slots,x.c,y.c,closed): return false
+ if x.kind in TE_TUPLE,TE_GENERIC,TE_FNPTR,TE_CLOSURE:
+  for i..x.b:
+   if !same_slots(ctx,slots,ctx.ids[x.a+i],ctx.ids[y.a+i],closed): return false
+ true
+
+pkg same_result(a,b peer_refs.Source,syms const *pkg_pointer.Symbols) bool uses alloc:
+ steps=syms.layouts.steps[..]
+ if a.record==b.record&&a.container==b.container: return _same(a,b,steps)
+ use cmp=_Compare{syms.records[..] syms.arguments[..] steps map.u64_new_fast()}
  cmp._match(a,b)
+
+// Without imports, pointer syntax, address expressions or a pointer field,
+// indexing a local name cannot introduce a pointer. Check for the implicit
+// receiver, indirect calls and unresolved names before relying on this.
+pkg local_indexing(ctx const *Ctx,m Mod,sites const []byte) bool uses alloc:
+ // A function field may have the same name as a method on a different type.
+ for t in ctx.tys: if t.kind in TE_FNPTR,TE_CLOSURE: return false
+ use methods=map.str_new()
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if d.kind==DK_FN:
+   if ctx.fndecls[d.a].recv.len!=0: methods.set(d.name,i)
+  elif !(d.kind in DK_STRUCT,DK_CONST,DK_TEST): return false
+ for i..ctx.exprs.len:
+  e=&ctx.exprs[i]
+  if e.kind==EK_IDENT:
+   if e.s=="self"||e.s!="_"&&sites[i] in peer_refs.FREE,peer_refs.UNCERTAIN: return false
+  elif e.kind==EK_FIELD:
+   if sites[i]!=peer_refs.LOCAL_TYPE: return false
+  elif e.kind==EK_CALL:
+   op=&ctx.exprs[e.a]
+   if op.kind!=EK_FIELD||!methods.has(op.s): return false
+  elif e.kind in EK_CAST,EK_LAMBDA,EK_GENERIC_REF: return false
+ true
+
+// A cast in a generic declaration can depend on the receiver or call arguments.
+pkg has_generics(ctx const *Ctx,m Mod) bool:
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=&ctx.decls[i]
+  if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0: return true
+  if d.kind==DK_FN:
+   fd=&ctx.fndecls[d.a]
+   if fd.tp_n!=0||fd.rtp_n!=0: return true
+ false
+
+// The type table includes nested types. A named record from another
+// file can supply a pointer even without a constructor call.
+pkg local_types(ctx const *Ctx,m Mod) bool uses alloc:
+ use locals=map.str_new()
+ for i..ctx.tys.len:
+  t=&ctx.tys[i]
+  if t.kind in TE_QUAL,TE_GENERIC: return false
+  if t.kind!=TE_NAMED||tys.scalar_by_name(t.s)!=NO: continue
+  if locals.len==0:
+   for j in m.decl_s..m.decl_s+m.decl_n:
+    d=&ctx.decls[j]
+    if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: locals.set(d.name,j)
+  if !locals.has(t.s): return false
+ true
+
+// Fresh syntax can name the same type. Nested substitutions still
+// require the defining record and the rest of the source to match.
+pkg same_arg(syms const *pkg_pointer.Symbols,ctx const *Ctx,a,b peer_refs.Source) bool uses alloc:
+ // An explicitly typed struct gets its field types from the declaration.
+ // A tuple literal instead gets its component types from the expressions.
+ if a.init!=b.init&&a.ty!=NO&&b.ty!=NO&&a.init!=NO&&b.init!=NO:
+  x=ctx.exprs[a.init];y=ctx.exprs[b.init]
+  if x.kind==EK_STRUCT&&!x.flag&&x.a==a.ty&&y.kind==EK_STRUCT&&!y.flag&&y.a==b.ty: a.init=b.init
+ if a.ty!=b.ty:
+  if a.record!=0||b.record!=0||!sigs_qual.same_type(ctx,a.ty,b.ty): return false
+  if !same_slots(ctx,syms.lexical.slots[..],a.ty,b.ty): return false
+  a.ty=b.ty
+ same_result(a,b,syms)
+
+// Names and child types select the bucket. Compare the full syntax,
+// substitution records and receiver before reusing a specialization.
+pkg type_key(ctx const *Ctx,ty uint) uint:
+ if ty==NO: return NO
+ t=ctx.tys[ty]
+ h=t.kind^str.hash(t.s)
+ if t.s2.len!=0: h^=str.hash(t.s2)
+ if t.kind==TE_ARRAY: h^=t.b
+ if t.kind in TE_FNPTR,TE_CLOSURE: h^=type_key(ctx,t.c)
+ if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return ((h<<13)|(h>>51))^type_key(ctx,t.a)
+ if t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  for i..t.b: h=((h<<13)|(h>>51))^type_key(ctx,ctx.ids[t.a+i])
+ h
+
+pkg same_call(syms const *pkg_pointer.Symbols,ctx const *Ctx,a,b pkg_pointer.Record) bool uses alloc:
+ if a.body!=b.body||a.params!=b.params||a.count!=b.count: return false
+ if a.outer!=b.outer:
+  if a.outer==0||b.outer==0: return false
+  x=syms.records[a.outer-1];y=syms.records[b.outer-1]
+  if x.lexical!=y.lexical||x.enclosing!=y.enclosing||!same_call(syms,ctx,x,y): return false
+ for i..a.count:
+  if !same_arg(syms,ctx,syms.arguments[a.args+i],syms.arguments[b.args+i]): return false
+ true
+
+pkg call_key(syms const *pkg_pointer.Symbols,ctx const *Ctx,r pkg_pointer.Record,key uint) uint:
+ for n..r.count:
+  arg=syms.arguments[r.args+n]
+  id=if arg.ty!=NO: type_key(ctx,arg.ty) elif arg.scalar!=0: arg.scalar else: arg.init
+  key=((key<<13)|(key>>51))^id
+ key

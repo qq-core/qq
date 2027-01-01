@@ -52,13 +52,16 @@ pkg names(ctx const *Ctx,m Mod,graph *pkg_forward.Index,data pkg_forward.Sources
  arithmetic=false
  use operands=vec.new<uint>()
  use owners=vec.new<uint>()
- independent=m.imp_n==0
+ independent=m.imp_n==0;indexed=false
  // Unqualified names can refer to imports only through a wildcard or a list.
  bare=false
  for i in m.imp_s..m.imp_s+m.imp_n: if ctx.imports[i].kind!=IK_NONE: bare=true
  for i..ctx.exprs.len:
   e=&ctx.exprs[i]
-  if e.kind in EK_ADDROF,EK_DEREF,EK_INDEX,EK_SLICE: return vec.new<byte>()
+  if e.kind in EK_ADDROF,EK_DEREF,EK_SLICE: return vec.new<byte>()
+  if e.kind==EK_INDEX:
+   if external||ctx.exprs[e.a].kind!=EK_IDENT: return vec.new<byte>()
+   indexed=true;independent=false
   if e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB): arithmetic=true
   if e.kind==EK_FIELD:
    if e.s=="ptr": return vec.new<byte>()
@@ -70,15 +73,12 @@ pkg names(ctx const *Ctx,m Mod,graph *pkg_forward.Index,data pkg_forward.Sources
    id=pkg_view_cast.numeric_operand(ctx,e,&owners,bare) else return vec.new<byte>()
    if id!=NO: operands.push(id)
  if independent&&operands.len==0: return vec.zeros<byte>(ctx.exprs.len)
- if operands.len>0:
-  for i in m.decl_s..m.decl_s+m.decl_n:
-   d=&ctx.decls[i]
-   if (d.kind in DK_STRUCT,DK_ENUM)&&d.b!=0: return vec.new<byte>()
-   if d.kind==DK_FN:
-    fd=&ctx.fndecls[d.a]
-    if fd.tp_n!=0||fd.rtp_n!=0: return vec.new<byte>()
- use sites=peer_refs.bindings(ctx,m,0,ctx.exprs.len,summary=true,skip_bare=!bare,arithmetic=arithmetic)
- if sites.len==0||graph.needs_values(ctx,m,sites[..],owners[..],external,arithmetic,data): return vec.new<byte>()
+ if operands.len>0&&pkg_apply.has_generics(ctx,m): return vec.new<byte>()
+ use sites=peer_refs.bindings(ctx,m,0,ctx.exprs.len,summary=true,
+  skip_bare=!bare&&!indexed,arithmetic=arithmetic||indexed)
+ if sites.len==0: return vec.new<byte>()
+ if indexed&&!pkg_apply.local_indexing(ctx,m,sites[..]): return vec.new<byte>()
+ if graph.needs_values(ctx,m,sites[..],owners[..],external,arithmetic,data): return vec.new<byte>()
  for id in operands:
   k=ctx.exprs[id].kind
   if k in EK_CHAR,EK_BOOL,EK_INT,EK_FLOAT: continue

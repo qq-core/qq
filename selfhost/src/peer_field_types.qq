@@ -16,17 +16,85 @@ pkg argument(ctx const *Ctx,formal,n,actual,field uint) uint:
 _from_sdk(ctx const *Ctx,imp Import,path str) bool:
  str.strip_suffix(imp.path,".qq")==path&&(imp.target==NO||(imp.target<ctx.mods.len&&ctx.mods[imp.target].is_std))
 
-_qualified(ctx const *Ctx,md ModuleRanges,owner,path str) bool:
- found=false
- for i..md.imp_n:
-  imp=ctx.imports[md.imp_s+i]
-  if import_alias(imp)!=owner: continue
-  if !_from_sdk(ctx,imp,path): return false
-  found=true
- found
+// The low bits identify local declarations in the right namespace.
+// Upper bits name public imports until the graph resolves their owners.
+pkg exported(name str) uint:
+ if name=="filled": return 4
+ if name=="from": return 8
+ container(name)
+
+pkg struct Export: name,path str
+pkg members(ctx const *Ctx,m Mod,sp *pool.Pool,edges *Vec<Export>,save bool) uint uses alloc mem:
+ mask=0
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  mask|=declares(ctx,ctx.decls[i])
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if !imp.reexport||imp.kind!=IK_LIST: continue
+  path=if save: sp.dup(imp.path) else: ""
+  for j in imp.item_s..imp.item_s+imp.item_n:
+   nm=ctx.imp_items[j].name
+   mask|=exported(nm)<<16
+   if save: edges.push(Export{sp.dup(nm),path})
+ mask
+
+pkg declares(ctx const *Ctx,d Decl) uint:
+ if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE:
+  if d.kind!=DK_IFACE&&d.b!=0: return if d.name=="Vec": 2 else: 0
+  return if d.name=="Buf": 1 else: 0
+ if (d.kind in DK_GLOBAL,DK_EXTERN)||d.kind==DK_FN&&ctx.fndecls[d.a].recv.len==0:
+  return exported(d.name)&12
+ 0
+
+// A selected name from another namespace leaves wildcard lookup open.
+pkg selection(ctx const *Ctx,imp Import) uint:
+ if imp.kind!=IK_LIST: return 0
+ mask=0
+ for j in imp.item_s..imp.item_s+imp.item_n: mask|=exported(ctx.imp_items[j].name)
+ mask
+
+// Only a qualified import needs the set of aliases used as factories
+// or container types. Build it once and leave the source module unchanged.
+pkg requests(ctx const *Ctx,md Mod) map.StrMap uses alloc:
+ aliases=map.str_new()
+ for i in md.imp_s..md.imp_s+md.imp_n:
+  imp=ctx.imports[i]
+  if imp.kind==IK_ALL||str.starts_with(imp.path,"std/")||selection(ctx,imp)!=0: continue
+  for t in ctx.tys:
+   if (t.kind in TE_GENERIC,TE_QUAL)&&t.s.len!=0&&container(t.s2)!=0: aliases.set(t.s,1)
+  for e in ctx.exprs:
+   if e.kind==EK_FIELD&&(e.s in "filled","from"):
+    b=ctx.exprs[e.a]
+    if b.kind==EK_IDENT: aliases.set(b.s,1)
+  break
+ aliases
+
+pkg forwarded(graph *pkg_forward.Index,ctx const *Ctx,imp Import,
+ data ?pkg_forward.Sources,id,bits uint) uint uses alloc mem io:
+ if bits>>16==0: return bits
+ for name in ["Buf","Vec","filled","from"]:
+  bit=exported(name)<<16
+  if (bits&bit)==0: continue
+  found=0
+  if next=graph.origin(ctx,imp,name,data,false,probe=id,roles=&found):
+   if _from_sdk(ctx,next,if name=="Buf": "std/str" else: "std/vec"): continue
+   found|=exported(name)
+  bits=(bits&~bit)|(found&exported(name))
+ bits
+
+_supplies(ctx const *Ctx,md ModuleRanges,i uint,name,path str,origins const []uint) bool:
+ _from_sdk(ctx,ctx.imports[md.imp_s+i],path)||origins.len!=0&&(origins[i]&exported(name))!=0
+
+_qualified(ctx const *Ctx,md ModuleRanges,owner,name,path str,origins const []uint) bool:
+ // Import registration replaces a module alias in source order.
+ i=md.imp_n
+ while i>0:
+  i--
+  if import_alias(ctx.imports[md.imp_s+i])==owner: return _supplies(ctx,md,i,name,path,origins)
+ false
 
 // Selective imports outrank wildcards. Only the types have a prelude binding.
-_bare(ctx const *Ctx,md ModuleRanges,name,path str,prelude,summary bool) bool:
+_bare(ctx const *Ctx,md ModuleRanges,name,path str,prelude,summary bool,origins const []uint) bool:
  selected=false;valid=true
  visible=prelude;compatible=true
  for i..md.imp_n:
@@ -35,17 +103,20 @@ _bare(ctx const *Ctx,md ModuleRanges,name,path str,prelude,summary bool) bool:
    if prelude:
     if summary: compatible=compatible&&(md.containers&container(name))==0
     else: compatible=compatible&&_from_sdk(ctx,imp,path)
-   elif _from_sdk(ctx,imp,path): visible=true
-   elif !_from_sdk(ctx,imp,"std/str")&&!_from_sdk(ctx,imp,"std/vec"): compatible=false
+   elif _supplies(ctx,md,i,name,path,origins): visible=true
+   elif !_from_sdk(ctx,imp,"std/str")&&!_from_sdk(ctx,imp,"std/vec"):
+    key=exported(name)
+    if key==0||(md.containers&256)==0||(md.containers&key)!=0: compatible=false
   elif imp.kind==IK_LIST:
    for j..imp.item_n:
     if ctx.imp_items[imp.item_s+j].name!=name: continue
+    if origins.len!=0&&(origins[i]>>16&exported(name))!=0: continue
     selected=true
-    valid=valid&&_from_sdk(ctx,imp,path)
+    valid=valid&&_supplies(ctx,md,i,name,path,origins)
  if selected: valid else: visible&&compatible
 
 // Caller has excluded local functions, methods and receiver bindings.
-pkg sdk_factory(ctx const *Ctx,md ModuleRanges,callee Expr) bool:
+pkg sdk_factory(ctx const *Ctx,md ModuleRanges,callee Expr,origins const []uint) bool:
  path=""
  if callee.s in "new","from","with_cap","zeros","filled": path="std/vec"
  elif callee.s in "buf_new","buf_from","buf_with_cap","to_lower","to_upper","replace_all","join","repeat":
@@ -53,23 +124,23 @@ pkg sdk_factory(ctx const *Ctx,md ModuleRanges,callee Expr) bool:
  else: return false
  if callee.kind==EK_FIELD:
   base=ctx.exprs[callee.a]
-  return base.kind==EK_IDENT&&_qualified(ctx,md,base.s,path)
- return callee.kind==EK_IDENT&&_bare(ctx,md,callee.s,path,false,false)
+  return base.kind==EK_IDENT&&_qualified(ctx,md,base.s,callee.s,path,origins)
+ return callee.kind==EK_IDENT&&_bare(ctx,md,callee.s,path,false,false,origins)
 
 // A standalone package scan has no resolved targets. The std/ paths are
 // reserved for SDK imports in mounted packages.
-pkg sdk_container(ctx const *Ctx,md ModuleRanges,te TyExpr,summary bool=false) bool:
+pkg sdk_container(ctx const *Ctx,md ModuleRanges,te TyExpr,summary bool=false,origins const []uint=[]) bool:
  name=if te.kind==TE_NAMED: te.s else: te.s2
  owner=if te.kind==TE_NAMED: "" else: te.s
  path=""
  if te.kind==TE_GENERIC&&name=="Vec"&&te.b==1: path="std/vec"
  elif te.kind in TE_NAMED,TE_QUAL&&name=="Buf": path="std/str"
  else: return false
- if owner.len>0: return _qualified(ctx,md,owner,path)
+ if owner.len>0: return _qualified(ctx,md,owner,name,path,origins)
  for i..md.decl_n:
   d=ctx.decls[md.decl_s+i]
-  if (d.kind in DK_STRUCT,DK_ENUM,DK_IFACE)&&d.name==name: return false
- _bare(ctx,md,name,path,true,summary)
+  if d.name==name&&declares(ctx,d)!=0: return false
+ _bare(ctx,md,name,path,true,summary,origins)
 
 pkg tag(w const *peer_refs.Walk,ctx const *Ctx,ty uint) byte uses mem:
  if ty==NO: return peer_refs.BOUND
@@ -90,18 +161,19 @@ pkg field_tag(w const *peer_refs.Walk,ctx const *Ctx,start,n,actual,ty uint) byt
  arg=if n==0: NO else: argument(ctx,start,n,actual,ty)
  if arg!=NO:
   t=ctx.tys[arg]
-  if !(t.kind==TE_NAMED&&formal(w,ctx,t.s))&&sdk_container(ctx,w.md,t): return peer_refs.BOUND
+  if !(t.kind==TE_NAMED&&formal(w,ctx,t.s))&&sdk_container(ctx,w.md,t,false,w.symbols.origins[..]): return peer_refs.BOUND
  tag(w,ctx,ty)
 
 // Identify type parameters by their declaration in ctx.strs. An annotation
 // from another scope may use the same spelling for a concrete type.
 pkg struct Lexical:
- slots Vec<word>
- recv_s,recv_n,fn_s,fn_n,declared uint
+ slots,aliases Vec<word>
+ recv_s,recv_n,fn_s,fn_n,declared,owner uint
  active bool
-pkg Lexical.close() uses alloc: slots.close()
+pkg Lexical.close() uses alloc {slots.close();aliases.close()}
 
-pkg Lexical.begin(ctx const *Ctx,f FnDecl,md ModuleRanges,methods *Vec<uint>,values bool) uses alloc:
+pkg Lexical.begin(ctx const *Ctx,fid uint,md ModuleRanges,methods *Vec<uint>,values bool) uses alloc:
+ f=ctx.fndecls[fid];owner=fid
  recv_s=f.rtp_s;recv_n=f.rtp_n
  fn_s=f.tp_s;fn_n=f.tp_n
  declared=NO
@@ -115,19 +187,45 @@ pkg Lexical.begin(ctx const *Ctx,f FnDecl,md ModuleRanges,methods *Vec<uint>,val
  active=values&&recv_n+fn_n!=0
  if !active: return
  if slots.len==0: slots.grow_zeros(ctx.tys.len)
+ if recv_n!=0&&declared!=NO&&recv_s!=declared:
+  if aliases.len==0: aliases.grow_zeros(ctx.strs.len)
+  aliases[recv_s]=(declared+1) as word
  for i..f.par_n: mark(ctx,ctx.params[f.par_s+i].ty)
  mark(ctx,f.ret)
+
+Lexical.parameter(ty uint) bool: slots.len!=0&&slots[ty]!=0
 
 pkg Lexical.slot(ty uint) uint:
  if !active||ty==NO: return 0
  i=slots[ty] as uint
+ if declared!=NO&&i>declared&&i<=declared+recv_n: return recv_s+(i-declared)
  if i>recv_s&&i<=recv_s+recv_n||i>fn_s&&i<=fn_s+fn_n: return i
  0
 
-pkg Lexical.method(ctx const *Ctx,f FnDecl,result peer_refs.Source) uses alloc:
- if !active||recv_n==0||result.ty==NO||result.member: return
- if f.rtp_n==recv_n: mark(ctx,result.ty,f.rtp_s)
- elif f.rtp_n==0&&declared!=NO: mark(ctx,result.ty,declared)
+// During replay the receiver may sit outside the method's own parameters.
+pkg Lexical.replay(ty uint,records const []pkg_pointer.Record,link uint) uint:
+ if link==0: return slot(ty)
+ if slots.len==0||ty==NO: return 0
+ i=slots[ty] as uint
+ if i==0||aliases.len==0: return i
+ r=records[link-1]
+ if r.outer!=0: r=records[r.outer-1]
+ if r.params<aliases.len:
+  first=aliases[r.params] as uint
+  if first!=0&&i>=first&&i-first<r.count: return r.params+(i-first)+1
+ i
+
+pkg bound(records const []pkg_pointer.Record,r pkg_pointer.Record,slot uint) ?uint:
+ while slot<=r.params||slot>r.params+r.count:
+  if r.outer==0: return none
+  r=records[r.outer-1]
+ r.args+slot-r.params-1
+
+// An inferred return retains the slots of its own syntax.
+pkg Lexical.method(ctx const *Ctx,f FnDecl) uses alloc:
+ if !active||recv_n==0||f.ret==NO: return
+ if f.rtp_n==recv_n: mark(ctx,f.ret,f.rtp_s)
+ elif f.rtp_n==0&&declared!=NO: mark(ctx,f.ret,declared)
 
 pkg Lexical.same(left,right uint) ?bool:
  if !active: return none
@@ -141,7 +239,9 @@ Lexical._lookup(ctx const *Ctx,name str,member uint) uint:
  if member==NO:
   for i..fn_n: if ctx.strs[fn_s+i]==name: return fn_s+i+1
   member=recv_s
- for i..recv_n: if ctx.strs[member+i]==name: return recv_s+i+1
+ // The same field syntax is visited by every method on this receiver.
+ start=if declared==NO: recv_s else: declared
+ for i..recv_n: if ctx.strs[member+i]==name: return start+i+1
  0
 
 pkg formal(w const *peer_refs.Walk,ctx const *Ctx,name str) bool:
@@ -191,7 +291,7 @@ _packed_place(syms *pkg_pointer.Symbols,ctx const *Ctx,
    if base.form!=TE_ARRAY&&(base.ty==NO||ctx.tys[base.ty].kind!=TE_ARRAY): return false
    continue
   src=pkg_pointer.receiver(ctx,sites,id)
-  nm,_=syms.owner(ctx,src)
+  nm,_=syms.owner(ctx,src,false)
   if src.ty==NO&&fn_idx!=NO&&src.init!=NO&&ctx.exprs[src.init].kind==EK_IDENT&&ctx.exprs[src.init].s=="self":
    nm=ctx.fndecls[fn_idx].recv
   di=syms.names.get(nm) else return false
@@ -223,9 +323,13 @@ _wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source,depth uint,b
    if _wide(syms,ctx,syms.project(ctx,src,ctx.ids[t.a+i]),depth+1,budget): return true
   return false
  if t.kind==TE_NAMED:
+  if syms.lexical.parameter(src.ty):
+   if syms.layouts.scope==0:
+    i=syms.lexical.slot(src.ty)
+    if i!=0: syms.layouts.operands.push(pkg_arithmetic.Operand{syms.lexical.owner i packed=true})
+   return false
   k=tys.scalar_by_name(t.s)
   if k!=NO: return _wide_scalar(k)
-  syms.layouts._depends(&syms.lexical,src.ty)
  nm,link=syms.owner(ctx,src)
  di=syms.names.get(nm) else return false
  d=ctx.decls[di]
@@ -240,73 +344,36 @@ _wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source,depth uint,b
   if _wide_fields(syms,ctx,link,v.f_s,v.f_n,depth,budget): return true
  !tagged
 
+pkg wide(syms *pkg_pointer.Symbols,ctx const *Ctx,src peer_refs.Source) bool uses alloc mem:
+ budget=mono.MAX_MONO_TYPE_NODES
+ result=_wide(syms,ctx,src,0,&budget)
+ // Beyond a scalar or a single field, reuse repeated call bindings.
+ if budget+2<mono.MAX_MONO_TYPE_NODES: syms.layouts.direct=false
+ result
+
+// Replay the alignment check only for the method that took the address.
+// Two methods with implicit type parameters can share a declaration slot.
 pkg packed_address(syms *pkg_pointer.Symbols,ctx const *Ctx,
  sites const []peer_refs.Source,id,fn_idx,site uint) bool uses alloc mem:
  if !_packed_place(syms,ctx,sites,id,fn_idx): return false
- budget=mono.MAX_MONO_TYPE_NODES
- start=syms.layouts.uses_at.len
- wide=_wide(syms,ctx,sites[id],0,&budget)
- if wide: syms.layouts.uses_at.truncate(start)
- else: for i in start..syms.layouts.uses_at.len: syms.layouts.uses_at[i].site=site
- wide
+ start=syms.layouts.operands.len
+ fixed=wide(syms,ctx,sites[id])
+ if fixed: syms.layouts.operands.truncate(start)
+ else: for i in start..syms.layouts.operands.len: syms.layouts.operands[i].site=site
+ fixed
 
-// A generic place may have one-byte alignment in some calls. Keep its
-// obligation until both the declared field and its callers are known.
-struct _Use: slot,site uint
-struct _Edge: to,next uint
 pkg struct Layouts:
- enabled bool
- calls Vec<pkg_pointer.Record>
- uses_at Vec<_Use>
- heads Vec<uint>
- edges Vec<_Edge>
- target uint
+ operands Vec<pkg_arithmetic.Operand>
+ steps Vec<pkg_arithmetic.Step>
+ enabled,limited,multiple,direct bool
+ scope,depth uint
+ inputs Vec<pkg_arithmetic.Input>
+ deferred Vec<pkg_arithmetic.Call>
+ calls Vec<pkg_arithmetic.Visit>
+ seen,forwarded map.U64Map
 
 pkg Layouts.close() uses alloc:
+ operands.close();steps.close()
+ inputs.close();deferred.close()
  calls.close()
- uses_at.close()
- heads.close()
- edges.close()
-
-pkg Layouts.bind(r pkg_pointer.Record,rename uint=NO) uses alloc:
- if !enabled||r.params==NO: return
- if rename!=NO: r.params=rename
- calls.push(r)
-
-// A type argument can itself contain a formal of the calling function.
-Layouts._depends(lex const *Lexical,ty uint) uses alloc:
- if target==0:
-  i=lex.slot(ty)
-  if i!=0: uses_at.push(_Use{i 0})
- elif lex.slots.len!=0:
-  src=lex.slots[ty] as uint
-  if src==0: return
-  edges.push(_Edge{target heads[src]})
-  heads[src]=edges.len
-
-// Propagate alignment along argument edges once, including recursive calls.
-pkg widths(syms *pkg_pointer.Symbols,ctx const *Ctx) Vec<byte> uses alloc mem:
- if syms.layouts.uses_at.len==0||syms.layouts.calls.len==0: return vec.new<byte>()
- syms.layouts.heads.grow_zeros(ctx.strs.len+1)
- wide=vec.zeros<byte>(ctx.strs.len+1)
- use todo=vec.new<uint>()
- for i..syms.layouts.calls.len:
-  r=syms.layouts.calls[i]
-  for j..r.count:
-   slot=r.params+j+1
-   if wide[slot]!=0: continue
-   syms.layouts.target=slot
-   arg=syms.arguments[r.args+j]
-   budget=mono.MAX_MONO_TYPE_NODES
-   if _wide(syms,ctx,arg,0,&budget):
-    wide[slot]=1
-    todo.push(slot)
- while slot=todo.pop():
-  j=syms.layouts.heads[slot]
-  while j!=0:
-   edge=syms.layouts.edges[j-1]
-   j=edge.next
-   if wide[edge.to]!=0: continue
-   wide[edge.to]=1
-   todo.push(edge.to)
- wide
+ seen.close();forwarded.close()

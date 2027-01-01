@@ -100,7 +100,222 @@ size(r Row) uint:
         rc, data = run(new, f"import helper\n{body}\n", "mem", True, "mem", helper)
         require(rc == 0 and data["pkgs"][0]["uses"] == want, (body, helper, rc, data))
 
+    def memory(source, want):
+        if want == "mem":
+            denied(None, new, source, want)
+        else:
+            pure(None, new, source)
+
     pointer = "get(s []byte) *byte: &s[0]\n"
+    # A generic body uses only the type arguments that reach the operation.
+    step = "_step<T>(x T) T: x+1\n"
+    for helper, want in ((pointer, "mem"), ("get(s []byte) uint: s.len\n", "pure")):
+        imported(helper, step + "_relay<U>(x U) U: _step(x)\n_r(s []byte): _=_relay(helper.get(s))", want)
+        imported(helper, "_shift<T>(x T):\n y=x\n y+=1\n_r(s []byte): _shift(helper.get(s))", want)
+    imported(pointer, "_step<T,U>(x T,y U) T: x+1\n_r(s []byte): _=_step(s.len,helper.get(s))", "pure")
+
+    denied(None, new, step + "_r(): _=_step<*byte>\n", "mem")
+    pure(None, new, step + "_r(): _=_step<uint>\n")
+
+    # Each method binds its own receiver, even when both refer to the same field.
+    cell = "struct Cell<A>: item A\n"
+    wrapper = "struct Box<A>: value A\nBox<U>._bump(): _=_step(value.item)\nBox<V>._other(): _=value\n"
+    wrapper += "_forward<T>(b T): b._bump()\n"
+    for used, unused, want in (("*byte", "uint", "mem"), ("uint", "*byte", "pure")):
+        calls = f"_r(b Box<Cell<{used}>>,c Box<Cell<{unused}>>):\n _forward(b)\n c._other()\n"
+        memory(step + cell + wrapper + calls, want)
+        helper = cell + "Cell<A>.load() A: item\n"
+        imported(helper, f"_use<T>(b T): _=b.load()+1\n_r(b helper.Cell<{used}>): _use(b)", want)
+
+    # A second receiver takes the same method name but does no arithmetic.
+    pair = "struct A: k byte\nstruct B: k byte\nA._visit<V>(x V): _=x+1\nB._visit<W>(x W): _=x\n"
+    pair += "_relay<T,U>(b T,x U): b._visit(x)\n_r(a A,b B,n uint,p *byte):\n"
+    pure(None, new, pair + " _relay(a,n)\n _relay(b,p)\n")
+    denied(None, new, pair + " _relay(a,p)\n _relay(b,n)\n", "mem")
+
+    # Rematch nested parameters once the forwarding expression has a type.
+    inner = "_inner<T>(p *T): _=*p+1\n_relay<U>(x U): _inner(x)\n"
+    pure(None, new, inner + "_r(p *uint): _relay(p)\n")
+    denied(None, new, inner + "_r(p **uint): _relay(p)\n", "mem")
+    inner = "_inner<T>(p []T): _=p[0]+1\n_relay<U>(x U): _inner(x)\n"
+    denied(None, new, inner + "_r(p []*uint): _relay(p)\n", "mem")
+
+    # Method parameters and receiver parameters belong to the same call.
+    both = step + "struct Box<A>: item A\nBox<V>._go<W>(x W): _=_step(item)\n"
+    both += "_forward<A,B>(b Box<A>,k B): b._go(k)\n"
+    host = "struct Host: n uint\nHost._go<V>(x V): _=x+1\n"
+    for ty, want in (("*byte", "mem"), ("uint", "pure")):
+        inner = "Box<R>._call(k uint): self._go(k)\n"
+        cases = (
+            both + inner + f"_r(b Box<{ty}>,k uint): b._call(k)\n",
+            both + f"_r(b Box<{ty}>,c Box<uint>,k uint):\n _forward(c,k)\n _forward(b,k)\n",
+            "_go<T>(p *T): _=*p+1\n_f<U>(x U): _go(&x)\n" + f"_r(x {ty}): _f(x)\n",
+            "_go<T>(p [1]T): _=p[0]+1\n_f<U>(x U): _go([x])\n" + f"_r(x {ty}): _f(x)\n",
+            "_go<T>(p T): _=*p[0]+1\n_f<U>(x U): _go([&x])\n" + f"_r(x {ty}): _f(x)\n",
+            "_go<T>(p T): _=p[0]+1\n_f<U>(x U): _go(x[..])\n" + f"_r(x [1]{ty}): _f(x)\n",
+            "_go<T>(x T,k uint):\n _=x+1\n if k!=0: _go<uint>(k,k-1)\n" + f"_r(x {ty}): _go(x,1)\n",
+            host + cell + "_f<T,U>(a T,b U): a._go(b.item)\n" + f"_r(a Host,b Cell<{ty}>): _f(a,b)\n",
+        )
+        for case in cases:
+            memory(case, want)
+        relay = "_f<T,U>(c T,x U): c.item._go(x)\n"
+        imported(cell, host + relay + f"_r(c helper.Cell<Host>,x {ty}): _f(c,x)", want)
+        nested = "_f<T,U>(a T,c U): a._go(c.item.item)\n"
+        imported(cell, host + nested + f"_r(a Host,c helper.Cell<helper.Cell<{ty}>>): _f(a,c)", want)
+
+        method = "struct Box<A>: item A\nBox<A>.pick<V>(x V) A: item\n"
+        call = "_f<R,V>(b R,x V): _=b.pick([x])+1\n"
+        other = "*byte" if ty == "uint" else "uint"
+        imported(method, call + f"_r(b helper.Box<{ty}>,x {other}): _f(b,x)", want)
+
+    # The return type is concrete even when the caller shadows its name.
+    shadow = "_num<V>(y V) uint: 7\n_wrap<uint>(x uint): _=_step(_num(x))\n"
+    pure(None, new, step + shadow + "_r(x *byte): _wrap(x)\n")
+
+    # A package scan runs before type checking. An invalid receiver list
+    # must not be used to index the type arguments of its caller.
+    broken = "struct Box<X,Y>: item X\nBox<X,Y>._call(): _go()\nBox<U>._go(): _=item+1\n"
+    pure(None, new, broken + "_r(b Box<*byte,uint>): b._call()\n", compile_check=False)
+
+    # Methods sharing the declared receiver parameters still have distinct bodies.
+    separate = "struct Box<T>: item T\nBox._read(): _=item+1\nBox._skip(): _=item\n"
+    pure(None, new, separate + "_r(a Box<uint>,b Box<*byte>):\n a._read()\n b._skip()\n")
+
+    enum = "enum Wrap<A>: Val(A),Nil\n"
+    select = "_go<T>(c T):\n w,_=c\n match w:\n  .Val(x): _=x+1\n  .Nil: _=0\n"
+    select += "_relay<S>(p S): _go((Wrap.Val(p),1))\n"
+    nested = "_go<T>(xs T):\n for a in xs:\n  match a:\n   .Val(pair):\n    x,_=pair\n"
+    nested += "    if p=x: _=p+1\n   .Nil: _=0\n"
+    for ty, want in (("*byte", "mem"), ("uint", "pure")):
+        cases = (
+            # A second projection can outlive the first inferred result.
+            "_pick<T>(x T):\n y,_=_later(x)\n y\n"
+            + f"_pack<V>(tag V,p ({ty},uint)): (_mid(p),tag)\n"
+            + f"_r(p ({ty},uint)):\n a,_=_pack(0,p)\n _=a+1\n"
+            + f"_mid(p ({ty},uint)): _pick(p)\n_later<S>(x S): x\n",
+            host + "struct Box<W>: item W\nBox<W>._wrap<X>(x X): item._go(x)\n"
+            + f"_r(b Box<Host>,p {ty}): b._wrap(p)\n",
+            cell + "_go<T>(c T,b bool):\n x=if b: return else: c.item\n _=x+1\n"
+            + f"_r(c Cell<{ty}>): _go(c,true)\n",
+            cell + "_go<T>(c T): _=(none ?? c.item)+1\n" + f"_r(c Cell<{ty}>): _go(c)\n",
+            enum + select + f"_r(p {ty}): _relay(p)\n",
+            enum + nested + f"_r(xs [1]Wrap<(?{ty},uint)>): _go(xs)\n",
+            "_pick<T>(x T):\n y,_=x\n y\n_relay<S>(x S): _pick(x)\n"
+            + f"_r(x ({ty},uint)): _=_relay(x)+1\n",
+        )
+        for case in cases:
+            memory(case, want)
+
+    # A later receiver rename cannot change the meaning of an inferred result.
+    owner = cell + "struct Box<T>: item T\nBox._get(): item.item\nBox<Z>._other(): _=item\n"
+    factory = "import std/vec\n_step<V>(xs Vec<V>): _=xs[0]+1\n_relay<S>(x S): _step(vec.filled(1,x))\n"
+    holder = "struct Pair<A>: item A\nPair<X>.get() X: item\nmake<A>(a A) Pair<A>: Pair<A>{a}\n"
+    method = cell + "Cell<C>._step(): _=item+1\n_step<T>(x T): x.item._step()\n"
+    for ty, want in (("*byte", "mem"), ("uint", "pure")):
+        imported(holder, method + f"_r(a Cell<{ty}>): _step(helper.make(a))", want)
+        for kind in ("fn", "Fn"):
+            use = f"_r(x helper.Pair<{kind}() helper.Pair<{ty}>>): _step(x)"
+            imported(holder, "_step<T>(x T): _=x.item().get()+1\n" + use, want)
+        for body in (owner + f"_r(b Box<Cell<{ty}>>): _=b._get()+1", factory + f"_r(x {ty}): _relay(x)"):
+            memory(body, want)
+
+    # A public import preserves the SDK type. The last explicit module alias wins.
+    local = "struct Vec<T>: item T\n"
+    sdk = "pub import std/vec: Vec\n"
+    for helper, want in ((sdk, "pure"), (local, "mem")):
+        imported(helper, "_r(x *helper.Vec<byte>): _=x[0]", want)
+        source = 'import "./facade.qq" as q\nimport "./helper.qq" as q\n_r(x *q.Vec<byte>): _=x[0]\n'
+        rc, data = run(new, source, "mem", True, "mem", helper, local if helper == sdk else sdk)
+        require(rc == 0 and data["pkgs"][0]["uses"] == want, (source, helper, rc, data))
+
+    # A type or constant with the same spelling does not hide a function.
+    for ty, want in (("*byte", "alloc mem"), ("[]byte", "alloc")):
+        use = f"_r(x {ty}) uses alloc:\n a=filled(1,x)\n _=a[0][0]\n"
+        for source, helper, facade in (
+            ("import std/vec.*\nimport helper.*\n" + use, "const filled=7\n", ""),
+            ("import std/vec.*\nimport facade: filled\n" + use, "struct filled: item byte\n",
+             'pub import "./helper.qq": filled\n'),
+            ("import helper: filled\n" + use, "pub import std/vec: filled\n", ""),
+            ("import std/vec\n_peek<T>(x T): _=x[0][0]\n_go<T>(x T):\n a=vec.from(x)\n _peek(&a)\n"
+             f"_r(p []{ty}) uses alloc: _go(p)\n", "", ""),
+        ):
+            rc, data = run(new, source, "alloc,mem", True, "mem", helper, facade)
+            require(rc == 0 and data["pkgs"][0]["uses"] == want, (source, helper, rc, data))
+
+    # Repeated explicit arguments get fresh syntax IDs. Count concrete
+    # specializations once, including when two caller types alternate.
+    row = "packed struct Row<T>: tag byte, value T\nstruct Key: n byte\n"
+    step = "_step<A,B>(x Row<A>,key B): _=&x.value\n"
+    relay = row + step + "_relay<U>(x Row<U>):\n k=Key{0}\n" + " _step<U,Key>(x,k)\n" * 128
+    calls = "".join(f"_r{i}(x Row<{('byte', 'bool')[i%2]}>): _relay(x)\n" for i in range(128))
+    pure(None, new, relay + calls)
+    denied(None, new, relay + calls + "_wide(x Row<uint>): _relay(x)\n", "mem")
+
+    # Implicit receivers share the declaration's type slots. The alignment
+    # of a field matters only at a call to the method taking its address.
+    methods = "packed struct Box<T>: tag byte, value T\nBox._borrow(): _=&value\nBox._ignore(): _=tag\n"
+    for ty, other in (("byte", "uint"), ("uint", "byte")):
+        body = methods + f"_r(b Box<{ty}>,w Box<{other}>):\n b._borrow()\n w._ignore()\n"
+        if ty == "byte":
+            pure(None, new, body)
+        else:
+            denied(None, new, body, "mem")
+
+    # The same argument sequence can bind different type parameters.
+    peek = "packed struct Pair<T>: k byte,v T\n_peek<A,B>(x Pair<A>,y Pair<B>): _=&x.v\n"
+    relay = "_relay<T,U>(a T,b U):\n _peek(x=a,y=b)\n _peek(y=a,x=b)\n"
+    denied(None, new, peek + relay + "_r(a Pair<byte>,b Pair<uint>): _relay(a,b)\n", "mem")
+
+    # Parameter names can shadow scalar types. Only the actual field
+    # determines alignment, in both directions.
+    packed_row = "packed struct Row<X>: k byte, v X\n"
+    denied(None, new, packed_row + "_take<byte>(x Row<byte>): _=&x.v\n_r(x Row<uint>): _take(x)\n", "mem")
+    pure(None, new, packed_row + "_take<uint>(x Row<uint>): _=&x.v\n_r(x Row<byte>): _take(x)\n")
+
+    # Equal spellings in distinct scopes can select different field types.
+    relay = "struct U: x byte\n" + packed_row + "_plain() Row<U>: Row<U>{0,U{0}}\n"
+    relay += "_take<T>(r Row<T>): _=&r.v\n_relay<U>(r Row<U>):\n _take(_plain())\n _take(r)\n"
+    denied(None, new, relay + "_r(r Row<uint>): _relay(r)\n", "mem")
+    pure(None, new, relay + "_r(r Row<byte>): _relay(r)\n")
+
+    # An inferred return belongs to the function that supplied the type.
+    take = "_take<T>(r Row<T>): _=&r.v\n"
+    for element, arg, want in (("uint", "byte", "mem"), ("byte", "uint", "pure")):
+        source = packed_row + take + f"_plain() Row<{element}>: Row<{element}>{{}}\n"
+        source += f"_get<{element}>(x {element}): _plain()\n_r(x {arg}): _take(_get(x))\n"
+        memory(source, want)
+
+    # A call on self can rename the receiver slots and bind its own.
+    getter = packed_row + take + "struct Box<A,B>: item Row<B>, spare A\n"
+    for result in ("", " Row<A>"):
+        body = getter + f"Box<B,A>._get<C>(x Row<A>,tag C){result}: x\n"
+        body += "Box<R,S>._use<D>(tag D): _take(_get(item,tag))\n"
+        denied(None, new, body + "_r(b Box<byte,uint>): b._use(true)\n", "mem")
+        pure(None, new, body + "_r(b Box<uint,byte>): b._use(true)\n")
+
+    # A copy can project a field defined in another file.
+    for kind, other, want in (("*byte", "[]byte", "mem"), ("[]byte", "*byte", "pure")):
+        helper = f"struct A: data {kind}\n"
+        for expr in ("a.data", "[a.data][0]", "(1,a.data).1"):
+            imported(helper, f"_r(a helper.A):\n x={expr}\n _=x[0]", want)
+        imported("struct A<T,U>: data (T,U)\n", f"_r(a helper.A<{kind},{other}>): _=a.data.0[0]", want)
+
+        # A tuple selector and a record field can share a spelling.
+        pair = f"({kind},{other})"
+        for src in (
+            f"struct Row: _00 {kind}, _0 {other}\n_r(v Row): _=v._00[0]",
+            f"_get<T,U>(a T,b U): (a,b)\n_r(a {kind},b {other}): _=_get(a,b).0[0]",
+            f"_peek<T>(v T): _=v.0[0]\n_r(v {pair}): _peek(v)",
+            f"_view<T>(v T): _=v[..1]\n_r(v {kind}): _view(v)",
+        ):
+            memory(src + "\n", want)
+
+    # A borrowed array and an SDK container have different indexing rules.
+    for access in ("[0]", "[..1]"):
+        read = f"_peek<T>(p *T): _=p{access}\n"
+        denied(None, new, read + "_relay<U>(v U): _peek(&[v])\n_r(x byte): _relay(x)\n", "mem")
+        pure(None, new, read + "_relay<U>(v *U): _peek(&*v)\n_r(x *Vec<byte>): _relay(x)\n")
+
     packed = "packed struct Row: tag byte, value uint\n"
     for helper, body, want in (
         (pointer, "_read(s []byte): _=helper.get(s)[0]", "mem"),

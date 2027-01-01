@@ -131,7 +131,7 @@ pkg nested(ctx const *Ctx,scope const *pkg_audit_scope.Scope,arg uint) ?pkg_audi
 // A previous binding walk has released its table of record arguments.
 // Pass only syntax from the current file to the shared type matcher.
 pkg bind_input(ctx const *Ctx,scope const *pkg_audit_scope.Scope,syms *pkg_pointer.Symbols,
- params pkg_pointer.Record,formal,arg uint) uses mem:
+ params pkg_pointer.Record,formal,arg uint) uses alloc mem:
  src=scope.sources[arg]
  last=NO
  while true:

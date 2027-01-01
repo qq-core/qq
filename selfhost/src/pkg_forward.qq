@@ -3,10 +3,8 @@ import ast.*
 import pool.*
 import pkg_cache.*
 
-struct _Source: pi uint,fp str,start,count uint,parsed bool,containers,result uint
-struct _Edge: name,path str
+struct _Source: pi uint,fp str,start,count uint,parsed,indexed bool,containers,result uint
 struct _Lookup: code uint,ty bool
-
 pkg struct Sources:
  pins const *Vec<pkg_lock.LockedPkg>
  project ?const *load.PkgState
@@ -23,7 +21,7 @@ pkg struct Index:
  _files Vec<map.StrMap>
  _sources Vec<_Source>
  owners Vec<pkg_sdk_owners.Module>
- _edges Vec<_Edge>
+ _edges Vec<peer_field_types.Export>
  _results Vec<pkg_shapes.Table>
  _shapes Vec<pkg_shapes.Shape>
  _sdk,_loaded map.StrMap
@@ -155,82 +153,85 @@ pkg Index.related(data Sources,id uint,path str,implicit bool) uint uses alloc m
  use key=str.buf_new()
  use origin=str.buf_from(_sources[id].fp)
  target=_resolve(data,&key,_sources[id].pi,origin.as_str(),path,implicit)
- if target!=NO: _parse(target)
+ if target!=NO: _parse(target,data)
  target
 
-Index._parse(id uint) uses alloc mem io:
- if _sources[id].parsed: return
- _sources[id].parsed=true
+Index._parse(id uint,data ?Sources=none) uses alloc mem io:
+ if _sources[id].parsed||data==none&&_sources[id].indexed: return
  use files=vec.new<str>()
  files.push(_sources[id].fp)
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.silent=true
- if !cli_aux.parse_files_only(&ctx,&files): return
- _save(id,&ctx,ctx.mods[0])
+ if !cli_aux.parse_files_only(&ctx,&files):
+  _sources[id].parsed=data!=none
+  return
+ _save(id,&ctx,ctx.mods[0],data)
 
-pkg Index.scanned(ctx const *Ctx,m Mod) uses alloc mem:
+pkg Index.scanned(ctx const *Ctx,m Mod,data Sources) uses alloc mem io:
  id=_files[current].get(ctx.files[m.file].path) else return
  if _sources[id].parsed: return
+ _save(id,ctx,m,data)
+
+Index._save(id uint,ctx const *Ctx,m Mod,data ?Sources) uses alloc mem io:
+ if !_sources[id].indexed:
+  _sources[id].start=_edges.len
+  mask=peer_field_types.members(ctx,m,&_sp,&_edges,true)
+  _sources[id].containers=mask
+  _sources[id].count=_edges.len-_sources[id].start
+  _sources[id].indexed=true
+ pi=_sources[id].pi
+ use origins=vec.new<uint>()
+ shadow=containers(ctx,m,data,pi,&origins)
+ // Defer full recording if another import needs resolution.
+ if data==none&&shadow!=0: return
  _sources[id].parsed=true
- _save(id,ctx,m)
-
-Index._save(id uint,ctx const *Ctx,m Mod) uses alloc mem:
- _sources[id].start=_edges.len
- mask=_containers(ctx,m,true)
- tab=pkg_sdk_owners.empty();result=_record(ctx,m,&tab)
+ tab=pkg_sdk_owners.empty();result=_record(ctx,m,&tab,shadow,origins[..])
  owners.set(id,tab)
- _sources[id].containers=mask;_sources[id].result=result+1
- _sources[id].count=_edges.len-_sources[id].start
-
+ _sources[id].result=result+1
 pkg Index.owner_signature(id uint,name str) (uint,const []pkg_shapes.Shape):
  (_get(_sources[id].result-1,name,false),_shapes[..])
-
-Index._containers(ctx const *Ctx,m Mod,save bool) uint uses alloc mem:
- mask=0
- for i in m.decl_s..m.decl_s+m.decl_n:
-  d=ctx.decls[i]
-  if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: mask|=peer_field_types.container(d.name)
- for i in m.imp_s..m.imp_s+m.imp_n:
-  imp=ctx.imports[i]
-  if !imp.reexport||imp.kind!=IK_LIST: continue
-  path=if save: _sp.dup(imp.path) else: ""
-  for j in imp.item_s..imp.item_s+imp.item_n:
-   nm=ctx.imp_items[j].name
-   if !str.starts_with(imp.path,"std/"): mask|=peer_field_types.container(nm)
-   if save: _edges.push(_Edge{_sp.dup(nm),path})
- mask
-
 // An unrelated wildcard does not shadow a prelude container.
-pkg Index.containers(ctx const *Ctx,md Mod,data ?Sources) uint uses alloc mem io:
- mask=0
+pkg Index.containers(ctx const *Ctx,md Mod,data ?Sources,pi uint=NO,out ?*Vec<uint>=none) uint uses alloc mem io:
+ mask=0;use aliases=peer_field_types.requests(ctx,md)
  for i in md.imp_s..md.imp_s+md.imp_n:
   imp=ctx.imports[i]
-  if imp.kind!=IK_ALL||str.starts_with(imp.path,"std/"): continue
-  if imp.target<ctx.mods.len:
-   mask|=_containers(ctx,ctx.mods[imp.target],false)
-   continue
-  if inputs=data:
+  if str.starts_with(imp.path,"std/"): continue
+  selected=peer_field_types.selection(ctx,imp)
+  if imp.kind!=IK_ALL&&selected==0&&!aliases.has(import_alias(imp)): continue
+  bits=0;id=NO
+  if imp.target<ctx.mods.len: bits=peer_field_types.members(ctx,ctx.mods[imp.target],&_sp,&_edges,false)
+  else:
+   inputs=data else return 3
    use key=str.buf_new()
-   id=_resolve(inputs,&key,current,ctx.files[md.file].path,imp.path)
-   if id!=NO:
-    _parse(id)
-    mask|=_sources[id].containers
+   id=_resolve(inputs,&key,if pi==NO: current else: pi,ctx.files[md.file].path,imp.path)
+   if id!=NO: _parse(id)
+   if id==NO||!_sources[id].indexed:
+    if imp.kind==IK_ALL: mask|=15
     continue
-  return peer_field_types.container("Buf")|peer_field_types.container("Vec")
+   bits=_sources[id].containers
+  bits=peer_field_types.forwarded(self,ctx,imp,data,id,bits)
+  // Bit 8 marks a completed wildcard lookup, including disjoint names.
+  if imp.kind==IK_ALL: mask|=(bits&15)|256
+  visible=bits>>16
+  other=selected&~(bits|visible)
+  if visible==0&&other==0: continue
+  if table=out:
+   if table.len==0: table.grow_zeros(md.imp_n)
+   table[i-md.imp_s]=visible|(other<<16)
  mask
 
-Index._record(ctx const *Ctx,m Mod,out ?*pkg_sdk_owners.Module=none) uint uses alloc mem:
- _results.push(pkg_shapes.record(&_sp,&_shapes,ctx,m,out))
+Index._record(ctx const *Ctx,m Mod,out ?*pkg_sdk_owners.Module=none,shadow uint=0,origins const []uint=[]) uint uses alloc mem:
+ _results.push(pkg_shapes.record(&_sp,&_shapes,ctx,m,out,shadow,origins))
  _results.len-1
-
-Index._bound(ctx const *Ctx,id uint) uint uses alloc mem:
+Index._bound(ctx const *Ctx,id uint) uint uses alloc mem io:
  m=ctx.mods[id]
  path=ctx.files[m.file].path
  if entry=_loaded.get(path): return entry
- entry=_record(ctx,m)
+ use origins=vec.new<uint>()
+ shadow=containers(ctx,m,none,out=&origins)
+ entry=_record(ctx,m,shadow=shadow,origins=origins[..])
  _loaded.set(_sp.dup(path),entry)
  entry
-
 Index._get(i uint,name str,ty bool) uint:
  if ty: _results[i].types.get(name) ??NO else: _results[i].functions.get(name) ??NO
 
@@ -311,7 +312,6 @@ Index._type(ctx const *Ctx,m Mod,t TyExpr,data ?Sources) uint uses alloc mem io:
  if t.kind in TE_QUAL,TE_GENERIC: return _lookup(ctx,m,t.s,t.s2,data,true)
  if t.kind==TE_NAMED&&tys.scalar_by_name(t.s)==NO: return _lookup(ctx,m,"",t.s,data,true)
  0
-
 Index._hint(ctx const *Ctx,m Mod,e Expr,data ?Sources) uint uses alloc mem io:
  if e.kind==EK_CAST:
   t=ctx.tys[e.a]
@@ -323,17 +323,18 @@ Index._hint(ctx const *Ctx,m Mod,e Expr,data ?Sources) uint uses alloc mem io:
   b=ctx.exprs[e.a]
   if b.kind==EK_IDENT: return _lookup(ctx,m,b.s,e.s,data)
  0
-
 _unknown(ctx const *Ctx,src peer_refs.Source) bool:
- src.ty==NO&&src.scalar==0&&(src.init==NO||ctx.exprs[src.init].kind==EK_CALL)
+ src.arith==peer_refs.UNCERTAIN||pkg_arithmetic.pending(ctx,src,true)
 
 // Consult other files only when local types cannot settle an operation.
 // Keep the lexical result when a parameter shares an import name.
 pkg Index.bindings(ctx const *Ctx,m Mod,first,n uint,
  sources []peer_refs.Source,data ?Sources) Vec<byte> uses alloc mem io:
  if sources.len==0: return peer_refs.bindings(ctx,m,first,n,summary=true)
- mask=containers(ctx,m,data)
- use sites=peer_refs.bindings(ctx,m,first,n,sources,mask)
+ use origins=vec.new<uint>()
+ mask=containers(ctx,m,data,out=&origins)
+ use typed=vec.new<uint>()
+ use sites=peer_refs.bindings(ctx,m,first,n,sources,mask,typed=&typed,origins=origins[..])
  needed=false
  for i..n:
   e=ctx.exprs[first+i]
@@ -341,6 +342,7 @@ pkg Index.bindings(ctx const *Ctx,m Mod,first,n uint,
    needed=_unknown(ctx,sources[e.a])
   elif e.kind==EK_ADDROF&&(ctx.exprs[e.a].kind in EK_FIELD,EK_INDEX):
    needed=_unknown(ctx,sources[e.a])
+  elif e.kind==EK_CALL: needed=sources[first+i].arith==peer_refs.UNCERTAIN
   elif e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB):
    needed=_unknown(ctx,sources[e.b])||_unknown(ctx,sources[e.c])
   if needed: break
@@ -352,7 +354,7 @@ pkg Index.bindings(ctx const *Ctx,m Mod,first,n uint,
   if pkg_pointer.shift(st)&&st.a>=first&&st.a<first+n&&_unknown(ctx,sources[st.a]):
    needed=true
    break
- if !needed: return sites.take()
+ if !needed&&typed.len==0: return sites.take()
  use returns=vec.new<uint>()
  for i in first..first+n:
   e=ctx.exprs[i]
@@ -379,9 +381,15 @@ pkg Index.bindings(ctx const *Ctx,m Mod,first,n uint,
   if code==0: continue
   if returns.len==0: returns.grow_zeros(n)
   returns[ref-first]=code
- if returns.len==0: return sites.take()
+ resolved=returns.len!=0
+ for i..typed.len:
+  if typed[i]==NO:
+   code=_type(ctx,m,ctx.tys[i],data)
+   typed[i]=code
+   if code!=0: resolved=true
+ if !resolved: return sites.take()
  for i in first..first+n: sources[i]=peer_refs.Source{NO NO}
- peer_refs.bindings(ctx,m,first,n,sources,mask,returns[..],_shapes[..])
+ peer_refs.bindings(ctx,m,first,n,sources,mask,returns[..],_shapes[..],&typed,origins=origins[..])
 
 _forwards(ctx const *Ctx,im Import,name str) bool:
  if im.reexport && im.kind==IK_LIST:
@@ -392,7 +400,7 @@ _forwards(ctx const *Ctx,im Import,name str) bool:
 // Loaded calls use the exact import targets, including editor overlays.
 // The package scan uses a private index and keeps the same cycle guard.
 pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool,
- hit ?*_Lookup=none,peer ?*uint=none) ?Import uses alloc mem io:
+ hit ?*_Lookup=none,peer ?*uint=none,probe uint=NO,roles ?*uint=none) ?Import uses alloc mem io:
  if is_priv(name): return none
  use key=str.buf_new()
  first=im.target
@@ -402,7 +410,8 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
    j--
    if ctx.mods[j].name==im.path { first=j; break }
  bound=first<ctx.mods.len
- if !bound:
+ if probe!=NO: first=probe
+ elif !bound:
   data=inputs else return none
   first=_resolve(data,&key,current,ctx.files[0].path,im.path,implicit)
   if first==NO: return none
@@ -416,6 +425,7 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
     result.code=_get(idx,name,result.ty)
     if result.code!=NO: return none
    m=ctx.mods[id]
+   if names=roles: *names|=peer_field_types.members(ctx,m,&_sp,&_edges,false)
    for i in m.imp_s..m.imp_s+m.imp_n:
     next=ctx.imports[i]
     if !_forwards(ctx,next,name): continue
@@ -423,8 +433,9 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
     if next.target<ctx.mods.len: todo.push(next.target)
   else:
    data=inputs else return none
-   _parse(id)
+   if probe==NO: _parse(id,data) else: _parse(id)
    file=_sources[id]
+   if names=roles: *names|=file.containers
    if owner=peer:
     if file.result!=0&&(_get(file.result-1,name,false)!=NO||_get(file.result-1,name,true)!=NO):
      *owner=id
@@ -450,11 +461,15 @@ pkg Index.origin(ctx const *Ctx,im Import,name str,inputs ?Sources,implicit bool
 // import lookup for repeated calls, including those through a wildcard.
 pkg Index.needs_values(ctx const *Ctx,m Mod,sites const []byte,owners const []uint,
  other,arithmetic bool,data Sources) bool uses alloc mem io:
- if !other:
+ if !other&&arithmetic:
+  // The name walk already rejected free values, except for call targets.
+  for id in owners:
+   if sites[id]==peer_refs.FREE&&ctx.exprs[id].kind==EK_FIELD {other=true;break}
+ elif !other:
   for i..ctx.exprs.len:
    if ctx.exprs[i].kind==EK_FIELD&&sites[i]==peer_refs.FREE {other=true;break}
  if !other: return false
- if arithmetic&&!local_types(ctx,m): return true
+ if arithmetic&&!pkg_apply.local_types(ctx,m): return true
  prev="";qualifier=""
  for id in owners:
   if sites[id]==peer_refs.NUMBER: continue
@@ -481,18 +496,3 @@ pkg external(ctx const *Ctx,m Mod) ?bool:
   st=&ctx.stmts[i]
   if (st.kind in SK_WITH,SK_USE)||pkg_pointer.shift(*st): return none
  other
-
-// The type table includes nested types. A named record from another
-// file can supply a pointer even without a constructor call.
-pkg local_types(ctx const *Ctx,m Mod) bool uses alloc:
- use locals=map.str_new()
- for i..ctx.tys.len:
-  t=&ctx.tys[i]
-  if t.kind in TE_QUAL,TE_GENERIC: return false
-  if t.kind!=TE_NAMED||tys.scalar_by_name(t.s)!=NO: continue
-  if locals.len==0:
-   for j in m.decl_s..m.decl_s+m.decl_n:
-    d=&ctx.decls[j]
-    if d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: locals.set(d.name,j)
-  if !locals.has(t.s): return false
- true

@@ -1,0 +1,481 @@
+/// Follow concrete type arguments to arithmetic in generic package declarations.
+import ast.*
+
+struct _Path: slot,pos uint
+pkg struct Operand: owner,slot,site,pos uint,method,packed,indirect bool,index word
+pkg struct Step: id,next,index,pattern uint,kind byte
+pkg struct Input: src peer_refs.Source,ty,slot,pos uint
+pkg struct Call: owner,params,count,first,n,outer,member uint,inferred,fixed bool,body word
+
+pkg arithmetic(syms *pkg_pointer.Symbols,ctx const *Ctx,
+ sites const []peer_refs.Source,id uint) peer_refs.Source uses alloc:
+ e=ctx.exprs[id]
+ if syms.lexical.active&&e.kind==EK_BINARY&&(e.a in BO_ADD,BO_SUB):
+  operand(syms,ctx,sites,e.b)
+  operand(syms,ctx,sites,e.c)
+ pkg_view_cast.arithmetic(ctx,sites,id)
+
+pkg source(sites const []peer_refs.Source,id uint) peer_refs.Source:
+ src=sites[id]
+ if src.ty==NO&&src.init==NO&&src.scalar==0&&src.selection==0: src.init=id
+ src
+
+pkg optional(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ id uint) peer_refs.Source uses alloc:
+ select(syms,pkg_shapes.project(syms,ctx,sites[id],EK_COALESCE),id,EK_COALESCE)
+
+// The parser spells .0 as _0. A record may also have a field called _0.
+pkg position(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ src peer_refs.Source,name str) ?peer_refs.Source uses alloc:
+ if !str.is_digit(name[1])||name.len>2&&name[1]=='0': return none
+ i=str.parse_u64_strict(name[1..]) !_ {return none}
+ _part(syms,ctx,sites,syms.pointee(ctx,src),NO,i)
+
+pkg unpack(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ src peer_refs.Source,id,i uint) peer_refs.Source uses alloc:
+ if part=_part(syms,ctx,sites,src,id,i): return part
+ select(syms,peer_refs.Source{NO NO},id,EK_STRUCT,i)
+
+_part(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ src peer_refs.Source,id,i uint) ?peer_refs.Source uses alloc:
+ with syms
+ if src.ty!=NO:
+  t=ctx.tys[src.ty]
+  if t.kind==TE_TUPLE&&i<t.b: return syms.project(ctx,src,ctx.ids[t.a+i])
+ if src.form==TE_TUPLE:
+  tuple=&shapes[src.scalar-tys.T_BYTES-1]
+  if i<tuple.parts.len: return syms.foreign(tuple.parts[i],src.record)
+ if src.init==NO&&id==NO: return none
+ val=ctx.exprs[if src.init==NO: id else: src.init]
+ if val.kind==EK_STRUCT&&val.flag&&i<val.c:
+  if src.record!=0:
+   r=records[src.record-1]
+   if r.params==NO&&r.count==val.c: return arguments[r.args+i]
+  return source(sites,ctx.lfields[val.b+i].val)
+ return none
+
+// A pattern, loop or unpack selects a value without an explicit expression.
+// Remember that operation until its input has a concrete type.
+pkg select(syms *pkg_pointer.Symbols,src peer_refs.Source,id uint,
+ kind byte,index uint=0,pattern uint=0) peer_refs.Source uses alloc:
+ if !syms.lexical.active||!syms.layouts.enabled||syms.layouts.scope!=0: return src
+ if src.ty==NO&&src.scalar==0&&src.init==NO&&src.selection==0:
+  syms.layouts.steps.push(Step{id 0 index pattern kind})
+  src.selection=syms.layouts.steps.len as word
+ src
+
+// Retain the projections in evaluation order. A caller may supply a
+// projected value to a second function before the base type is known.
+_path(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ id uint) _Path uses alloc:
+ pos=0
+ first=syms.layouts.steps.len
+ for depth..mono_limits.MAX_DEPTH:
+  src=sites[id]
+  if src.ty!=NO:
+   ty=src.ty
+   if pos!=0&&ctx.tys[ty].kind==TE_PTR:
+    first_step=syms.layouts.steps[pos-1]
+    if first_step.kind==0&&ctx.exprs[first_step.id].kind==EK_FIELD: ty=ctx.tys[ty].a
+   slot=syms.lexical.replay(ty,syms.records[..],syms.layouts.scope)
+   if slot!=0: return _Path{slot pos}
+   break
+  if src.scalar!=0: break
+  if src.selection!=0:
+   step=syms.layouts.steps[src.selection-1]
+   step.next=pos
+   syms.layouts.steps.push(step)
+   pos=syms.layouts.steps.len
+   if step.kind==EK_CALL: return _Path{NO pos}
+   // An index through *T may select T or the element of a bounded T.
+   if step.kind==EK_INDEX&&step.index!=0: return _Path{step.index pos}
+   id=step.id
+   continue
+  if src.init!=NO: id=src.init
+  e=ctx.exprs[id]
+  // A view and its base have the same indexed element.
+  if e.kind==EK_SLICE&&pos!=0 {id=e.a;continue}
+  if e.kind==EK_COALESCE&&ctx.exprs[e.a].kind==EK_NONE {id=e.b;continue}
+  if !(e.kind in EK_FIELD,EK_DEREF,EK_INDEX,EK_COALESCE,EK_CALL): break
+  syms.layouts.steps.push(Step{id pos})
+  pos=syms.layouts.steps.len
+  id=e.a
+ syms.layouts.steps.truncate(first)
+ _Path{}
+
+pkg struct Visit: link,prev uint
+_enqueue(syms *pkg_pointer.Symbols,ctx const *Ctx,r pkg_pointer.Record) uses alloc:
+ if r.body==0||r.count==0||syms.layouts.limited: return
+ key=pkg_apply.call_key(syms,ctx,r,r.body)
+ if r.outer!=0: key=pkg_apply.call_key(syms,ctx,syms.records[r.outer-1],key)
+ prev=syms.layouts.seen.get(key) ??0
+ i=prev
+ while i!=0:
+  v=syms.layouts.calls[i-1]
+  if pkg_apply.same_call(syms,ctx,r,syms.records[v.link-1]): return
+  i=v.prev
+ if syms.layouts.calls.len>=mono.MAX_MONO_TOTAL:
+  syms.layouts.limited=true
+  return
+ r.lexical=true
+ syms.records.push(r)
+ syms.layouts.calls.push(Visit{syms.records.len prev})
+ syms.layouts.seen.set(key,syms.layouts.calls.len)
+
+// Preserve the relation between arguments of a single call. In particular,
+// the receiver can determine which method inspects the other arguments.
+pkg bind(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ fid uint,r pkg_pointer.Record,e Expr=Expr{},start uint=0,n uint=0,rename uint=NO,member uint=NO) uses alloc:
+ if !syms.layouts.enabled||r.params==NO: return
+ // A receiver list can be shared by several methods. Replay only the
+ // selected body, with its own arguments and the enclosing receiver.
+ r.body=if fid==NO: 0 else: (fid+1) as word
+ if rename!=NO: r.params=rename
+ if !syms.lexical.active {_enqueue(syms,ctx,r);return}
+ owner=syms.lexical.owner
+ inferred=e.kind==EK_CALL&&e.c==0
+ fixed=!inferred&&r.outer==0&&member==NO
+ count=if inferred: e.ival else: r.count
+ first=syms.layouts.inputs.len
+ for i..count:
+  ty=NO;path=_Path{}
+  arg=peer_refs.Source{NO NO}
+  if inferred:
+   ca=ctx.cargs[e.d+i]
+   ty=pkg_pointer.parameter(ctx,start,n,false,i,ca)
+   arg=source(sites,ca.val)
+   path=_path(syms,ctx,sites,ca.val)
+  else:
+   arg=syms.arguments[r.args+i]
+   path.slot=syms.lexical.slot(arg.ty)
+   // A closed type has the same meaning in every caller.
+   if path.slot==0&&arg.ty!=NO&&arg.record==0&&arg.container==0&&arg.init==NO:
+    if pkg_apply.same_slots(ctx,syms.lexical.slots[..],arg.ty,arg.ty,true): path.slot=NO
+  if path.slot!=NO||path.pos!=0: fixed=false
+  syms.layouts.inputs.push(Input{arg ty path.slot path.pos})
+ c=Call{owner r.params r.count first count r.outer member inferred fixed r.body}
+ // Only explicit multi-argument calls benefit from knowing which
+ // parameters the callee reads. Discard other duplicates immediately.
+ if (inferred||c.n<2)&&_repeat(syms,ctx,c,syms.layouts.deferred.len,0):
+  syms.layouts.inputs.truncate(first)
+ else:
+  if !inferred&&c.n>=2: syms.layouts.multiple=true
+  syms.layouts.deferred.push(c)
+
+pkg operand(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ id uint,method bool=false,index uint=0,inner uint=0) uses alloc:
+ if !syms.layouts.enabled: return
+ p=if inner==0: _path(syms,ctx,sites,id) else: _Path{inner}
+ if p.slot!=0:
+  syms.layouts.operands.push(Operand{syms.lexical.owner p.slot id p.pos method false inner!=0 index as word})
+
+// A copied field can still need its declaring module at the operation.
+pkg pending(ctx const *Ctx,src peer_refs.Source,fields bool=false) bool:
+ if src.ty!=NO||src.scalar!=0: return false
+ if src.init==NO: return true
+ kind=ctx.exprs[src.init].kind
+ kind==EK_CALL||fields&&kind==EK_FIELD
+
+_project(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ arg peer_refs.Source,step Step,pos *uint) peer_refs.Source uses alloc mem:
+ if step.kind==EK_CALL:
+  call=ctx.exprs[step.id]
+  if step.index!=NO: return syms.result(ctx,sites,step.index,call)
+  e=ctx.exprs[call.a]
+  base=argument(syms,ctx,sites,e.a)
+  return syms.field(ctx,sites,base,"",e.s,step.id)
+ if step.kind==EK_STRUCT: return unpack(syms,ctx,sites,arg,step.id,step.index)
+ if step.kind==EK_MATCH:
+  pat=ctx.pats[step.pattern]
+  start,n,link=syms.payload(ctx,syms.scope,sites,step.id,pat.s,arg)
+  if step.index>=n: return peer_refs.Source{NO NO}
+  return syms.project(ctx,peer_refs.Source{NO NO link},ctx.fields[start+step.index].ty)
+ e=if step.kind==0: ctx.exprs[step.id] else: Expr{kind=step.kind}
+ if e.kind==EK_FIELD:
+  arg=pkg_apply.resolve(syms,ctx,arg)
+  src=syms.field(ctx,sites,arg,"",e.s,NO)
+  if *pos!=0&&pending(ctx,src):
+   next=syms.layouts.steps[*pos-1]
+   if next.kind==0&&ctx.exprs[next.id].kind==EK_CALL:
+    *pos=next.next
+    return syms.field(ctx,sites,arg,"",e.s,next.id)
+  return src
+ if e.kind==EK_DEREF: return pointee(syms,ctx,sites,arg)
+ if e.kind==EK_CALL&&arg.init!=NO: return syms.result(ctx,sites,arg.init,e)
+ if e.kind==EK_INDEX:
+  elem,_,_=syms.element(ctx,sites,arg,step.index!=0)
+  return elem
+ pkg_shapes.project(syms,ctx,arg,e.kind)
+
+// Generic calls use one complete argument list per specialization. Reuse
+// the normal parameter matcher once an opaque argument has a concrete type.
+_actual(syms *pkg_pointer.Symbols,ctx const *Ctx,arg peer_refs.Source) peer_refs.Source uses alloc:
+ if arg.ty==NO&&arg.record==0&&arg.container==0: return arg
+ scope=syms.layouts.scope
+ pkg_apply.specialize(syms,ctx,arg,scope,scope)
+
+// A bare parameter can receive the entire literal. Resolve its child now,
+// before another call changes the meaning of the caller's type parameters.
+_literal(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ arg peer_refs.Source) peer_refs.Source uses alloc mem:
+ if arg.container!=0&&arg.init!=NO&&ctx.exprs[arg.init].kind==EK_CALL:
+  return pkg_apply.factory(syms,ctx,sites,arg.init)
+ if arg.ty!=NO||arg.init==NO||arg.container!=0: return _actual(syms,ctx,arg)
+ e=ctx.exprs[arg.init]
+ // Preserve every argument of a tuple or enum in the caller's scope.
+ if e.kind==EK_STRUCT&&e.flag:
+  if arg.record!=0: return arg
+  first=syms.arguments.len
+  for i..e.c: syms.arguments.push(peer_refs.Source{NO NO})
+  for i..e.c:
+   item=argument(syms,ctx,sites,ctx.lfields[e.b+i].val)
+   syms.arguments[first+i]=item
+  syms.records.push(pkg_pointer.Record{NO first e.c})
+  arg.record=syms.records.len
+  return arg
+ if e.kind==EK_CALL&&arg.record==0:
+  _,link=syms.constructed(ctx,syms.scope,sites,arg.init)
+  arg.record=link
+  return arg
+ child=NO
+ if e.kind in EK_ADDROF,EK_SLICE: child=e.a
+ elif e.kind==EK_ARRAY&&e.b!=0: child=ctx.ids[e.a]
+ else: return _actual(syms,ctx,arg)
+ value=argument(syms,ctx,sites,child)
+ if e.kind==EK_SLICE:
+  elem,_,_=syms.element(ctx,sites,value)
+  value=elem
+ syms.arguments.push(value)
+ arg.container=syms.arguments.len as word
+ arg
+
+_evaluate(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ r pkg_pointer.Record,arg peer_refs.Source,slot,pos uint) peer_refs.Source uses alloc mem:
+ if slot==0: return _literal(syms,ctx,sites,arg)
+ if slot!=NO:
+  index=peer_field_types.bound(syms.records[..],r,slot) else return _actual(syms,ctx,arg)
+  arg=syms.arguments[index]
+ while pos!=0:
+  step=syms.layouts.steps[pos-1]
+  pos=step.next
+  arg=_project(syms,ctx,sites,arg,step,&pos)
+ arg
+
+// A method found during projection sees the same caller as the receiver.
+// Recover its argument path before matching any nested parameter types.
+pkg argument(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ id uint) peer_refs.Source uses alloc mem:
+ arg=source(sites,id)
+ scope=syms.layouts.scope
+ if scope==0||syms.layouts.depth>=mono_limits.MAX_DEPTH: return arg
+ mark=syms.layouts.steps.len
+ p=_path(syms,ctx,sites,id)
+ r=syms.records[scope-1]
+ syms.layouts.depth+=1
+ value=_evaluate(syms,ctx,sites,r,arg,p.slot,p.pos)
+ syms.layouts.depth-=1
+ syms.layouts.steps.truncate(mark)
+ value
+
+// The selected value of an inferred result belongs to the callee.
+pkg returned(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ f FnDecl,link uint,value peer_refs.Source,site uint,origin uint=NO) peer_refs.Source uses alloc mem:
+ if link==0||f.ret!=NO||f.body_n==0||!syms.layouts.enabled: return value
+ if value.selection==0&&value.init==NO: return value
+ if syms.lexical.active:
+  if site==NO||ctx.exprs[site].kind!=EK_CALL: return value
+  if origin==NO&&ctx.exprs[ctx.exprs[site].a].kind!=EK_FIELD: return value
+  return select(syms,peer_refs.Source{NO NO},site,EK_CALL,origin)
+ id=syms.inferred.id(f.body_s)
+ if id==NO: return value
+ saved=syms.layouts.scope;syms.layouts.scope=link
+ result=argument(syms,ctx,sites,id)
+ syms.layouts.scope=saved
+ if saved==0&&result.ty==NO&&(result.scalar in 0,tys.T_VOID): syms.inferred.projected()
+ result
+
+pkg pointee(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ arg peer_refs.Source,site uint=NO) peer_refs.Source:
+ if arg.ty==NO&&arg.init!=NO&&ctx.exprs[arg.init].kind==EK_ADDROF:
+  if arg.container!=0: return syms.arguments[arg.container-1]
+  return sites[ctx.exprs[arg.init].a]
+ // Preserve an unresolved dereference after an index or field projection.
+ if site!=NO&&syms.lexical.active&&arg.scalar==0: return peer_refs.Source{NO site}
+ syms.pointee(ctx,arg)
+
+_instantiate(syms *pkg_pointer.Symbols,ctx const *Ctx,sites const []peer_refs.Source,
+ r pkg_pointer.Record,c Call) pkg_pointer.Record uses alloc mem:
+ outer=0
+ if c.member!=NO:
+  // A call on self forwards the enclosing receiver, under the callee's names.
+  base=if r.outer==0: r else: syms.records[r.outer-1]
+  receiver=pkg_pointer.Record{c.member base.args base.count}
+  if c.count==0:
+   receiver.body=c.body
+   return receiver
+  syms.records.push(receiver)
+  outer=syms.records.len
+ elif c.outer!=0:
+  receiver=_actual(syms,ctx,peer_refs.Source{NO NO c.outer})
+  outer=receiver.record
+ target=pkg_pointer.Record{c.params syms.arguments.len c.count outer body=c.body}
+ for i..c.count: syms.arguments.push(peer_refs.Source{NO NO})
+ for i..c.n:
+  item=syms.layouts.inputs[c.first+i]
+  arg=_evaluate(syms,ctx,sites,r,item.src,item.slot,item.pos)
+  if c.inferred: pkg_shapes.bind(syms,ctx,sites,target,item.ty,arg)
+  else: syms.arguments[target.args+i]=arg
+ target
+
+// Replaying the same forwarding edge at every call site multiplies the
+// work by the number of callers. Compare bindings before replaying them.
+// A projection may select a further method and keeps its own edge.
+_repeat(syms *pkg_pointer.Symbols,ctx const *Ctx,c Call,i,slot uint) bool uses alloc:
+ key=(c.owner<<32)^c.body
+ start=0;end=c.n
+ // Explicit arguments map one to one. A leaf that reads just one of
+ // them cannot distinguish calls that differ only in the other slots.
+ if !c.inferred&&c.outer==0&&c.member==NO&&slot>c.params&&slot<=c.params+c.n:
+  end=slot-c.params;start=end-1
+ for j in start..end:
+  item=syms.layouts.inputs[c.first+j]
+  if item.pos!=0: return false
+  key=((key<<13)|(key>>51))^item.slot^item.ty
+  if item.slot in 0,NO:
+   if item.src.ty==NO: return false
+   key^=pkg_apply.type_key(ctx,item.src.ty)
+ if id=syms.layouts.forwarded.get(key):
+  if _same_edge(syms,ctx,syms.layouts.deferred[id],c,start,end): return true
+ syms.layouts.forwarded.set(key,i)
+ false
+
+_same_edge(syms const *pkg_pointer.Symbols,ctx const *Ctx,prev,c Call,start,end uint) bool uses alloc:
+ if (c.body!=prev.body||c.owner!=prev.owner||c.params!=prev.params||c.outer!=prev.outer||
+  c.member!=prev.member||c.inferred!=prev.inferred||c.count!=prev.count||c.n!=prev.n): return false
+ for j in start..end:
+  a=syms.layouts.inputs[prev.first+j];b=syms.layouts.inputs[c.first+j]
+  if a.slot!=b.slot||a.ty!=b.ty||!pkg_apply.same_arg(syms,ctx,a.src,b.src): return false
+ true
+
+struct _Use: call,operand,next uint
+struct _Flow:
+ heads Vec<uint>
+ uses_of Vec<_Use>
+_Flow.close() uses alloc:
+ heads.close();uses_of.close()
+
+_Flow._edge(owner uint,e _Use) uses alloc:
+ e.next=heads[owner]
+ uses_of.push(e)
+ heads[owner]=uses_of.len
+
+_alignment(syms *pkg_pointer.Symbols,ctx const *Ctx,
+ packed *Vec<uint>,r pkg_pointer.Record,index uint) uses alloc mem:
+ e=syms.layouts.operands[index]
+ if e.site==NO: return
+ i=peer_field_types.bound(syms.records[..],r,e.slot) else return
+ if peer_field_types.wide(syms,ctx,syms.arguments[i]):
+  packed.push(e.site)
+  syms.layouts.operands[index].site=NO
+
+// A direct call ending in one alignment check needs no stored instance.
+// Projections can discover more calls and invalidate this bound.
+_Flow._leaves(l const *peer_field_types.Layouts,args const []peer_refs.Source) bool:
+ if l.calls.len>mono.MAX_MONO_TOTAL/(uses_of.len+1): return false
+ for op in l.operands: if !op.packed: return false
+ for arg in l.inputs: if arg.pos!=0||arg.slot==0&&arg.src.ty==NO: return false
+ inferred=false
+ for e in uses_of:
+  if e.call==0: continue
+  c=l.deferred[e.call-1]
+  if c.inferred: inferred=true
+  j=heads[c.body]
+  if j==0||uses_of[j-1].next!=0||uses_of[j-1].call!=0: return false
+ // An inferred literal can expose another call while matching its shape.
+ if inferred:
+  for arg in args: if arg.ty==NO&&arg.init!=NO: return false
+ true
+
+_Flow._step(syms *pkg_pointer.Symbols,ctx const *Ctx,sites []peer_refs.Source,
+ raw_sites *Vec<uint>,link uint) uses alloc mem:
+ r=syms.records[link-1]
+ j=heads[r.body]
+ syms.layouts.scope=link
+ while j!=0&&!syms.layouts.limited:
+  index=j-1
+  edge=uses_of[index]
+  j=edge.next
+  if edge.call==NO: continue
+  if edge.call!=0:
+   c=syms.layouts.deferred[edge.call-1]
+   // A call with no caller bindings matters only when its owner is reached.
+   if c.fixed: uses_of[index].call=NO
+   records=syms.records.len;args=syms.arguments.len;calls=syms.layouts.calls.len
+   target=_instantiate(syms,ctx,sites,r,c)
+   if syms.layouts.direct: _alignment(syms,ctx,raw_sites,target,uses_of[heads[c.body]-1].operand)
+   else: _enqueue(syms,ctx,target)
+   if calls==syms.layouts.calls.len:
+    syms.records.truncate(records)
+    syms.arguments.truncate(args)
+   continue
+  e=syms.layouts.operands[edge.operand]
+  if e.packed:
+   _alignment(syms,ctx,raw_sites,r,edge.operand)
+   continue
+  if !e.method&&e.index==0&&sites[e.site].arith==peer_refs.RAW_PTR: continue
+  arg=_evaluate(syms,ctx,sites,r,peer_refs.Source{NO NO},e.slot,e.pos)
+  // The base has a syntax ID. The index or slice has its own module-relative effect site.
+  if e.index!=0:
+   _,raw,_=syms.element(ctx,sites,arg,e.indirect)
+   if raw: raw_sites.push(e.index-1)
+   elif pending(ctx,arg,true)&&sites[e.site].arith==0: sites[e.site].arith=peer_refs.UNCERTAIN
+   continue
+  // A discarded call may need the receiver's imported type to select
+  // its body. Its return type alone does not imply pointer arithmetic.
+  if e.method:
+   if pending(ctx,arg)&&sites[e.site].arith==0: sites[e.site].arith=peer_refs.UNCERTAIN
+   continue
+  if pkg_pointer.source_pointer(ctx,arg): sites[e.site].arith=peer_refs.RAW_PTR
+  elif pending(ctx,arg,true):
+   sites[e.site].arith=peer_refs.UNCERTAIN
+
+// At either specialization limit the remaining operands and packed
+// places are unresolved. Keep the memory effect for those operations.
+_unresolved(syms const *pkg_pointer.Symbols,sources []peer_refs.Source,raw_sites *Vec<uint>) uses alloc:
+ for need in syms.layouts.operands:
+  if need.packed:
+   if need.site!=NO: raw_sites.push(need.site)
+  elif need.index!=0: raw_sites.push(need.index-1)
+  elif !need.method: sources[need.site].arith=peer_refs.RAW_PTR
+
+pkg resolve(syms *pkg_pointer.Symbols,ctx const *Ctx,sources []peer_refs.Source) Vec<uint> uses alloc mem:
+ raw_sites=vec.new<uint>()
+ if syms.layouts.calls.len==0||syms.layouts.operands.len==0: return raw_sites
+ use f=_Flow{vec.zeros<uint>(ctx.fndecls.len+1)}
+ use single=vec.new<uint>()
+ if syms.layouts.multiple&&syms.layouts.deferred.len>1:
+  single.grow_zeros(f.heads.len)
+  for c in syms.layouts.deferred: single[c.owner+1]=NO
+ for i..syms.layouts.operands.len:
+  e=syms.layouts.operands[i]
+  body=e.owner+1
+  f._edge(body,_Use{0 i})
+  if single.len!=0:
+   prior=single[body]
+   single[body]=if e.pos!=0||e.method||prior!=0&&prior!=e.slot: NO else: e.slot
+ for i..syms.layouts.deferred.len:
+  c=syms.layouts.deferred[i]
+  if single.len!=0&&!c.inferred&&c.n>=2&&_repeat(syms,ctx,c,i,single[c.body]): continue
+  f._edge(c.owner+1,_Use{i+1})
+ syms.layouts.direct=f._leaves(&syms.layouts,syms.arguments[..])
+ first=0
+ for depth..mono_limits.MAX_DEPTH:
+  end=syms.layouts.calls.len
+  for i in first..end:
+   if syms.layouts.limited: break
+   f._step(syms,ctx,sources,&raw_sites,syms.layouts.calls[i].link)
+  first=end
+  if syms.layouts.limited||first==syms.layouts.calls.len: break
+ syms.layouts.scope=0
+ if syms.layouts.limited||first<syms.layouts.calls.len: _unresolved(syms,sources,&raw_sites)
+ raw_sites

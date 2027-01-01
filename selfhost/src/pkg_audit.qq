@@ -479,7 +479,7 @@ audit_effects(sp *Pool, pkg_dir str, err *str, graph *pkg_forward.Index, data pk
   ctx.exprs.reserve(toks.len/2);ctx.stmts.reserve(toks.len/8)
   mid = prs.parse_module(&ctx, str.path_stem(fp), fi, toks)
   if ctx.errs > 0 { *err = join2(sp, "parse_err:", path_base(fp)); return "" }
-  if files.len>1: graph.scanned(&ctx,ctx.mods[mid])
+  if files.len>1: graph.scanned(&ctx,ctx.mods[mid],data)
   result=_audit_mod(&ctx,mid,mask,graph,data,&sdk)
   if result.n!=0 { *err=join2(sp,"unknown_eff:",result.name(&ctx));return ""}
   mask=result.mask

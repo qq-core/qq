@@ -33,7 +33,7 @@ pkg Constants.next() ?uint:
 
 pkg binding(sites const []peer_refs.Source,src peer_refs.Source) peer_refs.Source:
  b=sites[src.init]
- if b.ty==NO&&b.init==NO&&b.scalar==0: return src
+ if b.ty==NO&&b.init==NO&&b.scalar==0&&b.selection==0: return src
  b.frozen=src.frozen
  b.packed=false
  b
@@ -203,13 +203,13 @@ pkg struct Results:
  bodies Vec<_Body>
  callers Vec<_Caller>
  queued Vec<byte>
- pending Vec<uint>
+ pending,projections Vec<uint>
  value,current,cursor,read,end,round uint
- globals bool
+ globals,settled bool
 
 pkg Results.close() uses alloc:
  slots.close();bodies.close();callers.close()
- queued.close();pending.close()
+ queued.close();pending.close();projections.close()
 
 pkg Results.begin() uint:
  saved=value
@@ -267,6 +267,7 @@ pkg Results.finish(ctx const *Ctx,sites const []peer_refs.Source,s,n,saved uint)
  (edge,before,src)
 
 pkg Results.changed(edge uint) uses alloc:
+ if edge!=0: settled=false
  while edge!=0:
   link=callers[edge-1]
   _queue(link.decl)
@@ -278,9 +279,7 @@ pkg Results.id(s uint) uint:
 pkg Results.get(sites const []peer_refs.Source,s,n uint) peer_refs.Source:
  at=if n==0: NO else: id(s)
  if at==NO: return peer_refs.Source{NO NO 0 tys.T_VOID}
- src=sites[at]
- if src.ty==NO&&src.init==NO&&src.scalar==0: src.init=at
- src
+ pkg_arithmetic.source(sites,at)
 
 pkg Results.watch(f FnDecl) uses alloc mem:
  if f.body_n==0: return
@@ -300,6 +299,11 @@ pkg Results.result(sites const []peer_refs.Source,f FnDecl) peer_refs.Source use
  watch(f)
  get(sites,f.body_s,f.body_n)
 
+// A projection can have the same syntax while its input is still being
+// inferred. Replay concrete projections after each wave of changed results.
+pkg Results.projected() uses alloc:
+ if projections.len==0||projections[projections.len-1]!=current: projections.push(current)
+
 // Propagate changes to direct callers in bounded waves. Refresh module
 // initializers first, including when a reader is already in the queue.
 pkg Results.next(first,count uint) ?uint uses alloc:
@@ -308,6 +312,12 @@ pkg Results.next(first,count uint) ?uint uses alloc:
   current=cursor
  else:
   if read==end:
+   if !globals&&read==pending.len&&!settled:
+    settled=true
+    for i..projections.len:
+     caller=projections[i]
+     _queue(caller)
+    projections.clear()
    if round>count||(!globals&&read==pending.len): return none
    round++
    if globals:

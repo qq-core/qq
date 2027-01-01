@@ -2,7 +2,9 @@
 import ast.*
 
 // Record is a one-based index into the receiver type arguments in this walk.
-pkg struct Source: ty,init,record,scalar uint,frozen,packed,captured,member,readonly bool,form byte,container,pointee word
+pkg struct Source:
+ ty,init,record,scalar uint
+ frozen,packed,captured,member,readonly bool,form,arith byte,container,selection,pointee word
 struct _Binding: src Source,tag byte
 
 pkg struct Walk:
@@ -22,11 +24,9 @@ Walk.close() uses alloc:
  symbols.close();constants.close()
  names.close();fields.close();methods.close()
  field_tags.close();tags.close();sites.close()
-// Indexing an SDK Vec or Buf uses its stored length, even through a pointer.
-// A generic parameter could also refer to either container.
-FREE=0;BOUND=1;RAW_PTR=2
-UNCERTAIN=3;LOCAL_TYPE=4;LOCAL_PTR=5
-MEM_CAST=6;NUMBER=7
+// SDK Vec and Buf indexing uses their stored length, even through a pointer.
+FREE=0;BOUND=1;RAW_PTR=2;UNCERTAIN=3
+LOCAL_TYPE=4;LOCAL_PTR=5;MEM_CAST=6;NUMBER=7
 
 Walk._resolved(id,i uint,field bool=false) byte uses alloc:
  b=if field: &field_tags[i] else: &tags[i]
@@ -71,8 +71,9 @@ Walk._site(ctx const *Ctx,id uint,ex const *Expr) byte uses alloc mem:
  if !values&&ex.kind==EK_CALL: pkg_pointer.result_tag(ctx,&ctx.decls[di]) else: BOUND
 
 // Sources use arena expression IDs. Returned site tags start at first.
-bindings(ctx const *Ctx,m Mod,first,n uint,sources []Source=[],containers uint=0,returns const []uint=[],
- shapes const []pkg_shapes.Shape=[],summary bool=false,skip_bare bool=false,arithmetic bool=false) Vec<byte> uses alloc mem:
+bindings(ctx const *Ctx,m Mod,first,n uint,sources []Source=[],containers uint=0,
+ returns const []uint=[],shapes const []pkg_shapes.Shape=[],typed ?*Vec<uint>=none,
+ summary bool=false,skip_bare bool=false,arithmetic bool=false,origins const []uint=[]) Vec<byte> uses alloc mem:
  use counts=map.str_new()
  summary=summary||sources.len!=0
  if !summary: for i..m.decl_n:
@@ -80,8 +81,8 @@ bindings(ctx const *Ctx,m Mod,first,n uint,sources []Source=[],containers uint=0
   if d.kind==DK_FN&&ctx.fndecls[d.a].recv.len==0: counts.set(d.name,BOUND)
  use w=Walk{counts=&counts =first values=sources.len!=0 =sources =returns sites=vec.zeros<byte>(n) fn_idx=NO
   symbols=pkg_pointer.symbols() =summary =skip_bare}
- w.md.containers=containers;w.symbols.shapes=shapes
- w.scan(ctx,m)
+ w.md.containers=containers;w.symbols.origins=vec.from<uint>(origins);w.symbols.shapes=shapes
+ w.symbols.typed=typed;w.scan(ctx,m)
  if arithmetic&&w.free_value: return vec.new<byte>()
  w.sites.take()
 
@@ -165,7 +166,7 @@ Walk._with(ctx const *Ctx,id uint) uses alloc mem:
   if e.s=="self"&&fn_idx!=NO: _fields(ctx,ctx.fndecls[fn_idx].recv,member=true)
 
 Walk._params(ctx const *Ctx,f FnDecl) uses alloc mem:
- if sites.len>0: symbols.lexical.begin(ctx,f,md,&methods,values)
+ if sites.len>0: symbols.lexical.begin(ctx,fn_idx,md,&methods,values)
  if f.recv.len>0: _fields(ctx,f.recv,member=true)
  if sites.len==0&&f.tp_n+f.rtp_n!=0: return
  for i..f.par_n:
@@ -182,13 +183,11 @@ Walk._field(name str) uses alloc mem:
  n=counts.get(name) ??0
  if n>gen+1: counts.set(name,n-1)
 
-Walk._list(ctx const *Ctx,s,n uint) uses alloc mem:
- for i..n: _expr(ctx,ctx.ids[s+i])
+Walk._list(ctx const *Ctx,s,n uint) uses alloc mem: for i..n: _expr(ctx,ctx.ids[s+i])
 
 Walk._branch(ctx const *Ctx,s,n uint,name str="",cond uint=NO) uses alloc mem:
  src=Source{NO NO}
- if values&&name.len>0&&cond!=NO:
-  src=pkg_shapes.project(&symbols,ctx,sources[cond],EK_COALESCE)
+ if values&&name.len>0&&cond!=NO: src=pkg_arithmetic.optional(&symbols,ctx,sources,cond)
  mark=names.len
  _bind(ctx,name,src)
  _block(ctx,s,n)
@@ -200,17 +199,18 @@ Walk._if(ctx const *Ctx,id uint) uses alloc mem:
   el=ctx.elifs[d.el_s+i];_expr(ctx,el.cond);_branch(ctx,el.b_s,el.b_n,ctx.elifs[d.el_s+i].bind,el.cond)
  _branch(ctx,d.eb_s,d.eb_n)
 
-Walk._match(ctx const *Ctx,scrut,s,n uint) uses alloc mem:
- _expr(ctx,scrut)
+Walk._match(ctx const *Ctx,id,s,n uint) uses alloc mem:
+ _expr(ctx,id)
  for i..n:
   ar=ctx.arms[s+i];mark=names.len
   if ar.p_n>0:
    p=ctx.pats[ar.p_s]
    start=0;count=0;link=0
-   if values&&p.b_n>0: start,count,link=symbols.payload(ctx,md,sources,scrut,p.s)
+   if values&&p.b_n>0: start,count,link=symbols.payload(ctx,md,sources,id,p.s,pkg_pointer.receiver(ctx,sources,id))
    for j..p.b_n:
     ty=if j<count: ctx.fields[start+j].ty else: NO
     src=symbols.project(ctx,Source{NO NO link},ty)
+    src=pkg_arithmetic.select(&symbols,src,id,EK_MATCH,j,ar.p_s)
     _bind(ctx,ctx.strs[p.b_s+j],src)
   _block(ctx,ar.b_s,ar.b_n);names.truncate(mark)
 
@@ -238,7 +238,7 @@ Walk._block(ctx const *Ctx,s,n uint) uses alloc mem:
    for j..st.b:
     nm=ctx.strs[st.a+j]
     if sites.len==0||!_has(nm,true):
-     src=if values: symbols.unpack(ctx,sources,st.c,j) else: Source{NO NO}
+     src=if values: pkg_arithmetic.unpack(&symbols,ctx,sources,sources[st.c],st.c,j) else: Source{NO NO}
      _bind(ctx,nm,src)
   elif k==SK_GUARD {_expr(ctx,st.a);if st.b in GK_RETURN,GK_FAIL: _expr(ctx,st.c)}
   elif k==SK_IF: _if(ctx,st.a)
@@ -246,9 +246,10 @@ Walk._block(ctx const *Ctx,s,n uint) uses alloc mem:
    _expr(ctx,st.a)
    if k==SK_FOR_RANGE: _expr(ctx,st.b)
    mark=names.len;src=Source{NO NO}
-   if values&&k==SK_FOR_ITER: src=_element(ctx,st.a,NO)
-   elif values&&k==SK_WHILE&&st.flag:
-    src=pkg_shapes.project(&symbols,ctx,sources[st.a],EK_COALESCE)
+   if values&&k==SK_FOR_ITER:
+    src=_element(ctx,st.a,NO)
+    src=pkg_arithmetic.select(&symbols,src,st.a,EK_INDEX)
+   elif values&&k==SK_WHILE&&st.flag: src=pkg_arithmetic.optional(&symbols,ctx,sources,st.a)
    if k==SK_FOR_RANGE: src.scalar=tys.T_U64
    _bind(ctx,st.s,src)
    if k==SK_FOR_ITER {_bind(ctx,st.s2,Source{NO NO scalar=tys.T_U64});_expr(ctx,st.b)}
@@ -259,17 +260,18 @@ Walk._block(ctx const *Ctx,s,n uint) uses alloc mem:
    names.truncate(mark)
   elif k==SK_MATCH: _match(ctx,st.a,st.b,st.c)
   elif k in SK_DEFER,SK_TRUST: _branch(ctx,st.a,st.b)
+  if symbols.lexical.active&&pkg_pointer.shift(*st): pkg_arithmetic.operand(&symbols,ctx,sources,st.a)
   if values&&k==SK_RETURN: symbols.inferred.add(ctx,sources,st.a)
   if values&&k==SK_GUARD&&st.b==GK_RETURN: symbols.inferred.add(ctx,sources,st.c)
  if fields.len!=opened {fields.truncate(opened);field_tags.truncate(opened)}
 
-Walk._element(ctx const *Ctx,at,id uint) Source:
+Walk._element(ctx const *Ctx,at,id uint) Source uses alloc:
  elem,raw,view=symbols.element(ctx,sources,sources[at])
+ inner=if raw||view!=NO&&pkg_pointer.pointer(ctx,sources,ctx.exprs[view].a): symbols.lexical.slot(elem.ty) else: 0
+ if inner!=0: elem=pkg_arithmetic.select(&symbols,Source{NO NO},at,EK_INDEX,inner)
  if id!=NO:
-  if raw&&elem.ty!=NO:
-   t=ctx.tys[elem.ty]
-   if t.kind==TE_NAMED&&peer_field_types.formal(self,ctx,t.s): raw=false
-  sites[id-first]=if raw: RAW_PTR else: BOUND
+  if symbols.lexical.active&&view==NO&&(!raw||inner!=0): pkg_arithmetic.operand(&symbols,ctx,sources,at,false,id-first+1,inner)
+  sites[id-first]=if raw&&inner==0: RAW_PTR else: BOUND
   if ctx.exprs[id].kind==EK_SLICE: return Source{NO if view==NO: id else: view}
  elem
 
@@ -372,8 +374,9 @@ Walk._value(ctx const *Ctx,id uint,e const *Expr) uses alloc mem:
  elif k in EK_IF,EK_MATCH:
   sources[id]=pkg_apply.branches(ctx,sources,*e)
  elif k in EK_UNARY,EK_BINARY:
-  sources[id]=pkg_view_cast.arithmetic(ctx,sources,id)
- elif k in EK_ARRAY,EK_GENERIC_REF,EK_STRUCT,EK_FSTR,EK_LAMBDA,EK_CHAINED,EK_IN: sources[id].init=id
+  src=pkg_arithmetic.arithmetic(&symbols,ctx,sources,id);sources[id]=src
+ elif k==EK_GENERIC_REF {sources[id].init=id;symbols.reference(ctx,sources,*e)}
+ elif k in EK_ARRAY,EK_STRUCT,EK_FSTR,EK_LAMBDA,EK_CHAINED,EK_IN: sources[id].init=id
  elif k in EK_INDEX,EK_SLICE:
   elem=_element(ctx,e.a,id)
   if elem.ty==NO&&elem.init==NO: elem.init=id
@@ -385,8 +388,8 @@ Walk._value(ctx const *Ctx,id uint,e const *Expr) uses alloc mem:
   if k==EK_CALL&&src.ty==NO&&src.scalar==0: src=pkg_apply.call(self,ctx,id,*e,base)
   if k==EK_CALL {src.frozen=false;src.packed=false}
   if (k in EK_TRY,EK_CATCH)&&base.ty==NO: src=base
-  if k==EK_DEREF&&base.ty==NO: src=if base.form==TE_PTR: symbols.pointee(ctx,base) else: pkg_pointer.receiver(ctx,sources,e.a)
-  if src.ty!=NO||src.init!=NO||src.scalar!=0: sources[id]=src
+  if k==EK_DEREF&&base.ty==NO: src=pkg_arithmetic.pointee(&symbols,ctx,sources,base,id)
+  if src.ty!=NO||src.init!=NO||src.scalar!=0||src.selection!=0: sources[id]=src
 
 Walk._ty(ctx const *Ctx,tid uint) uses alloc mem:
  if tid==NO: return
@@ -452,7 +455,7 @@ Walk._globals(ctx const *Ctx,m Mod) uses alloc mem:
 
 pkg Walk.scan(ctx const *Ctx,m Mod,infer bool=false) uses alloc mem:
  md=peer_field_types.ModuleRanges{m.decl_s m.decl_n m.imp_s m.imp_n md.containers}
- if summary: symbols.index(ctx,md,true)
+ if summary: symbols.index(ctx,md,true,values&&!infer)
  // Constant evaluation recognizes a local array's length before a module member.
  for i..m.decl_n:
   d=ctx.decls[m.decl_s+i]
@@ -483,10 +486,7 @@ pkg Walk.scan(ctx const *Ctx,m Mod,infer bool=false) uses alloc mem:
   fields.clear();field_tags.clear()
   fn_idx=NO;unknown_fields=false;symbols.lexical.active=false
  if values&&!infer:
-  use wide=peer_field_types.widths(&symbols,ctx)
-  if wide.len!=0: for i..symbols.layouts.uses_at.len:
-   need=symbols.layouts.uses_at[i]
-   if wide[need.slot]!=0: sites[need.site]=RAW_PTR
+  use ids=pkg_arithmetic.resolve(&symbols,ctx,sources);for id in ids: sites[id]=RAW_PTR
 
 prune(ra *query_cache.RefAcc,m Mod,first Start) uses alloc mem:
  ctx=ra.ctx
