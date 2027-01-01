@@ -118,22 +118,6 @@ _join_row(a,b const *opt.Binding,arms Choices,reverse ?bool,plan groups.Layout) 
  r=right.choices
  left.joined(&right,Choices{l.yes|l.no r.yes|r.no},reverse)
 
-// Distribute surviving choices across a leaf before later folds.
-_spread(v Choices,mask uint) Choices:
- n=popcnt(mask)
- if n>32: return v
- result=Choices{}
- i=0
- while mask!=0:
-  rest=mask&(mask-1)
-  bit=mask^rest
-  slot=1<<(i*64/n)
-  if (v.yes&bit)!=0: result.yes|=slot
-  if (v.no&bit)!=0: result.no|=slot
-  mask=rest
-  i++
- result
-
 _values(row const *opt.Binding,mask uint) Choices:
  if v=row.value.truth: return if v: Choices{mask 0} else: Choices{0 mask}
  yes=row.choices.yes
@@ -176,9 +160,9 @@ _record(rows *Vec<opt.Binding>,width,start uint) uint:
  if mask==0: mask=1
  for i..rows.len:
   row=&rows[i]
-  if row.value.ty==T_BOOL: row.choices=_spread(_values(row,mask),mask)
+  if row.value.ty==T_BOOL: row.choices=groups.spread(_values(row,mask),mask)
   else: row.choices=Choices{}
- mask=_spread(Choices{mask 0},mask).yes
+ mask=groups.spread(Choices{mask 0},mask).yes
  size=64
  while size>width:
   _pack(rows[..])
@@ -189,15 +173,30 @@ _record(rows *Vec<opt.Binding>,width,start uint) uint:
   rows[i].choices.no<<=start
  mask<<start
 
+// Count missing Boolean locals, then merge backward so each binding moves at most once.
 _complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask uint) uses alloc:
  i=0
+ gaps=0
  for j..other.len:
   b=&other[j]
   if b.value.ty!=T_BOOL: continue
   while i<rows.len&&rows[i].lid<b.lid: i++
-  if i<rows.len&&rows[i].lid==b.lid: continue
+  if i==rows.len||rows[i].lid!=b.lid: gaps++
+ if gaps==0: return
+ i=rows.len
+ rows.grow_fill(i+gaps,opt.Binding{})
+ j=other.len
+ while gaps!=0:
+  j--
+  b=&other[j]
+  if b.value.ty!=T_BOOL: continue
+  while i!=0&&rows[i-1].lid>b.lid:
+   i--
+   rows[i+gaps]=rows[i]
+  if i!=0&&rows[i-1].lid==b.lid: continue
+  gaps--
   value=opt.Presence{ty=T_BOOL}
-  insert(rows,i,opt.Binding{lid=b.lid =value choices=Choices{mask mask}})
+  rows[i+gaps]=opt.Binding{lid=b.lid =value choices=Choices{mask mask}}
 
 _merge(a,b *Vec<opt.Binding>,prior,added uint) uses alloc:
  if prior==0 {a.extend_slice(b[..]);return}

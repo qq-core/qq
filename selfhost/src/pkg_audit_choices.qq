@@ -1,5 +1,7 @@
 /// Keep each leaf of the most recent store together across branch joins.
 /// Each arm has at most 64 bits. A bit can allow either or both outcomes.
+import pkg_audit_argument_paths: Choices
+
 pkg struct Arm: mask,width,shift uint,merge,keep bool
 pkg struct Layout: left,right Arm,width uint
 
@@ -51,3 +53,19 @@ pkg Arm.pack(bits,w uint) uint:
   active>>=w
   values>>=w
  result<<shift
+
+// Distribute surviving choices across a leaf before later folds.
+pkg spread(v Choices,mask uint) Choices:
+ n=popcnt(mask)
+ if n>32: return v
+ result=Choices{}
+ i=0
+ while mask!=0:
+  rest=mask&(mask-1)
+  bit=mask^rest
+  slot=1<<(i*64/n)
+  if (v.yes&bit)!=0: result.yes|=slot
+  if (v.no&bit)!=0: result.no|=slot
+  mask=rest
+  i++
+ result
