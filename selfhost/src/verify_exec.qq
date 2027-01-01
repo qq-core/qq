@@ -309,7 +309,8 @@ _exec_stmt(v *Ver,e *Env,sid uint) uses alloc:
    ma0=v.ctx.exprs[sa].a;mb0=v.ctx.exprs[sa].b;mc0=v.ctx.exprs[sa].c;exec_match(v,e,ma0,mb0,mc0,1)
   elif sa!=NO&&rm!=0&&v.ctx.exprs[sa].kind==EK_TRUST:
    ta0=v.ctx.exprs[sa].a;tb0=v.ctx.exprs[sa].b;exec_blk(v,e,ta0,tb0,1)
-  else {rv_=if sa!=NO: eval_ex(v,e,sa) else: ev_top();ret_val(v,e,rv_,sa)}
+  // Only a postcondition or an active return summary consumes this value.
+  else {rv_=if sa!=NO: eval_ex(v,e,sa,discarded=rm==0) else: ev_top();ret_val(v,e,rv_,sa)}
   v.fn_def_n=ofd
   if v.defers.len > 0: ver_run_defers(v,e,0)
   e.dead=true

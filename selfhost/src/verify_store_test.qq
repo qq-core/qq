@@ -10,6 +10,9 @@ test "indexed stores preserve observations inside call arguments":
 index() uint: 1
 arg() uint: 1
 limit() uint: 1
+inner() uint: 1
+forward() uint: return inner()
+returned(x uint) int: 1
 sink(x byte): _=x
 check(x uint) req x<2: _=x
 main() uint:
@@ -18,7 +21,7 @@ main() uint:
  a[1]=value(a[index()] as uint) as word
  sink(arg() as byte)
  check(limit())
- a[0] as uint
+ return returned(a[forward()] as uint) as uint
 "
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="store.qq" =src})
@@ -38,9 +41,16 @@ _check_stores(sm *tys.Sema) uses alloc mem io:
  observed=false
  discarded=false
  required=false
+ forwarded=false
+ nested=false
+ returned=false
  for fid,f in sm.fns:
   if f.name=="value": stored=con.visited[fid]==verify_ip.UNUSED_VALUE
   if f.name=="index": observed=con.visited[fid]==1
   if f.name=="arg": discarded=con.visited[fid]==verify_ip.UNUSED_VALUE
   if f.name=="limit": required=con.visited[fid]==1
+  if f.name=="inner": forwarded=con.visited[fid]==1
+  if f.name=="forward": nested=con.visited[fid]==1
+  if f.name=="returned": returned=con.visited[fid]==verify_ip.UNUSED_VALUE
  assert(stored&&observed&&discarded&&required)
+ assert(forwarded&&nested&&returned)
