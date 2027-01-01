@@ -1,6 +1,8 @@
 import a64_asm: Asm,asm_with_cap,SP,FP,LR,X0,encode_bl
 import verify_mc_a64: verify_flat
 import std/bytes
+import verify_mc_a64_state: Frame
+import verify_a64_frame: FrameAccess,place_access
 
 _ok(a *Asm) bool uses alloc mem: verify_flat(bytes.u32_le_view(a.words[..])).ok
 
@@ -79,3 +81,60 @@ test "AArch64 frame counts all vectors in a structure":
  for depth in [0,8,16,24,32]:
   assert(_fits(0x4c0073e0,depth)==(depth==16||depth==32))
   assert(_fits(0x4c00a3e0,depth)==(depth==32))
+
+test "AArch64 frame amounts are bounded before applying the direction":
+ for amount in [(1<<24)+16,2147418128,(1<<61)+16,(1<<63)+16]:
+  for subtract in [false,true]:
+   use a=asm_with_cap(12)
+   a.add_sub_const(SP,SP,amount,16,subtract)
+   a.add_sub_const(SP,SP,amount,16,!subtract)
+   a.ret()
+   assert(_ok(&a)==(subtract&&amount==(1<<24)+16))
+
+test "AArch64 checks every intermediate stack position":
+ for extra in [8,16,32]:
+  use a=asm_with_cap(12)
+  amount=2147418112-16
+  a.add_sub_const(SP,SP,amount,16,true)
+  a.sub_imm(SP,SP,extra)
+  a.add_imm(SP,SP,extra)
+  a.add_sub_const(SP,SP,amount,16,false)
+  a.ret()
+  assert(_ok(&a)==(extra==16))
+
+test "AArch64 tracks only low X16 lanes for frame sizes":
+ use step=asm_with_cap(3)
+ step.add_sub_const(SP,SP,(1<<24)+16,16,true)
+ sub_x16=step.words[step.words.len-1] as uint
+ for lane in [1,2,3]:
+  for keep in [false,true]:
+   for mode ..3:
+    use a=asm_with_cap(8)
+    // Even a zero upper lane must end the frame-size sequence.
+    if keep:
+     a.movz(16,16,0)
+     a.movk(16,0,lane)
+    else:
+     a.movz(16,0,lane)
+     a.movk(16,16,0)
+    if mode==0: a.movk(16,1,lane)
+    else:
+     if mode==2: a.movz(16,16,0)
+     a.emit(sub_x16)
+     a.add_imm(SP,SP,16)
+    a.ret()
+    assert(_ok(&a)==(mode!=1||lane==1))
+
+test "indexed frame offsets check both the address and the writeback":
+ bottom=-2147418112
+ st=Frame{sp=bottom+16}
+ a=FrameAccess{width=8 count=2 pair=true mode=3}
+ assert(place_access(&st,&a,SP,-16)==""&&st.sp==bottom&&a.addr==bottom)
+ a.mode=1
+ assert(place_access(&st,&a,SP,-16)!=""&&st.sp==bottom&&a.addr==bottom)
+ assert(place_access(&st,&a,SP,16)==""&&st.sp==bottom+16&&a.addr==bottom)
+ a.reading=true;a.mode=2
+ assert(place_access(&st,&a,SP,(1<<63) as int)!=""&&a.addr==bottom)
+ st.sp=-32
+ a.mode=3;a.width=16;a.reading=false
+ assert(place_access(&st,&a,SP,16)!=""&&st.sp==-32&&a.addr==bottom)

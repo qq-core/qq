@@ -1,4 +1,5 @@
 // Compute the entire byte range before recording any preserved register slots.
+import std/math: checked_add_i64
 import verify_mc_a64_state: Frame
 
 pkg struct FrameAccess:
@@ -50,18 +51,42 @@ pkg frame_access(w uint) FrameAccess:
   _structure(w,&a)
  a
 
+// Match the frame limit used by the x86-64 and RISC-V backends.
+_FRAME_LIMIT int=2147418112
+_sp_error(pos int) str:
+ if (pos & 15)!=0: return "misaligned SP"
+ if pos>0: return "unbalanced stack pointer"
+ if pos< -_FRAME_LIMIT: return "AArch64 frame adjustment out of range"
+ ""
+
+// Check the unsigned magnitude before applying the direction to a signed offset.
+pkg adjust_sp(st *Frame,base int,amount uint,subtract bool) str:
+ err=_sp_error(base)
+ if err.len!=0: return err
+ if amount>(_FRAME_LIMIT as uint): return "AArch64 frame adjustment out of range"
+ n=amount as int
+ pos=checked_add_i64(base,if subtract: -n else: n) ??return "AArch64 frame adjustment out of range"
+ err=_sp_error(pos)
+ if err.len==0: st.sp=pos
+ err
+
 // Pre-indexing allocates before the transfer. Post-indexing releases afterwards.
 pkg place_access(st *Frame,a *FrameAccess,base uint,off int) str:
  low=st.sp
- if base==31&&(low & 15)!=0: return "misaligned stack access"
- a.addr=(if base==31: low else: st.fp)+off
- if base==31&&(a.mode==1||a.mode==3):
-  st.sp+=off
-  if (st.sp & 15)!=0: return "misaligned stack"
-  if a.mode==1: a.addr=low
-  else: low=st.sp
- elif a.mode==1: a.addr=st.fp
+ if base==31:
+  err=_sp_error(low)
+  if err.len!=0: return err
+ origin=if base==31: low else: st.fp
+ pos=checked_add_i64(origin,off) ??return "stack offset out of range"
+ writeback=base==31&&(a.mode==1||a.mode==3)
+ if writeback:
+  err=_sp_error(pos)
+  if err.len!=0: return err
+  if a.mode==3: low=pos
+ addr=if a.mode==1: origin else: pos
  // The caller supplies stack arguments above the entry pointer.
- incoming=a.reading&&a.addr>=0&&(a.scaled||(a.pair&&a.mode==2))
- if !incoming&&(a.addr<low||a.addr > -(a.width * (a.count as int))): return "access outside stack frame"
+ incoming=a.reading&&addr>=0&&(a.scaled||(a.pair&&a.mode==2))
+ if !incoming&&(addr<low||addr > -(a.width * (a.count as int))): return "access outside stack frame"
+ a.addr=addr
+ if writeback: st.sp=pos
  ""

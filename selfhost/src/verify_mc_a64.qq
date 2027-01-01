@@ -4,7 +4,7 @@
 import std/bytes
 import verify_a64_dispatch as dispatch
 import verify_mc_a64_state: Frame,visit
-import verify_a64_frame: frame_access,place_access
+import verify_a64_frame: adjust_sp,frame_access,place_access
 
 struct McVerifyRes:
  ok bool
@@ -237,32 +237,33 @@ _check_fn(p const *byte,text_off,n,f_entry,stubs_s,stubs_e uint,
     elif st.sp!=0||st.sv!=0||st.dirty!=0:
      return (false,"unbalanced frame at indirect branch",text_off+pc * 4)
     break
-   // SP & FP immediate adjustments
-   if (w & 0xff8003ff)==0xd10003ff: // sub sp, sp, #imm
+   // ADD or SUB into SP from SP or FP. Only the operation and base selector vary.
+   if (w & 0xbf8003bf)==0x910003bf:
+    from_fp=((w>>5) & 31)==29
+    if from_fp&&!st.fp_ok: return (false,"sp adjusted from x29 without active frame pointer",text_off+pc * 4)
+    base=if from_fp: st.fp else: st.sp
     imm=((w>>10) & 0xfff) <<(if ((w>>22) & 1)!=0: 12 else: 0)
-    st.sp-=imm as int;pc++;continue
-   if (w & 0xff8003ff)==0x910003ff: // add sp, sp, #imm
-    imm=((w>>10) & 0xfff) <<(if ((w>>22) & 1)!=0: 12 else: 0)
-    st.sp+=imm as int;pc++;continue
+    err=adjust_sp(&st,base,imm,w>>30==3)
+    if err.len!=0: return (false,err,text_off+pc * 4)
+    pc++;continue
    if w==0x910003fd: // mov x29, sp
     if (st.sv & (1 <<10))==0: st.dirty|=1 <<10
     st.fp=st.sp;st.fp_ok=true
     pc++;continue
-   if (w & 0xff8003ff)==0x910003bf||(w & 0xff8003ff)==0xd10003bf:
-    if !st.fp_ok: return (false,"sp adjusted from x29 without active frame pointer",text_off+pc * 4)
-    imm=(((w>>10) & 0xfff) <<(if ((w>>22) & 1)!=0: 12 else: 0)) as int
-    st.sp=if (w>>30)==2: st.fp+imm else: st.fp - imm
-    pc++;continue
-   // Huge-frame x16 tracking + sub/add sp, sp, x16, uxtx
-   if (w & 0xff80001f)==0xd2800010:
-    st.x16=((w>>5) & 0xffff) <<(((w>>21) & 3) * 16);st.x16_ok=true
-    pc++;continue
-   if (w & 0xff80001f)==0xf2800010:
-    if st.x16_ok {sh=((w>>21) & 3) * 16;st.x16=(st.x16 & ~(0xffff <<sh))|(((w>>5) & 0xffff) <<sh)}
+   // MOVZ starts an X16 frame amount. MOVK needs a known low half.
+   // Higher lanes are valid for ordinary constants but cannot establish a frame size.
+   if (w & 0xdf80001f)==0xd2800010:
+    keep=((w>>29) & 1)!=0
+    sh=((w>>21) & 3) * 16
+    st.x16_ok=sh<32&&(!keep||st.x16_ok)
+    if st.x16_ok:
+     prior=if keep: st.x16 & ~(65535 <<sh) else: 0
+     st.x16=prior|(((w>>5) & 65535) <<sh)
     pc++;continue
    if w==0xcb3063ff||w==0x8b3063ff:
     if !st.x16_ok: return (false,"dynamic sp adjustment with unknown x16",text_off+pc * 4)
-    if w==0xcb3063ff: st.sp-=st.x16 as int else: st.sp+=st.x16 as int
+    err=adjust_sp(&st,st.sp,st.x16,w>>30==3)
+    if err.len!=0: return (false,err,text_off+pc * 4)
     pc++;continue
    if (w & 0x0a000000)==0x08000000:
     handled,issue=_transfer(&st,w)
@@ -302,7 +303,7 @@ _is_noreturn_fn(p const *byte,text_off,n,f_entry uint,is_fn,lit *Vec<uint>,
  has_brk
 
 _verify_text(p const *byte,text_off,text_sz,text_va,
- entry_w,stubs_s,stubs_e,stub_words uint,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
+ entry_w,stubs_s,stubs_e,stub_words uint,tables ?*Vec<uint> =none) McVerifyRes uses alloc mem:
  n=text_sz/4
  bw=(n+63)/64
  lit=vec.zeros<uint>(bw)
@@ -419,7 +420,7 @@ verify_macho(data str) McVerifyRes uses alloc mem:
  if signature.ok: code else: signature
 
 // Raw code has no loader mapping.
-pkg verify_flat(data str,tables ?*Vec<uint>=none) McVerifyRes uses alloc mem:
+pkg verify_flat(data str,tables ?*Vec<uint> =none) McVerifyRes uses alloc mem:
  if data.len==0||(data.len&3)!=0: return _fail("invalid AArch64 raw text length",data.len)
  _verify_text(data.ptr,0,data.len,0,0,0,0,4,tables)
 
