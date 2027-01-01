@@ -131,6 +131,35 @@ main() uses io:
         close = f" }}{right}\n"
         cases.append((open_ + indented + close, [(code, 9, 5, hint), (code, 11, 5, hint)]))
         cases.append((open_ + fixed + close, []))
+        # Keep both arms independent, including their comments and original line endings.
+        head = "read(n uint) uint!e1|e2: fail e1\nprobe() uint:\n x uint = 0\n v ="
+        arms = "\te1: // α\n\t\tx = 1\n\t\t0 // π\n\te2:\n\t\tx = 2\n\t\t3\n"
+        source = (head + open_ + arms + f"}}{right}\n x + v\n").replace("\n", "\r\n").encode()
+        expected = source.replace(b"\te1:", b"\te1: {").replace(b"\te2:", b"\te2: {")
+        expected = expected.replace(b"\te2:", b"\t}\r\n\te2:").replace(b"3\r\n}", b"3\r\n\t}\r\n}")
+        for exe in compilers:
+            path.write_bytes(source)
+            dry = run(exe, path, "check", "--no-cache", "--json", "--fix", "--dry-run")
+            row = json.loads(dry.stdout)
+            if (dry.returncode != 1 or dry.stderr or path.read_bytes() != source or
+                    [e["code"] for e in row.get("errors", [])] != [code, code] or row.get("fixed") != 2):
+                raise AssertionError(("braced catch edits", exe, row))
+            replay = source
+            for edit in row["edits"]:
+                lo, hi = edit["p"]
+                replay = replay[:lo] + edit["s"].encode() + replay[hi:]
+            applied = run(exe, path, "check", "--no-cache", "--json", "--fix", "--atomic")
+            if applied.returncode or applied.stderr or replay != expected or path.read_bytes() != expected:
+                raise AssertionError((exe, replay, applied))
+            # A leading minus can extend the previous statement in a parenthesized handler.
+            start = "\te1:\n\t\tx = 1\n"
+            incomplete = ("", "\t\t-1\n", "\t0\n", "\t\t1\n\te2(): 0\n", "\t\tif true:\n\t\t\t0\n")
+            for body in [start + tail for tail in incomplete] + ["\te1 |\n\te2:\n\t\t0\n"]:
+                path.write_text(head + open_ + body + "}" + right + "\n x + v\n", encoding="utf-8")
+                result = run(exe, path, "check", "--no-cache", "--json")
+                errors = json.loads(result.stdout).get("errors", [])
+                if not any(e["code"] == code for e in errors) or any("fix" in e for e in errors):
+                    raise AssertionError((exe, body, result))
         # Keep the trailing value in the first handler, but leave the malformed sibling visible.
         cases.append((open_ + '  e1:\n   io.eprintln("e1")\n   0\n  e2(): io.eprintln("e2")\n' + close, [
             (code, 9, 5, hint),

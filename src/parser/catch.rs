@@ -277,6 +277,62 @@ impl Parser<'_> {
         }
     }
 
+    // Recovery can skip partial lines. Only wrap complete, aligned assignments
+    // and a final literal. A leading minus can continue the previous expression.
+    fn braced_catch_fix(&self, end: usize) -> Option<Fix> {
+        use TokKind::*;
+        let source = self.source?;
+        if self.tokens.last()?.span.start as usize != source.src.len() { return Option::None; }
+        let pad = |s: Span| {
+            let (line, col) = source.line_byte_col(s.start);
+            let indent = source.line_text(line).get(..col - 1)?;
+            indent.bytes().all(|c| matches!(c, b' ' | b'\t')).then_some(indent)
+        };
+        let tag = self.previous_source_token()?;
+        let colon = self.cur().span;
+        let prev = self.tokens[..self.pos - 1].iter().rfind(|t| t.kind != Newline)?;
+        if !matches!(tag.kind, Ident(_)) || source.line_number(tag.span.start) != source.line_number(colon.start)
+            || matches!(prev.kind, As | Pipe)
+        { return Option::None; }
+        let header = pad(tag.span)?;
+        let mut i = 1 + usize::from(self.peek(1).kind == Newline);
+        let body = pad(self.peek(i).span)?;
+        if body.len() <= header.len() || !body.starts_with(header) { return Option::None; }
+        loop {
+            let first = self.peek(i);
+            if pad(first.span)? != body { return Option::None; }
+            let assignment = matches!(first.kind, Ident(_)) && self.peek(i + 1).kind == Eq;
+            if assignment { i += 2; }
+            let value = self.peek(i);
+            if !matches!(value.kind, Int(_) | Float(_) | Char(_) | True | False | None)
+                || source.line_number(first.span.start) != source.line_number(value.span.start)
+            { return Option::None; }
+            i += 1;
+            if !assignment { break; }
+            if i >= end { return Option::None; }
+            i += usize::from(self.peek(i).kind == Newline);
+        }
+        if i != end { return Option::None; }
+        let next = end + usize::from(self.peek(end).kind == Newline);
+        let edge = self.peek(next);
+        let indent = pad(edge.span)?;
+        match edge.kind {
+            Ident(_) if indent == header && self.peek(next + 1).kind == Colon
+                && source.line_number(edge.span.start) == source.line_number(self.peek(next + 1).span.start) => {}
+            RBrace if indent.len() < header.len() && header.starts_with(indent) => {}
+            _ => return Option::None,
+        }
+        // Leave the last line break in place, keeping its comment inside the arm.
+        let at = colon.end as usize;
+        let last = self.peek(end - 1).span.end as usize;
+        let tail = source.src.get(last..edge.span.start as usize)?;
+        let stop = last + tail.find('\n')?;
+        let old = source.src.get(at..stop)?;
+        let (old, nl) = old.strip_suffix('\r').map_or((old, "\n"), |s| (s, "\r\n"));
+        let new = format!(" {{{old}{nl}{header}}}");
+        Some(Fix { line: 0, at, old: old.into(), new })
+    }
+
     fn recover_braced_catch_arm(&mut self) -> bool {
         use TokKind::*;
         if !self.at(&Colon) { return false; }
@@ -295,7 +351,12 @@ impl Parser<'_> {
         }
         if end == 0 { return false; }
         let code = if hard_nl { "E016" } else { "E010" };
-        self.diags.error(code, self.cur().span, "inside a braced catch, write 'tag: { ... }' for a multi-line arm");
+        let msg = "inside a braced catch, write 'tag: { ... }' for a multi-line arm";
+        if let Some(fix) = self.braced_catch_fix(end) {
+            self.diags.error_fix(code, self.cur().span, msg, fix);
+        } else {
+            self.diags.error(code, self.cur().span, msg);
+        }
         self.prev_span = self.peek(end - 1).span;
         self.pos += end;
         true

@@ -383,7 +383,12 @@ recover_braced_catch_arm(p *Parser) bool uses alloc mem io:
   else: break
  if end==0: return false
  code=if hard_nl: "E016" else: "E010"
- p.perr("inside a braced catch, write 'tag: { ... }' for a multi-line arm",code)
+ msg="inside a braced catch, write 'tag: { ... }' for a multi-line arm"
+ if edit=diag_catch_group.braced_catch_fix(p,end):
+  stop,text=edit
+  t=p.cur()
+  err_fix_at(p.ctx,code,p.file,t.line,t.col,msg,FX_REPLACE,t.start+1,text,stop)
+ else: p.perr(msg,code)
  p.pos+=end
  true
 
