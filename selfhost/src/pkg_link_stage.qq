@@ -1,9 +1,8 @@
 /// Validates and snapshots declared C inputs without executing package scripts.
 
 import pkg_cache;import pool.*;import source_path;import std/fs;import std/map
-import std/os;import std/str;import std/toml
+import std/os;import std/str
 
-const MAX_LINK_ITEMS=256
 const MAX_LINK_INPUT_ENTRIES=65536
 
 struct LinkSpec:
@@ -105,17 +104,6 @@ test "bundle paths reject sensitive components":
  assert(!bundle_path("src/.eNv-secret/bridge.c",false))
  assert(!bundle_path("include/",true))
  assert(bundle_path("src/bridge.c",false))
-
-add_bundle(sp *Pool,out *Vec<str>,raw,field str,err *str,is_dir bool) bool uses io alloc mem:
- vals=vec.new<str>();storage=str.buf_new()
- toml.parse_str_array(raw,&vals,&storage) !_ { *err=join2(sp,"link_bad_",field);return false}
- if vals.len>MAX_LINK_ITEMS { *err="link_item_limit";return false}
- seen=map.str_new()
- for path in vals:
-  if !bundle_path(path,is_dir) { *err=join3(sp,"link_bad_",field,join2(sp,":",path));return false}
-  if seen.has(path) { *err=join3(sp,"link_duplicate_",field,join2(sp,":",path));return false}
-  seen.set(path,1);out.push(sp.dup(path))
- true
 
 _input_path(sp *Pool,root,rel str,is_dir bool,err *str) str uses io alloc mem:
  if is_dir&&rel==".":

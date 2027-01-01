@@ -12,21 +12,29 @@ const MAX_LINK_ITEMS=256
 pkg new_spec() LinkSpec: pkg_link_stage.new_spec()
 pkg cleanup_stage(root str) uses io alloc: pkg_link_stage.cleanup_tree(root)
 
-_add(sp *Pool,out *Vec<str>,raw,field str,err *str,is_dir bool=false) bool uses alloc:
- vals=vec.new<str>();storage=str.buf_new()
+_valid_item(field,s str) bool uses io alloc mem:
+ if field=="search": return c_link.valid_link_dir(s)
+ if field in "c_sources","include_dirs": return bundle_path(s,field=="include_dirs")
+ if !c_link.valid_link_lib(s): return false
+ if field=="libs": return true
+ // pkg-config treats a .pc suffix as a request to open a file directly.
+ s[0]!='_'&&str.is_alnum(s[0])&&(s.len<3||!str.eq_ignore_ascii(s[s.len-3..],".pc"))
+
+_add(sp *Pool,out *Vec<str>,raw,field str,err *str) bool uses io alloc mem:
+ use storage=str.buf_new()
+ use vals=vec.new<str>()
  toml.parse_str_array(raw,&vals,&storage) !_ { *err=join2(sp,"link_bad_",field);return false}
- if vals.len > MAX_LINK_ITEMS { *err="link_item_limit";return false}
- seen=map.str_new()
+ if vals.len>MAX_LINK_ITEMS { *err="link_item_limit";return false}
+ use seen=map.str_new()
+ start=out.len
  for s in vals:
-  valid=if is_dir: c_link.valid_link_dir(s) else: c_link.valid_link_lib(s)
-  if valid&&(field in "pkg_config","pkg_config_headers"):
-   // pkg-config treats a .pc suffix as a request to open a file directly.
-   valid=s[0]!='_'&&str.is_alnum(s[0])&&(s.len<3||!str.eq_ignore_ascii(s[s.len-3..],".pc"))
-  if !valid { *err=join3(sp,"link_bad_",field,join2(sp,":",s));return false}
-  if seen.has(s)&&(field!="libs"||out.len==0||out[out.len-1]==s):
-   *err=join3(sp,"link_duplicate_",field,join2(sp,":",s))
-   return false
-  seen.set(s,1);out.push(sp.dup(s))
+  if !_valid_item(field,s) { *err=join3(sp,"link_bad_",field,join2(sp,":",s));return false}
+  // Repeating an archive after another library can resolve a later reference.
+  duplicate=if field=="libs": out.len>start&&out[out.len-1]==s else: seen.has(s)
+  if duplicate { *err=join3(sp,"link_duplicate_",field,join2(sp,":",s));return false}
+  item=sp.dup(s)
+  if field!="libs": seen.set(item,1)
+  out.push(item)
  true
 
 // A quoted TOML key can spell link with a Unicode escape.
@@ -37,7 +45,7 @@ pkg struct LinkSite: key,package str,line uint,granted bool
 parse(sp *Pool,text str,out *LinkSpec,err *str,dependency str="",
  sites ?*Vec<LinkSite> =none) bool uses io alloc mem:
  count=0
- doc=toml.parse(text) !_ { *err="bad_link_manifest";return false}
+ use doc=toml.parse(text) !_ { *err="bad_link_manifest";return false}
  seen=false
  for i..doc.len():
   section=doc.section(i)
@@ -54,23 +62,17 @@ parse(sp *Pool,text str,out *LinkSpec,err *str,dependency str="",
   if doc.kind(i)==toml.TK_TABLE&&section=="link": seen=true
   if doc.kind(i)!=toml.TK_KV||section!="link": continue
   if !seen { *err="link_bad_table";return false}
-  if !(key in "libs","pkg_config","search","c_sources","include_dirs","pkg_config_headers") {
-   *err=join2(sp,"link_unknown_key:",key);return false
-  }
+  items=if key=="libs": &out.libs
+  elif key=="pkg_config": &out.pkg_config
+  elif key=="pkg_config_headers": &out.pkg_config_headers
+  elif key=="search": &out.search
+  elif key=="c_sources": &out.c_sources
+  elif key=="include_dirs": &out.include_dirs
+  else:
+   *err=join2(sp,"link_unknown_key:",key)
+   return false
   if doc.val_kind(i)!=.array { *err=join2(sp,"link_bad_",key);return false}
-  raw=doc.val(i)
-  if key=="libs":
-   if !_add(sp,&out.libs,raw,key,err): return false
-  elif key=="pkg_config":
-   if !_add(sp,&out.pkg_config,raw,key,err): return false
-  elif key=="pkg_config_headers":
-   if !_add(sp,&out.pkg_config_headers,raw,key,err): return false
-  elif key=="search":
-   if !_add(sp,&out.search,raw,key,err,true): return false
-  elif key=="c_sources":
-   if !add_bundle(sp,&out.c_sources,raw,key,err,false): return false
-  elif key=="include_dirs":
-   if !add_bundle(sp,&out.include_dirs,raw,key,err,true): return false
+  if !_add(sp,items,doc.val(i),key,err): return false
   if rows=sites:
    total=out.items()
    if total>count: rows.push(LinkSite{key=join2(sp,"link.",key) line=doc.line(i)})
