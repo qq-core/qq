@@ -55,7 +55,8 @@ pub fn run(prog: &MirProgram, entry: FnId) -> RunResult {
 }
 
 pub fn run_opts(prog: &MirProgram, entry: FnId, args: &[String], allow_os: bool) -> RunResult {
-    let (mut res, streams) = run_bytes(prog, entry, args, allow_os, false);
+    let host = if allow_os { Host::Full } else { Host::None };
+    let (mut res, streams) = run_bytes(prog, entry, args, host, false);
     // Convert only after all writes. A code point may span more than one write.
     [res.stdout, res.stderr] = streams.map(|v| String::from_utf8(v)
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
@@ -63,13 +64,26 @@ pub fn run_opts(prog: &MirProgram, entry: FnId, args: &[String], allow_os: bool)
 }
 
 pub(crate) fn run_cli(prog: &MirProgram, entry: FnId, args: &[String]) -> RunResult {
-    run_bytes(prog, entry, args, true, true).0
+    run_bytes(prog, entry, args, Host::Full, true).0
+}
+
+enum Host { None, HashSeed, Full }
+
+// A shared test may initialize maps, but must defer guest I/O to an isolated run.
+// Drop captured output immediately. Test reports need only status and step counts.
+pub(crate) fn probe_test(prog: &MirProgram, entry: FnId) -> Option<RunResult> {
+    let result = run_bytes(prog, entry, &[], Host::HashSeed, false).0;
+    match result.trapped {
+        // Arena exhaustion, stack or runtime limit, host access and step limit.
+        Some(TRAP_OOM | 0x22 | 0x24 | 0xff) => None,
+        _ => Some(result),
+    }
 }
 
 fn run_bytes(
-    prog: &MirProgram, entry: FnId, args: &[String], allow_os: bool, stream: bool,
+    prog: &MirProgram, entry: FnId, args: &[String], host: Host, stream: bool,
 ) -> (RunResult, [Vec<u8>; 2]) {
-    let mut vm = match Vm::new(prog, args, allow_os) {
+    let mut vm = match Vm::new(prog, args, host) {
         Ok(vm) => vm,
         Err(code) => return (RunResult { trapped: Some(code), ..Default::default() }, Default::default()),
     };
@@ -98,7 +112,7 @@ pub(crate) struct Vm<'a> {
     pub(crate) heap_end: u64,
     pub(crate) heap_live: Vec<u8>,
     pub(crate) sp: u64,
-    allow_os: bool,
+    host: Host,
     pub(crate) live: HashMap<u64, (usize, usize)>,
     pub(crate) free_list: Vec<(u64, usize)>,
     pub(crate) files: HashMap<i64, File>,
@@ -125,7 +139,7 @@ struct Frame {
 enum StepAct { Next, Call { fn_idx: usize, args: Vec<u64>, dst: Option<Local>, err: Option<Local>, ret_val: bool } }
 
 impl<'a> Vm<'a> {
-    fn new(prog: &'a MirProgram, args: &[String], allow_os: bool) -> Result<Self, u32> {
+    fn new(prog: &'a MirProgram, args: &[String], host: Host) -> Result<Self, u32> {
         let ro_start = RODATA_OFF as usize;
         let data_end = ro_start.checked_add(prog.rodata.len()).ok_or(TRAP_OOM)?;
         let mut cur = data_end.checked_next_multiple_of(8).ok_or(TRAP_OOM)?;
@@ -151,7 +165,7 @@ impl<'a> Vm<'a> {
         Ok(Self {
             prog, mem, ro_end, globals_base: MEM_BASE + globals_off as u64, argv,
             heap_base: heap_off, heap_end, heap_live: Vec::new(), sp,
-            allow_os, live: HashMap::new(), free_list: Vec::new(), files: HashMap::new(),
+            host, live: HashMap::new(), free_list: Vec::new(), files: HashMap::new(),
             socks: HashMap::new(), next_sync: 1, start: Monotonic::now(), res: RunResult::default(),
             streams: Default::default(), stream: false, stdin: None,
         })
@@ -165,7 +179,7 @@ impl<'a> Vm<'a> {
     }
 
     #[inline]
-    pub(crate) fn require_os(&mut self) -> Option<()> { if self.allow_os { Some(()) } else { self.trap(0x24) } }
+    pub(crate) fn require_os(&mut self) -> Option<()> { if matches!(self.host, Host::Full) { Some(()) } else { self.trap(0x24) } }
 
     pub(crate) fn tr<T>(&mut self, opt: Option<T>, code: u32) -> Option<T> { opt.or_else(|| self.trap(code)) }
 
@@ -394,7 +408,10 @@ impl<'a> Vm<'a> {
             Umulh => Some(((u128::from(arg(0)) * u128::from(arg(1))) >> 64) as u64),
             SysRandom => { self.require_os()?; self.rt_sys_random(arg(0), arg(1)) }
             ClockMs => { self.require_os()?; Some(crate::interp_rt::clock_ms(arg(0) != 0) as u64) }
-            HashSeed => { self.require_os()?; crate::sha256::process_hash_seed().or_else(|| self.trap(0x22)) }
+            HashSeed => {
+                if !matches!(self.host, Host::HashSeed) { self.require_os()?; }
+                crate::sha256::process_hash_seed().or_else(|| self.trap(0x22))
+            }
             Sha256Block => self.rt_sha256_block(arg(0), arg(1)),
             Udp | TcpListen | TcpLocalPort | TcpAccept | TcpConnect => { self.require_os()?; self.rt_socket(func, a) }
             FdSetNonblock => { self.require_os()?; Some(self.rt_fd_set_nonblock(arg(0) as i64, arg(1))) }

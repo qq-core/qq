@@ -180,7 +180,9 @@ exit_caller(s str,i,d uint,skip bool) uint:
 
 
 def tests(compiler, target, files, *, verify_output=False):
-    count = run_tests(compiler, target, files, "--warn-leaks", verify_output=verify_output)
+    # Compile sibling interpreter suites together. Each case still gets a fresh VM.
+    image = ("--shared-image",) if target == "interp" and len(files) > 1 else ()
+    count = run_tests(compiler, target, files, "--warn-leaks", *image, verify_output=verify_output)
     print(f"{target} passed {count} tests", flush=True)
 
 

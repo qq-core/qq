@@ -138,6 +138,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq guide [std] [mod...] (via bin/qq)\n  \
            qq std [module]\n  \
            qq audit [--json] [files...]\n  \
+           qqc test -t interp --shared-image [files...] (allow siblings to share layout and IDs)\n  \
            qq cost [--fn Name] [--json] [files...]\n  \
            qq safety [--json] [files...]\n  \
            qq map [--json] [--summary] [--module m] [--no-verify] [--lines] [files...]\n  \

@@ -32,12 +32,19 @@ def explicit_siblings(root, sdk, run, cases, stage0):
     paths = ('last.qq', 'plain.qq', 'first.qq')
     same = [('last.qq', 'same', True), ('first.qq', 'same', True)]
     failed = [('last.qq', 'fail', False)]
-    for target in ('interp', 'native'):
-        result = run(*paths, '-k', 'same', target=target)
+
+    def batches(*args, **kwargs):
+        yield run(*args, **kwargs)
+        if stage0:
+            yield run('--shared-image', *args, **kwargs)
+
+    require(cases(run(*paths, '-k', 'same', target='native'), passed=2) == same)
+    for result in batches(*paths, '-k', 'same'):
         require(cases(result, passed=2) == same, result)
-    result = run(*paths, '--fail-only')
-    require(cases(result, passed=2, failed=1) == failed, result)
-    require(cases(run(*paths, 'first.qq', '-k', 'same'), passed=2) == same)
+    for result in batches(*paths, '--fail-only'):
+        require(cases(result, passed=2, failed=1) == failed, result)
+    for result in batches(*paths, 'first.qq', '-k', 'same'):
+        require(cases(result, passed=2) == same, result)
 
     # The second file has no import. Neither argument order can make the nested module visible.
     put(root / 'absent.qq', 'test "same": assert(answer.value()==42)\n')
@@ -48,16 +55,107 @@ def explicit_siblings(root, sdk, run, cases, stage0):
         bad_cases = cases(alone, passed=0, failed=1)
         require(alone.stderr and (bad != 'absent.qq' or 'E108' in alone.stderr), alone)
         for order in (('first.qq', bad), (bad, 'first.qq')):
-            batch = run(*order)
             want = same[1:] + bad_cases if order[0] == 'first.qq' else bad_cases + same[1:]
-            require(cases(batch, passed=1, failed=1) == want and batch.stderr == alone.stderr, batch)
+            for batch in batches(*order):
+                require(cases(batch, passed=1, failed=1) == want and batch.stderr == alone.stderr, batch)
+
+    if stage0:
+        # A root can observe function numbers, file IDs and literal addresses.
+        def ordered(left, right):
+            put(root / 'left.qq', left)
+            put(root / 'right.qq', right)
+            files = ('left.qq', 'right.qq')
+            alone = {file: run(file) for file in files}
+            for result in alone.values():
+                cases(result, passed=1)
+            for order in (files, files[::-1]):
+                result = run(*order)
+                expected = [json.loads(alone[file].stdout)['cases'][0] for file in order]
+                require(result.returncode == 0 and json.loads(result.stdout)['cases'] == expected, result)
+
+        callback = 'f() uint: 1\ntest "callback": assert((f as uint)==1)\n'
+        ordered(callback, callback)
+        # A reflected generic origin records the declaring file before lowering.
+        origin = 'struct Box<T>: value T\ntest "origin": assert((Box<uint>.origin_id>>32)==1)\n'
+        ordered(origin, origin)
+        put(root / 'words.qq', 'first<T>(x T) str: "before"\nlast<T>(x T) str: "repeated"\n')
+        ordered('import words\ntest "first": assert(words.last<byte>(1).len==8)\n',
+                'import words\ntest "last":\n x=words.first<uint>(1)\n y=words.last<byte>(1)\n'
+                ' assert((x.ptr as uint)<(y.ptr as uint))\n')
+
+        # Only the second file instantiates a second vtable. A single image installs both
+        # before either test runs, with a fresh counter for every case.
+        put(root / 'reader.qq', 'iface Reader: value() uint\nstruct Cell<T>: n T\nCell<T>.value() uint: n as uint\n'
+            'mut count uint=0\nread<T>(x T) uint uses state:\n count++\n c=Cell<T>{x}\n r Reader=&c\n r.value()+count\n')
+        files = ('left.qq', 'right.qq')
+        fresh = 'import reader\ntest "fresh": assert(reader.read<uint>(7)==8)\n'
+        put(root / files[0], fresh)
+        put(root / files[1], fresh + 'test "extra": assert(reader.read<byte>(3)==4)\n')
+        isolated = json.loads(run(files[0]).stdout)['cases'][0]
+        for order in (files, files[::-1]):
+            result = run('--shared-image', *order)
+            expected = [(f, name, True) for f in order for name in (['fresh', 'extra'] if f == files[1] else ['fresh'])]
+            require(cases(result, passed=3) == expected, result)
+            if os.name != 'nt':
+                costs = [r['detail'] for r in json.loads(result.stdout)['cases'] if r['name'] == 'fresh']
+                require(costs[0] == costs[1] != isolated['detail'], result)
+        # A filtered sibling can install a native method with the same call signature.
+        # Its presence must never turn a failing interpreter case into a successful skip.
+        put(root / files[0], 'import reader\ntest "keep": assert(reader.read<uint>(7)==7)\n')
+        put(root / files[1], 'iface Worker: value() uint uses mem sync\nstruct Job: n uint\nwork(x uint): _=x\n'
+            'Job.value() uint uses mem sync:\n h=thread_spawn(work,n)\n if h!=0: _=thread_join(h)\n n\n'
+            'test "other":\n j=Job{3}\n w Worker=&j\n assert(w.value()==3)\n')
+        for order in (files, files[::-1]):
+            for flags in ((), ('--release',)):
+                result = run('--shared-image', *flags, *order, '-k', 'keep')
+                require(cases(result, passed=0, failed=1) == [(files[0], 'keep', False)], result)
+                mixed = run('--shared-image', *flags, *order)
+                plain = run(*flags, *order)
+                require(mixed.returncode == plain.returncode == 1 and mixed.stdout == plain.stdout, mixed)
+
+        # Each 9 MiB global fits alone. Even a filtered sibling occupies the shared arena.
+        for module, file, name in zip(('one', 'two'), files, ('keep', 'other')):
+            put(root / (module + '.qq'), 'mut _g byte[9437184]\nread() byte uses state: _g[0]\n')
+            put(root / file, f'import {module}\ntest "{name}": assert({module}.read()==0)\n')
+        for order in (files, files[::-1]):
+            for args in (('-k', 'keep'), ()):
+                plain = run(*order, *args)
+                result = run('--shared-image', *order, *args)
+                cases(result, passed=1 if args else 2)
+                require(result.stdout == plain.stdout, result)
+
+        # Startup fits. A later stack frame or heap allocation still needs its own headroom.
+        for body in ('test "frame":\n data byte[8388608]\n data[7]=19\n assert(data[7]==19)\n',
+                     'test "allocate":\n trust:\n  p=alloc(8388608)\n  free(p)\n'):
+            put(root / files[1], body)
+            for order in (files, files[::-1]):
+                result = run('--shared-image', *order)
+                cases(result, passed=2)
+                require(result.stdout == run(*order).stdout, result)
+
+        # A later fallback must never repeat a previous file creation.
+        put(root / files[0], 'import one\ntest "create":\n assert(one.read()==0)\n'
+            ' fd=open_fd("once",4,0o600)\n assert(fd>=0&&close_fd(fd as uint)==0)\n')
+        result = run('--shared-image', *files)
+        cases(result, passed=2)
+        require((root / 'once').is_file(), result)
+
+        # An exit status may have the same number as a trap.
+        put(root / files[0], 'test "stop": exit(36)\n')
+        put(root / files[1], 'test "low byte": exit(256)\n')
+        result = run('--shared-image', *files)
+        cases(result, passed=1, failed=1)
+        require('exit=36' in json.loads(result.stdout)['cases'][0]['detail'], result)
+
+        for result in (run('--shared-image', *files, target='native'), run('--shared-image', '--diff', *files)):
+            require(result.returncode == 2 and '--shared-image' in result.stderr, result)
 
     # Distinct imports with the same stem keep their own bindings in either order.
     put(root / 'other' / 'answer.qq', 'value() uint: 7\n')
     put(root / 'second.qq', 'import other/answer\ntest "same": assert(answer.value()==7)\n')
     for order in (('first.qq', 'second.qq'), ('second.qq', 'first.qq')):
-        result = run(*order)
-        require(cases(result, passed=2) == [(file, 'same', True) for file in order], result)
+        for result in batches(*order):
+            require(cases(result, passed=2) == [(file, 'same', True) for file in order], result)
 
     # A local file named mock must not hide the SDK guard. Startup code belongs to its own driver.
     put(root / 'mock.qq', 'test "local": assert(true)\n')
@@ -66,8 +164,8 @@ def explicit_siblings(root, sdk, run, cases, stage0):
     put(root / 'started.qq', 'mut data uint = _startup()\n_startup() uint: 34\ntest "startup": assert(data==34)\n')
     isolated = [('timers.qq', 'guard'), ('started.qq', 'startup')]
     for file, name in isolated:
-        result = run('mock.qq', file)
-        require(cases(result, passed=2) == [('mock.qq', 'local', True), (file, name, True)], result)
+        for result in batches('mock.qq', file):
+            require(cases(result, passed=2) == [('mock.qq', 'local', True), (file, name, True)], result)
 
     if stage0:
         # Stage 0 counts initialization in the per-case step budget, even for a literal.

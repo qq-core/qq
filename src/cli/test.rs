@@ -234,28 +234,9 @@ fn siblings(files: &[PathBuf]) -> bool {
 }
 
 pub(super) fn can_share(c: &crate::check::Checked, roots: usize) -> bool {
-    // The interpreter runs every initializer and vtable store before counting a test's steps.
-    if !c.externs.is_empty() || !c.vtables.is_empty() || c.fns.iter().any(|f| f.module < roots && f.is_main()) {
-        return false;
-    }
-    if c.globals.is_empty() { return true; }
-    if c.globals.iter().any(|g| g.init.is_some_and(|e|
-        !matches!(c.program.arena.get_expr(e).0, crate::ast::Expr::Int(_)))) { return false; }
-    // Share only state that each root would load on its own.
-    let modules = &c.program.modules;
-    let mut seen = vec![false; modules.len()];
-    let mut pending = Vec::new();
-    for root in 0..roots {
-        seen.fill(false);
-        pending.push(root);
-        while let Some(i) = pending.pop() {
-            if seen[i] { continue; }
-            seen[i] = true;
-            pending.extend(modules[i].imports.iter().filter_map(|item| item.target));
-        }
-        if c.globals.iter().any(|g| !seen[g.module]) { return false; }
-    }
-    true
+    // Keep root entry points, native bindings and executable initializers in their own drivers.
+    c.externs.is_empty() && !c.fns.iter().any(|f| f.module < roots && f.is_main()) && c.globals.iter().all(|g|
+        g.module >= roots && g.init.is_none_or(|e| matches!(c.program.arena.get_expr(e).0, crate::ast::Expr::Int(_))))
 }
 
 pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
@@ -263,6 +244,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let (mut jsonl, mut freestanding) = (false, false);
     let mut target = None;
     let mut filter = "";
+    let mut shared_image = false;
     let mut link_args = Vec::new();
     let mut ai = 0;
     while ai < args.len() {
@@ -276,6 +258,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                 Ok(t) => target = Some(t),
                 Err(e) => { eprintln!("{e}"); return 2; }
             },
+            "--shared-image" => shared_image = true,
             "--diff" => diff = true,
             "--release" => release = true,
             "--unchecked" => unchecked = true,
@@ -301,6 +284,10 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         }
         ai += 1;
     }
+    if shared_image && (diff || target != Some(backend::Target::Interp)) {
+        eprintln!("qq test: --shared-image requires -t interp");
+        return 2;
+    }
     if json && jsonl {
         eprintln!("qq test: choose either --json or --jsonl");
         return 2;
@@ -313,7 +300,9 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         return 2;
     }
     let mut report = if json { Report::Json { started: false } } else if jsonl { Report::Lines } else { Report::Text };
-    let mut share = link_args.is_empty() && siblings(&files);
+    // Roots can observe file and type IDs during checking and addresses during execution.
+    // Only explicit interpreter batches may share a layout. Every test still gets a fresh VM.
+    let mut share = shared_image && siblings(&files);
     let roots = if files.is_empty() { project_tests() } else { expand_test_paths(files) };
     let files = match roots {
         Ok(roots) => roots,
@@ -355,18 +344,31 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             paths.push(&group[module]);
             true
         });
-        // Link and driver failures belong to this selection. Do not retry them as separate builds.
-        if group.len() > 1 { pending = &[]; }
-        let Some(&file) = paths.first() else { continue };
+        let Some(&file) = paths.first() else {
+            if group.len() > 1 { break; }
+            continue;
+        };
         let entries: Vec<_> = mir.tests.iter().map(|(_, fid)| *fid).collect();
         // Include startup and function values, just as the test driver does.
         let live = mir::reachable_fns(&mir, &entries);
         mir::optimize_live(&mut mir, &live, checked);
         if !unchecked { crate::verify::eliminate_live(&mut mir, Some(&live)); }
         let native = native_mask(&mir, &live, target);
+        let needs_native = entries.iter().any(|id| native[id.0 as usize]);
+        let mut shared = Vec::new();
+        if group.len() > 1 {
+            // Sibling vtables can change native dispatch. The combined image also leaves
+            // less room for the stack and heap. Publish nothing until every probe finishes.
+            if needs_native { continue; }
+            let Some(results) = entries.iter().map(|&id| interp::probe_test(&mir, id)).collect::<Option<Vec<_>>>()
+                else { continue };
+            shared = results;
+            pending = &[];
+        }
+        let mut shared = shared.into_iter();
         let mut c_bin = None;
 
-        if diff || (!interp_only && entries.iter().any(|id| native[id.0 as usize])) {
+        if diff || (!interp_only && needs_native) {
             let mut args = link_args.clone();
             let _stage = match super::link_args::manifest(file, &packages, true, "2", false) {
                 Ok(links) => super::link_args::append_collected(links, &mut args),
@@ -409,7 +411,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                     Err((tag, e)) => { ok = false; notes.push(format!("{tag} err: {e}")); }
                 }
             } else {
-                let r = interp::run_opts(&mir, *fid, &[], true);
+                let r = shared.next().unwrap_or_else(|| interp::run_opts(&mir, *fid, &[], true));
                 if let Some(reason) = test_failure(&mir, &r) {
                     ok = false;
                     notes.push(format!("interp failed: {reason}"));
