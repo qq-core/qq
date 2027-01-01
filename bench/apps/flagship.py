@@ -28,7 +28,8 @@ from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
 ROOT = HERE.parents[1]
 APPS = {
-    "gzip": ("main.qq", "cli.qq", "stream.qq"), "rg": ("search.qq", "ignore.qq"), "http": ("http.qq",),
+    "gzip": ("main.qq", "cli.qq", "stream.qq"),
+    "rg": ("search.qq", "ignore.qq", "ignore_class.qq"), "http": ("http.qq",),
     "hash": ("hash.qq",), "data": ("data.qq",),
 }
 QQ_PROGRAMS = ("qq",)

@@ -23,16 +23,20 @@ class SourceLimitsTest(TestCase):
         with TemporaryDirectory() as tmp:
             rg = Path(tmp) / "rg"
             rg.mkdir()
-            search, ignore = rg / "search.qq", rg / "ignore.qq"
+            search, *helpers = (rg / name for name in flagship.APPS["rg"])
             search.write_text("// example\n" * 500)
             limit = "// " + "a" * 117
-            ignore.write_text(limit + "\n")
+            for path in helpers:
+                path.write_text(limit + "\n")
             with patch.object(flagship, "run", return_value=SimpleNamespace(stdout=SAFETY)) as run:
                 flagship.check_qq(Path("qq"), search)
                 run.reset_mock()
-                ignore.write_text(limit + "b\n")
-                with self.assertRaisesRegex(ValueError, "ignore.qq line 1 has 121 columns"):
-                    flagship.check_qq(Path("qq"), search)
+                for path in helpers:
+                    with self.subTest(name=path.name):
+                        path.write_text(limit + "b\n")
+                        with self.assertRaisesRegex(ValueError, f"{path.name} line 1 has 121 columns"):
+                            flagship.check_qq(Path("qq"), search)
+                        path.write_text(limit + "\n")
                 run.assert_not_called()
 
     def test_rejects_overlong_primary_module(self):
@@ -59,7 +63,8 @@ class SourceLimitsTest(TestCase):
             app.mkdir()
             (root / "std").mkdir()
             qq, library = root / "qq", root / "std/str.qq"
-            files = [qq, library, app / "search.qq", app / "ignore.qq"]
+            # Discover the real sources independently of the driver's list.
+            files = [qq, library, *(app / path.name for path in (flagship.HERE / "rg").glob("*.qq"))]
             for path in files:
                 path.write_bytes(b"old")
 
