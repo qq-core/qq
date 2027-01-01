@@ -208,7 +208,7 @@ def check_compiler_imports(binaries, sdk):
             "contract", "elf_dyn", "elf_versions", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn",
             "mc_a64", "mc_rv32",
             "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_wasm", "mc_x64", "pe_iat", "refine", "rel", "report",
-            "scan", "smt", "x64_decode", "x64_index", "x64_loops", "x64_return", "x64_scalar", "x64_state",
+            "rv32_replay", "scan", "smt", "x64_decode", "x64_index", "x64_loops", "x64_return", "x64_scalar", "x64_state",
         ),
         "a64": (
             "asm", "atomic", "byte", "cfi", "checked_read", "crc", "div", "div_pair", "ext_call", "f32", "fp_peep",
