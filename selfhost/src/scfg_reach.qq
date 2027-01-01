@@ -97,8 +97,13 @@ pkg join_deps(st *ScfgState,other const *ScfgState) bool uses alloc:
  if n==0: return st.join_targets(other)
  changed=_join_coverage(&st.deps,&other.deps)
  joined=st.join_targets(other)
- // A definite target already covers its field. Preserve its value identity.
- for i..n: if st.deps[i].covered&&(st.deps[i].flags & 2)==0: st.deps[i].covered=false
+ // A definite target needs no witness. Merging targets can also make a conditional witness stale.
+ for i..n:
+  if !st.deps[i].covered: continue
+  conditional=(st.deps[i].flags & 2)!=0
+  if conditional&&covers(st.deps[i]): continue
+  st.deps[i].covered=false
+  if conditional: changed=true
  changed||joined
 
 _join_coverage(left *Vec<ScfgDep>,right const *Vec<ScfgDep>) bool uses alloc:

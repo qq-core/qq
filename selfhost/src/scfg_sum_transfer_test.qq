@@ -5,6 +5,7 @@ import prs
 import scfg_capture
 import scfg_ir
 import scfg_state
+import scfg_reach
 import scfg_lower
 import scfg_lower_util
 import scfg_sum
@@ -122,3 +123,30 @@ _check_slots(sm *Sema,src str) uses alloc mem io:
   use sum=scfg_sum.build_summaries(sm,i!=0)
   assert(!sum.converged&&sum.fns.len==sm.fns.len)
   assert(sum.fns[fid].glob_all&&sum.fns[fid].mut_p==~0)
+
+_coverage_join(n uint,stale bool) uses alloc:
+ use left=scfg_state.state_new()
+ use right=scfg_state.state_new()
+ key=scfg_ir.compose_field_key(8,1)
+ _=left.add_dep(key,45,0,scfg_ir.ScfgSpan{},0)
+ if stale: _=right.add_dep(key,45,9,scfg_ir.ScfgSpan{},0,2)
+ _=right.add_dep(key,46,0,scfg_ir.ScfgSpan{},0)
+ for i..n: _=right.add_dep(300+i,400+i,0,scfg_ir.ScfgSpan{},0)
+ assert(scfg_reach.join_deps(&left,&right))
+ assert(!scfg_reach.join_deps(&left,&right))
+ if !stale:
+  assert(scfg_reach.covers(left.deps[0]))
+  left.deps[0].gen=9
+  assert(scfg_reach.join_deps(&left,&right))
+  assert(!scfg_reach.join_deps(&left,&right))
+ // Refreshing the address alone cannot restore an earlier field proof.
+ left.deps[0].gen=0
+ assert(!scfg_reach.covers(left.deps[0]))
+
+test "conditional field coverage follows the merged generation":
+ for i..2:
+  // Cross both the coverage lookup and the target merge thresholds.
+  _coverage_join(29+i,true)
+  _coverage_join(60+i,true)
+  _coverage_join(30+i,false)
+  _coverage_join(61+i,false)

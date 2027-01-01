@@ -312,7 +312,7 @@ def check_ir_and_transfer(binary):
         cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
     )
     report = json.loads(process.stdout)
-    if process.returncode or (report.get("total"), report.get("passed")) != (5, 5):
+    if process.returncode or (report.get("total"), report.get("passed")) != (6, 6):
         raise AssertionError((binary, "SCFG slot and transfer tests failed", report, process.stderr))
 
 
