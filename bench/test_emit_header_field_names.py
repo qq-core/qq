@@ -29,6 +29,16 @@ struct Platforms:
  TARGET_OS_MAC int, TARGET_IPHONE_SIMULATOR int, TARGET_OS_VENDOR int
 platforms(linux,unix,sun int,WIN32 int) Platforms: Platforms{linux,unix,11,sun,13,17,WIN32,19,23,37,41,43,47,53}
 i386(n int) int: n+3
+packed struct Wire: tag byte, data u32
+struct Options: IN int, qqf_0 int, OUT int, OPTIONAL int, ERROR int, QQ_STATIC int, QQ_ABI_PACKED int
+IN(OUT int) int: OUT+1
+ERROR(x Options) int: x.IN+x.OUT+x.OPTIONAL+x.ERROR
+WIN32(n int) int: n+1
+max(n int) int: n+2
+CreateFile(n int) int: n+3
+struct GetObject: CreateFile int, NO_ERROR int
+capture(CreateFile int,CreateFileA int,NO_ERROR int) GetObject: GetObject{CreateFile,CreateFileA+NO_ERROR}
+TARGET_IPHONE_SIMULATOR(x Wire) u32: x.data
 struct Item: value int
 struct Pair:
  Item Item
@@ -50,6 +60,11 @@ ref_values(a const *Ref) int uses mem: a.Item.value + 10*a.other.value
 text_values(a Text) int: a.qq_str.len as int + 10*a.other.len as int
 byte_values(a ByteView) int: a.qq_slice_u8.len as int + 10*a.qq_bytes.len as int
 QQ_ABI_TYPE(n int) int: n+1
+QQ_EXPORT(n int) int: n+2
+QQ_STATIC(n int) int: n+3
+QQ_API(n int) int: n+4
+QQ_STR_DEFINED(x str) uint: x.len
+QQ_SLICE_u8_DEFINED(x []byte) uint: x.len
 """
 
 LEGACY_TYPES = """\
@@ -85,6 +100,9 @@ CONSUMER = """\
 #ifdef QQ_ABI_TYPE
 #error ABI type helper leaked into the consumer
 #endif
+#ifdef QQ_ABI_PACKED
+#error Packing helper leaked into the consumer
+#endif
 int main(void) {
     std_str_5_Buf a = {3};
     user_std_str_5_Buf b = {7};
@@ -98,6 +116,18 @@ int main(void) {
     if (os.qqf_3 != 29 || os.qqf_4 != 13 || os.qqf_5 != 17) return 8;
     if (os.qqf_6 != 31 || os.qqf_7 != 19 || os.qqf_8 != 23) return 9;
     if (os.qqf_9 != 37 || os.qqf_10 != 41 || os.qqf_11 != 43 || os.qqf_12 != 47 || os.TARGET_OS_VENDOR != 53) return 10;
+#undef IN
+#undef OUT
+#undef OPTIONAL
+#undef ERROR
+    Options opts = {2, 3, 5, 7, 11, 13, 17};
+    if (opts.IN != 2 || opts.qqf_1 != 3 || opts.OUT != 5 || opts.OPTIONAL != 7 || opts.ERROR != 11) return 11;
+    if (opts.QQ_STATIC != 13 || opts.QQ_ABI_PACKED != 17) return 13;
+    if (CreateFile(39) != 42 || QQ_EXPORT(40) != 42 || QQ_STATIC(39) != 42 || QQ_API(38) != 42) return 12;
+#undef GetObject
+#undef NO_ERROR
+    GetObject obj = capture(2, 3, 5);
+    if (obj.CreateFile != 2 || obj.NO_ERROR != 8) return 14;
     Pair pair = make_pair(3, 7, 11);
     if (pair.Item.value != 3 || pair.rest[1].value != 11 || pair_values(pair) != 1173) return 3;
     Ref ref = {&pair.Item, &pair.rest[0]};
@@ -132,12 +162,32 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
         if f"/* qq field {field} */" not in contents:
             raise SystemExit(f"{qq.name} header omitted source field {field}:\n{contents}")
     # Exercise predefined identifiers even on hosts with strict defaults.
-    macros = list(enumerate((*platforms, "i386"), 31))
+    macros = list(enumerate((*platforms, "i386", "IN", "OUT", "OPTIONAL", "ERROR"), 31))
     override = "".join(f"#undef {name}\n#define {name} {value}\n" for value, name in macros)
     changed = " || ".join(f"{name} != {value}" for value, name in macros)
     check = f"#if {changed}\n#error changed platform macros\n#endif\n#undef i386\n"
+    # The caller controls this macro on either side of the include.
+    override += "#define QQ_EXPORT 17\n#define QQ_API extern\n#define QQ_STATIC 1\n"
+    override += "#undef CreateFile\n#define CreateFile CreateFileA\n#define GetObject GetObjectA\n#define NO_ERROR 0\n"
+    override += "#undef max\n#define max(a,b) ((a) + (b))\n#define QQ_ABI_PACKED\n"
+    check += "#if QQ_EXPORT != 17 || QQ_STATIC != 1 || !defined(QQ_API)\n#error changed controls\n#endif\n"
+    check += "#undef QQ_EXPORT\n#undef QQ_STATIC\n#undef QQ_API\n"
+    check += "#if !defined(CreateFile) || !defined(GetObject) || !defined(NO_ERROR)\n#error lost SDK alias\n#endif\n#undef CreateFile\n"
+    check += "#if max(3,4) != 7\n#error changed max macro\n#endif\n#undef max\n"
+    check += "#ifndef QQ_ABI_PACKED\n#error packing macro lost\n#endif\n"
+    check += "#undef QQ_ABI_PACKED\ntypedef char packed_size[sizeof(Wire) == 5 && offsetof(Wire, data) == 1 ? 1 : -1];\n"
+    # Compile the actual DLL wrappers too. Including a header alone only
+    # exercises the public declarations.
+    wrappers = root / (out.stem + "_dll.c")
+    subprocess.run([str(qq), "build", "-t", "dll", "-o", str(wrappers), str(source)],
+                   cwd=root, env=env, check=True, timeout=60)
     for compiler, standard in compilers:
         cpp = standard == "c++11"
+        if not cpp:
+            defines = ["-DWIN32=1", "-DTARGET_IPHONE_SIMULATOR=1", "-DIN=", "-DOUT=", "-DERROR=0",
+                       "-Dmax(a,b)=((a)+(b))", "-DCreateFile=CreateFileA", "-DGetObject=GetObjectA", "-DNO_ERROR=0"]
+            subprocess.run([compiler, "-std=gnu11", *defines, "-fsyntax-only", str(wrappers)],
+                           cwd=root, check=True, timeout=30)
         consumer = out.with_suffix(".cpp" if cpp else ".c")
         executable = out.with_suffix(".test")
         includes = [("file scope", f'#include "{header.name}"\n')]

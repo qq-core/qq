@@ -30,7 +30,9 @@ pkg begin_type_guard(b *str.Buf,prefix str,tag str="",suffix str="") uses alloc:
  b.push("\n#define ");b.push(prefix);b.push(tag);b.push(suffix)
  b.push_byte(' ');b.push(prefix);b.push(tag);b.push(suffix);b.push_byte('\n')
 
-pkg close_record(b *str.Buf,start uint) uses alloc:
+pkg const PACK_TAG="struct QQ_ABI_PACKED"
+
+pkg close_record(b *str.Buf,start uint,is_packed bool) uses alloc:
  use record=str.buf_with_cap(b.len-start)
  record.push(b.as_str()[start..])
  // The declaration includes the name and layout. Keep the guard within 63 characters.
@@ -38,7 +40,13 @@ pkg close_record(b *str.Buf,start uint) uses alloc:
  tag=digest.as_str()[..48]
  b.truncate(start)
  begin_type_guard(b,"QQ_ABI_RECORD_",tag)
- b.push(record.as_str());b.push("#endif\n\n")
+ // Retain the declaration hash shared with older headers. Invoke the
+ // packing macro only where the compiler placed the attribute.
+ if is_packed:
+  pos=PACK_PUSH.len+PACK_TAG.len
+  b.push(record.as_str()[..pos]);b.push("()");b.push(record.as_str()[pos..])
+ else: b.push(record.as_str())
+ b.push("#endif\n\n")
 
 // C11 and C++11 headers put these typedefs in the ordinary identifier namespace.
 pkg header_typedef(s str) bool:
@@ -54,8 +62,10 @@ pkg header_typedef(s str) bool:
 pkg declare_records(b *str.Buf,sm const *Sema,ids const []uint,names const []str) uses alloc:
  for sid in ids:
   nm=names[sid]
+  macro(b,nm,true)
   if sm.structs[sid].is_opaque {b.push("struct ");b.push(nm);b.push(";\n")}
   else {b.push("typedef struct ");b.push(nm);b.push_byte(' ');b.push(nm);b.push(";\n")}
+  macro(b,nm,false)
  if ids.len > 0: b.push_byte('\n')
 
 // Some targets predefine macros outside the reserved namespace. Rename
@@ -67,11 +77,47 @@ pkg predefined(name str) bool:
  name[prefix.len..] in "DRIVERKIT","EMBEDDED","IOS","IPHONE","LINUX","MAC","MACCATALYST","NANO","OSX","SIMULATOR","TV","UIKITFORMAC","UNIX","WATCH","WIN32","WINDOWS"
 
 pkg macro(b *str.Buf,name str,save bool) uses alloc:
+ if name.len==0||name=="defined": return
  b.push(if save: "#pragma push_macro(\"" else: "#pragma pop_macro(\"")
  b.push(name);b.push("\")\n")
  if save {b.push("#undef ");b.push(name);b.push_byte('\n')}
 
-pkg opaque_macros(b *str.Buf,sm const *Sema,ids const []uint,save bool) uses alloc:
+// Protect identifiers where they appear. A platform header may define
+// object aliases for functions, records, parameters or members.
+pkg record_macros(b *str.Buf,sm const *Sema,ids const []uint,names const []str,local Fn(str) bool,save bool) uses alloc:
  for sid in ids:
+  macro(b,names[sid],save)
   st=sm.structs[sid]
-  if st.is_opaque: macro(b,st.name,save)
+  for i..st.f_n:
+   name=sm.sfields[st.f_s+i].name
+   if local(name): macro(b,name,save)
+
+pkg type_macro(b *str.Buf,sm const *Sema,names const []str,tid uint,save bool) uses alloc:
+ t=tid
+ while t!=NO&&sm.tys[t].kind in K_PTR,K_ARRAY,K_SLICE: t=sm.tys[t].a
+ if t!=NO&&sm.tys[t].kind==K_STRUCT: macro(b,names[sm.tys[t].a],save)
+
+// Expand the storage specifier before hiding identifiers in the signature.
+// Restore the caller's macros before checking linkage for the next declaration.
+pkg signature_macros(b *str.Buf,sm const *Sema,names const []str,fid uint,local Fn(str) bool,save bool) uses alloc:
+ f=sm.fns[fid]
+ macro(b,f.name,save)
+ type_macro(b,sm,names,f.ret,save)
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  type_macro(b,sm,names,p.ty,save)
+  if local(p.name): macro(b,p.name,save)
+
+pkg aliases(b *str.Buf,save bool) uses alloc:
+ macro(b,"QQ_ABI_TYPE",save)
+ if save: b.push("#ifdef __cplusplus\n#define QQ_ABI_TYPE(t) qq_slice_::t\n#else\n#define QQ_ABI_TYPE(t) t\n#endif\n\n")
+
+pkg packing(b *str.Buf,save bool) uses alloc:
+ macro(b,"QQ_ABI_PACKED",save)
+ if save:
+  b.push("#if defined(__GNUC__) || defined(__clang__)\n#define QQ_ABI_PACKED() __attribute__((__packed__))\n#else\n#define QQ_ABI_PACKED()\n#endif\n\n")
+
+pkg cxx_alias(b *str.Buf,prefix,name str) uses alloc:
+ b.push("#ifdef __cplusplus\nnamespace qq_slice_ { using ");b.push(prefix);b.push(name)
+ b.push(" = ");b.push(prefix);b.push(name)
+ b.push("; }\n#endif\n\n")
