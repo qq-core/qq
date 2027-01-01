@@ -10,6 +10,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """
+import std/par
+extern reject_starts(on uint) uint uses mem
 extern watch_release(m uint) uint uses mem
 extern check_atomic_gate() int uses sync
 struct Job: mu,cv,phase,n uint
@@ -23,7 +25,19 @@ _worker(p uint) uses sync mem:
  _=atomic_add(&j.n,2)
  mutex_unlock(j.mu)
 
-main() int uses sync mem alloc:
+// A failed start must drop the clone before the caller handles the error.
+_rejected_start(no_result bool) bool uses sync alloc panic:
+ s=par.shared(7)
+ if no_result:
+  _=par.go_void(|v par.Shared<uint>|trap(),s.clone()) !thread: return s.strong_count()==1
+ else:
+  _=par.go(|v par.Shared<uint>|{trap();v},s.clone()) !thread: return s.strong_count()==1
+ false
+
+main() int uses sync mem alloc panic:
+ _=reject_starts(1)
+ if !_rejected_start(false)||reject_starts(1)!=1: return 12
+ if !_rejected_start(true)||reject_starts(0)!=2: return 13
  j=Job{mu=mutex_new() cv=cond_new()}
  _=watch_release(j.mu)
  h=thread_spawn(_worker,(&j) as uint)
@@ -142,6 +156,23 @@ int64_t check_atomic_gate(void){
 """
 
 
+REJECTED_START = """
+#include <errno.h>
+static uint64_t rejecting, refused;
+uint64_t reject_starts(uint64_t on){
+    rejecting=on;
+    return refused;
+}
+static int observed_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg){
+    if(!rejecting)return pthread_create(t,attr,fn,arg);
+    ++refused;
+    return EAGAIN;
+}
+#undef pthread_create
+#define pthread_create observed_create
+"""
+
+
 def check(cc, compiler, tmp):
     src, out, exe = tmp / "sync.qq", tmp / "sync.c", tmp / "sync"
     src.write_text(PROGRAM)
@@ -157,11 +188,11 @@ def check(cc, compiler, tmp):
     gate_end = code.index(undef, helpers) + len(undef)
     for label, condition in (("native", code[branch:line_end]), ("portable", "#if 0")):
         out.write_text(code[:gate] + GATE_OBSERVER + code[gate:branch] + OBSERVER +
-                       condition + code[line_end:gate_end] + GATE_CHECKS + code[gate_end:])
+                       condition + code[line_end:gate_end] + GATE_CHECKS + REJECTED_START + code[gate_end:])
         subprocess.run([cc, "-std=c11", "-O2", "-pthread", "-Werror=address-of-packed-member",
                         out, "-lm", "-o", exe], check=True, timeout=30)
         subprocess.run([exe], check=True, timeout=10)
-        print("PASS", compiler, label, "owner, condition and atomic gate")
+        print("PASS", compiler, label, "owner, condition, atomic gate and rejected starts")
 
 
 def affinity(cc, compiler, tmp):
