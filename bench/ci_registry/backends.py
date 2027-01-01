@@ -140,6 +140,7 @@ def suites(c):
         ("test_win_c11_process", allow_missing),
         ("test_win_child_proc", [*c.sh, "--allow-build-only"]),
         ("test_win_extended_staging", allow_no_wine),
+        ("test_win_print_write", c.sh),
         ("test_win_read_dir_dbcs", allow_no_wine),
         ("test_win_realpath_dbcs", allow_no_wine),
         ("test_win_sqlite_provider", c.sh),
