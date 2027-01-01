@@ -40,6 +40,106 @@ def check_audit_errors(qq, std_dir, cwd):
         raise AssertionError(summary)
 
 
+def check_trust_sites(qq, std_dir, cwd):
+    (cwd / "data.qq").write_text(
+        "@zero_valid\nstruct Item: n uint\n"
+        "@non_exhaustive\n@zero_valid\nenum Kind: First,Second\n"
+    )
+    (cwd / "sample.qq").write_text(
+        'import data\ntest "read":\n x=1\n _=load(&x)\n _=volatile_load(&x)\n'
+        ' _=volatile_load(&x)\ntest "clear":\n x=1\n trust { memzero(&x,8) }\n'
+        'main() uint: 0\n'
+    )
+
+    def report(command, *flags, status=0, path="sample.qq"):
+        return run_json(qq, std_dir, cwd, command, "--json", *flags, path, status=status)
+
+    detail = report("audit")
+    items = [(it["file"], it["line"], it["kind"], it["name"]) for it in detail["items"]]
+    if items != [
+        ("data.qq", 1, "zero_valid", "Item"),
+        ("data.qq", 4, "zero_valid", "Kind"),
+        ("sample.qq", 4, "uses_mem", "test"),
+        ("sample.qq", 4, "test_trust", "test"),
+        ("sample.qq", 5, "uses_mmio", "test"),
+        ("sample.qq", 9, "trust", "test"),
+    ]:
+        raise AssertionError(detail)
+    summary = report("audit", "--summary")
+    if summary != {k: v for k, v in detail.items() if k != "items"} or summary["tcb_files"] != 2:
+        raise AssertionError(summary)
+    roots = report("audit", "--no-deps")
+    if (detail["trust"], roots["trust"], roots["uses_mem"], roots["uses_mmio"]) != (4, 2, 1, 1):
+        raise AssertionError(roots)
+    for flags in ((), ("--tests",)):
+        failed = report("safety", *flags, "--max-trust", "3", status=1)
+        if failed["policy_failures"] != ["--max-trust"] or failed["unsafe_blocks"] != 4:
+            raise AssertionError(failed)
+        if (failed["root_unsafe_blocks"], failed["root_uses_mem"], failed["root_uses_mmio"]) != (2, 1, 1):
+            raise AssertionError(failed)
+        if report("safety", *flags, "--max-trust", "4")["policy_failures"] != []:
+            raise AssertionError(failed)
+
+    # Re-exported functions and lexical bindings can have the same spelling as builtins.
+    (cwd / "leaf.qq").write_text("load(n uint) uint: n\n")
+    (cwd / "middle.qq").write_text("pub import leaf: load\n")
+    (cwd / "names.qq").write_text(
+        'import middle.*\ntest "first": _=load(2)\ntest "shadow":\n asm_u32=load\n _=asm_u32(load(1))\nmain() uint: 0\n'
+    )
+    for flags in ((), ("--no-deps", "middle.qq", "leaf.qq")):
+        if report("audit", *flags, path="names.qq")["items"]:
+            raise AssertionError("ordinary functions counted as builtins")
+    report("safety", "--tests", "--max-trust", "0", path="names.qq")
+
+    # An ordinary constant cannot be called. The builtin still resolves.
+    (cwd / "constant.qq").write_text(
+        'const load uint = 0\ntest "read":\n x=1\n _=load(&x)\nmain() uint: 0\n'
+    )
+    result = report("safety", "--tests", "--max-trust", "0", status=1, path="constant.qq")
+    if result["policy_failures"] != ["--max-trust"] or result["unsafe_blocks"] != 1:
+        raise AssertionError(result)
+
+    # A with block can expose a callable field. A non-callable field still permits a builtin call.
+    (cwd / "fields.qq").write_text(
+        'struct Ops: load fn() uint\nplain() uint: 2\nmake_ops() Ops: Ops{plain}\n'
+        'test "callback":\n r=make_ops()\n with r\n _=load()\n'
+        'struct Data: load str\ntest "read":\n r Data=Data{"ok"}\n with r\n x=1\n _=load(&x)\nmain() uint: 0\n'
+    )
+    fields = report("audit", path="fields.qq")
+    if [(it["line"], it["kind"]) for it in fields["items"]] != [(13, "uses_mem"), (13, "test_trust")]:
+        raise AssertionError(fields)
+    report("safety", "--tests", "--max-trust", "1", path="fields.qq")
+
+    # Named types do not hide the builtin. Imported and global callbacks do.
+    (cwd / "hooks.qq").write_text(
+        "struct Hooks: load fn(uint) uint\nidentity(n uint) uint: n\nmake() Hooks: Hooks{identity}\n"
+    )
+    (cwd / "lookup.qq").write_text(
+        'import hooks\nstruct load: x uint\nstruct Local: load fn(uint) uint\n'
+        'identity(n uint) uint: n\nmut global=Local{identity}\n'
+        'test "imported":\n r=hooks.Hooks{identity}\n with r\n _=load(1)\n'
+        'test "factory":\n r=hooks.make()\n with r\n _=load(1)\n'
+        'test "global":\n with global\n _=load(1)\n'
+        'test "read":\n x=1\n _=load(&x)\nmain() uint: 0\n'
+    )
+    lookup = report("audit", path="lookup.qq")
+    if [(it["line"], it["kind"]) for it in lookup["items"]] != [(19, "uses_mem"), (19, "test_trust")]:
+        raise AssertionError(lookup)
+    report("safety", "--tests", "--max-trust", "1", path="lookup.qq")
+
+    # A deferred expression must retain its enclosing trust and binding scope.
+    chain = " + 1" * 155
+    (cwd / "nested_test.qq").write_text(
+        'identity(n uint) uint: n\ntest "local":\n load=identity\n _=load(1)\n'
+        'test "mixed":\n x=1\n'
+        f' trust {{ _=((volatile_load(&x){chain}){chain}) }}\n'
+        ' _=load(&x)\nmain() uint: 0\n'
+    )
+    nested = report("audit", path="nested_test.qq")
+    if [(it["line"], it["kind"]) for it in nested["items"]] != [(7, "trust"), (8, "uses_mem"), (8, "test_trust")]:
+        raise AssertionError(nested)
+
+
 def check_declared_effects(qq, std_dir, cwd):
     (cwd / "contract.qq").write_text(
         "iface Device:\n"
@@ -185,6 +285,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_audit_tcb_") as tmp:
         check_audit_errors(args.qq.resolve(), args.std.resolve(), Path(tmp))
+        check_trust_sites(args.qq.resolve(), args.std.resolve(), Path(tmp))
         check_declared_effects(args.qq.resolve(), args.std.resolve(), Path(tmp))
         check(args.qq.resolve(), args.std.resolve(), Path(tmp))
     print("audit TCB checks passed")

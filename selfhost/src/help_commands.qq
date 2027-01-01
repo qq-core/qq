@@ -128,7 +128,8 @@ Unchecked operations include mem calls, raw pointer operations and mem casts. Gl
 E131 indicates a possible leak. By default, success allows unknown or assumed obligations.
 --require-proved rejects reported obligations that are unknown or assumed.
 --deny-extern rejects extern functions, including unused declarations.
---max-trust caps trust and trust arena blocks. Policies include loaded dependencies and SDK modules.
+--max-trust counts trust blocks, trust arenas, @zero_valid and tests using raw mem or mmio builtins outside trust.
+Policies include loaded dependencies and SDK modules.
 JSON includes policy_failures when policies are set and source checking runs.
   qq safety --json --deny-extern src/main.qq
 "}
@@ -136,7 +137,8 @@ JSON includes policy_failures when policies are set and source checking runs.
  elif cmd=="cost": Entry{_cost,body=help_pages.cost,prefix=cost.USAGE}
  elif cmd=="audit": Entry{audit.cmd_audit,
   r"usage: qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]
-Report TCB footprint (trust, trust arena, uses mem, extern + req/ens axioms) without typecheck.
+List trust sites, mem and mmio effects, extern functions and contract axioms without type checking.
+The trust count includes @zero_valid declarations and tests with raw mem or mmio builtins outside trust blocks.
   ex: qq audit --summary --no-std src/main.qq
 "}
  elif cmd=="explain": Entry{cmd_explain,

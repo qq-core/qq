@@ -1,0 +1,172 @@
+/// Resolve direct raw builtin calls in tests without checking the program.
+import ast.*
+import pool.*
+
+pkg builtin(nm str) uint: pkg_audit.builtin_effects(tys.builtin_id(nm))
+
+// A test has implicit permissions instead of a written effect list.
+// Resolve builtin candidates once per module and account for each test once.
+pkg struct Tests: bindings Vec<byte>,first uint,shadowed map.U64Map
+Tests.close() uses alloc:
+ bindings.close()
+ shadowed.close()
+
+// Only a record with a field named like a raw builtin can change
+// the result of an unqualified call in a with block.
+_candidate(ctx const *Ctx,d Decl) bool:
+ if d.kind!=DK_STRUCT: return false
+ for j..d.d:
+  nm=ctx.fields[d.c+j].name
+  if (builtin(nm)&(tys.EFF_MEM|tys.EFF_MMIO))!=0: return true
+ false
+
+// The package shape reader keeps
+// function types distinct from ordinary values, including generic fields.
+struct _Fields: typed,returns Vec<uint>,shapes Vec<pkg_shapes.Shape>,sp Pool,edges pkg_shape_import.Table
+_Fields.close() uses alloc:
+ typed.close()
+ returns.close()
+ shapes.close()
+ edges.close()
+ sp.close()
+
+// Read the imported field types and factory results from the same package table.
+_Fields._load(ctx const *Ctx,m Mod,first,n uint) uses alloc mem:
+ for i..m.imp_n:
+  im=ctx.imports[m.imp_s+i]
+  mi=_target(ctx,m,im)
+  if mi>=ctx.mods.len: continue
+  peer=ctx.mods[mi]
+  needed=false
+  for j..peer.decl_n:
+   if _candidate(ctx,ctx.decls[peer.decl_s+j]):
+    needed=true
+    break
+  if !needed: continue
+  use tab=pkg_shapes.record(&sp,&shapes,ctx,peer,&edges)
+  for id,t in ctx.tys:
+   if !(t.kind in TE_NAMED,TE_QUAL,TE_GENERIC): continue
+   name=if t.kind==TE_NAMED: t.s else: t.s2
+   code=tab.types.get(name) else continue
+   owner=if t.kind==TE_NAMED: "" else: t.s
+   if !pkg_policy.matches_import(ctx,im,owner,name): continue
+   if typed.len==0: typed.grow_zeros(ctx.tys.len)
+   typed[id]=code
+  for j..n:
+   e=ctx.exprs[first+j]
+   if !(e.kind in EK_IDENT,EK_FIELD): continue
+   code=tab.functions.get(e.s) else continue
+   if code<=tys.T_BYTES: continue
+   owner=""
+   if e.kind==EK_FIELD:
+    if e.a<first||e.a-first>=n||ctx.exprs[e.a].kind!=EK_IDENT: continue
+    owner=ctx.exprs[e.a].s
+   if !pkg_policy.matches_import(ctx,im,owner,e.s): continue
+   if returns.len==0: returns.grow_zeros(n)
+   returns[j]=code
+
+// A type or a constant can share a builtin name. Only a callable
+// field hides the builtin when the identifier is used as a callee.
+_resolve(ctx const *Ctx,types const []peer_refs.Source,sites []byte,first uint):
+ for i..sites.len:
+  ex=ctx.exprs[first+i]
+  if ex.kind!=EK_CALL||ex.a<first||ex.a-first>=sites.len||ctx.exprs[ex.a].kind!=EK_IDENT: continue
+  src=types[ex.a]
+  if sites[ex.a-first]==peer_refs.FREE||src.frozen&&src.init!=NO: sites[i]=peer_refs.FREE
+  elif src.ty!=NO&&!(ctx.tys[src.ty].kind in TE_FNPTR,TE_CLOSURE): sites[i]=peer_refs.FREE
+  elif src.scalar!=0&&!(src.form in TE_FNPTR,TE_CLOSURE): sites[i]=peer_refs.FREE
+
+_bindings(ctx const *Ctx,m Mod,first,n uint) Vec<byte> uses alloc mem:
+ use fields=_Fields{sp=pool_new() edges=pkg_shape_import.table()}
+ fields._load(ctx,m,first,n)
+ fields._scan(ctx,m,first,n)
+
+_Fields._scan(ctx const *Ctx,m Mod,first,n uint) Vec<byte> uses alloc mem:
+ values=typed.len!=0||returns.len!=0
+ globals=false
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.kind==DK_GLOBAL: globals=true
+  if _candidate(ctx,d): values=true
+ use types=vec.filled<peer_refs.Source>(if values: first+n else: 0,peer_refs.Source{NO NO})
+ use sites=vec.zeros<byte>(n)
+ di=m.decl_s
+ end=di+m.decl_n
+ while di<end:
+  start=di
+  if values&&globals: di=end
+  elif ctx.decls[di].kind==DK_TEST:
+   while di<end&&ctx.decls[di].kind==DK_TEST: di++
+  else:
+   di++
+   continue
+  use counts=map.str_new()
+  use walk=peer_refs.Walk{counts=&counts =first sites=sites.take() fn_idx=NO symbols=pkg_pointer.symbols()
+   =values sources=types[..] summary=values}
+  walk.returns=returns[..]
+  walk.symbols.typed=&typed
+  walk.symbols.shapes=shapes[..]
+  if values: walk.symbols.index(ctx,peer_field_types.ModuleRanges{m.decl_s m.decl_n m.imp_s m.imp_n 0},true)
+  walk.scan(ctx,Mod{file=m.file decl_s=start decl_n=di-start imp_s=m.imp_s imp_n=m.imp_n})
+  use old=mem.replace(&sites,walk.sites.take())
+ if values: _resolve(ctx,types[..],sites[..],first)
+ sites.take()
+
+pkg Tests.free(ctx const *Ctx,mi,id uint) bool uses alloc mem:
+ m=ctx.mods[mi]
+ if bindings.len==0:
+  first=id
+  end=id+1
+  while first>0&&ctx.exprs[first-1].file==m.file: first--
+  while end<ctx.exprs.len&&ctx.exprs[end].file==m.file: end++
+  use old=mem.replace(&bindings,_bindings(ctx,m,first,end-first))
+ if id<first||id-first>=bindings.len||bindings[id-first]!=peer_refs.FREE: return false
+ nm=ctx.exprs[ctx.exprs[id].a].s
+ key=tys.builtin_id(nm)
+ if bound=shadowed.get(key): return bound==0
+ present=_declared(ctx,mi,nm)
+ shadowed.set(key,if present: 1 else: 0)
+ !present
+
+// In parse-only mode resolve a wildcard only among explicit roots.
+_target(ctx const *Ctx,m Mod,im Import) uint uses alloc mem:
+ if im.target!=NO||ctx.scoped_imports: return im.target
+ use sp=pool_new()
+ parent=str.path_dir(ctx.files[m.file].path)
+ path=norm_path(&sp,join3(&sp,parent,"/",im.path))
+ for i,other in ctx.mods:
+  if str.strip_suffix(ctx.files[other.file].path,".qq")==path: return i
+ NO
+
+_callable(ctx const *Ctx,m Mod,nm str) bool:
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.name==nm&&((d.kind in DK_EXTERN,DK_GLOBAL)||d.kind==DK_FN&&ctx.fndecls[d.a].recv.len==0): return true
+ false
+
+// Only unqualified imports can hide a builtin. Follow the public name to
+// its declaration, bounded by the number of loaded modules.
+_declared(ctx const *Ctx,from uint,nm str) bool uses alloc mem:
+ m=ctx.mods[from]
+ if _callable(ctx,m,nm): return true
+ for i..m.imp_n:
+  im=ctx.imports[m.imp_s+i]
+  if !pkg_policy.matches_import(ctx,im,"",nm): continue
+  mi=_target(ctx,m,im)
+  if mi>=ctx.mods.len:
+   if im.kind!=IK_ALL: return true
+   continue
+  for _..ctx.mods.len:
+   if imports.hidden(ctx,from,mi,nm): break
+   peer=ctx.mods[mi]
+   if _callable(ctx,peer,nm): return true
+   next=NO
+   for j..peer.imp_n:
+    edge=ctx.imports[peer.imp_s+j]
+    if edge.reexport&&pkg_policy.matches_import(ctx,edge,"",nm):
+     next=_target(ctx,peer,edge)
+     if next==NO: return true
+     break
+   if next>=ctx.mods.len: break
+   mi=next
+ false

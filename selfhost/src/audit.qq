@@ -7,7 +7,9 @@ struct Counts: trusted, arena, uses_mem, uses_mmio, asm_u32, uses_state, externa
 // Bound the recursive walk by deferring subtrees. NO denotes an expression,
 // otherwise n is the length of a statement range starting at id.
 WALK_DEPTH = 256
-pkg struct Pending: id, n uint
+_ZERO_VALID=7
+_TEST_TRUST=8
+pkg struct Pending: id,n uint,covered bool
 
 struct AW:
  ctx const *Ctx
@@ -23,7 +25,7 @@ pkg Counts.blocks() uint: trusted+arena
 AW.close() uses alloc {items.close();sites.close();names.close()}
 
 _add(w *AW, fi, ln, col, kind uint) uses alloc:
- if kind==1: w.totals.trusted++
+ if kind in 1,_ZERO_VALID,_TEST_TRUST: w.totals.trusted++
  elif kind==2: w.totals.arena++
  elif kind==3: w.totals.uses_mem++
  elif kind==5: w.totals.uses_mmio++
@@ -35,20 +37,20 @@ _add(w *AW, fi, ln, col, kind uint) uses alloc:
 
 // Syntax is borrowed independently of the mutable report. Checked
 // signatures also have access to lowered move literals.
-struct Syntax: ctx const *Ctx,checked ?const *tys.Sema,separate_lambdas bool
+struct Syntax: ctx const *Ctx,checked ?const *tys.Sema,separate_lambdas,in_test,covered bool
 struct Tags: mask uint,pending Vec<Pending>
 
 Tags.close() uses alloc: pending.close()
 
-Tags._site(fi,ln,col,kind uint):
+Tags._site(fi,ln,col,kind uint,call uint=NO):
  if kind==1: mask|=1
  elif kind==2: mask=3
 
-struct Site: fi,ln,col,kind uint
+struct Site: fi,ln,col,kind,call uint
 struct Sites: pending Vec<Pending>,found Vec<Site>
 
 Sites.close() uses alloc {pending.close();found.close()}
-Sites._site(fi,ln,col,kind uint) uses alloc: found.push(Site{fi ln col kind})
+Sites._site(fi,ln,col,kind uint,call uint=NO) uses alloc: found.push(Site{fi ln col kind call})
 
 _ids<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
  for i..n: _expr(tree,w,tree.ctx.ids[s+i],d)
@@ -70,7 +72,9 @@ _branch<T>(tree Syntax,w *T,id,d uint) uses alloc:
  _stmts(tree,w,df.eb_s,df.eb_n,d+1)
 
 _stmts<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
- if d >= WALK_DEPTH { if n > 0: w.pending.push(Pending{s,n}); return }
+ if d>=WALK_DEPTH:
+  if n>0: w.pending.push(Pending{s,n,tree.covered})
+  return
  ctx=tree.ctx
  for i..n:
   if s+i>=ctx.ids.len: return
@@ -79,7 +83,7 @@ _stmts<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
   st = &ctx.stmts[sid]; k = st.kind
   if k==SK_TRUST:
    w._site(st.file,st.line,st.col,if st.flag: 2 else: 1)
-   _stmts(tree,w,st.a,st.b,d+1)
+   _stmts(tree._scope(true),w,st.a,st.b,d+1)
   elif k==SK_IF: _branch(tree,w,st.a,d+1)
   elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
    _expr(tree,w,st.a,d+1)
@@ -95,11 +99,14 @@ _stmts<T>(tree Syntax,w *T,s,n,d uint) uses alloc:
   elif k in SK_EXPR,SK_INCDEC,SK_WITH,SK_USE,SK_RETURN,SK_FAIL: _expr(tree,w,st.a,d+1)
   elif k==SK_UNPACK: _expr(tree,w,st.c,d+1)
 
-// Drain before switching owners so deferred trust sites keep their names.
+// A deferred subtree retains the trust scope at its source location.
+Syntax._scope(inside bool) Syntax: Syntax{ctx checked separate_lambdas in_test inside}
+
 _finish<T>(tree Syntax,w *T) uses alloc:
  while part = w.pending.pop():
-  if part.n==NO: _expr(tree,w,part.id,0)
-  else: _stmts(tree,w,part.id,part.n,0)
+  scope=tree._scope(part.covered)
+  if part.n==NO: _expr(scope,w,part.id,0)
+  else: _stmts(scope,w,part.id,part.n,0)
 
 pkg expr(w *AW,id uint) uses alloc { _aw_e(w,id,0); _drain(w) }
 
@@ -108,18 +115,23 @@ _expr<T>(tree Syntax,w *T,id,d uint) uses alloc:
  if id == NO || id >= ctx.exprs.len: return
  ex=&ctx.exprs[id]; k=ex.kind
  if k<=EK_DOTIDENT: return
- if d >= WALK_DEPTH { w.pending.push(Pending{id,NO}); return }
+ if d>=WALK_DEPTH:
+  w.pending.push(Pending{id,NO,tree.covered})
+  return
  if k==EK_TRUST:
   w._site(ex.file,ex.line,ex.col,if ex.flag: 2 else: 1)
-  _stmts(tree,w,ex.a,ex.b,d+1)
+  _stmts(tree._scope(true),w,ex.a,ex.b,d+1)
  elif k==EK_UNARY||k==EK_CAST: _expr(tree,w,ex.b,d+1)
  elif k==EK_BINARY {_expr(tree,w,ex.b,d+1);_expr(tree,w,ex.c,d+1)}
  elif k==EK_INDEX||k==EK_COALESCE {_expr(tree,w,ex.a,d+1);_expr(tree,w,ex.b,d+1)}
  elif k in EK_ADDROF,EK_DEREF,EK_TRY,EK_FIELD,EK_GENERIC_REF: _expr(tree,w,ex.a,d+1)
  elif k==EK_SLICE {_expr(tree,w,ex.a,d+1);_expr(tree,w,ex.b,d+1);_expr(tree,w,ex.c,d+1)}
  elif k==EK_CALL:
-  if ex.a<ctx.exprs.len && ctx.exprs[ex.a].kind==EK_IDENT && ctx.exprs[ex.a].s=="asm_u32":
-   w._site(ex.file,ex.line,ex.col,6)
+  if ex.a<ctx.exprs.len&&ctx.exprs[ex.a].kind==EK_IDENT:
+   nm=ctx.exprs[ex.a].s
+   if tree.in_test&&!tree.covered&&(audit_tests.builtin(nm)&(tys.EFF_MEM|tys.EFF_MMIO))!=0:
+    w._site(ex.file,ex.line,ex.col,_TEST_TRUST,id)
+   elif nm=="asm_u32": w._site(ex.file,ex.line,ex.col,6,id)
   _expr(tree,w,ex.a,d+1)
   for i..ex.ival:
    arg=&ctx.cargs[ex.d+i]
@@ -171,6 +183,9 @@ _aw_e(w *AW,id,d uint) uses alloc:
 _drain(w *AW) uses alloc:
  tree=Syntax{ctx=w.ctx separate_lambdas=w.separate_lambdas}
  _finish(tree,&w.sites)
+ _record(w)
+
+_record(w *AW) uses alloc:
  for i..w.sites.found.len:
   it=w.sites.found[i]
   _add(w,it.fi,it.ln,it.col,it.kind)
@@ -184,6 +199,8 @@ _item_cmp(ctx const *Ctx, a, b AItem) int:
  str.cmp(a.name, b.name)
 
 _kind_str(k uint) str:
+ if k==_ZERO_VALID: return "zero_valid"
+ if k==_TEST_TRUST: return "test_trust"
  if k == 1: "trust" elif k == 2: "trust_arena" elif k == 3: "uses_mem" elif k == 5: "uses_mmio" elif k == 6: "asm_u32" else: "extern"
 
 pkg body(w *AW,rs,rn,es,en,bs,bn uint) uses alloc:
@@ -218,12 +235,41 @@ pkg declaration(w *AW,di uint) uses alloc:
   if def!=NO: _aw_e(w,def,0)
  body(w,req_s,req_n,ens_s,ens_n,body_s,body_n)
 
-_module(w *AW,m Mod) uses alloc:
+_test(w *AW,tests *audit_tests.Tests,s,n,mi uint) uses alloc mem:
+ tree=Syntax{ctx=w.ctx in_test=true}
+ _stmts(tree,&w.sites,s,n,0)
+ _finish(tree,&w.sites)
+ mask=0
+ for index..w.sites.found.len:
+  it=w.sites.found[index]
+  if it.call==NO:
+   _add(w,it.fi,it.ln,it.col,it.kind)
+   continue
+  if !tests.free(w.ctx,mi,it.call): continue
+  nm=w.ctx.exprs[w.ctx.exprs[it.call].a].s
+  bits=audit_tests.builtin(nm)
+  if nm=="asm_u32": _add(w,it.fi,it.ln,it.col,6)
+  if it.kind!=_TEST_TRUST: continue
+  if mask==0: _add(w,it.fi,it.ln,it.col,_TEST_TRUST)
+  if (bits&tys.EFF_MEM)!=0&&(mask&tys.EFF_MEM)==0: _add(w,it.fi,it.ln,it.col,3)
+  if (bits&tys.EFF_MMIO)!=0&&(mask&tys.EFF_MMIO)==0: _add(w,it.fi,it.ln,it.col,5)
+  mask|=bits
+ w.sites.found.clear()
+
+_module(w *AW,mi uint) uses alloc mem:
  w.hit=false
+ m=w.ctx.mods[mi]
+ use tests=audit_tests.Tests{shadowed=map.u64_new_fast()}
  for di..m.decl_n:
   idx=m.decl_s+di
   dl=&w.ctx.decls[idx]
-  if dl.kind==DK_FN:
+  if dl.zero_line!=0:
+   fi=dl.file
+   ln=dl.zero_line as uint
+   col=dl.zero_col as uint
+   w.owner=dl.name
+   _add(w,fi,ln,col,_ZERO_VALID)
+  elif dl.kind==DK_FN:
    declaration(w,dl.a)
   elif dl.kind==DK_IFACE:
    fi=dl.file;first=dl.a
@@ -258,8 +304,7 @@ _module(w *AW,m Mod) uses alloc:
   elif dl.kind==DK_TEST:
    start=dl.a;n=dl.b
    w.owner="test"
-   _aw_ss(w,start,n,0)
-   _drain(w)
+   _test(w,&tests,start,n,mi)
 
 // Count both sets in one pass. Root totals omit imported files.
 pkg count(ctx const *Ctx,files *Vec<str>) (Counts,Counts) uses alloc mem io:
@@ -267,20 +312,20 @@ pkg count(ctx const *Ctx,files *Vec<str>) (Counts,Counts) uses alloc mem io:
  use roots=source_path.roots(&sp,files)
  use w=AW{=ctx names=pool_new()}
  root=Counts{}
- for m in ctx.mods:
+ for mi,m in ctx.mods:
   before=w.totals
-  _module(&w,m)
+  _module(&w,mi)
   if m.file<ctx.files.len && roots.has(ctx.files[m.file].path):
    root.trusted+=w.totals.trusted-before.trusted; root.arena+=w.totals.arena-before.arena
    root.uses_mem+=w.totals.uses_mem-before.uses_mem; root.uses_mmio+=w.totals.uses_mmio-before.uses_mmio; root.uses_state+=w.totals.uses_state-before.uses_state
    root.external+=w.totals.external-before.external
  (w.totals,root)
 
-_run_audit(ctx const *Ctx, no_deps, no_std, summary, as_json bool) uses io alloc:
+_run_audit(ctx const *Ctx,no_deps,no_std,summary,as_json bool) uses io alloc mem:
  use w=AW{=ctx names=pool_new() detail=!summary}
  seen=map.str_new()
  files=0; tot_l=0; tf=0
- for m in ctx.mods:
+ for mi,m in ctx.mods:
   if m.file>=ctx.files.len: continue
   f=ctx.files[m.file]
   if no_std&&m.is_std: continue
@@ -290,7 +335,7 @@ _run_audit(ctx const *Ctx, no_deps, no_std, summary, as_json bool) uses io alloc
    seen.set(f.path,1)
   files++; tot_l+=str.count(f.src,"\n")
   if f.src.len>0&&f.src[f.src.len-1]!='\n': tot_l++
-  _module(&w,m)
+  _module(&w,mi)
   if w.hit: tf++
  seen.close()
  c=w.totals; items=&w.items
