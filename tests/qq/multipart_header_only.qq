@@ -22,7 +22,7 @@ test "multipart preserves the part after a header-only quoted boundary field":
 
 test "multipart keeps non-delimiter prefixes at the start of part data":
  ct="multipart/form-data; boundary=\"a\\:b\""
- data="--a:b-\r\n--a:b \tx\r\n--a\\:b\r\nv"
+ data="--a:b--x\r\n--a:b-\r\n--a:b \tx\r\n--a\\:b\r\n--a:b-- \tz\r\nv"
  body=f"--a:b\r\nContent-Disposition: form-data; name=a\r\n\r\n{data}\r\n--a:b-- \t\r\n"
  r=multipart.reader(body,ct)?
  part=r.next()? else trap()

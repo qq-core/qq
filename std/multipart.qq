@@ -81,17 +81,16 @@ _delim(s,b str,n uint) ?str!badmultipart:
   if !str.starts_with(s[2..],b): return none
  elif !_boundary_prefix(s[2..],b,n): return none
  tail=s[2+n..]
- if str.starts_with(tail,"--"):
-  tail=tail[2..]
-  pad=_padding_end(tail)
-  if pad==tail.len: return ""
-  tail.len-pad==2&&tail[pad]=='\r'&&tail[pad+1]=='\n' else badmultipart
+ closing=str.starts_with(tail,"--")
+ if closing: tail=tail[2..]
+ tail=tail[_padding_end(tail)..]
+ if closing&&tail.len==0: return ""
+ if !str.starts_with(tail,"\r\n"): return none
+ if closing:
+  tail.len==2 else badmultipart
   return ""
- pad=_padding_end(tail)
- if tail.len-pad<2||tail[pad]!='\r'||tail[pad+1]!='\n': return none
- tail.len-pad>2 else badmultipart
- return tail[pad+2..]
- none
+ tail.len>2 else badmultipart
+ tail[2..]
 
 /// Open an upload with `multipart.reader(rq.body(),rq.header("content-type"))?`.
 /// Require multipart/form-data with a token or quoted boundary and CRLF
@@ -192,6 +191,7 @@ test "multipart rejects malformed framing and ambiguous headers":
  ]:
   assert(!_valid("--x--",bad))
  for bad in [
+  "--x\r\nContent-Disposition: form-data; name=a\r\n\r\nv\r\n--x-- \t\r\njunk\r\n--x--",
   "--x\n","--x--\r\njunk","--x\r\n\r\n\r\n--x--",
   "--x\r\nContent-Disposition: form-data; name=a\r\n\r\ndata",
   "--x\r\nContent-Disposition: form-data; name=a; name=b\r\n\r\n\r\n--x--",
