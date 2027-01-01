@@ -93,7 +93,7 @@ pkg function(mod,name str) (uint,uint):
     if has_name(name,"buf_from buf_new buf_with_cap join repeat replace_all to_lower to_upper"): return (NO,91)
     if has_name(name,"fmt_u64 path_dir path_stem strip_prefix strip_suffix trim trim_left trim_right"): return (NO,1)
     if name=="lines": return (NO,92)
-    if has_name(name,"parse parse_i64 parse_i64_strict parse_u64 parse_u64_strict"): return (1,0)
+    if has_name(name,"parse parse_i64 parse_i64_strict parse_u64 parse_u64_radix parse_u64_strict"): return (1,0)
     if name=="split": return (NO,93)
     if name=="split_ascii_whitespace": return (NO,90)
     if name=="split_by": return (NO,94)

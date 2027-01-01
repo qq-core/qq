@@ -58,6 +58,7 @@ _lookup(mod,owner,name str) (uint,uint):
     if owner=="TcpStream"&&name in "write_str_deadline","write_str_timeout": return (1,0)
     if owner=="TcpStream"&&has_name(name,"read_exact read_exact_deadline read_exact_timeout set_nonblock"): return (0,0)
     if owner=="TcpStream"&&has_name(name,"shutdown_write write_all write_all_deadline write_all_timeout"): return (0,0)
+    if owner=="TcpStream"&&name=="take": return (NO,76)
     if owner=="UdpSocket"&&has_name(name,"connect join_multicast leave_multicast set_receive_buffer_size"): return (0,0)
     if owner=="UdpSocket"&&name=="set_send_buffer_size": return (0,0)
     if owner=="UdpSocket"&&has_name(name,"local_addr poll_events receive receive_buffer_size"): return (1,0)
@@ -90,7 +91,7 @@ _lookup(mod,owner,name str) (uint,uint):
     if owner=="Conn"&&name=="buffered_bytes": return (NO,1)
     if owner=="Conn"&&has_name(name,"get read_resp request"): return (1,50)
     if owner=="Conn"&&has_name(name,"read_raw write_raw write_request"): return (1,0)
-    if owner=="Conn"&&name=="read_req": return (1,48)
+    if owner=="Conn"&&name in "read_req","read_req_wakeable": return (1,48)
     if owner=="Conn"&&has_name(name,"set_nonblock write_chunk write_chunk_end write_head write_resp"): return (0,0)
     if owner=="Conn"&&name=="write_resp_ex": return (0,0)
     if owner=="Req"&&has_name(name,"body method path"): return (NO,1)
@@ -220,9 +221,9 @@ _lookup(mod,owner,name str) (uint,uint):
     if owner=="Param"&&name=="automation_rate": return (NO,91)
   9:
    if mod=="bufio_tcp":
+    if owner=="Reader"&&has_name(name,"flush queue_str read_all_into read_exact_into shutdown_write"): return (0,0)
     if owner=="Reader"&&has_name(name,"read read_line_into read_ready read_until_into skip_until"): return (1,0)
     if owner=="Reader"&&name=="write_str": return (1,0)
-    if owner=="Reader"&&has_name(name,"read_all_into read_exact_into shutdown_write"): return (0,0)
    if mod=="json_view"&&owner=="Field"&&name=="tag": return (1,0)
    if mod=="owned_map":
     if owner=="OwnedStrMap"&&name=="clone": return (NO,81)

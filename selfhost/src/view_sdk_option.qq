@@ -39,7 +39,7 @@ pkg payload(mod,owner,name str,argc uint) byte:
  if mod=="http_wire"&&owner==""&&argc==1&&name=="decimal": return SCALAR
  if mod=="http_wire"&&owner==""&&argc==3&&name in "chunk_size","token","value_end": return SCALAR
  if mod=="http_wire"&&owner==""&&argc==4&&name=="crlf": return SCALAR
- if mod=="json"&&owner==""&&argc==1&&name=="arr_len": return SCALAR
+ if mod=="json"&&owner==""&&argc==1&&name in "arr_len","exact_bool","exact_f64","exact_i64","exact_u64": return SCALAR
  if mod=="json"&&owner==""&&argc==2&&name in "arr_get","obj_get": return TEXT
  if mod=="json"&&owner=="ArrIter"&&argc==0&&name=="next": return TEXT
  if mod=="json"&&owner=="Parser"&&argc==0&&name in "parse_bool","parse_f64","parse_i64","parse_u64": return SCALAR
