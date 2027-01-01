@@ -1,6 +1,7 @@
 """Check gzip streams, redirected files and output visibility before EOF."""
 
 from contextlib import contextmanager
+from tempfile import TemporaryFile
 import gzip
 import os
 import random
@@ -63,20 +64,46 @@ def feed_encoder(pipe, output, plain, offsets):
 
 
 @contextmanager
-def _extract(binary, target, env):
-    with subprocess.Popen([binary, "-d", "-", target], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+def _extract(binary, target, env, stdout=subprocess.PIPE):
+    with subprocess.Popen([binary, "-d", "-", target], stdin=subprocess.PIPE, stdout=stdout,
                           stderr=subprocess.PIPE, env=env, pipesize=1, bufsize=0) as child:
         try:
             with child.stdin as pipe:
                 yield pipe, child.stdout
-            if child.wait(timeout=30) or child.stdout.read() or child.stderr.read():
+            if child.wait(timeout=30) or (child.stdout and child.stdout.read()) or child.stderr.read():
                 raise AssertionError("unexpected gzip output or status after the last member")
         except BaseException:
             child.kill()
             raise
 
 
+def _check_decode_progress(binary, root, env):
+    # One member with two flush points. Let the reader fetch a byte of the next
+    # block before inspecting the prefix, keeping the trailer out of reach.
+    chunks = (b"first block\n" * 12000, b"second block\n" * 12000)
+    encoder = zlib.compressobj(wbits=31)
+    blocks = [encoder.compress(chunk) + encoder.flush(zlib.Z_SYNC_FLUSH) for chunk in chunks]
+    blocks.append(encoder.flush())
+    with TemporaryFile(dir=root) as output:
+        with _extract(binary, "-", env, output) as (pipe, _):
+            expected = b""
+            pending = blocks[0]
+            for i, chunk in enumerate(chunks, 1):
+                _write_fragments(pipe, pending, blocks[i][:1])
+                pending = blocks[i][1:]
+                _wait_for_reader(pipe)
+                expected += chunk
+                prefix = os.pread(output.fileno(), len(expected) + 1, 0)
+                # The decoder drains its 64 KiB window before requesting more input.
+                if len(expected) - len(prefix) >= 65536 or not expected.startswith(prefix):
+                    raise AssertionError(f"gzip did not stream block {i} before its member trailer")
+            _write_fragments(pipe, pending)
+        if os.pread(output.fileno(), len(expected) + 1, 0) != expected:
+            raise AssertionError("gzip decoded an incomplete member")
+
+
 def check_open_pipe(binary, root, env):
+    _check_decode_progress(binary, root, env)
     with _extract(binary, "-", env) as (pipe, output):
         readable = select.poll()
         readable.register(output, select.POLLIN)
