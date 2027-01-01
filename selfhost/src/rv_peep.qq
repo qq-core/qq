@@ -61,7 +61,7 @@ icf_compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,
    fx=fxp[fi];fx.idx=new_init+(fx.idx - init_s)
    if fx.kind==FX_FN&&fx.a < nf: fx.a=canp[fx.a]
    out_fx.push(fx)
-  word_ranges.resolve_aliases(canon[..],fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..])
+  word_icf.resolve_aliases(canon[..],fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..])
   for k..out_w.len: a.words.ptr[k]=out_w.ptr[k]
   a.words.len=out_w.len
   for fi..out_fx.len: a.fixups.ptr[fi]=out_fx.ptr[fi]

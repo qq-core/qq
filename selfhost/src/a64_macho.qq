@@ -337,7 +337,7 @@ pkg layout(a const *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,fn_trs,fn_tre,fn_
  out.init=_icf_emit_out(a.words.ptr,a.fixups.ptr,fn_traps.ptr,fn_pos.ptr,fn_end.ptr,fn_fxs.ptr,
   fn_fxe.ptr,fn_trs.ptr,fn_tre.ptr,canon.ptr,fn_el.ptr,&out.words,&out.fixes,nf,
   raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,fn_traps.len,&out.overflow,&out.has_trap)
- word_ranges.resolve_aliases(canon,fn_pos[..nf],fn_end[..nf],fn_fxs[..nf],fn_fxe[..nf])
+ word_icf.resolve_aliases(canon,fn_pos[..nf],fn_end[..nf],fn_fxs[..nf],fn_fxe[..nf])
  out
 
 pkg install(a *Asm,out *Compacted,has_trap *bool) uint:

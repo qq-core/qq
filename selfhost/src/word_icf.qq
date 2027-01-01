@@ -78,3 +78,10 @@ pkg fold<T>(c const *Code,fx const []T) Vec<uint> uses alloc:
    j=canon[i];while canon[j]!=j: j=canon[j]
    canon[i]=j
  canon.take()
+
+// Resolve both half-open ranges after placement so aliases can refer to later bodies.
+pkg resolve_aliases(canon const []uint,starts,ends,first,last []uint):
+ for i,c in canon:
+  if c==i: continue
+  starts[i]=starts[c];ends[i]=ends[c]
+  first[i]=first[c];last[i]=last[c]

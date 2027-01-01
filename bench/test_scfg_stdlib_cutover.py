@@ -299,7 +299,6 @@ def check_compiler_imports(binaries, sdk):
         "reg_alloc",
         "rv_frame", "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp",
         "word_icf",
-        "word_ranges",
     )
     clean += tuple(source / f"{name}.qq" for name in tooling + support)
     count, _ = check_pair(
