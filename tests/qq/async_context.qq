@@ -5,31 +5,39 @@ import std/par
 import std/context
 import std/time
 
-struct _Job: calls par.Shared<sync.Atomic>,cancel ?context.Context,fd int
+struct _Job: calls par.Shared<sync.Atomic>,cancel,finish ?context.Context,fd int
 
-_Job.poll(_ async.Turn<_Job>) async.Step uses io sync:
- if calls.as_ref().inc()!=0: return async.done()
+_Job.poll(_ async.Turn<_Job>) async.Step uses sync:
+ if calls.as_ref().inc()!=0:
+  if c=opt.as_ref(&finish): c.cancel()
+  return async.done()
  if c=opt.as_ref(&cancel):
   c.cancel()
   return async.ready()
- async.wait_read_until(fd,clock_ns()+5_000_000_000)
+ // Keep the timer armed, but only a wake should finish this job.
+ async.wait_read_until(fd,~0)
 
 test "canceling a turn keeps both runnable and waiting tasks for a later run":
  use w=async.waker()?
  use stop=context.with_cancel(none)
+ use finish=context.with_cancel(none)
  use first=par.shared(sync.atomic(0))
  use second=par.shared(sync.atomic(0))
  use rt=async.runtime<_Job>()
- _=rt.spawn(_Job{calls=first.clone() cancel=stop.clone() fd=-1})
+ _=rt.spawn(_Job{calls=first.clone() cancel=stop.clone() finish=finish.clone() fd=-1})
  _=rt.spawn(_Job{calls=second.clone() fd=w.fd()})
- stopped=false
- rt.run_context(&stop) !canceled {stopped=true} !_: trap()
- assert(stopped&&rt.active_count()==2)
- assert(first.as_ref().load()==1&&second.as_ref().load()==1)
+ // Let the runnable job end each turn before starting the deadline.
+ for turn..2:
+  ctx=if turn==0: &stop else: &finish
+  stopped=false
+  rt.run_context(ctx) !canceled {stopped=true} !_: trap()
+  assert(stopped&&rt.active_count()==2-turn)
+  assert(first.as_ref().load()==turn+1&&second.as_ref().load()==1)
  use brief=context.with_timeout(none,time.Dur{ns=20_000_000})
  expired=false
  rt.run_context(&brief) !deadline {expired=true} !_: trap()
- assert(expired&&rt.active_count()==1)
+ assert(expired&&brief.is_expired()&&rt.active_count()==1)
  assert(w.wake())
- rt.run()?
+ use live=context.with_timeout(none,time.Dur{ns=5_000_000_000})
+ rt.run_context(&live)?
  assert(rt.active_count()==0&&first.as_ref().load()==2&&second.as_ref().load()==2)
