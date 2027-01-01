@@ -251,13 +251,15 @@ _statement_start(ctx const *Ctx,st Stmt) (uint,uint):
 
 Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc mem:
  st=ctx.stmts[sid]
- if st.implicit||st.line==0||st.col==0||statements[sid]!=NO: return
+ if st.line==0||st.col==0||statements[sid]!=NO: return
  k=st.kind
+ // An iterator filter has a source condition even when its if and continue are implicit.
+ if k==SK_IF: if_sites(ctx,st.a)
+ if st.implicit: return
  statements[sid]=sites.len
  ln,column=_statement_start(ctx,st)
  _=add("statement",ln,column)
- if k==SK_IF: if_sites(ctx,st.a)
- elif k==SK_MATCH: match_sites(ctx,st.b,st.c,st.line,st.col)
+ if k==SK_MATCH: match_sites(ctx,st.b,st.c,st.line,st.col)
  elif k==SK_GUARD:
   condition(ctx,st.a)
   if st.b==GK_RETURN: fallback(ctx,st.a,st.c)

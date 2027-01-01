@@ -189,6 +189,24 @@ def check_lcov(check, root):
         raise AssertionError(full)
     require(records(), 'BRF:14', 'BRH:14', *(f'DA:{n},1' for n in (14, 17, 20)))
 
+    # Count the filter decision once. Its generated if and continue are implicit.
+    filtered = check("""\
+struct Steps: left uint
+Steps.next() ?uint:
+ if left==0: return none
+ left-=1
+ left
+count(n uint) uint:
+ total=0
+ for x in Steps{n} if x<2:
+  total+=1
+ total
+test "accept": assert(count(2)==2)
+""", '--lcov', info)
+    if kind_counts(filtered, 'statement') != (8, 8) or kind_counts(filtered, 'branch') != (5, 6):
+        raise AssertionError(filtered)
+    require(records(), 'BRF:6', 'BRH:5')
+
     # The match token has no statement on its line. Include it even when
     # neither arm ran, and keep its DA record between the binding and arms.
     for selected, hit in (('positive', 1), ('zero', 0)):

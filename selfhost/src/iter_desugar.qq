@@ -351,6 +351,16 @@ _indexed(fc *chk.FnCtx,sid uint) bool uses alloc mem io:
  _wrap(sm,sid,bs,sources.len+1)
  true
 
+// A rejected element skips the body. Only the condition is source code.
+_filter(ctx *Ctx,cond uint) uint uses alloc:
+ e=ctx.exprs[cond]
+ cont=add_s(ctx,Stmt{kind=SK_CONT implicit=true file=e.file line=e.line col=e.col})
+ start=ctx.ids.len
+ ctx.ids.push(cont)
+ id=ctx.ifs.len
+ ctx.ifs.push(IfData{=cond eb_s=start eb_n=1})
+ add_s(ctx,Stmt{kind=SK_IF implicit=true file=e.file line=e.line col=e.col a=id})
+
 _desugar(fc *chk.FnCtx,sid uint,via_iter bool) uses alloc mem io:
  needs_owner=false
  if via_iter:
@@ -382,12 +392,7 @@ _desugar(fc *chk.FnCtx,sid uint,via_iter bool) uses alloc mem io:
   wb.push(add_s(ctx, Stmt{kind=SK_UNPACK file=fi line=ln =col a=ns b=2 c=pref flag=true}))
  elif bind == "_":
   bind = pool.join_u(&ctx.sp, "__elem$", sid)
- if st.b != NO:
-  fe = ctx.exprs[st.b]
-  cont = add_s(ctx, mk_s(SK_CONT, fe.file, fe.line, fe.col))
-  ebs = ctx.ids.len; ctx.ids.push(cont)
-  ifid = ctx.ifs.len; ctx.ifs.push(IfData{cond=st.b eb_s=ebs eb_n=1})
-  wb.push(add_s(ctx, Stmt{kind=SK_IF file=fe.file line=fe.line col=fe.col a=ifid}))
+ if st.b!=NO: wb.push(_filter(fc.sm.ctx,st.b))
  for i..st.d: wb.push(ctx.ids[st.c + i])
  ws = ctx.ids.len; for i..wb.len: ctx.ids.push(wb[i])
  wh = add_s(ctx, Stmt{kind=SK_WHILE file=fi line=ln =col s=bind flag=true a=next_call b=ws c=wb.len e=st.e f=st.f})
