@@ -135,7 +135,7 @@ Shared<T>.take_last() ?T uses alloc sync:
 /// Release this handle. The last handle drops the shared value.
 Shared<T>.close() uses alloc sync {if _last=take_last() {}}
 struct ArcLockBox<T>: rc sync.Atomic,mu sync.Mutex,cv sync.Cond,val T
-/// Fused `Arc<Mutex<T>>` in one allocation.
+/// A reference-counted handle to a value protected by a mutex. Clones share the same lock and value.
 struct SharedLock<T>: p *ArcLockBox<T>
 /// Share a value for mutation under a lock. Keep the guard alive while using `as_mut()`.
 shared_lock<T>(v T) SharedLock<T> uses alloc sync: trust {b=alloc(ArcLockBox<T>.size) as *ArcLockBox<T>

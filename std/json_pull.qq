@@ -13,7 +13,7 @@ struct Pull:
  _objects uint[2] // One bit per open container, set for objects.
  _value,_first bool
 
-/// Starts at the root of one JSON value. The reader borrows `s` and allocates nothing.
+/// Starts at the root and borrows `s` without allocating. Decoding text can grow the output buffer.
 /// It accepts up to 128 nested arrays and objects.
 /// For JSON Lines (NDJSON), call `pull` on each line from `str.lines` and check `finish`.
 pull(s str) Pull: Pull{_src=s _value=true}
@@ -75,7 +75,7 @@ Pull.next_key() ?str:
  _src[p+1..end-1]
 
 /// Appends the next decoded key to `out`. Read its value before asking for another key.
-/// A closing brace or error returns false and leaves `out` unchanged. Check `finish` after the root.
+/// A closing brace or error returns false and preserves the contents of `out`. Check `finish` after the root.
 Pull.next_key_into(out *str.Buf) bool uses alloc:
  let p=_next('}') else: return false
  n=out.len

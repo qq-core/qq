@@ -1,6 +1,6 @@
-/// Arena-backed owned-string hash map (`OwnedStrMap<V>`)
-/// with O(1) lookup, SwissTable SWAR probing, and dense iteration.
-/// 100% pure safe `qq` (zero `trust`, zero `uses mem`), `Send` when `V` is `Send`, supports Copy and owning `V`.
+/// Hash map with copied string keys and dense values.
+/// Lookups use keyed SipHash-1-3 and probe groups of eight slots.
+/// Values can own resources. The map is `Send` when `V` is `Send`.
 
 import std/map
 import std/_core_unsafe as core
@@ -23,13 +23,13 @@ struct _Group:
  ctrl uint
  idx word[8]
 
-// 24B inline-key metadata: keys <= 16B live in (w0, w1) with pool offset in aux (zero _pool reads on lookup).
-// Keys > 16B (or pool offsets > 4 GiB) store (off, len) in (w0, w1), len == _LONG_LEN, and low 32b hash in aux.
+// Cache up to 16 key bytes in w0 and w1 when the pool offset fits in aux.
+// Otherwise w0 and w1 hold the offset and length. The low 32 hash bits go in aux.
 struct _KeyMeta:
  w0,w1 uint
  len,aux word
 
-/// Hash map owning copied string keys (inline for <= 16B, arena-pooled for > 16B) paired with dense values.
+/// Stores key bytes in a shared pool. Short keys can also be compared inline.
 /// Move the map by assigning `dst=m` or passing it by value.
 struct OwnedStrMap<V>:
  _pool str.Buf
@@ -100,7 +100,7 @@ _swar_empty(w uint) uint: (~(w|(w>>7))) & _SWAR_ONES
 /// Creates an empty `OwnedStrMap<V>` without allocating, using OS-seeded SipHash-1-3 keys.
 new<V>() OwnedStrMap<V>: new_keyed<V>(sys_hash_seed(),sys_hash_seed())
 
-/// Creates an empty `OwnedStrMap<V>` with capacity reserved for at least `cap` entries.
+/// Reserves space for `cap` entries. The key byte pool grows separately.
 with_cap<V>(cap uint) OwnedStrMap<V> uses alloc {m=new<V>();m.reserve(cap);m}
 
 /// Creates an empty `OwnedStrMap<V>` using keyed SipHash-1-3 with `(k0, k1)`.
@@ -211,7 +211,7 @@ OwnedStrMap<V>._compact(extra str) uint uses alloc:
  _dead=0
  off
 
-/// Ensures space for at least `extra` additional entries without rehashing.
+/// Reserves `extra` entries without rehashing on insertion. Key bytes may still need more space.
 OwnedStrMap<V>.reserve(extra uint) uses alloc:
  if extra==0: return
  if extra > _UMAX - _ents.len: vec.oom()

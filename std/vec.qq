@@ -291,7 +291,7 @@ Vec<T>.sort_by(cmp Fn(const *T,const *T) int uses io net) uses ..cmp:
  sort.sort_refs<T,const *T>(self[..],|p|p,cmp)
 
 /// Sorts elements in ascending order in place (zero allocation).
-/// Uses radix sort for `uint`, `int` and `f64`, SWAR introsort for `str` and introsort for other scalars.
+/// Longer inputs of `uint`, `int` and `f64` can use radix sort. Short inputs use comparisons.
 /// Floats use IEEE 754 total order. Negative NaNs come first, positive NaNs last and `-0` precedes `+0`.
 Vec<T>.sort():
  if len<=1||T.size==0: return

@@ -8,7 +8,7 @@ struct Iter: _set const *OwnedStrSet, _i uint
 
 /// Creates an empty owned string set without allocating.
 new() OwnedStrSet: OwnedStrSet{_map=owned_map.new<byte>()}
-/// Creates an empty owned string set with capacity reserved for at least `cap` keys.
+/// Reserves space for `cap` entries. The key byte pool grows separately.
 with_cap(cap uint) OwnedStrSet uses alloc: OwnedStrSet{_map=owned_map.with_cap<byte>(cap)}
 /// Returns the number of stored keys.
 OwnedStrSet.len() uint: _map.len()

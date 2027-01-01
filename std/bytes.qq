@@ -1,6 +1,6 @@
-/// Endian readers/writers, `Reader`, `Writer`, slice ops, and hardware CRC-32.
-/// Safe zero-`mem` APIs: `read_u*`/`write_u*`, `push_u{16,32,64}_{le,be}`,
-/// `reader`/`reader_at`/`Reader.take_str`, `writer`/`Writer` (`r_u*`/`w_u*` take raw pointers and require `mem`).
+/// Read and write numbers in either byte order, work with slices and compute IEEE CRC-32.
+/// The slice operations, `Reader` and `Writer` need no `mem` effect at the call site.
+/// The raw pointer helpers `r_u*` and `w_u*` require `mem`.
 
 import std/str;import std/mem;import std/_core_unsafe
 import std/_bytes_crc as ieee
@@ -279,7 +279,7 @@ copy_slice(dst bytes,src const []byte) uint:
 /// Copies `n` bytes inside `a`, allowing overlap. Both ranges must fit.
 copy_within(a bytes,dst,src,n uint): mem.copy_within(a,dst,src,n)
 
-/// Reverses the slice in place, byte by byte.
+/// Reverses the bytes in place.
 reverse(a bytes):
  if a.len<2: return
  lo=0;hi=a.len-1
