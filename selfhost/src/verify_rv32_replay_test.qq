@@ -1,3 +1,4 @@
+import verify_rv32_decode
 import rv_common.*
 import verify_rv32_test_cases.*
 import verify_rv32_values: RvState,clobber,local_call,set_value,forget
@@ -264,3 +265,19 @@ test "RV32 an unsigned lower bound survives its own edge but not a write or a se
    a.patch_j_here(later)
    a.j_pos(top)
   check_frame(&a,if way==0: ~0 else: at)
+
+test "RV32 replay keeps an unsigned remainder only for exact scalars":
+ for mode..8:
+  st verify_rv32_values.RvState
+  x=if mode==1: -2 else: -1
+  y=if mode==1: -1 elif mode==2: 0 else: 4
+  verify_rv32_values.set_value(&st,10,false,x,if mode==3: x+1 else: x)
+  if mode!=4: verify_rv32_values.set_value(&st,11,mode==5,y,if mode==6: y+1 else: y)
+  kind=if mode==7: 5 else: 7
+  w=1<<25|11<<20|10<<15|kind<<12|10<<7|0x33
+  verify_rv32_decode.rv_arithmetic(&st,w,10,0,0)
+  if mode<2:
+   assert(st.scalar&(1<<10)!=0&&st.span[10]==0)
+   assert(st.value[10]==(if mode==0: 3 else: -2))
+  else:
+   assert(st.scalar&(1<<10)==0)

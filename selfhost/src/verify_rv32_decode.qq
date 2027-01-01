@@ -188,6 +188,12 @@ pkg rv_arithmetic(st *RvState,w,rd uint,imm int,pc uint):
    st.indexed|=1<<rd
    if dynamic: st.dynamic|=1<<rd
   return
+ if op==0x33&&w>>25==1&&kind==7&&lhs&&rhs&&sx==0&&sy==0:
+  divisor=y as u32 as uint
+  if divisor!=0:
+   value=(x as u32 as uint%divisor) as i32 as int
+   set_value(st,rd,false,value,value)
+  return
  if kind==3&&lhs&&(op==0x13||op==0x33&&rhs&&w>>25==0):
   if op==0x13:
    y=imm
