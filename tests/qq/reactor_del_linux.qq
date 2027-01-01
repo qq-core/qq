@@ -1,13 +1,85 @@
-main() int uses io net mem:
- file = open_fd("/dev/null", 0, 0)
+import std/async
+import std/net
+
+_recover(file int) int!net uses alloc io net sync:
+ use w=async.waker()?
+ use other=async.waker()?
+ p,k=net.poller_with_waker()?
+ defer p.close()
+ defer k.close()
+ p.add(w.fd(),net.POLL_IN)
+ p.add(w.fd(),net.POLL_IN)
+ if p.wait(0)?!=0: return 4
+ // A single remaining zero mask still requires poll.
+ p.add(w.fd(),0)
+ p.add(w.fd(),0)
+ p.add(other.fd(),net.POLL_IN)
+ if p.wait(0)?!=0: return 5
+ if !p.set(4,-1,0)||!p.set(2,-1,0)||!w.wake()||p.wait(0)?!=2: return 6
+ if p.ready_at(0)!=0||p.ready_at(1)!=1||p.revents(3)!=0: return 7
+ // Reuse a slot after its group has been removed from the descriptor index.
+ if !p.set(4,other.fd(),net.POLL_IN): return 8
+ if !p.set(3,-1,0)||!k.wake()||p.wait(0)?!=2||!p.woken(): return 9
+ w.drain()
+ if p.wait(0)?!=0||p.woken(): return 10
+ if !p.set(3,0x1_0000_0001,net.POLL_IN)||p.wait(0)?!=1||p.revents(3)!=net.POLL_ERR: return 11
+ if !p.set(3,-1,0)||!other.wake()||!k.wake()||p.wait(0)?!=1: return 12
+ if p.revents(4)!=net.POLL_IN||!p.woken(): return 13
+ other.drain()
+ // A file rejected by epoll keeps poll active until its last slot goes away.
+ if !p.set(2,file,net.POLL_IN)||!p.set(3,file,net.POLL_IN)||p.wait(0)?!=2: return 14
+ // Change a live watch while the rejected file still requires poll.
+ if !p.set(2,w.fd(),net.POLL_OUT)||p.wait(0)?!=2: return 15
+ if p.revents(2)!=net.POLL_OUT||p.revents(3)!=net.POLL_IN: return 16
+ if !p.set(3,-1,0)||!w.wake()||p.wait(0)?!=3||p.woken(): return 17
+ if p.revents(0)!=net.POLL_IN||p.revents(1)!=net.POLL_IN||p.revents(2)!=net.POLL_OUT: return 18
+ // Keep a native watch across packed polls with a hole in the group table.
+ if p.remove(w.fd())!=3: return 20
+ for _..299: p.add(other.fd(),net.POLL_IN)
+ if p.wait(0)?!=0||!p.set(0,w.fd(),0)||p.wait(0)?!=0: return 21
+ if !other.wake()||p.wait(0)?!=300: return 22
+ for i..300:
+  if p.ready_at(i)!=i+1||p.revents(i+1)!=net.POLL_IN: return 23
+ if !p.set(0,-1,0)||p.wait(0)?!=300: return 24
+ other.drain()
+ if p.wait(0)?!=0: return 25
+ 0
+
+// Opening the native queue can reuse the number of a closed descriptor.
+_closed() int!net uses alloc net sync io:
+ use w=async.waker()?
+ use p=net.poller()
+ fd=open_fd("/dev/null",0,0)
+ if fd<0||close_fd(fd as uint)!=0: return 26
+ p.add(fd,net.POLL_IN)
+ p.add(w.fd(),net.POLL_IN)
+ if p.wait(0)?!=1||p.revents(0)!=net.POLL_ERR: return 27
+ if p.wait(0)?!=1||p.revents(0)!=net.POLL_ERR: return 28
+ if p.remove(fd)!=1||!w.wake()||p.wait(0)?!=1||p.revents(0)!=net.POLL_IN: return 29
+ 0
+
+// A poller with only an idle slot can release its unused queue until the mask changes.
+_idle() int!net uses alloc io net sync:
+ use w=async.waker()?
+ use p=net.poller()
+ p.add(w.fd(),0)
+ if p.wait(0)?!=0||!w.wake()||p.wait(0)?!=0: return 30
+ if !p.set(0,w.fd(),net.POLL_IN)||p.wait(0)?!=1||p.revents(0)!=net.POLL_IN: return 31
+ 0
+
+main() int uses alloc io net sync mem:
+ file=open_fd("/dev/null",0,0)
  if file < 0: return 1
  scratch uint[1]
- queue = sys_reactor(0, -1, scratch.ptr, 0, 0)
+ queue=sys_reactor(0,-1,scratch.ptr,0,0)
  if queue < 0:
-  _ = close_fd(file as uint)
+  _=close_fd(file as uint)
   return 2
- deleted = sys_reactor(2, queue, scratch.ptr, 0, file)
- _ = close_fd(queue as uint)
- _ = close_fd(file as uint)
- if deleted != 0: return 3
- 0
+ deleted=sys_reactor(2,queue,scratch.ptr,0,file)
+ _=close_fd(queue as uint)
+ result=if deleted!=0: 3 else: _recover(file) !net {19}
+ _=close_fd(file as uint)
+ if result!=0: return result
+ result=_closed()?
+ if result!=0: return result
+ _idle()?

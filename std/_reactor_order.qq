@@ -2,8 +2,9 @@
 import std/_sort_core as sort
 import std/mem
 import std/vec
+import std/_reactor_io as ops
 
-const _CLOCK=6
+const _ARMED=4
 // Both interpreters bound the number of entries in one poll_fds call.
 pkg const POLL_CAP=256
 pkg const FAIL=12
@@ -16,9 +17,26 @@ pkg struct Group:
  fd int
  // First active slot or, with no interests, the last idle slot.
  first,reads,writes,next,tag uint
- dirty,armed,detached bool
+ dirty,armed,detached,blocked bool
+ // The native tag stays live across poll, including packed rows.
+ rejected,bits byte
 
 pkg Group.events() uint: (if reads>0: IN else: 0)|(if writes>0: OUT else: 0)
+
+// A zero mask or idle duplicate can still report errors and hangups through poll.
+// Retry a rejected change only for a different mask or a replacement descriptor.
+pkg Group.watch(q int,serial uint,idle bool) uses net:
+ mask=events()
+ if idle||mask==0||fd>0x7fff_ffff||(!detached&&mask==rejected as uint):
+  blocked=true
+  return
+ flags=mask|(if armed&&!detached: _ARMED else: 0)
+ // A failed kqueue change may have installed one filter. Keep its tag for deletion.
+ tag=serial
+ detached=false
+ armed=ops.control(ops.SET,q,(tag<<4)|flags,fd)==0
+ rejected=if armed: 0 else: mask as byte
+ blocked=!armed
 
 pkg Group.subtract(events uint):
  if (events&IN)!=0: reads--
@@ -104,10 +122,13 @@ pkg promote(links []Link,i,first uint):
  slot=links[i]
  links[slot.prev-1].next=slot.next
  if slot.next!=0: links[slot.next-1].prev=slot.prev
- links[i].prev=0;links[i].next=first
+ prev=links[first-1].prev
+ if prev!=0: links[prev-1].next=i+1
+ links[i].prev=prev
+ links[i].next=first
  links[first-1].prev=i+1
 
-// Ready has room for two words per descriptor and one per user slot,
+// Ready has room for at least two words per descriptor or one per user slot,
 // whichever is larger. Descriptor IDs occupy at most the front half.
 // The sparse path has at most users/4 matches. Copy a partial result to
 // the tail as a short list or bitmap, leaving unread descriptor IDs alone.
@@ -159,12 +180,12 @@ _dense(ready,results []uint,masks const []uint,fds const []int,links const []Lin
   hot=groups[ready[0]]
   for i..fds.len:
    if fds[i]!=hot.fd: continue
-   mask=hot.tag&(masks[i]|FAIL)
+   mask=(hot.bits as uint)&(masks[i]|FAIL)
    if mask!=0 {results[i]=mask;ready[n]=i;n++}
  else:
   for i..fds.len:
    if fds[i]<0: continue
-   mask=groups[links[i].group].tag&(masks[i]|FAIL)
+   mask=(groups[links[i].group].bits as uint)&(masks[i]|FAIL)
    if mask!=0 {results[i]=mask;ready[n]=i;n++}
  n
 
@@ -194,7 +215,8 @@ _sparse(ready,results []uint,masks const []uint,links const []Link,rows const []
  off=ready.len;n=0
  for k..groups:
   g=ready[k];group=&rows[g]
-  bits=group.tag;p=group.first
+  bits=group.bits as uint
+  p=group.first
   if k==0:
    left=0;end=0
    if groups==1:
@@ -216,36 +238,24 @@ _sparse(ready,results []uint,masks const []uint,links const []Link,rows const []
    else {n++;ready[ready.len-n]=i}
  _finish(ready,off,n)
 
-// The clock operation writes seconds and nanoseconds on success.
-pkg now_ns() uint!net uses io net:
- t uint[2]
- status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
- if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
- status==0 else net
- t[0]*1_000_000_000+t[1]
-
-pkg remaining_ms(start uint,timeout int) int!net uses io net:
- now=now_ns()?
- now>=start else net
- took=(now-start)/1_000_000
- if took>=timeout as uint: 0 else: timeout-(took as int)
-
-// Ready holds descriptors and masks. After release or repair, group tags
-// are idle until re-registration. Map rows only when retired groups leave holes.
-pkg pack(ready []uint,fds const []int,links const []Link,groups []Group,n,live uint,signal_fd,wake_fd int):
+// Ready holds descriptors and masks. A third column maps packed rows back
+// to groups when retired descriptors leave holes. Keep the native tags intact.
+pkg pack(ready []uint,fds const []int,links const []Link,groups const []Group,n,live uint,signal_fd,wake_fd int):
  holes=live!=groups.len
  if holes&&live!=0:
   k=0
   if groups.len>fds.len:
    for i..fds.len:
     if fds[i]<0||links[i].prev!=0: continue
-    groups[k].tag=links[i].group;k++
+    ready[2*n+k]=links[i].group
+    k++
   else:
    for g..groups.len:
     if groups[g].first==0: continue
-    groups[k].tag=g;k++
+    ready[2*n+k]=g
+    k++
  for i..live:
-  g=if holes: groups[i].tag else: i
+  g=if holes: ready[2*n+i] else: i
   ready[i]=groups[g].fd as uint;ready[n+i]=groups[g].events()
  j=live
  if signal_fd>=0:
@@ -253,17 +263,16 @@ pkg pack(ready []uint,fds const []int,links const []Link,groups []Group,n,live u
  if wake_fd>=0:
   ready[j]=wake_fd as uint;ready[n+j]=IN
 
-pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const []Link,groups []Group,live uint) uint:
+pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const []Link,groups []Group,live,n uint) uint:
  users=fds.len
  holes=live!=groups.len
- if holes:
-  for k..live: ready[k]=groups[k].tag
  hits=0;weight=0;common=results[0]
  for k..live:
   bits=results[k];results[k]=0
   if bits!=common: common=0
-  g=if holes: ready[k] else: k
-  group=&groups[g];group.tag=bits
+  g=if holes: ready[2*n+k] else: k
+  group=&groups[g]
+  group.bits=bits as byte
   if bits==0: continue
   if (bits&FAIL)!=0: weight=users
   else: weight+=group.reads+group.writes

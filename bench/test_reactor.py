@@ -73,6 +73,21 @@ def check_updates(command, trace):
         raise AssertionError((command, trace))
 
 
+def check_recovery(command, trace):
+    calls = re.findall(rb"^(epoll_wait|epoll_pwait|poll|ppoll)\(", trace, re.MULTILINE)
+    waits = ["epoll" if call.startswith(b"epoll") else "poll" for call in calls]
+    zero_masks = ["poll", "poll", "epoll", "epoll"]
+    wide_fd = ["poll", "epoll"]
+    rejected_file = ["poll", "poll", "epoll"]
+    packed = ["epoll", "poll", "poll", "epoll", "epoll"]
+    closed = ["poll", "poll", "epoll"]
+    idle = ["poll", "poll", "epoll"]
+    # The raw delete and main poller use one queue each. The closed and idle slots each reopen once.
+    expected = ["epoll", *zero_masks, *wide_fd, *rejected_file, *packed, *closed, *idle]
+    if trace.count(b"epoll_create1(") != 6 or waits != expected:
+        raise AssertionError((command, trace))
+
+
 def exercise(command, case, *, cwd=ROOT):
     def run(args):
         result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=5)
@@ -83,12 +98,18 @@ def exercise(command, case, *, cwd=ROOT):
             interrupt(command, signum)
     elif case in SIGNALS:
         interrupt(command, signal.SIGINT)
-    elif case == "reactor_update_linux" and len(command) == 1 and (tracer := reactor_tracer()):
+    elif (case in ("reactor_update_linux", "reactor_del_linux")
+          and len(command) == 1 and (tracer := reactor_tracer())):
         # Keep the trace separate from the program's own output.
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "epoll"
-            run([tracer, "-qq", "-X", "abbrev", "-e", "trace=epoll_ctl", "-o", trace, *command])
-            check_updates(command, trace.read_bytes())
+            updates = case == "reactor_update_linux"
+            calls = "epoll_ctl" if updates else "epoll_create1,epoll_wait,epoll_pwait,poll,ppoll"
+            run([tracer, "-qq", "-X", "abbrev", "-e", f"trace={calls}", "-o", trace, *command])
+            if updates:
+                check_updates(command, trace.read_bytes())
+            else:
+                check_recovery(command, trace.read_bytes())
     else:
         run(command)
         if case == "reactor_batches_linux" and len(command) == 1 and (tracer := reactor_tracer()):

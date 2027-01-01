@@ -1,0 +1,70 @@
+/// Reactor controls, monotonic deadlines and nonblocking wake handles.
+import std/io
+
+pkg const OPEN=0
+pkg const SET=1
+pkg const DEL=2
+const _PAIR=4
+pkg const SIGNAL=5
+const _CLOCK=6
+pkg const SHUTDOWN_WRITE=7
+
+// These operations never touch the output buffer.
+pkg control(op uint,q int,flags uint,fd int) int uses net req op<=DEL||op in SIGNAL,SHUTDOWN_WRITE:
+ trust {sys_reactor(op,q,0 as *uint,flags,fd)}
+
+// The three single-element arrays stay live for the entire poll.
+pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
+ fds int[1]=[fd]
+ ev uint[1]=[events]
+ rev uint[1]=[0]
+ r=trust {poll_fds(fds.ptr,ev.ptr,rev.ptr,1,timeout_ms)}
+ r>=0 else net
+ if r==0: 0 else: rev[0]
+
+// The clock operation writes seconds and nanoseconds on success.
+pkg now_ns() uint!net uses io net:
+ t uint[2]
+ status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
+ if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
+ status==0 else net
+ t[0]*1_000_000_000+t[1]
+
+pkg remaining_ms(start uint,timeout int) int!net uses io net:
+ now=now_ns()?
+ now>=start else net
+ took=(now-start)/1_000_000
+ if took>=timeout as uint: 0 else: timeout-(took as int)
+
+const _WAKE_DRAIN_READS=512
+const _WAKE_DRAIN_BYTES=16_384
+
+// A shared eventfd returns the same descriptor twice. Close it only once.
+pkg pair() (int,int) uses net:
+ buf uint[1]
+ r=trust {sys_reactor(_PAIR,-1,buf.ptr,0,0)}
+ if r<0: return (r,-1)
+ (r,buf[0] as int)
+
+// Eventfd takes a little-endian 64-bit one on supported targets. A stream takes the first byte.
+const _WAKE_WORD byte[uint.size]=[1,0,0,0,0,0,0,0]
+pkg write_wake(fd int,shared bool) bool uses io:
+ n=if shared: uint.size else: byte.size
+ wrote=trust {write_fd(fd as uint,_WAKE_WORD.ptr,n)}
+ wrote==n as int||wrote==io.FD_WOULD_BLOCK
+
+// Bound stream draining so continuous writers cannot hold the waiting thread.
+pkg drain_wake(fd int,once bool) uses io:
+ buf byte[256]
+ remaining uint=_WAKE_DRAIN_BYTES
+ for _.._WAKE_DRAIN_READS:
+  want=if once||remaining>=buf.len: buf.len else: remaining
+  n=io.read_span(fd as uint,buf[..want])
+  if once||n <=0: return
+  remaining-=n as uint
+  if remaining==0: return
+
+pkg close_pair(r,w int) uses io:
+ if r>=0:
+  _=close_fd(r as uint)
+  if r!=w: _=close_fd(w as uint)
