@@ -5,10 +5,12 @@ import lex
 import prs
 import chk
 import tys: Sema
+import std/str
 
-_size(sm *Sema) uint uses alloc mem:
+_emit(sm *Sema,result ?*str.Buf=none) uint uses alloc mem:
  use out=wasm_gen.emit_wasm_ex(sm,sm.main_fn,true,false,false,false,[])
  assert(out.ok)
+ if buf=result: buf.push(out.data.as_str())
  out.data.len
 
 test "MirV2 WebAssembly combines independent word leaves before checking module size":
@@ -51,17 +53,7 @@ main() int:
  if both(17,18,false)!=42||both(15,30,true)!=42: return 2
  pick(6,48)
 "
- use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="pick.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
- limit=_size(&sm)
- _check(&sm,[],5,limit)
- // A typed branch can invalidate the loop cost proof. Keep the prior pair.
- _check(&sm,["probe"],2)
+ _=_compile("pick.qq",src,check_leaves=true)
 
 _check(sm *Sema,names const []str,expected uint,limit uint=ast.NO) uses alloc mem:
  count=7
@@ -86,27 +78,61 @@ test "MirV2 WebAssembly narrows a signed tee only when every read wraps":
  use ins=vec.new<wasm_peep.WInsn>()
  use branches=vec.new<uint>()
  use flags=vec.new<byte>()
- for raw in ["\x20\x00\x32\x01\x05\x22\x01\xa7\x20\x01\xa7\x6a\x0b","\x20\x00\x32\x01\x05\x22\x01\xa7\xad\x20\x01\x7c\x0b"]:
+ for raw in ["\x20\x00\x32\x01\x05\x22\x01\xa7\x20\x01\xa7\x6a\x0b",
+  "\x20\x00\x32\x01\x05\x22\x01\xa7\xad\x20\x01\x7c\x0b"]:
   use locals=vec.from<byte>([0x7f,0x7e])
   assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&branches))
   if wasm_peep.pass_spec_locals(&ins,1,&locals,&flags):
    assert(raw[8]==0x20&&locals[1]==0x7f&&ins[1].op==0x2e&&ins[1].a==1&&ins[1].b==5&&ins.len==6)
   else: assert(raw[8]==0xad&&locals[1]==0x7e)
 
-_tail_size(src str) uint uses alloc mem:
+_compile(path,src str,result ?*str.Buf=none,check_leaves bool=false) uint uses alloc mem io:
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="step.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
+ ctx.files.push(ast.File{=path =src})
+ tokens=vec.new<tok.Tok>()
+ use indents=vec.new<uint>()
+ lex.Lexer{ctx=&ctx out=&tokens indents=&indents}.scan()
  _=prs.parse_module(&ctx,"app",0,tokens)
  use sm=chk.check(&ctx)
  assert(ctx.errs==0&&sm.main_fn!=ast.NO)
  drop_emit.materialize_views(&sm)
- _size(&sm)
+ limit=_emit(&sm,result)
+ if check_leaves:
+  _check(&sm,[],5,limit)
+  // A typed branch can invalidate the loop cost proof. Keep the prior pair.
+  _check(&sm,["probe"],2)
+ limit
 
 test "WebAssembly lets a final continue run the deferred loop step":
- plain=_tail_size("main() int:\n n int=0\n for _i..42:\n  trust:\n   defer { n++ }\n n\n")
- step=_tail_size("main() int:\n n int=0\n for _i..42:\n  trust:\n   defer { n++ }\n   continue\n n\n")
+ plain=_compile("step.qq","main() int:\n n int=0\n for _i..42:\n  trust:\n   defer { n++ }\n n\n")
+ step=_compile("step.qq","main() int:\n n int=0\n for _i..42:\n  trust:\n   defer { n++ }\n   continue\n n\n")
  assert(step==plain)
+
+test "WebAssembly tests promoted bytes through identity casts without a frame load":
+ use plain=str.buf_new()
+ use cast=str.buf_new()
+ _=_compile("cast.qq",r"probe(x byte) int:
+ if x!=0: return 7
+ 3
+main() int: probe(1)+probe(0)
+",&plain)
+ _=_compile("cast.qq",r"probe(x byte) int:
+ if (x as byte)!=0: return 7
+ 3
+main() int: probe(1)+probe(0)
+",&cast)
+ assert(cast.as_str()==plain.as_str())
+
+test "WebAssembly reduces the unsigned boundary at one after widening a byte":
+ use zero=str.buf_new()
+ use one=str.buf_new()
+ _=_compile("cast.qq",r"probe(x byte) int: if (x as uint)==0: 3 else: 7
+main() int: probe(0)+probe(255)
+",&zero)
+ _=_compile("cast.qq",r"probe(x byte) int: if (x as uint)<1: 3 else: 7
+main() int: probe(0)+probe(255)
+",&one)
+ assert(one.as_str()==zero.as_str())
 
 test "MirV2 WebAssembly revisits a zero test after removing a widening conversion":
  use ins=vec.new<wasm_peep.WInsn>()
@@ -157,7 +183,8 @@ test "WebAssembly inverts floating equality but keeps unordered results in negat
  use ins=vec.new<wasm_peep.WInsn>()
  use bt=vec.new<uint>()
  use tmp=vec.new<wasm_peep.WInsn>()
- for raw in ["\x20\x00\x20\x01\x5b\x45\x0b","\x20\x00\x20\x01\x62\xad\x50\x0b","\x20\x00\x20\x01\x63\x45\x0b","\x20\x00\x20\x01\x5c\xad\x50\x45\x0b"]:
+ for raw in ["\x20\x00\x20\x01\x5b\x45\x0b","\x20\x00\x20\x01\x62\xad\x50\x0b",
+  "\x20\x00\x20\x01\x63\x45\x0b","\x20\x00\x20\x01\x5c\xad\x50\x45\x0b"]:
   assert(wasm_peep.decode_body(raw.ptr,0,raw.len,&ins,&bt))
   changed=wasm_peep.pass_peep(&ins,&tmp)
   if raw[4]==0x63: assert(!changed&&ins.len==5&&ins[3].op==0x45)
@@ -188,11 +215,15 @@ test "WebAssembly preserves numeric bits and accepts any nonzero i32 at a branch
   "\x20\x00\xa7\x41\x02\x6a\x41\x7f\x6a\x45\xad\x0b","\x20\x00\xa7\x41\x01\x6a\x45\xad\x0b",
   "\x20\x00\xa7\x20\x01\xa7\x46\xac\x42\x01\x83\xa7\x41\x01\x73\xad\x0b","\x20\x00\xa7\x20\x01\xa7\x47\xad\x0b",
   // A condition accepts any nonzero value. A numeric result needs the bit.
-  "\x20\x00\xa7\x41\x01\x4f\xad\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
-  "\x02\x7f\x41\x05\x20\x00\xa7\x41\x01\x4f\x0d\x00\x1a\x41\x06\x0b\xad\x0b","\x02\x7f\x41\x05\x20\x00\xa7\x0d\x00\x1a\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x41\x01\x4f\xad\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x02\x7f\x41\x05\x20\x00\xa7\x41\x01\x4f\x0d\x00\x1a\x41\x06\x0b\xad\x0b",
+  "\x02\x7f\x41\x05\x20\x00\xa7\x0d\x00\x1a\x41\x06\x0b\xad\x0b",
   "\x20\x00\xa7\x41\x01\x4f\xad\x0b","\x20\x00\xa7\x45\x45\xad\x0b",
-  "\x20\x00\x42\x01\x5a\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
-  "\x20\x00\xa7\x45\xad\x50\x41\x00\x73\x41\x01\x4f\xac\x50\xad\x50\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b","\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b"
+  "\x20\x00\x42\x01\x5a\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x20\x00\x50\x45\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x45\xad\x50\x41\x00\x73\x41\x01\x4f\xac\x50\xad\x50\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b",
+  "\x20\x00\xa7\x04\x7f\x41\x05\x05\x41\x06\x0b\xad\x0b"
  ]
  for i..cases.len/2:
   raw=cases[i*2]
@@ -201,3 +232,35 @@ test "WebAssembly preserves numeric bits and accepts any nonzero i32 at a branch
   out.len=0
   wasm_peep.encode_insns(&out,&ins,&bt)
   assert(out.as_str()==cases[i*2+1])
+
+_capture(sig,helper,hidden,known str,param byte) uses alloc mem:
+ use out=str.buf_new()
+ use code=str.buf_new()
+ // Both narrowing passes need four functions. Three exports keep the private
+ // helper reachable through two different calls and pin the fourth function.
+ out.push("\x00asm\x01\x00\x00\x00\x01\x0a\x02\x60\x01")
+ out.push(sig)
+ out.push("\x60\x00\x01\x7f\x03\x05\x04\x00\x01\x01\x01")
+ out.push("\x07\x0d\x03\x01a\x00\x01\x01b\x00\x02\x01c\x00\x03")
+ code.push("\x04")
+ code.push(helper)
+ code.push(hidden)
+ code.push(known)
+ code.push("\x04\x00\x41\x2a\x0b")
+ use body=wasm_opt.CodeBody{fid=0}
+ wasm_opt.opt_code_section_capture(&out,&code,&body)
+ assert(body.start!=0&&body.end<=out.len)
+ assert(out.as_str()[body.start..body.end]==helper)
+ assert(body.params.len==1&&body.params[0]==param)
+
+test "a typed select hides a caller that passes a full i64":
+ // Only the visible caller extends an i32.
+ _capture("\x7e\x01\x7f","\x05\x00\x20\x00\xa7\x0b",
+  "\x0d\x00\x42\x0c\x42\x2b\x41\x01\x1c\x01\x7e\x10\x00\x0b",
+  "\x07\x00\x41\x2b\xad\x10\x00\x0b",0x7e)
+
+test "a typed select hides a caller that wraps an i64 result":
+ // Removing the result extension requires rewriting both wraps.
+ _capture("\x7f\x01\x7e","\x05\x00\x20\x00\xad\x0b",
+  "\x0f\x00\x42\x0c\x42\x2b\x41\x01\x1c\x01\x7e\xa7\x10\x00\xa7\x0b",
+  "\x07\x00\x41\x2b\x10\x00\xa7\x0b",0x7f)
