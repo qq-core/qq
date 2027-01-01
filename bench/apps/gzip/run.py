@@ -301,7 +301,14 @@ def main() -> int:
         inspect_runtime = sys.platform == "linux" and (ready or args.json is not None)
         harness = driver_inputs(RUNNER, native, python_cli, inspect_runtime)
         pinned = {name: digest(path) for name, path in harness.items()}
-        gzip_sha = digest(gzip)
+        # Bind each version probe to the executable that enters the timed rounds.
+        expected = {"gzip": digest(gzip)}
+        if native:
+            expected["zlib-ng-native"] = digest(native)
+        else:
+            codecs = python_probes(args) if inline_codecs else ("zlib-ng",)
+            python_sha = digest(pathlib.Path(sys.executable))
+            expected.update({f"python-{codec}": python_sha for codec in codecs})
         revision = source_revision() if args.json else None
         checkpoint(args.pause_file)
         gzip_version = probe_gzip(gzip, temp, child_env)
@@ -323,6 +330,7 @@ def main() -> int:
         print(f"host={host['platform']}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
         source_sha, source_size = expected_sha, expected_size
+        archive = {}
         gnu = [gzip, *gnu_args(corpus, level)]
         if args.decode:
             checkpoint(args.pause_file)
@@ -333,7 +341,9 @@ def main() -> int:
                 with source.open("wb") as f:
                     subprocess.run(gnu, cwd=temp, stdout=f, env=child_env, check=True)
             source_size = source.stat().st_size
-            source_sha = verify(source, expected_sha, expected_size, concatenated=True)
+            encoder = None if args.decode_archive else list(map(str, gnu))
+            source_sha, members = verify(source, expected_sha, expected_size, concatenated=encoder is None)
+            archive = dict(members=members, encoder_argv=encoder)
             print(f"reference_gzip_bytes={source_size} reference_gzip_sha256={source_sha}")
             gnu = [gzip, *gnu_args(source, level, decode=True)]
         decoded_size = expected_size if args.decode else None
@@ -389,8 +399,10 @@ def main() -> int:
         check_executables(jobs, hashes)
         for name, sha in hashes.items():
             print(f"component={name} sha256={sha}")
-        if hashes["qq"] != qq_build["receipt"]["artifact_sha256"] or hashes["gzip"] != gzip_sha:
-            raise RuntimeError("qq or gzip executable changed during preparation")
+        expected["qq"] = qq_build["receipt"]["artifact_sha256"]
+        for name, sha in expected.items():
+            if hashes[name] != sha:
+                raise RuntimeError(f"{name} executable changed during preparation")
         checkpoint(args.pause_file)
         storage = measurement_storage(corpus, source, temp) if inspect_runtime or args.json else None
         runtime_paths = inputs.copy()
@@ -413,7 +425,7 @@ def main() -> int:
         verdict = isolation.assess(results, host) if topology is not None else None
         if topology is not None and (topology, siblings) != isolation.read_topology(isolation.affinity()):
             raise RuntimeError("CPU topology or affinity changed during the run")
-        if isolation.REPORT_SCHEMA == 3:
+        if isolation.REPORT_SCHEMA >= 3:
             print("Linux input blocks include program and library reads. Zero does not establish cache residency.")
         _, issue = isolation.diagnostic(results, isolation.REPORT_SCHEMA, verdict, required=args.require_isolation)
         if verdict is not None:
@@ -426,7 +438,7 @@ def main() -> int:
                           block_size=block, balanced=runs % block == 0, runner_fsync=False,
                           atomic_gnu=True, storage=storage,
                           input=dict(path=str(corpus), bytes=expected_size, sha256=expected_sha),
-                          timed_input=dict(path=str(source), bytes=source_size, sha256=source_sha),
+                          timed_input=dict(path=str(source), bytes=source_size, sha256=source_sha, **archive),
                           tools=versions, qq=qq_build, sha256=hashes,
                           programs={name: dict(argv=list(map(str, cmd)), output=str(output), stdout=stdout)
                                     for name, (cmd, output, stdout) in jobs.items()},

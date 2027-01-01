@@ -165,8 +165,10 @@ def run_job(name, job, child_env, *, observe=False, atomic_stdout=False, sibling
     return info.st_size, timing, peak
 
 
-def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concatenated: bool = False) -> str:
+def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *,
+           concatenated: bool = False) -> tuple[str, int]:
     decoder = zlib.decompressobj(31)
+    members = 1
     h = hashlib.sha256()
     archive = hashlib.sha256()
     total = 0
@@ -178,6 +180,7 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
                     if not concatenated:
                         raise RuntimeError(f"trailing gzip data in {path.name}")
                     decoder = zlib.decompressobj(31)
+                    members += 1
                 plain = decoder.decompress(block, min(CHUNK, expected_size - total + 1))
                 block = decoder.unused_data if decoder.eof else decoder.unconsumed_tail
                 total += len(plain)
@@ -188,7 +191,7 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
         raise RuntimeError(f"incomplete gzip data in {path.name}")
     if total != expected_size or h.hexdigest() != expected_sha:
         raise RuntimeError(f"decoded output mismatch for {path.name}: {total} bytes, sha256 {h.hexdigest()}")
-    return archive.hexdigest()
+    return archive.hexdigest(), members
 
 
 def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False, pause_file=None,
@@ -223,7 +226,7 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
                 if size != expected_size or (sha := digest(output)) != expected_sha:
                     raise RuntimeError(f"{name} decoded different bytes")
             else:
-                sha = verify(output, expected_sha, expected_size)
+                sha, _ = verify(output, expected_sha, expected_size)
             if sizes.setdefault(name, size) != size:
                 raise RuntimeError(f"{name} output size varied across runs")
             sample = dict(program=name, output_bytes=size, output_sha256=sha)

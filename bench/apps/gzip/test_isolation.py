@@ -74,6 +74,23 @@ def record_current_inputs(data):
 
 
 class GzipIsolation(unittest.TestCase):
+    def test_decode_needs_both_archive_fields_since_schema_four(self):
+        data = fixture()
+        attach(data)
+        record_current_inputs(data)
+        data["schema"] = 4
+        timed = data["timed_input"]
+        with self.assertRaisesRegex(ValueError, "encoder mismatch"):
+            replay(data)
+        timed["encoder_argv"] = None
+        with self.assertRaisesRegex(ValueError, "member count"):
+            replay(data)
+        timed["members"] = 2
+        replay(data, require_isolation=True)
+        del timed["encoder_argv"]
+        with self.assertRaisesRegex(ValueError, "encoder mismatch"):
+            replay(data)
+
     def test_linux_report_requires_publication_modes_even_if_the_entire_record_is_absent(self):
         data = fixture()
         attach(data)
@@ -365,7 +382,7 @@ class GzipIsolation(unittest.TestCase):
         reasons = ["Missing isolated VmHWM for qq"]
         if activity:
             reasons.append("sibling CPU counter checks")
-        if isolation.REPORT_SCHEMA == 3:
+        if isolation.REPORT_SCHEMA >= 3:
             record_current_inputs(donor)
             if activity:
                 samples["rounds"][-1][-1]["ru_inblock"] = 8

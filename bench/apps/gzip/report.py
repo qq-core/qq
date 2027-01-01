@@ -170,17 +170,24 @@ def check_commands(report):
         directory, = output_dirs
         generated = directory / "reference.gz" == PurePosixPath(source)
         require(generated == (level is not None), "gzip archive level does not match its source")
+        timed = report["timed_input"]
+        if report["schema"] >= 4 or "encoder_argv" in timed or "members" in timed:
+            expected = [programs["gzip"]["argv"][0], *gnu_args(original, level)] if generated else None
+            require("encoder_argv" in timed and timed["encoder_argv"] == expected, "gzip archive encoder mismatch")
+            require(positive(timed.get("members")) and (not generated or timed["members"] == 1),
+                    "invalid gzip archive member count")
 
 
-def check_archive(encoded, decoded):
+def check_archive(encoded, decoded, members=1):
     # After the minimum gzip header and trailer, each Deflate length and distance
     # pair needs at least two bits and can emit at most 258 bytes (RFC 1951).
-    require(decoded <= (encoded - 18) * 4 * 258, "gzip archive too small for the recorded corpus")
+    require(encoded >= 20 * members and decoded <= (encoded - 18 * members) * 4 * 258,
+            "gzip archive too small for the recorded corpus")
 
 
 def replay(report, *, require_isolation=False):
     schema = report["schema"]
-    require(type(schema) is int and schema in (1, 2, 3), "unknown report schema")
+    require(type(schema) is int and schema in (1, 2, 3, 4), "unknown report schema")
     operation = report["operation"]
     require(operation in ("compress", "decompress"), "unknown operation")
     source, timed = report["input"], report["timed_input"]
@@ -188,9 +195,8 @@ def replay(report, *, require_isolation=False):
         require(positive(item["bytes"]) and is_sha256(item["sha256"]), "invalid input identity")
     check_corpus(report.get("profile"), source["bytes"])
     if operation == "compress":
-        require(timed == source, "compression input mismatch")
-    else:
-        check_archive(timed["bytes"], source["bytes"])
+        require(timed == source and "encoder_argv" not in timed and "members" not in timed,
+                "compression input mismatch")
     if "storage" in report:
         check_storage(report["storage"], same_input=operation == "compress",
                       generated_input=report["profile"] != "file",
@@ -205,6 +211,8 @@ def replay(report, *, require_isolation=False):
                 f"invalid program record for {name}")
     check_release(report)
     check_commands(report)
+    if operation == "decompress":
+        check_archive(timed["bytes"], source["bytes"], timed.get("members", 1))
     check_executables(programs, hashes)
     if schema >= 3 or "runtime" in hashes or "runtime" in report:
         modules = {name for name in hashes if name.startswith("module-")}

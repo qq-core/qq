@@ -1,6 +1,8 @@
 """Exercise gzip comparison admission and canonical builds without timing."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import gzip
+import hashlib
 from io import StringIO
 from itertools import product
 import json
@@ -75,6 +77,47 @@ class Comparison(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "archive level"):
                             replay(data)
 
+    def test_decode_archive_evidence(self):
+        report = recorded(schema=2)
+        timed = report["timed_input"]
+        timed.update(members=2, encoder_argv=None)
+        replay(report)
+        for count in (0, True, timed["bytes"] // 20 + 1):
+            timed["members"] = count
+            with self.assertRaisesRegex(ValueError, "member count|too small"):
+                replay(report)
+        timed["members"] = 2
+        name = timed["path"]
+        timed["path"] = "/reference.gz"
+        for job in report["programs"].values():
+            job["argv"][job["argv"].index(name)] = timed["path"]
+        report["level"] = 6
+        with self.assertRaisesRegex(ValueError, "encoder mismatch"):
+            replay(report)
+        timed["encoder_argv"] = [report["programs"]["gzip"]["argv"][0], "-n", "-6", "-c", "--",
+                                 report["input"]["path"]]
+        with self.assertRaisesRegex(ValueError, "member count"):
+            replay(report)
+        timed["members"] = 1
+        replay(report)
+        report["level"] = 9
+        with self.assertRaisesRegex(ValueError, "encoder mismatch"):
+            replay(report)
+
+    def test_member_count_includes_empty_members_across_reads(self):
+        data = b"first" + b"second"
+        encoded = b"".join(gzip.compress(part, mtime=0) for part in (b"first", b"", b"second"))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "archive"
+            path.write_bytes(encoded)
+            digest = hashlib.sha256(data).hexdigest()
+            for size in (1, len(gzip.compress(b"first", mtime=0)), len(encoded)):
+                with self.subTest(size=size), patch("apps.gzip.measurements.CHUNK", size):
+                    self.assertEqual(run.verify(path, digest, len(data), concatenated=True),
+                                     (hashlib.sha256(encoded).hexdigest(), 3))
+            with self.assertRaisesRegex(RuntimeError, "trailing gzip"):
+                run.verify(path, digest, len(data))
+
     def test_quiet_marker_before_publication_retains_artifacts_without_a_report(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -121,6 +164,7 @@ class Comparison(unittest.TestCase):
 
         cases = (
             ("reads", "input blocks"),
+            ("probe", "zlib-ng-native executable changed during preparation"),
             ("duplicate", "flate2-rust-backend and zlib-ng-native use the same executable"),
             ("mount", "benchmark mounts changed"),
             ("runtime", "benchmark library dependencies changed"),
@@ -134,12 +178,26 @@ class Comparison(unittest.TestCase):
                 root = Path(directory).resolve()
                 scratch, report = root / "samples", root / "report.json"
                 scratch.mkdir()
-                args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", sys.executable]
+                native = root / "adapter"
+                executable = sys.executable
+                if failure == "probe":
+                    native.write_bytes(b"original")
+                    native.chmod(0o700)
+                    executable = str(native)
+                args = ["run.py", "--qq-bin", sys.executable, "--zlib-ng-native-bin", executable]
                 if save:
                     args.extend(["--json", str(report), "--comparison"])
 
                 if failure == "duplicate":
                     args.extend(["--flate2-rust-bin", sys.executable])
+
+                check_output = subprocess.check_output
+
+                def version(command, **kwargs):
+                    if command == [native, "--version"]:
+                        native.write_bytes(b"replacement")
+                        return "2.3.3"
+                    return check_output(command, **kwargs)
 
                 def compare(*args, **kwargs):
                     if failure == "path":
@@ -162,6 +220,7 @@ class Comparison(unittest.TestCase):
                       patch.object(run, "measurement_storage",
                                    side_effect=[{}, changed if failure == "mount" else {}]),
                       patch.object(run, "capture_runtime", side_effect=[{}, changed if failure == "runtime" else {}]),
+                      patch.object(subprocess, "check_output", side_effect=version),
                       patch.object(run, "compare", side_effect=compare) as measured,
                       redirect_stdout(output), redirect_stderr(errors)):
                     status = run.main()
@@ -173,13 +232,13 @@ class Comparison(unittest.TestCase):
                     self.assertEqual(len(medians), 3)
                     if save:
                         saved = json.loads(report.read_bytes())
-                        self.assertEqual(saved["schema"], 3)
+                        self.assertEqual(saved["schema"], 4)
                         self.assertEqual(saved["rounds"], samples["rounds"])
                 else:
                     self.assertEqual(status, 1)
                     self.assertIn(expected_error, errors.getvalue())
                     self.assertFalse(medians)
-                    if failure == "duplicate":
+                    if failure in ("duplicate", "probe"):
                         measured.assert_not_called()
                     self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
                     if failure == "path":

@@ -14,7 +14,7 @@ from apps.rg import isolation as checks
 if sys.platform == "linux":
     import resource
 
-REPORT_SCHEMA = 3 if sys.platform == "linux" else 2
+REPORT_SCHEMA = 4 if sys.platform == "linux" else 2
 EVIDENCE = "sibling_counters"
 TOPOLOGY = "sibling_topology"
 VERDICT = "cpu_isolation"
@@ -113,7 +113,7 @@ def _input_read_issue(results, schema):
 
 @contextmanager
 def timing(sample, cpus):
-    blocks = child_blocks() if REPORT_SCHEMA == 3 else None
+    blocks = child_blocks() if REPORT_SCHEMA >= 3 else None
     before = observed_snapshot(cpus) if cpus else None
     started = monotonic_ns()
     yield
