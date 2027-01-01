@@ -2,17 +2,17 @@
 name: qq
 description: Write, review, debug and test qq programs.
 ---
-Write `const LIMIT:uint=8` at file scope and `n uint=LIMIT` in functions. Use the project SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
+File scope `const LIMIT:uint=8`, local `n uint=LIMIT`. Check the SDK (`qq --version`). Start at the task file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
 
 ## Syntax
 
-- Use `//` for comments. `import std/fs` at file scope. `use f=fs.open(path)?` closes on exit. For `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
-- Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Slices `[]T` and `bytes` are writable, `const []T` read-only. `str` and `const []byte` coerce both ways. Bytes include `'a'` and `'\n'`.
-- After `:` write one statement or indent one space. In braces use `if ok { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i..n:`. Indent after `move ||:`. Brace multiline closure arguments.
-- Chain with `elif`. Re-export with `pub import parse: decode`.
+- `//` comments. Top-level `import std/fs`. `use f=fs.open(path)?` closes on exit. At column zero `struct Pt: x int` and `Pt.get() int: x`. Effects follow results. Signed exit `rc int=0`.
+- Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Writable `[]T`, `bytes`. Read-only `const []T`. `str` and `const []byte` coerce both ways. Bytes `'a'` and `'\n'`.
+- After `:` write one statement or indent one space. In braces, including closures, use `if ok { ... }`, `for i..n { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}`, `p Pt=.{1,2}`. Indent after `move ||:`. Brace multiline closure arguments.
+- Chain `elif`. Re-export `pub import parse: decode`.
 - `rbuf byte[16384]` starts zeroed. List each array element.
 - `opt ?? v` defaults to `v`. After `??` use `return v`, `fail tag`, `break`, `continue` or `{ ... }` ending in an exit.
-- `enum E: a b(uint)`. Fieldless enums support `==` and `!=`. `a|b` needs identical bindings. `opt==none` avoids moving. For `p const *Row`, `if x=p.item:` borrows the payload. Call `encode(&x)` for `encode(v const *T)`.
+- `enum E: a b(uint)`. Fieldless enums allow `==`, `!=`. `a|b` needs identical bindings. `opt==none` avoids moves. `if x=p.item:` borrows from `p const *Row`. Pass `&x` to `encode(v const *T)`.
 - `type E=a|b`, `R!E`, `fail a`, `Fn() uint!E`. Propagate with `f()?` even for matching sets. E112 means unhandled. `!_:` catches all. `f() catch return none` maps errors to `none`. Owner payloads move to handlers. Omit `!` under `catch:`.
 
 ```text
@@ -37,11 +37,13 @@ two() uint: f() catch:
 ## Standard library
 
 - `qq doc --compact std/fs`, `qq guide std json`, `qq find "read line"`, `qq explain E123`.
-- `json.push_str(&buf,s)` quotes UTF-8, keeps `<>&/` and non-ASCII text, escapes quotes and backslashes, and uses short escapes or lowercase `\u00xx` for controls. With `p=json.parser(s)`, `p.parse_u64()` reads `12` from `12x`. For whole input call `p.skip_ws()` after success and require `p.pos==s.len`.
-- For JSON Lines (`std/json_pull`), start `p=json_pull.pull(line)` for each line from `str.lines(s)`. Read one complete value and check `p.finish()`.
-- On POSIX, check `signal.install()` before `n=p.wait(-1)?`. Stop each `net.Poller` loop on `p.interrupted()` even with ready sockets. Only one caller gets the number from `signal.take()`. Pollers stay interrupted. Windows console events cannot wake them.
-- `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`. `v.get(i)` copies or traps. `v?[i]` optionally copies, `v.at(i)` optionally borrows. `v.as_const_slice()` borrows.
-- Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
+- `json.push_str(&buf,s)` quotes UTF-8, keeps `<>&/` and non-ASCII, escapes quotes, backslashes and controls (short or lowercase `\u00xx`). With `p=json.parser(s)`, `p.parse_u64()` reads `12` from `12x`. For full input `p.skip_ws()` then require `p.pos==s.len`.
+- For JSON Lines (`str.lines(s)`) use `p=json_pull.pull(line)`, read one value, check `p.finish()`.
+- `p=net.poller()`. On POSIX check `signal.install()` before `n=p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. One `signal.take()` gets the number. `net.Poller` stays interrupted. Windows console events cannot wake it.
+- `s=owned_set.new()` (`std/owned_set`). `s.add(k)` copies new keys.
+- Vectors `v.sort_by(cmp)`, slices `sort.sort_by_ref(xs,cmp)`. `cmp` takes two `const *T`.
+- `.len` for `Vec`, `str`. `.len()` for `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList`, `csv.Row`. `v.get(i)` copies or traps. Optional copy `v?[i]`, borrow `v.at(i)`. `v.as_const_slice()` borrows.
+- `unicode.next_grapheme(s,&i)?` borrows one cluster. Start at zero.
 
 <!-- qq guide std -->
 ```text
