@@ -6,7 +6,9 @@ import re
 import stat
 import struct
 import sys
+from fractions import Fraction
 from pathlib import Path
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from apps.flagship import identity_json, median_iqr_ms, valid_rss
@@ -233,8 +235,10 @@ def validate_vmhwm(value, variant, page_size, *, require_isolation):
 
 
 def print_summary(data, programs, modes):
-    print("language  " + "  ".join(f"{mode:>52}" for mode in modes))
-    print("          " + "  ".join(["   median ms      IQR ms  wait4 KiB    VmHWM KiB"] * len(modes)))
+    header = "median ms   IQR ms wait4 KiB VmHWM KiB median qq/ref"
+    print("language  " + "  ".join(f"{mode + ' (paired by round)':>{len(header)}}" for mode in modes))
+    print("          " + "  ".join([header] * len(modes)))
+    qq = {(s["mode"], s["round"]): s["ns"] for s in data["samples"] if s["binary"] == "qq"}
     for name in programs:
         cells = []
         for mode in modes:
@@ -242,7 +246,11 @@ def print_summary(data, programs, modes):
             med, iqr = median_iqr_ms(samples)
             peak = max(s["rss_kib"] for s in samples)
             observed = data["vmhwm_kib"][name][mode]
-            cells.append(f"{med:12.3f}{iqr:12.3f}{peak:11}{observed or 'n/a':>13}")
+            ratio = "-"
+            if name != "qq":
+                pairs = (Fraction(qq[mode, s["round"]], s["ns"]) for s in samples)
+                ratio = f"{float(median(pairs)):.6g}"
+            cells.append(f"{med:9.3f} {iqr:8.3f} {peak:9} {observed or 'n/a':>9} {ratio:>13}")
         print(f"{name:8}  " + "  ".join(cells))
 
 

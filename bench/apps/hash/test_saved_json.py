@@ -34,7 +34,7 @@ class SavedJsonTest(unittest.TestCase):
         samples = []
         for name, delta, low in (("qq", 1, 99_950_245), ("c", 2, 99_950_250)):
             ns = [low] * 5 + [100_000_500 - delta, 100_000_500 + delta] * 2 + [low + 100_500] * 5
-            samples.extend(dict(binary=name, mode=mode, ns=t, rss_kib=800) for t in ns)
+            samples.extend(dict(binary=name, mode=mode, round=i, ns=t, rss_kib=800) for i, t in enumerate(ns))
         peaks = {name: {mode: 800} for name in ("qq", "c")}
         hash_report.write_report(self.work, dict(variant="small", workers=1, samples=samples, vmhwm_kib=peaks))
         [(_, data)] = hash_report.read_reports(self.work)
@@ -42,6 +42,26 @@ class SavedJsonTest(unittest.TestCase):
             hash_report.print_summary(data, peaks, [mode])
         rows = [line.split()[:3] for line in output.getvalue().splitlines()[2:]]
         self.assertEqual(rows, [[name, "100.000", "0.100"] for name in peaks])
+
+    def test_paired_elapsed_medians_follow_saved_rounds_and_modes(self):
+        # Equal marginal times, opposite paired results. Save each series in ascending time order.
+        modes = run.MODES
+        peaks = {name: dict.fromkeys(modes, 800) for name in ("qq", "c")}
+        samples = []
+        for mode, shift in zip(modes, (1, -1), strict=True):
+            for name in peaks:
+                for i in range(12):
+                    elapsed = 1_000_000 << ((i + (shift if name == "c" else 0)) % 3)
+                    samples.append(dict(binary=name, mode=mode, round=i, ns=elapsed, rss_kib=800))
+        samples.sort(key=lambda s: s["ns"])
+        hash_report.write_report(self.work, dict(variant="small", workers=1, samples=samples, vmhwm_kib=peaks))
+        [(_, data)] = hash_report.read_reports(self.work)
+        with redirect_stdout(StringIO()) as output:
+            hash_report.print_summary(data, peaks, modes)
+        _, header, qq, ref = output.getvalue().splitlines()
+        self.assertEqual(header.count("median qq/ref"), 2)
+        self.assertEqual(qq.split()[5::5], ["-", "-"])
+        self.assertEqual(ref.split()[5::5], ["0.5", "2"])
 
     def test_replacement_keeps_an_existing_pair_in_view(self):
         result, receipt = self.saved_result()
