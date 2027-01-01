@@ -1,0 +1,448 @@
+/// Replay RV32 calls in caller coordinates. Decode the same operands
+/// as the frame walk and share its stack adjustment rules.
+import verify_rv32_words: join_words
+import verify_rv32_decode.*
+import verify_rv32_abi.*
+import verify_rv32_values: RvState,forget,clobber,set_value,reg_addr,set_sp,reg_add
+
+_VOLATILE=0xf003fcf8
+pkg rv_clobber(st *RvState): clobber(st,_VOLATILE)
+
+// BNE to the body and BGEU into a body with a direct backedge are
+// the two supported loop tests. All other branches use scalar replay.
+_repeat(st *RvState,p const *byte,pc,n,target,a,b uint,caller ?const *RvCaller) int:
+ body=RvLoop{}
+ if b==0:
+  for i..pc-target: body.body[i]=rv_word(p,(target+i)*4)
+  return repeated(st,&body,pc-target,a,0,caller)
+ else:
+  for i..6:
+   if target+i>=n: break
+   w=rv_word(p,(target+i)*4)
+   if (w&0xfff)==0x6f:
+    d=rv_jimm(w)+(((i+2)*4) as int)
+    if d!=0:
+     if d!=-4||pc==0||st.value[b]<1||st.value[b]>4: break
+     if rv_word(p,(pc-1)*4)!=(0x13|(b<<7)|((st.value[b] as uint)<<20)): break
+    return repeated(st,&body,i,a,b,caller)
+   if i<5: body.body[i]=w
+ 0
+
+pkg struct RvRun:
+ local,fast,used,widen,chain,exhausted bool
+ confirmed ?*Vec<uint>
+
+// Unrolled byte copies use the same source and destination base for
+// each pair. Only the temporary changes, so a plain source stays plain
+// even when it overlaps the output. Consume the same replay budget.
+_bytes(st *RvState,p const *byte,pc,n,load,src,tmp,fuel uint,run *RvRun,caller ?const *RvCaller) uint:
+ if verify_rv32_values.cs_idx(tmp)<13: return 0
+ if pc+3>=n||fuel<3||tmp==0||tmp==2||tmp==src: return 0
+ w=rv_word(p,pc*4+4)
+ dst=(w>>15)&31
+ if (w&0xfff07fff)!=(0x23|(tmp<<20))||dst==tmp: return 0
+ inside=(st.addr_valid&(1<<dst))!=0
+ if (st.indexed&(1<<dst))!=0||inside&&st.span[dst]!=0: return 0
+ count=1
+ while count<2048&&pc+2*count+1<n&&2*count+1<=fuel:
+  addr=(pc+2*count)*4
+  if rv_word(p,addr)!=load+(count<<20): break
+  if rv_word(p,addr+4)!=w+((count&31)<<7)+((count>>5)<<25): break
+  count++
+ if count<2: return 0
+ base=st.value[dst]
+ end=base+(count as int)
+ if inside:
+  if base<st.value[2]||end>0||saved_span(st,base,end,caller): return 0
+ else: run.local=false
+ if !verify_rv32_words.copy_bytes(st,src,dst,tmp,count as int,inside): return 0
+ 2*count
+
+// Drop scalar disagreements. Preserve both possible origins of
+// any address that has lost its exact frame displacement.
+pkg rv_merge_regs(st *RvState,old const *RvState) uint:
+ verify_rv32_values.reset_trace(st)
+ verify_rv32_values.merge_code(st,old)
+ st.floor=0
+ diff=old.addr_valid^st.addr_valid
+ st.scalar&=old.scalar
+ st.indexed|=old.indexed
+ st.dynamic|=old.dynamic
+ common=(st.addr_valid&old.addr_valid)|st.scalar
+ while common!=0:
+  r=ctz(common)
+  common&=common-1
+  if old.value[r]!=st.value[r]||old.span[r]!=st.span[r]:
+   if (st.scalar&(1<<r))!=0: st.scalar&=~(1<<r)
+   else: diff|=1<<r
+ st.addr_valid&=~diff
+ st.indexed|=diff
+ st.dynamic|=diff
+ diff
+
+// After a register join, all surviving values agree in both states.
+// Keep the merged words in the cached state and publish only its masks.
+pkg rv_cache_regs(old *RvState,st const *RvState):
+ old.addr_valid=st.addr_valid
+ old.scalar=st.scalar
+ old.indexed=st.indexed
+ old.dynamic=st.dynamic
+ old.code=st.code
+ old.mixed=st.mixed
+ old.addr_uncertain=st.addr_uncertain
+ old.returned=st.returned
+ verify_rv32_values.reset_trace(old)
+ old.floor=0
+ old.linked=false
+
+// Only compare paths with the same call stack and frame depth. Before
+// visiting a block, join its pending inputs. Widen on subsequent visits.
+_queue(st *RvState,head *Vec<RvState>,mark,target uint,pending bool) int uses alloc mem:
+ st.linked=false
+ st.pc=target
+ st.queued=pending
+ for j in mark..head.len:
+  old=&head[j]
+  if old.pc!=target||st.value[2]!=old.value[2]: continue
+  if !rv_same_slots(st,old): return -1
+  if old.queued:
+   verify_rv32_words.combine(old,st)
+   return 1
+  rv_merge_regs(st,old)
+  changed=join_words(&old.words,&st.words,false)
+  if (!changed&&!verify_rv32_ranges.active(&old.trace)&&old.floor==0&&
+   st.addr_valid==old.addr_valid&&st.scalar==old.scalar&&st.code==old.code&&st.mixed==old.mixed):
+   if st.indexed==old.indexed&&st.dynamic==old.dynamic: return 1
+  if !pending: verify_rv32_words.copy_words(&st.words,&old.words)
+  rv_cache_regs(old,st)
+  old.queued=pending
+  return 0
+ if head.len==128: return -1
+ head.push(*st)
+ 0
+
+// Later blocks usually share their continuation. Process the earliest
+// pending block first and merge only the paths that actually return.
+_paths(st *RvState,p const *byte,pc,n uint,sp int,fuel *uint,depth uint,
+ run *RvRun,own *Vec<uint>,head *Vec<RvState>,caller const *RvCaller) int uses alloc mem:
+ st.sv=0
+ st.dirty=0
+ mark=head.len
+ result=_replay(st,p,pc,n,sp,fuel,depth,run,own,head,mark,caller,n)
+ if !run.widen||result<0: return result
+ while true:
+  first=head.len
+  pc=n
+  stop=n
+  for i in mark..head.len:
+   if !head[i].queued: continue
+   target=head[i].pc
+   if target<pc:
+    stop=pc
+    pc=target
+    first=i
+   elif target<stop: stop=target
+  if first==head.len: return result
+  head[first].queued=false
+  arm=head[first]
+  found=_replay(&arm,p,pc,n,sp,fuel,depth,run,own,head,mark,caller,stop)
+  if found<0: return found
+  if found==1:
+   if result==0: *st=arm
+   else: verify_rv32_words.combine(st,&arm)
+   result=1
+ result
+
+// Replay in the caller's coordinates. Return 1 for a balanced return,
+// 0 for a trap, -1 for unknown effects, -2 for a saved register
+// overlap, -3 for an unbounded index into the frame or -4 for
+// an unresolved call that needs a more precise input state.
+// Only returning paths reach the continuation. Branches and nested calls
+// share the step limit.
+_replay(st *RvState,p const *byte,pc,n uint,sp int,fuel *uint,depth uint,
+ run *RvRun,own *Vec<uint>,head *Vec<RvState>,mark uint,caller ?const *RvCaller=none,stop uint=~0) int uses alloc mem:
+ if depth==0: return -1
+ while pc<n&&*fuel!=0:
+  if pc==stop:
+   if _queue(st,head,mark,pc,true)<0: return -1
+   return 0
+  *fuel=*fuel-1
+  w=rv_word(p,pc*4)
+  op=w&0x7f
+  if w==0x00100073: return 0
+  if w==0x8067:
+   ok,_=rv_check_ret(st,sp)
+   if !ok: return -2
+   if c=caller:
+    if !run.chain||c.pc==~0: return 1
+    saved=*c.saved
+    _transfer(&saved,st)
+    *st=saved
+    pc=c.pc
+    sp=c.sp
+    caller=next_caller(c)
+    continue
+   return 1
+  a=(w>>15)&31
+  b=(w>>20)&31
+  // Replay common data instructions before checking control flow.
+  // Stores and branches consume their immediate bits before any write to rd.
+  rd=(w>>7)&31
+  add=(w&0xfe00707f)==0x33
+  if add||(w&0x707f)==0x13:
+   if rd!=0:
+    msg=reg_add(st,rd,a,if add: b else: 0,if add: 0 else: rv_sext(w>>20,12))
+    if msg.len!=0||st.value[2]>sp: return -1
+   pc++
+   continue
+  width=1<<((w>>12)&3)
+  if op==0x23:
+   known=reg_addr(st,a)
+   addr=st.value[a]+rv_sext(((w>>25)<<5)|((w>>7)&31),12)
+   if !known:
+    run.local=false
+    if (st.dynamic&(1<<a))!=0: return -3
+    if (st.indexed&(1<<a))!=0: return -1
+   if known:
+    end=addr+st.span[a]+width
+    if saved_span(st,addr,end,caller): return -2
+    if addr<st.value[2]||end>0: return -2
+    if !rv_save(st,b,addr,st.span[a],width,sp): return -2
+   verify_rv32_words.store(st,known,addr,st.span[a],width,b)
+   pc++
+   continue
+  if op==0x03:
+   if rd==2: return -1
+   // Only an unsigned byte load at offset zero starts a copy.
+   if (w&0xfff0707f)==0x4003:
+    used=_bytes(st,p,pc,n,w,a,rd,*fuel,run,caller)
+    if used!=0:
+     *fuel=*fuel-(used-1)
+     pc+=used
+     continue
+   if rd!=0:
+    known=reg_addr(st,a)
+    addr=st.value[a]+rv_sext(w>>20,12)
+    verify_rv32_words.reload(st,known,addr,st.span[a],width,a,rd)
+    if (w&0x7000)==0x4000&&((st.scalar|st.indexed|st.addr_valid|st.code|st.mixed)&(1<<rd))==0:
+     set_value(st,rd,false,0,255)
+   pc++
+   continue
+  checked=if op==0x17: rv_checked_call(p,pc,n) else: n
+  indirect=if op==0x67: rv_target(st,a,rv_sext(w>>20,12),n) else: n
+  if indirect>n: return -1
+  if op==0x6f||checked<n||indirect<n:
+   target=checked
+   if checked<n:
+    if *fuel<4: return -1
+    *fuel=*fuel-4
+    pc+=4
+    rd=1
+    rv_checked_regs(st,target)
+   elif indirect<n: target=indirect
+   else: target=((((pc*4) as int)+rv_jimm(w)) as uint)/4
+   if rd==0:
+    if run.widen:
+     if _queue(st,head,mark,target,true)<0: return -1
+     return 0
+    pc=target
+    continue
+   if rd!=1: return -1
+   if sites=run.confirmed: sites[pc>>6]|=1<<(pc&63)
+   verify_rv32_values.reset_trace(st)
+   st.floor=0
+   rv_link(st,pc+1)
+   if run.fast&&rv_bget(own,target):
+    run.used=true
+    verify_rv32_values.local_call(st,_VOLATILE)
+    pc++
+    continue
+   callee=*st
+   inner=head.len
+   if run.chain:
+    c=RvCaller{pc=pc+1 sp=sp caller=caller saved=&callee}
+    st.sv=0
+    st.dirty=0
+    return _replay(st,p,target,n,st.value[2],fuel,depth-1,run,own,head,inner,&c)
+   c=RvCaller{caller=caller saved=st}
+   result=_paths(&callee,p,target,n,st.value[2],fuel,depth-1,run,own,head,&c)
+   head.len=inner
+   if result==-1&&rv_bget(own,target): verify_rv32_values.local_call(st,_VOLATILE)
+   else:
+    if result!=1: return result
+    _transfer(st,&callee)
+   pc++
+   continue
+  if op==0x63:
+   kind=(w>>12)&7
+   edge=rv_decide(st,a,b,kind)
+   if edge<0:
+    if kind==6||st.trace.cmp!=0: verify_rv32_ranges.taken(st,a,b,kind^1)
+    pc++
+    continue
+   target=((((pc*4) as int)+rv_bimm(w)) as uint)/4
+   if edge>0:
+    if kind==7||st.trace.cmp!=0: verify_rv32_ranges.taken(st,a,b,kind)
+    loop=(kind==1&&b==0&&target<pc&&(pc-target in 3,5))||(kind==7&&b!=0&&target==pc+2)
+    result=if loop&&(run.fast||run.widen): _repeat(st,p,pc,n,target,a,b,caller) else: 0
+    if result!=0:
+     verify_rv32_values.reset_trace(st)
+     run.used=true
+     st.floor=0
+    if result==2: run.local=false
+    if result<0: return result
+    pc=if result==0: target else: pc+1
+    continue
+   // A bounds check can fall through to a trap, with an optional
+   // immediate for its error code. Only the target can continue.
+   if pc+1<n:
+    next=rv_word(p,(pc+1)*4)
+    if next==0x00100073||((next&0xff07f)==0x13&&rv_rd(next)!=2&&pc+2<n&&rv_word(p,(pc+2)*4)==0x00100073):
+     rv_taken(st,a,b,kind)
+     pc=target
+     continue
+   arm=*st
+   bounds(&arm,st,a,b,kind)
+   if run.widen:
+    if _queue(&arm,head,mark,target,true)<0: return -1
+    if target>pc&&target<stop: stop=target
+    pc++
+    continue
+   // A continuation can change the caller owning this loop. Compare
+   // backedges only in ordinary replay, where each call has its own head.
+   if !run.chain&&target<pc&&_queue(&arm,head,mark,target,false)>0:
+    pc++
+    continue
+   taken=_replay(&arm,p,target,n,sp,fuel,depth-1,run,own,head,mark,caller)
+   if taken< -1: return taken
+   // Only a returning arm needs a join. A trap leaves the fallthrough
+   // on the same call stack, even in a long sequence of checks.
+   if taken==0:
+    pc++
+    continue
+   other=_replay(st,p,pc+1,n,sp,fuel,depth-1,run,own,head,mark,caller)
+   if other<0: return other
+   if taken<0: return taken
+   if other==0: *st=arm
+   else: verify_rv32_words.combine(st,&arm)
+   return 1
+  if op in 0x67,0x73:
+   if (op==0x67&&rd!=1)||(op==0x73&&w!=0x73): return -1
+   run.local=false
+   // A local summary can mark a scalar spill as a possible address.
+   // Preserve the request to replay without summaries in that case.
+   if !rv_unknown_args(st,caller): return -4
+   if op==0x67:
+    if run.confirmed!=none: return -2
+    rv_link(st,pc+1)
+   clobber(st,if op==0x73: 0xc00 else: _VOLATILE)
+   pc++
+   continue
+  if w==0x41f10133:
+   if pc+1>=n||!rv_add_t6_sp(rv_word(p,(pc+1)*4))||!rv_allocate(st): return -1
+   pc++
+   continue
+  if op==0x37&&pc+1<n&&pc+1!=stop&&*fuel!=0&&rv_constant(st,p,pc,w,rd):
+   *fuel=*fuel-1
+   pc+=2
+   continue
+  if rd!=0&&op!=0x0f:
+   if rd==2: return -1
+   rv_arithmetic(st,w,rd,if op==0x37: rv_sext(w&0xfffff000,32) else: rv_sext(w>>20,12),pc)
+  pc++
+ -1
+
+_transfer(st,callee *RvState):
+ verify_rv32_values.reset_trace(st)
+ st.linked=false
+ forget(st,_VOLATILE)
+ if ((1<<callee.trace.rem)&_VOLATILE)!=0:
+  st.trace.rem=callee.trace.rem
+  st.trace.divisor=callee.trace.divisor
+ st.indexed|=callee.indexed&_VOLATILE
+ st.dynamic|=callee.dynamic&_VOLATILE
+ bits=callee.addr_valid&_VOLATILE
+ st.addr_valid|=bits
+ st.returned=bits
+ st.scalar|=callee.scalar&_VOLATILE
+ bits|=callee.scalar&_VOLATILE
+ st.code|=callee.code&_VOLATILE
+ bits|=callee.code&_VOLATILE
+ st.mixed|=callee.mixed&_VOLATILE
+ while bits!=0:
+  r=ctz(bits)
+  bits&=bits-1
+  st.value[r]=callee.value[r]
+  st.span[r]=callee.span[r]
+ // Preserve the previous origin when a caller word loses its precise value.
+ verify_rv32_words.return_words(&callee.words,&st.words)
+ verify_rv32_words.copy_words(&st.words,&callee.words)
+
+pkg rv_call(st *RvState,p const *byte,target,n,next uint,run *RvRun,own *Vec<uint>) bool uses alloc mem:
+ verify_rv32_values.reset_trace(st)
+ run.exhausted=false
+ rv_link(st,next)
+ st.linked=false
+ st.floor=0
+ if run.fast&&rv_bget(own,target):
+  run.used=true
+  verify_rv32_values.local_call(st,_VOLATILE)
+  return true
+ local=run.local
+ root=RvCaller{saved=st pc=~0}
+ callee=*st
+ use head=vec.new<RvState>()
+ fuel=4096
+ result=if target<n: _paths(&callee,p,target,n,st.value[2],&fuel,16,run,own,&head,&root) else: -1
+ // A failed path may already have visited a call. Never reuse those
+ // observations in a second attempt to confirm a deferred target.
+ if run.confirmed!=none&&result<0: return false
+ if result==-1&&target<n&&!rv_bget(own,target):
+  run.widen=true
+  run.local=local
+  callee=*st
+  fuel=16384
+  head.clear()
+  result=_paths(&callee,p,target,n,st.value[2],&fuel,16,run,own,&head,&root)
+  run.widen=false
+ // A result tag can select a pointer that only one arm returns.
+ // Consume the tag in the caller before joining those return states.
+ if result==-3&&target<n:
+  run.chain=true
+  run.local=local
+  callee=*st
+  fuel=4096
+  head.clear()
+  callee.sv=0
+  callee.dirty=0
+  result=_replay(&callee,p,target,n,st.value[2],&fuel,32,run,own,&head,0,&root)
+  run.chain=false
+ // A known overlap stays conclusive even if scalar replay would run out of fuel.
+ if result==-2:
+  run.used=false
+  return false
+ if result==-1&&rv_bget(own,target):
+  verify_rv32_values.local_call(st,_VOLATILE)
+  return true
+ if result<0:
+  run.exhausted=result==-1&&fuel==0
+  return false
+ if result==1:
+  _transfer(st,&callee)
+  // A call can return two pairs, including a quotient and remainder.
+  st.scalar&=~_VOLATILE|0x3c00
+ else:
+  run.local=false
+  clobber(st,_VOLATILE)
+ true
+
+// The low part can disappear in the peephole pass. Use the
+// value that reached the subtraction, including at branch targets.
+pkg rv_allocate(st *RvState) bool:
+ amount=st.value[31]
+ (st.scalar&(1<<31))!=0&&st.span[31]==0&&amount>2032&&set_sp(st,st.value[2]-amount)
+
+pkg rv_add_t6_sp(w uint) bool:
+ (w & 0xfe00707f)==0x33&&((w>>7) & 31)==31&&((w>>15) & 31)==2&&((w>>20) & 31)==31
+
+pkg rv_bget(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0

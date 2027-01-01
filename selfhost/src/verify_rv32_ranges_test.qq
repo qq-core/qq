@@ -1,0 +1,159 @@
+import rv_common.*
+import verify_rv32_test_cases.*
+
+// The checked subview may have any length up to the capacity. Track it
+// through spills, then use the low half of a checked unsigned index.
+_slice(a *Asm,mode uint) uses alloc:
+ a.li(T1,16)
+ a.addi(T2,SP,if mode==1: 48 else: 16)
+ a.bcc(BR_GEU,A1,A0,2)
+ a.ebreak()
+ a.bcc(if mode==2: BR_GE else: BR_GEU,T1,A1,2)
+ a.ebreak()
+ if mode==3: a.mv(A0,A5)
+ a.sub(T1,A1,A0)
+ a.add(T0,A0,T2)
+ a.sw(T0,SP,0)
+ if mode==4: a.mv(T1,A5)
+ a.sw(T1,SP,4)
+
+_index(a *Asm,mode uint,base int=0) uint uses alloc:
+ a.lw(A3,SP,8)
+ a.lw(T1,SP,base+4)
+ a.sltu(A4,A3,T1)
+ a.and_(A4,A4,A5)
+ if mode==10: a.li(T2,1)
+ a.sltu(T3,A6,if mode==10: T2 else: ZERO)
+ a.or_(A4,A4,if mode==5: A6 else: T3)
+ if mode==11: a.li(A4,1)
+ a.xori(A4,A4,1)
+ a.bcc(if mode==6: BR_NE else: BR_EQ,A4,ZERO,2)
+ a.ebreak()
+ if mode==7: a.sb(A5,SP,1)
+ if mode==8: a.sb(A5,SP,5)
+ if mode==9: a.sw(A5,SP,8)
+ if mode==12:
+  a.addi(SP,SP,16)
+  a.addi(SP,SP,-16)
+ a.lw(T0,SP,base)
+ a.lw(A3,SP,8)
+ a.add(A3,A3,T0)
+ at=a.pos()
+ a.sb(ZERO,A3,0)
+ at
+
+test "RV32 only unchanged subview bounds and a true low comparison justify the byte store":
+ for mode..15:
+  use a=asm_new(false,48)
+  save_link(&a,64,60)
+  a.sw(A3,SP,8)
+  _slice(&a,mode)
+  if mode>=13:
+   a.li(T2,12)
+   a.bcc(BR_GEU,T2,T1,2)
+   a.ebreak()
+   if mode==14: a.sb(A7,SP,7)
+  at=_index(&a,mode)
+  restore_link(&a,64,60)
+  check_frame(&a,if mode in 0,13: ~0 else: at)
+
+test "RV32 only an empty result can join a subview without a pointer proof":
+ for empty..2:
+  for first..2:
+   use a=asm_new(false,48)
+   save_link(&a,64,60)
+   a.sw(A3,SP,8)
+   arm=a.b_fwd(BR_EQ,A6,ZERO)
+   for i..2:
+    if i==first:
+     a.sw(ZERO,SP,0)
+     a.li(A7,empty)
+     a.sw(A7,SP,4)
+    else: _slice(&a,0)
+    if i==0:
+     end=a.j_fwd()
+     a.patch_j_here(arm)
+     arm=end
+   a.patch_j_here(arm)
+   at=_index(&a,0)
+   restore_link(&a,64,60)
+   check_frame(&a,if empty==0: ~0 else: at)
+
+test "RV32 cancelling repeated loads requires the same unchanged word":
+ for mode..4:
+  use a=asm_new(false,24)
+  save_link(&a)
+  a.sw(A4,SP,0)
+  a.lw(A0,SP,0)
+  a.addi(A0,A0,if mode==1: 12 else: 8)
+  if mode==2: a.sb(A3,SP,3)
+  a.lw(A1,SP,if mode==3: 4 else: 0)
+  a.sub(A0,A0,A1)
+  a.add(A0,SP,A0)
+  at=a.pos()
+  a.sw(ZERO,A0,0)
+  restore_link(&a)
+  check_frame(&a,if mode==0: ~0 else: at)
+
+test "RV32 only an unchanged alignment remainder yields bounded padding":
+ for mode..8:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  part=a.pos()
+  a.remu(A2,A0,A2)
+  a.ret()
+  a.patch_j_here(start)
+  save_link(&a,96,92)
+  a.mv(A0,SP)
+  align=if mode==1: 0x40000000 else: 64
+  a.li(A2,align)
+  a.call_pos(part)
+  if mode==2: a.mv(A2,SP)
+  if mode>=2:
+   a.li(T0,if mode==4: 32 else: 64)
+   a.sub(A2,T0,A2)
+   a.add(A2,SP,A2)
+  at=a.pos()
+  a.sb(ZERO,A2,if mode==5: 28 elif mode==6: 27 elif mode==7: 32 else: 0)
+  restore_link(&a,96,92)
+  check_frame(&a,if mode in 3,6: ~0 else: at)
+
+test "RV32 a saved subview survives reuse of the originals in either copy order":
+ for reverse..2:
+  for mode..8:
+   use a=asm_new(false,64)
+   save_link(&a,96,92)
+   a.sw(A3,SP,8)
+   _slice(&a,0)
+   for i..2:
+    off=(if reverse==0: i*4 else: 4-i*4) as int
+    a.lw(T0,SP,off)
+    a.sw(T0,SP,40+off)
+   if mode==4: a.addi(A7,SP,92)
+   if mode in 1,3,4: a.sw(A7,SP,0)
+   if mode in 2,3,4: a.sb(A7,SP,7)
+   if mode==5: a.sh(A7,SP,39)
+   if mode==6: a.sb(A7,SP,45)
+   if mode==7: a.sw(A7,SP,48)
+   at=_index(&a,0,if mode==4: 0 else: 40)
+   restore_link(&a,96,92)
+   check_frame(&a,if mode in 4,5,6: at else: ~0)
+
+test "RV32 spilled descriptors keep every surviving copy after source reuse":
+ for mode..4:
+  use a=asm_new(false,64)
+  save_link(&a,96,92)
+  a.sw(A3,SP,8)
+  _slice(&a,0)
+  for i..2:
+   off=(i*4) as int
+   a.lw(T0,SP,off)
+   a.sw(T0,SP,40+off)
+   a.sw(T0,SP,48+off)
+  a.sw(A7,SP,0)
+  a.sw(A7,SP,4)
+  if mode==2: a.sb(A7,SP,41)
+  if mode==3: a.sb(A7,SP,49)
+  at=_index(&a,0,if mode==0: 40 else: 48)
+  restore_link(&a,96,92)
+  check_frame(&a,if mode==3: at else: ~0)

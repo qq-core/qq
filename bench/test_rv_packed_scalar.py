@@ -316,6 +316,30 @@ main() int:
 """
 
 
+DISPATCH = """
+iface Read:
+ add(x uint) uint
+ get() ?uint
+
+struct First: n uint
+struct Second: n uint
+First.add(x uint) uint: self.n+x
+First.get() ?uint: self.n
+Second.add(x uint) uint: self.n+x+1
+Second.get() ?uint: none
+
+fetch(s Read) uint:
+ x=s.get() ?? 1
+ s.add(x)
+
+main() int:
+ a=First{2}
+ b=Second{3}
+ assert(fetch(&a)==4 && fetch(&b)==5)
+ 7
+"""
+
+
 def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
     source.write_text(fixture.lstrip(), encoding="utf-8")
     for bits, run in ((32, run_raw_rv32_kernel), (64, run_raw_rv64_kernel)):
@@ -375,6 +399,10 @@ def main():
         )
         run_matrix(
             qq, work, work / "calls.qq", CALL_SOURCE, "packed direct, indirect and interface returns",
+            [], build_env,
+        )
+        run_matrix(
+            qq, work, work / "dispatch.qq", DISPATCH, "live interface methods and optional results",
             [], build_env,
         )
         run_matrix(

@@ -59,6 +59,32 @@ _receiver(g *RGen,ex const *Expr,ci const *ExprInfo) uint:
  if ptr: _value(g,base) elif g.a.rv64: rv64_expr.emit_addr(g,base) else: rv32_expr.emit_addr(g,base)
  st_w_fp(g,A0,rs);rs
 
+// Each live method gets a distinct call site. The loaded slot selects
+// the implementation, but cannot introduce another target. Keep the
+// last equality and trap together for the common single-method case.
+pkg checked_iface(g *RGen,iid,method uint) uses alloc:
+ use done=vec.new<uint>()
+ fid=NO
+ for ii..g.sm.iimpls.len:
+  imp=g.sm.iimpls[ii]
+  if imp.iid!=iid||g.vtbl_off[ii]==NO||method>=imp.fids_n: continue
+  next=g.sm.tids[imp.fids_s+method]
+  if next==NO||fid==next: continue
+  if fid!=NO:
+   emit_fn_addr(&g.a,T1,fid)
+   g.a.bcc(BR_NE,T0,T1,3)
+   g.a.jalr(RA,T1,0)
+   done.push(g.a.j_fwd())
+  fid=next
+ if fid==NO:
+  g.a.ebreak()
+  return
+ emit_fn_addr(&g.a,T1,fid)
+ g.a.bcc(BR_EQ,T0,T1,2)
+ g.a.ebreak()
+ g.a.jalr(RA,T0,0)
+ for end in done: g.a.patch_j_here(end)
+
 pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint,opt64 uint=NO) uses alloc mem:
  wide=g.a.rv64;ind=ci.rk==RK_IFACE_CALL
  // RV32 keeps the word offsets before the outgoing slots in the same allocation.
@@ -92,7 +118,9 @@ pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint,opt64 u
    slot=if ai>=forward: rv64_args.descriptor(g,av,pt) else: 0
    slots[ab+pi]=if slot!=0: slot else: rv64_args.eval_slot(g,av,pt)
   else: _eval32(g,slots,ab+slots[pi],av,pt)
- dispatch_slots(g,slots[start..ab+words],ind,fn_slot,FX_FN,ci.r1)
+ // The receiver can point into a caller's frame for any result type.
+ method=if ind&&!wide: ci.r2 else: NO
+ dispatch_slots(g,slots[start..ab+words],ind,fn_slot,FX_FN,ci.r1,method)
  if result!=NO: fp_addr(g,A0,result)
  else: spill_opt64(g,opt64,dst)
 

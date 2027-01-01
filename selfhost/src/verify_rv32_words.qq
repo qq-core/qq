@@ -1,0 +1,398 @@
+/// Word origins and value ranges shared by the RV32 frame walk and call replay.
+import verify_rv32_values.*
+
+_bank(at int) uint: ((at as uint)>>2)&1
+
+// Home cells repeat every 512 bytes. Include displaced cells and
+// compare the complete address before treating any cell as a match.
+_possible(m const *RvBank,addr,end int) uint:
+ if ((end-1)>>3)-(addr>>3)>=63: return m.live
+ a=word_home(addr)
+ b=word_home(end-1)
+ lo=(~0)<<a
+ hi=(~0)>>(63-b)
+ m.live&(m.extra|(if a<=b: lo&hi else: lo|hi))
+
+_find(m const *RvBank,at int) uint:
+ slot=word_home(at)
+ if m.live==0: return RV_CELLS
+ if (m.live&(1<<slot))!=0&&m.at[slot] as int==at: return slot
+ if m.extra==0: return RV_CELLS
+ bits=m.collisions[slot&7]
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  if (m.at[i] as int)==at: return i
+ RV_CELLS
+
+_put(m *RvBank,at int,frame,known bool,lo,hi int,origin bool,code bool=false,written bool=false):
+ // Replace a scalar before losing a possible address. Round-robin
+ // replacement keeps recently written counters in large frames.
+ home=word_home(at)
+ i=home
+ if (m.live&(1<<i))!=0:
+  free=~m.live
+  if free==0:
+   free=m.live&~(m.frame|m.code)
+   if free==0:
+    if frame||code: m.overflow=true
+    return
+  if (free&(1<<i))==0:
+   if (free>>m.next)!=0: free&=(~0)<<m.next
+   i=ctz(free)
+   m.next=(i+1)%RV_CELLS
+  if (m.live&(1<<i))!=0: drop_word(m,1<<i)
+  if i!=home:
+   m.extra|=1<<i
+   m.collisions[home&7]|=1<<i
+ bit=1<<i
+ m.live=m.live|bit
+ m.at[i]=at as i32
+ if code: m.code|=bit
+ if written: m.written|=bit
+ _assign(m,i,frame,known,lo,hi,origin)
+
+_assign(m *RvBank,i uint,frame,known bool,lo,hi int,origin bool):
+ bit=1<<i
+ if frame: m.frame=m.frame|bit
+ if origin: m.origin=m.origin|bit
+ if known:
+  m.known=m.known|bit
+  m.lo[i]=lo as i32
+  m.hi[i]=hi as i32
+
+_wild(m const *RvWords,addr int) bool: m.bank[0].overflow||m.bank[1].overflow||(m.released!=0&&addr<=m.released)
+
+// Refining a spilled scalar on a branch does not write to memory.
+pkg refine(st *RvState,r uint):
+ if st.linked&&st.reg==r: _word(st,st.at,r,false,false,false)
+
+_word(st *RvState,addr int,src uint,frame,origin,code bool):
+ bit=1<<src
+ m=&st.words.bank[_bank(addr)]
+ i=_find(m,addr)
+ precise=(st.mixed&bit)==0&&((st.addr_valid|st.scalar|st.code)&bit)!=0
+ if i!=RV_CELLS:
+  // Reuse a home cell when a full write replaces its value.
+  if precise&&(m.extra&(1<<i))==0:
+   keep=~(1<<i)
+   m.written|=1<<i
+   m.frame=m.frame&keep
+   m.origin=m.origin&keep
+   m.code=m.code&keep
+   if code: m.code=m.code|(1<<i)
+   _assign(m,i,frame,true,st.value[src],st.value[src]+st.span[src],origin)
+   return
+  drop_word(m,1<<i)
+ if frame||code||precise||_wild(&st.words,addr):
+  _put(m,addr,frame,precise,st.value[src],st.value[src]+st.span[src],origin,code,true)
+
+pkg store(st *RvState,known bool,addr,span int,width,src uint,continuous bool=false,bulk bool=false):
+ verify_rv32_ranges.store(&st.trace,&st.words.views,st.value[2],known,addr,span,width,src,bulk)
+ bit=1<<src
+ frame=((st.addr_valid|st.indexed)&bit)!=0
+ origin=((st.addr_valid|st.dynamic)&bit)!=0
+ full=span==0&&width==4&&(addr&3)==0
+ code=((st.code|st.mixed)&bit)!=0
+ st.linked=known&&full&&!frame&&!code&&src!=0
+ st.reg=src
+ st.at=addr
+ if !known:
+  if frame: st.words.external_frame=true
+  if code: st.words.external_code=true
+  return
+ if full:
+  _word(st,addr,src,frame,origin,code)
+  return
+ m=&st.words.bank[_bank(addr)]
+ end=addr+span+(width as int)
+ if (frame||code)&&!continuous&&span<=4*RV_CELLS:
+  // Every touched word loses its precise value. Retain both origins
+  // in one pass over the possible destinations.
+  pos=addr& -4
+  while pos<end:
+   m=&st.words.bank[_bank(pos)]
+   i=_find(m,pos)
+   if i==RV_CELLS: _put(m,pos,frame,false,0,0,origin,code)
+   else:
+    b=1<<i
+    m.known&=~b
+    if frame: m.frame|=b
+    if code: m.code|=b
+    if origin: m.origin|=b
+   pos+=4
+  return
+ if end<=(addr& -4)+4:
+  i=_find(m,addr& -4)
+  if i!=RV_CELLS:
+   // A tag byte can refine a scalar word. Partial writes retain address origins.
+   if (width==1&&span==0&&(st.scalar&bit)!=0&&st.span[src]==0&&
+    (m.known&~(m.frame|m.code)&(1<<i))!=0&&m.lo[i]==m.hi[i]):
+    shift=((addr as uint)&3)*8
+    m.lo[i]=(((m.lo[i] as int)&~(255<<shift))|((st.value[src]&255)<<shift)) as i32
+    m.hi[i]=m.lo[i]
+    return
+   if ((m.frame|m.code)&(1<<i))==0: drop_word(m,1<<i)
+   else: m.known&=~(1<<i)
+ else:
+  for g..2:
+   tab=&st.words.bank[g]
+   bits=_possible(tab,addr,end)
+   while bits!=0:
+    i=ctz(bits)
+    bits&=bits-1
+    at=tab.at[i] as int
+    if at<end&&addr<at+4:
+     if ((tab.frame|tab.code)&(1<<i))==0||continuous&&addr<=at&&at+4<=end: drop_word(tab,1<<i)
+     else: tab.known&=~(1<<i)
+ if frame||code: st.words.bank[_bank(addr)].overflow=true
+
+pkg reload(st *RvState,known bool,addr,span int,width,base,rd uint):
+ // Account for the write even when the loaded word has no known value.
+ if (RV_SAVED&(1<<rd))!=0:
+  idx=cs_idx(rd)
+  bit=1<<idx
+  if (st.sv&bit)==0: st.dirty=st.dirty|bit
+  elif known&&width==4&&span==0&&st.slots[idx]==addr:
+   keep=~bit
+   st.sv=st.sv&keep
+   st.dirty=st.dirty&keep
+ wild=(st.indexed&(1<<base))!=0
+ forget(st,1<<rd)
+ if known&&span==0&&width==4&&(addr&3)==0&&addr>=st.value[2]&&addr<=-4:
+  verify_rv32_ranges.loaded(&st.trace,&st.words.views,rd,addr)
+ mems=&st.words
+ if !known:
+  any=wild&&(_wild(mems,0)||mems.released!=0)
+  code=mems.external_code||any||wild&&(mems.bank[0].code|mems.bank[1].code)!=0
+  if mems.external_frame||any||wild&&(mems.bank[0].frame|mems.bank[1].frame)!=0:
+   st.indexed|=1<<rd
+   st.dynamic|=1<<rd
+  if code: st.mixed|=1<<rd
+  return
+ // Only an aligned full write on every path supersedes an unknown origin.
+ end=addr+span+(width as int)
+ m=&mems.bank[_bank(addr)]
+ one=end<=(addr& -4)+4
+ i=if one: _find(m,addr& -4) else: RV_CELLS
+ full=i!=RV_CELLS&&(m.written&(1<<i))!=0&&width==4&&span==0
+ mixed=i!=RV_CELLS&&(m.code&(1<<i))!=0
+ if i!=RV_CELLS&&(m.known&(1<<i))!=0:
+  frame=(m.frame&(1<<i))!=0
+  if full:
+   if mixed:
+    target=m.lo[i] as int
+    st.code|=1<<rd
+    st.value[rd]=target
+    st.span[rd]=0
+    return
+   set_value(st,rd,frame,m.lo[i] as int,m.hi[i] as int)
+   if !frame&&st.span[rd]!=0:
+    st.linked=true
+    st.reg=rd
+    st.at=addr
+   return
+  if width==1&&span==0&&!frame&&!mixed&&m.lo[i]==m.hi[i]:
+   n=((m.lo[i] as int)>>(((addr as uint)&3)*8))&255
+   // LB and LBU agree below the sign bit.
+   if n<128: set_value(st,rd,false,n,n)
+   return
+ wild=!full&&_wild(mems,addr)
+ pending=wild||!full&&mems.external_frame&&end>0
+ dynamic=pending
+ mixed=mixed||wild||!full&&mems.external_code&&end>0
+ if one:
+  if i!=RV_CELLS&&(m.frame&(1<<i))!=0:
+   pending=true
+   if (m.origin&(1<<i))!=0: dynamic=true
+ else:
+  for g..2:
+   tab=&mems.bank[g]
+   bits=(tab.frame|tab.code)&_possible(tab,addr,end)
+   while bits!=0:
+    j=ctz(bits)
+    bits&=bits-1
+    at=tab.at[j] as int
+    if at<end&&addr<at+4:
+     if (tab.code&(1<<j))!=0: mixed=true
+     if (tab.frame&(1<<j))!=0: pending=true
+     if (tab.origin&(1<<j))!=0: dynamic=true
+ // Preserve the link across an exact limit reload in x <u limit.
+ if mixed: st.mixed|=1<<rd
+ if !mixed&&!pending&&width==4&&span==0&&(addr&3)==0&&addr>=st.value[2]&&addr<=-4:
+  st.linked=true
+  st.reg=rd
+  st.at=addr
+ if pending:
+  st.indexed|=1<<rd
+  if dynamic: st.dynamic|=1<<rd
+
+pkg zero_word(m const *RvWords,at int) bool:
+ tab=&m.bank[_bank(at)]
+ i=_find(tab,at)
+ i!=RV_CELLS&&(tab.written&tab.known&~(tab.frame|tab.code)&(1<<i))!=0&&tab.lo[i]==0&&tab.hi[i]==0
+
+pkg join_words(m *RvWords,b const *RvWords,bounded bool) bool:
+ changed=verify_rv32_ranges.join(m,b)
+ if b.released!=0&&(m.released==0||b.released>m.released):
+  m.released=b.released
+  changed=true
+ if b.external_frame&&!m.external_frame:
+  m.external_frame=true
+  changed=true
+ if b.external_code&&!m.external_code:
+  m.external_code=true
+  changed=true
+ for g..2:
+  if _join(&m.bank[g],&b.bank[g],bounded): changed=true
+ changed
+
+_join(m *RvBank,b const *RvBank,bounded bool) bool:
+ changed=false
+ if b.overflow&&!m.overflow:
+  m.overflow=true
+  changed=true
+ // Words at the same address with identical facts need no merge.
+ exact=m.live&b.live&~((m.frame^b.frame)|(m.code^b.code)|(m.known^b.known)|(m.origin^b.origin)|(m.written^b.written))
+ same=0
+ while exact!=0:
+  i=ctz(exact)
+  exact&=exact-1
+  if m.at[i]==b.at[i]&&m.lo[i]==b.lo[i]&&m.hi[i]==b.hi[i]: same|=1<<i
+ bits=m.live&~same
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  bit=1<<i
+  j=if (b.live&bit)!=0&&b.at[i]==m.at[i]: i elif (m.extra|b.extra)==0: RV_CELLS else: _find(b,m.at[i] as int)
+  if (m.written&bit)!=0&&(j==RV_CELLS||(b.written&(1<<j))==0):
+   m.written&=~bit
+   changed=true
+  if (m.code&bit)!=0||j!=RV_CELLS&&(b.code&(1<<j))!=0:
+   if (m.code&m.known&bit)!=0&&j!=RV_CELLS&&(b.code&b.known&(1<<j))!=0&&m.lo[i]==b.lo[j]: continue
+   if (m.code&bit)==0||(m.known&bit)!=0: changed=true
+   m.code|=bit
+   m.known&=~bit
+   continue
+  frame=(m.frame&bit)!=0
+  if (m.known&bit)==0:
+   if !frame&&(j==RV_CELLS||(b.frame&(1<<j))!=0):
+    drop_word(m,bit)
+    changed=true
+   continue
+  if j!=RV_CELLS&&(b.known&(1<<j))!=0&&frame==((b.frame&(1<<j))!=0):
+   if m.lo[i]<=b.lo[j]&&m.hi[i]>=b.hi[j]: continue
+   if frame&&bounded:
+    if b.lo[j]<m.lo[i]: m.lo[i]=b.lo[j]
+    if b.hi[j]>m.hi[i]: m.hi[i]=b.hi[j]
+    changed=true
+    continue
+   if !frame&&m.lo[i]==0&&m.hi[i]==0&&b.lo[j]==0:
+    m.hi[i]=b.hi[j]
+    changed=true
+    continue
+  if frame: m.known&=~bit
+  else: drop_word(m,bit)
+  changed=true
+ bits=(b.frame|b.code)&~same
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  j=if (m.live&(1<<i))!=0&&m.at[i]==b.at[i]: i elif (m.extra|b.extra)==0: RV_CELLS else: _find(m,b.at[i] as int)
+  origin=(b.origin&(1<<i))!=0
+  if j==RV_CELLS:
+   if m.overflow: continue
+   _put(m,b.at[i] as int,(b.frame&(1<<i))!=0,false,0,0,origin,(b.code&(1<<i))!=0)
+   changed=true
+  else:
+   if (b.frame&(1<<i))!=0&&(m.frame&(1<<j))==0:
+    m.frame|=1<<j
+    changed=true
+   if origin&&(m.origin&(1<<j))==0:
+    m.origin|=1<<j
+    changed=true
+ changed
+
+// Assign through the pointers to avoid a temporary copy of the word table.
+pkg copy_words(dst *RvWords,src const *RvWords): *dst=*src
+
+pkg return_words(out *RvWords,prev const *RvWords):
+ for g..2: _return(&out.bank[g],&prev.bank[g])
+
+_return(out *RvBank,prev const *RvBank):
+ bits=prev.frame|prev.code
+ while bits!=0:
+  i=ctz(bits)
+  bits&=bits-1
+  at=prev.at[i] as int
+  if out.overflow: break
+  if (out.live&(1<<i))!=0&&out.at[i] as int==at: continue
+  if _find(out,at)==RV_CELLS:
+   _put(out,at,(prev.frame&(1<<i))!=0,false,0,0,(prev.origin&(1<<i))!=0,(prev.code&(1<<i))!=0)
+
+pkg combine(st *RvState,b const *RvState):
+ reset_trace(st)
+ merge_code(st,b)
+ dynamic=st.addr_valid|st.dynamic|b.addr_valid|b.dynamic
+ frame=st.addr_valid|st.indexed|b.addr_valid|b.indexed
+ st.addr_valid&=b.addr_valid
+ st.scalar&=b.scalar
+ common=st.scalar|st.addr_valid
+ while common!=0:
+  r=ctz(common)
+  common&=common-1
+  if st.value[r]==b.value[r]&&st.span[r]==b.span[r]: continue
+  if (st.scalar&(1<<r))!=0: forget(st,1<<r)
+  else:
+   // Both returns name a frame address. Keep the union as a range
+   // so the next store checks every possible byte of the result.
+   end=st.value[r]+st.span[r]
+   hi=b.value[r]+b.span[r]
+   if b.value[r]<st.value[r]: st.value[r]=b.value[r]
+   st.span[r]=(if hi>end: hi else: end)-st.value[r]
+ st.indexed=frame&~st.addr_valid
+ st.dynamic=dynamic&~st.addr_valid
+ st.linked=false
+ st.floor=0
+ join_words(&st.words,&b.words,true)
+
+pkg plain(st const *RvState,r uint,delta int) bool:
+ m=&st.words
+ if (st.addr_valid&(1<<r))==0: return (st.indexed&(1<<r))==0&&!m.external_frame&&!m.external_code
+ if st.span[r]!=0: return false
+ first=st.value[r]
+ last=first+delta
+ if first>last:
+  first=last
+  last=st.value[r]
+ if first<st.value[2]||last>0||_wild(m,first): return false
+ for g..2:
+  tab=&m.bank[g]
+  bits=(tab.frame|tab.code)&_possible(tab,first,last)
+  while bits!=0:
+   i=ctz(bits)
+   bits&=bits-1
+   pos=tab.at[i] as int
+   if pos<last&&first<pos+4: return false
+ true
+
+// Four ordered byte pairs between aligned words move the entire
+// value, even if a later pair reads a word that has just been copied.
+// The temporary still holds only the final byte.
+pkg copy_bytes(st *RvState,src,dst,tmp uint,count int,inside bool) bool:
+ x=st.value[src]
+ y=st.value[dst]
+ if inside&&(st.addr_valid&(1<<src))!=0&&st.span[src]==0&&((x|y|count)&3)==0:
+  if x<st.value[2]||x+count>0: return false
+  off=0 as int
+  while off<count:
+   reload(st,true,x+off,0,4,src,tmp)
+   store(st,true,y+off,0,4,tmp,bulk=true)
+   off+=4
+  verify_rv32_ranges.copy(&st.words.views,x,y,count)
+  reload(st,true,x+count-1,0,1,src,tmp)
+  return true
+ if !plain(st,src,count): return false
+ forget(st,1<<tmp)
+ store(st,inside,y,count-1,1,tmp)
+ true

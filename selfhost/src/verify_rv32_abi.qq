@@ -1,0 +1,178 @@
+/// Per-call save slots and frame checks for RV32 stores.
+import verify_rv32_values.*
+import verify_rv32_words: plain,reload,store
+
+// Byte offsets refer to the start of the relocatable code image.
+// JALR clears the low bit after adding its signed immediate.
+pkg rv_jalr_offset(base,imm int) uint: (((base+imm) as u32) as uint)&~1
+
+pkg rv_target(st const *RvState,r uint,imm int,n uint) uint:
+ if (st.mixed&(1<<r))!=0: return n+1
+ if (st.code&(1<<r))==0: return n
+ at=rv_jalr_offset(st.value[r],imm)
+ if (at&2)!=0||at/4>=n: return n+1
+ at/4
+
+pkg struct RvCaller:
+ caller ?const *RvCaller
+ saved const *RvState
+ pc uint
+ sp int
+
+// The caller may provide a result buffer. Only a complete local word
+// can be the first save of an intact register in this activation.
+pkg rv_save(st *RvState,r uint,addr,span int,width uint,sp int) bool:
+ if width!=4||addr+span+4>sp: return true
+ idx=cs_idx(r)
+ if idx>=13||((st.sv|st.dirty)&(1<<idx))!=0: return true
+ if span!=0||(addr&3)!=0: return false
+ if addr<st.lowest: st.lowest=addr
+ st.slots[idx]=addr
+ st.sv|=1<<idx
+ true
+
+pkg rv_check_ret(st const *RvState,sp int) (bool,str):
+ if st.value[2]!=sp: return (false,"unbalanced RV32 stack pointer at return")
+ if st.sv!=0: return (false,"unrestored RV32 callee-saved register at return")
+ if st.dirty!=0: return (false,"clobbered unsaved RV32 callee-saved register at return")
+ (true,"")
+
+pkg rv_same_slots(st,old const *RvState) bool:
+ if old.sv!=st.sv||old.dirty!=st.dirty: return false
+ live=st.sv
+ while live!=0:
+  i=ctz(live)
+  live&=live-1
+  if old.slots[i]!=st.slots[i]: return false
+ true
+
+_overlap(st const *RvState,addr,end int) bool:
+ // Restores need not raise this lower bound. It can only admit more checks.
+ if end<=st.lowest: return false
+ live=st.sv
+ while live!=0:
+  i=ctz(live)
+  live&=live-1
+  if addr<st.slots[i]+4&&st.slots[i]<end: return true
+ false
+
+pkg next_caller(c const *RvCaller) ?const *RvCaller: c.caller
+
+// A call can write into a result buffer in any enclosing frame.
+// Keep each frame's saves live until that frame restores them.
+pkg saved_span(st const *RvState,addr,end int,caller ?const *RvCaller=none) bool:
+ if end>st.ceiling: return true
+ // Each child inherits the lowest live save of all its ancestors.
+ if end<=st.lowest: return false
+ if _overlap(st,addr,end): return true
+ while c=caller:
+  if end<=c.saved.lowest: return false
+  if _overlap(c.saved,addr,end): return true
+  caller=next_caller(c)
+ false
+
+// The link is the next instruction in the caller. A checked call also
+// establishes the same target in both comparison registers.
+pkg rv_link(st *RvState,next uint):
+ reg_write(st,1)
+ st.code|=2
+ st.value[1]=(next*4) as int
+ st.span[1]=0
+
+pkg rv_checked_regs(st *RvState,target uint):
+ mask=(1<<5)|(1<<6)
+ forget(st,mask)
+ st.code|=mask
+ for r in [5,6]:
+  st.value[r]=(target*4) as int
+  st.span[r]=0
+
+// Without a callee summary an offset from any passed frame address
+// can reach a save. A callee can allocate below SP and reload a word
+// released by an earlier call, even if the caller never reloads it.
+pkg rv_unknown_args(st const *RvState,caller ?const *RvCaller=none) bool:
+ if !st.outer_saved&&!saved_span(st,st.value[2],st.ceiling,caller): return true
+ if ((st.indexed|st.addr_valid)&~(1<<2))!=0: return false
+ m=&st.words
+ if m.external_frame||m.released!=0: return false
+ for g..2:
+  bank=&m.bank[g]
+  if bank.overflow||bank.frame!=0: return false
+ true
+
+// A counted store can replace a sequence of iterations only when the
+// pointers and remaining length change by exactly the access width.
+pkg struct RvLoop: body uint[5]
+
+_step(w,r uint,delta int) bool:
+ (w&0xfffff)==(0x13|(r<<7)|(r<<15))&&w>>20==((delta as uint)&4095)
+
+// Check the whole interval before changing any register. A copy can
+// overlap because every input byte, including prior writes, is non-frame.
+pkg repeated(st *RvState,ops const *RvLoop,len,count,limit uint,caller ?const *RvCaller) int:
+ if len!=3&&len!=5: return 0
+ copy=len==5
+ back=copy&&(ops.body[0]&0x7f)==0x13
+ at=if back: 2 else: 0
+ w=ops.body[if copy: at+1 else: 0]
+ if (w&0xfe000fff)!=0x23: return 0
+ width=1<<((w>>12)&7)
+ step=width as int
+ dst=(w>>15)&31
+ val=(w>>20)&31
+ if !_step(ops.body[len-1],count,-step): return 0
+ if (st.scalar&(1<<count))==0||st.span[count]!=0||st.value[count]<2*step: return 0
+ amount=st.value[count]
+ if limit==0:
+  if amount%step!=0: return 0
+ else:
+  if (st.scalar&(1<<limit))==0||st.span[limit]!=0||st.value[limit]!=step: return 0
+  amount-=amount%step
+ delta=if back: -amount else: amount
+ inc=if back: -step else: step
+ if !_step(ops.body[if back: 1 else: len-2],dst,inc): return 0
+ writes=(1<<dst)|(1<<count)
+ if popcnt(writes)!=2||(writes&(5|(1<<limit)|(1<<val)))!=0: return 0
+ inside=(st.addr_valid&(1<<dst))!=0
+ if (st.indexed&(1<<dst))!=0||inside&&st.span[dst]!=0: return 0
+ first=st.value[dst]+(if back: delta else: 0)
+ last=first+amount
+ if inside&&(first<st.value[2]||last>0): return 0
+ src=0
+ if copy:
+  load=ops.body[at]
+  src=(load>>15)&31
+  writes|=(1<<src)|(1<<val)
+  if popcnt(writes)!=4||(writes&(5|(1<<limit)))!=0: return 0
+  if (load&0xfff00fff)!=(3|(val<<7))||(1<<((load>>12)&3))!=width: return 0
+  if !_step(ops.body[if back: 0 else: 2],src,inc): return 0
+ elif ((st.addr_valid|st.indexed|st.code|st.mixed)&(1<<val))!=0: return 0
+ // Leave code offsets to the ordinary per-instruction transfer.
+ advanced=(1<<dst)|(if copy: 1<<src else: 0)
+ if ((st.code|st.mixed)&advanced)!=0||(writes&RV_SAVED)!=0: return 0
+ if inside&&saved_span(st,first,last,caller): return -2
+ direct=copy&&!plain(st,src,delta)
+ if direct:
+  // Follow the actual load and store order when the input can contain
+  // a frame word. Bound the work even for a large count.
+  if amount>512: return 0
+  source=(st.addr_valid&(1<<src))!=0
+  if source:
+   x=st.value[src]
+   y=x+delta
+   if st.span[src]!=0||x<st.value[2]||x>0||y<st.value[2]||y>0: return 0
+  pos=if back: inc else: 0 as int
+  for i..(amount/step) as uint:
+   reload(st,source,st.value[src]+pos,0,width,src,val)
+   store(st,inside,st.value[dst]+pos,0,width,val)
+   pos+=inc
+ else:
+  if copy: forget(st,1<<val)
+  store(st,inside,first,amount-step,width,val,true)
+ if copy:
+  if (st.addr_valid&(1<<src))!=0: st.value[src]+=delta
+  elif (st.indexed&(1<<src))==0: forget(st,1<<src)
+ if inside: st.value[dst]+=delta
+ else: forget(st,1<<dst)
+ st.value[count]-=amount
+ if inside: 1 else: 2

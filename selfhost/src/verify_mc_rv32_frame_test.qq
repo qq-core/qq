@@ -1,13 +1,5 @@
 import rv_common.*
-import std/bytes
-import verify_mc_rv32: verify_raw
-
-_check(a *Asm,fail_at uint=~0) uses alloc mem:
- assert(!a.overflow)
- data=bytes.u32_le_view(a.words[..])
- r=verify_raw(data,data.len)
- if fail_at==~0: assert(r.ok)
- else: assert(!r.ok&&r.err_off==fail_at*4)
+import verify_rv32_test_cases.*
 
 _size(a *Asm,n uint) uses alloc:
  hi,lo=split12(n as int)
@@ -29,8 +21,8 @@ test "RV32 wide frames use aligned positive sizes with a signed low part":
   at=a.pos()
   _frame(&a)
   a.ret()
-  if n==2032||n==4120||n==(1 <<31): _check(&a,at)
-  else: _check(&a)
+  if n==2032||n==4120||n==(1 <<31): check_frame(&a,at)
+  else: check_frame(&a)
 
 test "RV32 frame size must agree on every incoming path":
  for short in [false,true]:
@@ -44,8 +36,7 @@ test "RV32 frame size must agree on every incoming path":
    at=a.pos()
    _frame(&a)
    a.ret()
-   if n==4096: _check(&a)
-   else: _check(&a,at)
+   check_frame(&a,if n==4096: ~0 else: at)
 
 test "RV32 partial size calculations need the high part on both paths":
  use a=asm_new(false,16)
@@ -57,7 +48,7 @@ test "RV32 partial size calculations need the high part on both paths":
  at=a.pos()
  _frame(&a)
  a.ret()
- _check(&a,at)
+ check_frame(&a,at)
 
 test "RV32 frame setup supersedes different incoming constants":
  use a=asm_new(false,16)
@@ -68,7 +59,7 @@ test "RV32 frame setup supersedes different incoming constants":
  _size(&a,2048)
  _frame(&a)
  a.ret()
- _check(&a)
+ check_frame(&a)
 
 test "RV32 calls and writes discard the prior frame size":
  for kind..4:
@@ -77,8 +68,7 @@ test "RV32 calls and writes discard the prior frame size":
   callee=a.pos()
   a.ret()
   a.patch_j_here(skip)
-  a.addi(SP,SP,-16)
-  a.sw(RA,SP,12)
+  save_link(&a)
   _size(&a,4096)
   if kind==0: a.call_pos(callee)
   elif kind==1: a.jalr(RA,A0,0)
@@ -89,10 +79,8 @@ test "RV32 calls and writes discard the prior frame size":
   a.patch_j_here(j)
   at=a.pos()
   _frame(&a)
-  a.lw(RA,SP,12)
-  a.addi(SP,SP,16)
-  a.ret()
-  _check(&a,at)
+  restore_link(&a)
+  check_frame(&a,at)
 
 test "RV32 stack addition needs a scalar offset and produces an address":
  for offset in [false,true]:
@@ -104,8 +92,7 @@ test "RV32 stack addition needs a scalar offset and produces an address":
   a.add(T6,SP,T6)
   a.addi(SP,T6,if offset: 0 else: 16)
   a.ret()
-  if offset: _check(&a)
-  else: _check(&a,at)
+  check_frame(&a,if offset: ~0 else: at)
 
 test "RV32 wide and narrow adjustments share one frame limit":
  for n in [MAX_FRAME-4096,MAX_FRAME-4080,MAX_FRAME]:
@@ -122,8 +109,7 @@ test "RV32 wide and narrow adjustments share one frame limit":
    a.add(T6,SP,T6)
   a.mv(SP,A0)
   a.ret()
-  if n==MAX_FRAME-4096: _check(&a)
-  else: _check(&a,at)
+  check_frame(&a,if n==MAX_FRAME-4096: ~0 else: at)
 
 test "RV32 frame addresses must fit the target offset range":
  for n in [MAX_FRAME,MAX_FRAME+16,1 <<31]:
@@ -132,8 +118,7 @@ test "RV32 frame addresses must fit the target offset range":
   at=a.pos()
   a.add(T6,SP,T6)
   a.ret()
-  if n==MAX_FRAME: _check(&a)
-  else: _check(&a,at)
+  check_frame(&a,if n==MAX_FRAME: ~0 else: at)
  for delta in [0,16]:
   use a=asm_new(false,8)
   a.addi(SP,SP,-16)
@@ -142,14 +127,12 @@ test "RV32 frame addresses must fit the target offset range":
   a.add(T6,SP,T6)
   a.addi(SP,SP,16)
   a.ret()
-  if delta==0: _check(&a)
-  else: _check(&a,at)
+  check_frame(&a,if delta==0: ~0 else: at)
 
 test "RV32 stack restores keep every live save inside the frame":
  for amount in [16,32]:
   use a=asm_new(false,16)
-  a.addi(SP,SP,-48)
-  a.sw(RA,SP,44)
+  save_link(&a,48,44)
   a.sw(S1,SP,16)
   a.li(T6,amount)
   a.add(T6,SP,T6)
@@ -158,11 +141,8 @@ test "RV32 stack restores keep every live save inside the frame":
   a.addi(SP,SP,-(amount as int))
   a.lw(S1,SP,16)
   a.addi(SP,SP,32)
-  a.lw(RA,SP,12)
-  a.addi(SP,SP,16)
-  a.ret()
-  if amount==16: _check(&a)
-  else: _check(&a,at)
+  restore_link(&a)
+  check_frame(&a,if amount==16: ~0 else: at)
 
 test "RV32 stack adjustments cannot pass the entry pointer":
  use a=asm_new(false,8)
@@ -173,7 +153,7 @@ test "RV32 stack adjustments cannot pass the entry pointer":
  a.mv(SP,T6)
  a.addi(SP,SP,-16)
  a.ret()
- _check(&a,at)
+ check_frame(&a,at)
 
 test "RV32 system call results replace both incoming frame addresses":
  for r in [A0,A1,A2,T0]:
@@ -184,5 +164,321 @@ test "RV32 system call results replace both incoming frame addresses":
   at=a.pos()
   a.addi(SP,r,16)
   a.ret()
-  if r in A0,A1: _check(&a,at)
-  else: _check(&a)
+  if r in A0,A1: check_frame(&a,at)
+  else: check_frame(&a)
+
+test "RV32 ADD addresses restore saves in either operand order":
+ for swap in [false,true]:
+  for off in [0,12,4092]:
+   use a=asm_new(false,20)
+   a.li(T6,4096)
+   a.sub(SP,SP,T6)
+   a.add(T6,SP,T6)
+   a.mv(T0,SP)
+   a.li(T1,off)
+   if swap: a.add(T0,T1,T0)
+   else: a.add(T0,T0,T1)
+   a.sw(RA,T0,0)
+   a.lw(RA,T0,0)
+   a.mv(SP,T6)
+   a.ret()
+   check_frame(&a)
+
+test "RV32 ADD copies and displaced frame slots agree":
+ for swap in [false,true]:
+  use a=asm_new(false,16)
+  save_link(&a)
+  if swap: a.add(T0,ZERO,SP)
+  else: a.add(T0,SP,ZERO)
+  a.li(T6,12)
+  a.add(T6,T6,T0)
+  a.lw(RA,T6,0)
+  a.addi(SP,SP,16)
+  a.ret()
+  check_frame(&a)
+
+test "RV32 dynamic frame indices survive copies and clear on overwrite":
+ for reset in [false,true]:
+  use a=asm_new(false,16)
+  save_link(&a)
+  a.add(T0,A0,SP)
+  j=a.b_fwd(BR_EQ,A0,ZERO)
+  a.mv(T0,A1)
+  a.patch_j_here(j)
+  a.sw(A2,A1,0)
+  a.mv(T1,T0)
+  a.li(T0,0)
+  if reset: a.mv(T1,A1)
+  at=a.pos()
+  a.sw(A2,T1,0)
+  restore_link(&a)
+  check_frame(&a,if reset: ~0 else: at)
+
+test "RV32 ADD requires an agreed displacement at a join":
+ for off in [0,12]:
+  use a=asm_new(false,16)
+  save_link(&a)
+  a.li(T0,off)
+  j=a.b_fwd(BR_EQ,A0,ZERO)
+  a.li(T0,0)
+  a.patch_j_here(j)
+  a.add(T0,T0,SP)
+  at=a.pos()
+  a.sw(A1,T0,0)
+  restore_link(&a)
+  check_frame(&a,if off==0: ~0 else: at)
+
+test "RV32 a merged field address must be overwritten before use":
+ for r in [T0,T6]:
+  for reset in [false,true]:
+   use a=asm_new(false,16)
+   a.addi(SP,SP,-16)
+   a.addi(r,SP,4)
+   j=a.b_fwd(BR_EQ,A0,ZERO)
+   if r==T6: a.addi(r,SP,16)
+   else: a.mv(r,A1)
+   a.patch_j_here(j)
+   a.sw(A2,A1,0)
+   if reset: a.addi(r,SP,12)
+   at=a.pos()
+   a.sw(A2,r,0)
+   a.addi(SP,SP,16)
+   a.ret()
+   check_frame(&a,if reset: ~0 else: at)
+
+test "RV32 ADD stores check the full word and live save slots":
+ for off in [-4,0,8,10,12,16]:
+  use a=asm_new(false,16)
+  save_link(&a)
+  a.addi(T0,ZERO,off)
+  a.add(T0,SP,T0)
+  at=a.pos()
+  a.sw(A1,T0,0)
+  restore_link(&a)
+  check_frame(&a,if off>=0&&off<=8: ~0 else: at)
+
+test "RV32 arithmetic keeps frame origins in either input until overwritten":
+ for op..7:
+  for reset in [false,true]:
+   use a=asm_new(false,16)
+   save_link(&a)
+   if op==0: a.ori(T0,SP,0)
+   elif op==1: a.sub(T0,SP,ZERO)
+   elif op==2: a.xori(T0,SP,0)
+   elif op==3: a.andi(T0,SP,-1)
+   elif op==4: a.slli(T0,SP,0)
+   elif op==5: a.mul(T0,A0,SP)
+   else:
+    a.add(T0,SP,A0)
+    a.ori(T0,T0,0)
+   if reset: a.mv(T0,A1)
+   at=a.pos()
+   a.sw(A1,T0,12)
+   restore_link(&a)
+   check_frame(&a,if reset: ~0 else: at)
+
+test "RV32 call and syscall results cannot retain the old displacement":
+ for r in [GP,TP,A0,A1]:
+  for reset in [false,true]:
+   use a=asm_new(false,24)
+   start=a.j_fwd()
+   callee=a.pos()
+   a.li(r,12)
+   a.ret()
+   a.patch_j_here(start)
+   save_link(&a)
+   a.li(r,0)
+   if r==GP||r==TP: a.call_pos(callee)
+   else: a.ecall()
+   if reset: a.li(r,0)
+   a.add(T0,SP,r)
+   at=a.pos()
+   a.sw(A2,T0,0)
+   restore_link(&a)
+   check_frame(&a,if reset: ~0 else: at)
+
+test "RV32 a stored or passed frame address may be returned in another register":
+ for way..3:
+  for local in [false,true]:
+   use a=asm_new(false,24)
+   start=a.j_fwd()
+   callee=a.pos()
+   a.mv(A0,A7)
+   a.ret()
+   a.patch_j_here(start)
+   save_link(&a)
+   if local: a.mv(A7,SP)
+   call=a.pos()
+   if way==0:
+    a.sw(A7,SP,0)
+    a.lw(A0,SP,0)
+   elif way==1: a.call_pos(callee)
+   else: a.jalr(RA,A2,0)
+   at=a.pos()
+   a.sw(A1,A0,12)
+   restore_link(&a)
+   // An indirect callee also has access to SP when no argument names a frame.
+   check_frame(&a,if local&&way==2: call elif local||way==2: at else: ~0)
+
+test "RV32 a stack adjustment checks its displacement before cancellation":
+ for delta in [0,16]:
+  use a=asm_new(false,12)
+  a.li(T0,MAX_FRAME)
+  a.add(T0,SP,T0)
+  a.li(T1,(0-(MAX_FRAME as int)-(delta as int)) as uint)
+  at=a.pos()
+  a.add(SP,T0,T1)
+  a.addi(SP,SP,delta as int)
+  a.ret()
+  check_frame(&a,if delta==0: ~0 else: at)
+
+test "RV32 spill joins require a complete word replacement on both paths":
+ for way..5:
+  use a=asm_new(false,24)
+  save_link(&a)
+  a.mv(T1,SP)
+  a.sw(T1,SP,4)
+  if way==0: a.sw(A0,SP,4)
+  elif way==1: a.sb(A0,SP,4)
+  elif way==2: a.sw(A0,SP,5)
+  elif way==3:
+   j=a.b_fwd(BR_EQ,A2,ZERO)
+   a.sw(A0,SP,4)
+   a.patch_j_here(j)
+  else: a.addi(T1,SP,4)
+  a.lw(T1,if way==4: T1 else: SP,if way==4: 0 else: 4)
+  at=a.pos()
+  a.sw(A1,T1,12)
+  restore_link(&a)
+  check_frame(&a,if way==0: ~0 else: at)
+
+test "RV32 private leaf stores preserve caller spills until the callee writes through an argument":
+ for way..4:
+  use a=asm_new(false,32)
+  j=a.j_fwd()
+  callee=a.pos()
+  a.addi(SP,SP,-16)
+  a.sw(A0,SP,0)
+  a.lw(T0,SP,0)
+  if way==1: a.sb(A1,T0,0)
+  elif way==2: a.sw(A1,T0,0)
+  a.addi(SP,SP,16)
+  a.ret()
+  a.patch_j_here(j)
+  save_link(&a)
+  a.mv(A0,SP)
+  a.addi(T1,SP,8)
+  a.sw(T1,SP,0)
+  call=a.pos()
+  if way==3: a.jalr(RA,A2,0)
+  else: a.call_pos(callee)
+  a.lw(T1,SP,0)
+  at=a.pos()
+  a.sw(A1,T1,0)
+  restore_link(&a)
+  check_frame(&a,if way==0: ~0 elif way==3: call else: at)
+
+test "RV32 the unsigned loop bound applies to the matching full spill only":
+ for bound in [3,4]:
+  for same in [false,true]:
+   use a=asm_new(false,32)
+   a.short_br=true
+   save_link(&a,32,12)
+   a.sw(A0,SP,16)
+   if !same: a.mv(A0,A1)
+   a.li(T0,bound)
+   exit=a.b_fwd(BR_GEU,A0,T0)
+   a.lw(T1,SP,16)
+   a.slli(T1,T1,2)
+   a.add(T1,SP,T1)
+   a.sw(T1,SP,20)
+   a.lw(T1,SP,20)
+   at=a.pos()
+   a.sw(A1,T1,0)
+   a.patch_j_here(exit)
+   restore_link(&a,32,12)
+   check_frame(&a,if bound==3&&same: ~0 else: at)
+
+test "RV32 an address stored outside the frame survives a reload":
+ for reset in [false,true]:
+  use a=asm_new(false,16)
+  a.addi(SP,SP,-16)
+  a.sw(SP,A0,0)
+  a.lw(T0,A0,0)
+  if reset: a.mv(T0,A1)
+  at=a.pos()
+  a.sw(A1,T0,16)
+  a.addi(SP,SP,16)
+  a.ret()
+  check_frame(&a,if reset: ~0 else: at)
+
+test "RV32 colliding frame words retain independent origins on partial writes":
+ for high in [false,true]:
+  for offset in [0,3,4,5]:
+   use a=asm_new(false,24)
+   save_link(&a,160,156)
+   base=if high: 128 as int else: 0
+   a.sw(ZERO,SP,128-base)
+   a.addi(T1,SP,156)
+   a.sw(T1,SP,base)
+   if offset==5: a.sw(ZERO,SP,base)
+   else: a.sh(A1,SP,base+(offset as int))
+   a.lbu(A0,SP,base+3)
+   at=a.pos()
+   a.sw(A2,A0,0)
+   restore_link(&a,160,156)
+   check_frame(&a,if offset==5: ~0 else: at)
+
+test "RV32 a nested result pointer is checked on the path that consumes it":
+ for off in [8,12]:
+  use a=asm_new(false,40)
+  a.short_br=true
+  start=a.j_fwd()
+  get=a.pos()
+  a.sw(ZERO,A0,4)
+  empty=a.b_fwd(BR_EQ,A2,ZERO)
+  a.sw(A1,A0,0)
+  a.li(T0,1)
+  a.sb(T0,A0,4)
+  a.ret()
+  a.patch_j_here(empty)
+  a.sw(ZERO,A0,0)
+  a.ret()
+  use_ptr=a.pos()
+  save_link(&a)
+  a.call_pos(get)
+  a.lbu(T0,A0,4)
+  skip=a.b_fwd(BR_EQ,T0,ZERO)
+  a.lw(T1,A0,0)
+  a.sw(ZERO,T1,0)
+  a.patch_j_here(skip)
+  restore_link(&a)
+  a.patch_j_here(start)
+  save_link(&a)
+  a.mv(A0,SP)
+  a.addi(A1,SP,off as int)
+  at=a.pos()
+  a.call_pos(use_ptr)
+  restore_link(&a)
+  check_frame(&a,if off==8: ~0 else: at)
+
+test "RV32 only a checked indirect target on the current path supplies a result pointer":
+ for kind..9:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  callee=a.pos()
+  a.addi(A0,SP,if kind==1: 12 else: 4)
+  a.ret()
+  a.patch_j_here(start)
+  save_link(&a)
+  if kind in 2,3: a.bcc(BR_EQ,A1,ZERO,if kind==2: 5 else: 2)
+  at=a.reserve_pair()
+  a.patch_auipc_addi(at,T1,at*4,callee*4)
+  a.bcc(if kind==4: BR_NE else: BR_EQ,if kind==5: T2 else: T0,T1,2)
+  if kind==6: a.nop()
+  else: a.ebreak()
+  a.jalr(RA,if kind==7: T2 else: T0,if kind==8: 4 else: 0)
+  store=a.pos()
+  a.sw(A1,A0,0)
+  restore_link(&a)
+  check_frame(&a,if kind==0: ~0 else: store)

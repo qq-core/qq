@@ -1,0 +1,500 @@
+import rv_common.*
+import verify_rv32_test_cases.*
+
+_finish(a *Asm,reset bool,saved uint=0) uses alloc mem:
+ at=a.pos()
+ a.sw(A1,A0,0)
+ if saved!=0: a.lw(saved,SP,8)
+ restore_link(a)
+ check_frame(a,if reset: ~0 else: at)
+
+_finish_call(a *Asm,target uint,ok bool) uses alloc mem:
+ at=a.pos()
+ a.call_pos(target)
+ restore_link(a)
+ check_frame(a,if ok: ~0 else: at)
+
+// The writer and reader use the same word below the incoming SP.
+// Either side can run in the caller or in its own leaf.
+_reuse(writer,reader bool,via_call bool=false) uses alloc mem:
+ for reset in [false,true]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  write=write_word(&a)
+  put=a.pos()
+  a.addi(SP,SP,-16)
+  a.addi(T0,SP,28)
+  a.sw(T0,SP,0)
+  a.addi(SP,SP,16)
+  a.ret()
+  get=a.pos()
+  a.addi(SP,SP,-16)
+  a.lw(A0,SP,0)
+  a.addi(SP,SP,16)
+  a.ret()
+  enter_frame(&a,start)
+  if writer: a.call_pos(put)
+  else:
+   a.addi(SP,SP,-16)
+   a.addi(T0,SP,28)
+   a.sw(T0,SP,0)
+   a.addi(SP,SP,16)
+  if reader: a.call_pos(get)
+  else:
+   a.addi(SP,SP,-16)
+   a.lw(A0,SP,0)
+   a.addi(SP,SP,16)
+  if reset: a.addi(A0,SP,4)
+  if via_call: _finish_call(&a,write,reset)
+  else: _finish(&a,reset)
+
+test "RV32 a reloaded address from a released frame can reach a second call":
+ for writer in [false,true]:
+  for reader in [false,true]: _reuse(writer,reader,true)
+
+test "RV32 a caller can reuse a released leaf word": _reuse(true,false)
+test "RV32 sibling leaves share released words": _reuse(true,true)
+test "RV32 a leaf can reload a released caller word": _reuse(false,true)
+
+_result_word(a_syscall bool) uses alloc mem:
+ for reset in [false,true]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  callee=a.pos()
+  a.addi(T0,SP,12)
+  a.sw(T0,A0,0)
+  a.ret()
+  a.patch_j_here(start)
+  a.addi(SP,SP,-16)
+  a.mv(A0,SP)
+  if a_syscall:
+   // Only protect the link after the system call writes the word.
+   a.ecall()
+   a.sw(RA,SP,12)
+  else:
+   a.sw(RA,SP,12)
+   a.call_pos(callee)
+  if reset:
+   a.addi(T0,SP,4)
+   a.sw(T0,SP,0)
+  a.lw(A0,SP,0)
+  _finish(&a,reset)
+
+test "RV32 a call can write a frame address to a caller word": _result_word(false)
+test "RV32 a syscall can replace a caller word": _result_word(true)
+
+_result_register(reg uint) uses alloc mem:
+ for reset in [false,true]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  callee=a.pos()
+  j=a.b_fwd(BR_EQ,A2,ZERO)
+  a.ret()
+  a.patch_j_here(j)
+  if reg==SP||reg==T0: a.addi(if reg==SP: A0 else: T0,SP,12)
+  else: a.mv(A0,reg)
+  a.ret()
+  enter_frame(&a,start)
+  preserved=reg!=SP&&reg!=T0
+  if preserved:
+   a.sw(reg,SP,8)
+   a.addi(reg,SP,12)
+  a.call_pos(callee)
+  if reg==T0: a.mv(A0,T0)
+  if reset: a.addi(A0,SP,4)
+  _finish(&a,reset,if preserved: reg else: 0)
+
+test "RV32 either return arm can copy a preserved frame address":
+ for r in [FP,S1,S2,S3,S4,S5,S6,S7,S8,S9,S10,S11]: _result_register(r)
+
+test "RV32 results and scratch registers can depend on the incoming SP":
+ for r in [SP,T0]: _result_register(r)
+
+test "RV32 a nested call checks the full width of a store into the caller":
+ for off in [8,9,12,15]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  writer=a.pos()
+  a.sw(A3,A0,0)
+  a.ret()
+  middle=a.pos()
+  save_link(&a)
+  a.call_pos(writer)
+  restore_link(&a)
+  enter_frame(&a,start)
+  a.addi(A0,SP,off as int)
+  _finish_call(&a,middle,off==8)
+
+test "RV32 a terminating branch has no effect on the result register":
+ for taken in [false,true]:
+  use a=asm_new(false,24)
+  start=a.j_fwd()
+  callee=a.pos()
+  j=a.b_fwd(BR_EQ,A2,ZERO)
+  if taken: a.ret()
+  else: a.ebreak()
+  a.patch_j_here(j)
+  if taken: a.ebreak()
+  else: a.ret()
+  enter_frame(&a,start)
+  a.call_pos(callee)
+  _finish(&a,true)
+
+test "RV32 an indirect call preserves the result register but may replace its spill":
+ for spill in [false,true]:
+  use a=asm_new(false,24)
+  save_link(&a)
+  a.sw(S1,SP,8)
+  a.mv(S1,A0)
+  a.sw(A0,SP,0)
+  a.jalr(RA,A2,0)
+  if spill: a.lw(A0,SP,0)
+  else: a.mv(A0,S1)
+  _finish(&a,!spill,S1)
+
+test "RV32 both arms must replace a word after an unknown call":
+ for way..4:
+  use a=asm_new(false,24)
+  save_link(&a)
+  a.jalr(RA,A2,0)
+  a.addi(T0,SP,4)
+  if way==0: a.sw(T0,SP,0)
+  elif way==1: a.sb(T0,SP,0)
+  j=a.b_fwd(BR_EQ,A3,ZERO)
+  a.sw(T0,SP,0)
+  a.patch_j_here(j)
+  if way==3: a.sw(T0,SP,0)
+  a.lw(A0,SP,0)
+  _finish(&a,way==0||way==3)
+
+// A shared epilogue ends a temporary's local lifetime. A call returning
+// to code that reads the temporary is not the end of that lifetime.
+test "RV32 a scratch address can die at a shared return only before any read":
+ for way..4:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  callee=a.pos()
+  a.ret()
+  enter_frame(&a,start)
+  a.sw(S1,SP,8)
+  a.mv(S1,A0)
+  j=a.b_fwd(BR_EQ,A2,ZERO)
+  a.mv(T0,SP)
+  a.patch_j_here(j)
+  if way==2: a.call_pos(callee)
+  at=a.pos()
+  a.sw(A1,S1,0)
+  end=a.j_fwd()
+  a.ebreak()
+  a.patch_j_here(end)
+  if way==1||way==2: a.mv(T1,T0)
+  elif way==3: a.li(T0,0)
+  a.lw(S1,SP,8)
+  restore_link(&a)
+  check_frame(&a,if way==0||way==3: ~0 else: at)
+
+test "RV32 each store in a called function checks the full saved slot":
+ for mode in [0,1,2]:
+  for off in [8,12]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   first=a.pos()
+   if mode==2: a.addi(A0,SP,off as int)
+   a.ret()
+   writer=a.pos()
+   if mode==1:
+    a.sw(A1,A0,0)
+    a.addi(A0,A0,4)
+    a.addi(A3,A3,-4)
+    a.b_pos(BR_NE,A3,ZERO,writer)
+    a.lw(A0,A2,4)
+   a.sw(A1,A0,0)
+   if mode!=2: a.sw(A1,A2,off as int)
+   a.ret()
+   enter_frame(&a,start)
+   if mode==1:
+    a.mv(A0,SP)
+    a.addi(A1,ZERO,128)
+    a.addi(A3,ZERO,12)
+    a.sw(SP,SP,4)
+   else:
+    a.addi(A0,ZERO,128)
+    a.call_pos(first)
+   a.mv(A2,SP)
+   _finish_call(&a,writer,off==8)
+
+test "RV32 unrolled and counted copies check the last byte of the destination":
+ for counted in [false,true]:
+  for off in [4,5]:
+   use a=asm_new(false,40)
+   start=a.j_fwd()
+   copy=a.pos()
+   if counted:
+    a.lbu(T0,A1,0)
+    a.sb(T0,A0,0)
+    a.addi(A1,A1,1)
+    a.addi(A0,A0,1)
+    a.addi(A2,A2,-1)
+    a.b_pos(BR_NE,A2,ZERO,copy)
+   else:
+    for i..8:
+     a.lbu(T0,A1,i as int)
+     a.sb(T0,A0,i as int)
+   a.ret()
+   enter_frame(&a,start)
+   a.addi(A0,SP,off as int)
+   a.mv(A1,SP)
+   a.li(A2,8)
+   _finish_call(&a,copy,off==4)
+
+test "RV32 a counted copy follows the order of overlapping frame words":
+ for backwards in [false,true]:
+  for replace in [false,true]:
+   use a=asm_new(false,40)
+   start=a.j_fwd()
+   copy=a.pos()
+   if backwards:
+    a.addi(A1,A1,-4)
+    a.addi(A0,A0,-4)
+   a.lw(T0,A1,0)
+   a.sw(T0,A0,0)
+   if !backwards:
+    a.addi(A1,A1,4)
+    a.addi(A0,A0,4)
+   a.addi(A2,A2,-4)
+   a.b_pos(BR_NE,A2,ZERO,copy)
+   a.ret()
+   enter_frame(&a,start)
+   src=if backwards: 8 as int else: 0
+   a.addi(T1,SP,12)
+   a.sw(T1,SP,src)
+   a.addi(A0,SP,if backwards: 8 else: 4)
+   a.addi(A1,SP,if backwards: 12 else: 0)
+   a.li(A2,8)
+   a.call_pos(copy)
+   if replace: a.sw(SP,SP,8-src)
+   a.lw(A0,SP,8-src)
+   _finish(&a,replace)
+
+test "RV32 a returned address survives transfers between calls":
+ for op..8:
+  for off in [8,12]:
+   use a=asm_new(false,36)
+   start=a.j_fwd()
+   first=a.pos()
+   a.addi(A0,SP,off as int)
+   a.ret()
+   second=write_word(&a)
+   enter_frame(&a,start)
+   a.call_pos(first)
+   if op==0: a.addi(A0,A0,0)
+   elif op==1: a.add(A0,A0,ZERO)
+   elif op==2: a.add(A0,ZERO,A0)
+   elif op==3:
+    a.addi(A0,A0,4)
+    a.addi(A0,A0,-4)
+   elif op==4:
+    a.mv(T1,A0)
+    a.mv(A0,T1)
+   elif op==5:
+    a.sw(A0,SP,0)
+    a.lw(A0,SP,0)
+   elif op==6:
+    j=a.j_fwd()
+    a.patch_j_here(j)
+   else:
+    j=a.b_fwd(BR_EQ,A2,ZERO)
+    a.addi(A0,A0,0)
+    a.patch_j_here(j)
+   _finish_call(&a,second,off==8)
+
+test "RV32 a second call checks the range of both return arms":
+ for off in [8,12]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  first=a.pos()
+  j=a.b_fwd(BR_EQ,A2,ZERO)
+  a.addi(A0,SP,off as int)
+  a.ret()
+  a.patch_j_here(j)
+  a.addi(A0,SP,4)
+  a.ret()
+  second=write_word(&a)
+  enter_frame(&a,start)
+  a.call_pos(first)
+  _finish_call(&a,second,off==8)
+
+test "RV32 unrolled copies transfer complete aligned caller words in order":
+ for offset in [8,12]:
+  use a=asm_new(false,48)
+  start=a.j_fwd()
+  copy=a.pos()
+  for i..8:
+   a.lbu(T0,A0,i as int)
+   a.sb(T0,A1,i as int)
+  a.lw(A0,A1,4)
+  a.ret()
+  write=write_word(&a)
+  enter_frame(&a,start)
+  a.addi(T1,SP,offset as int)
+  a.sw(T1,SP,0)
+  a.sw(ZERO,SP,4)
+  a.mv(A0,SP)
+  a.addi(A1,SP,4)
+  a.call_pos(copy)
+  _finish_call(&a,write,offset==8)
+
+test "RV32 a caller index reaches a write through a parameter":
+ for path..5:
+  for reset in [false,true]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   make=a.pos()
+   a.add(A0,SP,A2)
+   a.ret()
+   write=write_word(&a)
+   enter_frame(&a,start)
+   if path==0: a.add(A0,SP,A2)
+   elif path==1: a.add(A0,A2,SP)
+   else: a.call_pos(make)
+   if path==4:
+    a.sw(A0,SP,0)
+    a.lw(A0,SP,0)
+   if path==3:
+    a.mv(T0,A0)
+    a.addi(A0,T0,4)
+   if reset: a.addi(A0,SP,4)
+   _finish_call(&a,write,reset)
+
+test "RV32 an address returned through memory keeps the range of every return arm":
+ for branch in [false,true]:
+  for off in [8,12]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   write=a.pos()
+   if branch:
+    j=a.b_fwd(BR_EQ,A2,ZERO)
+    a.addi(T0,SP,4)
+    a.sw(T0,A0,0)
+    a.ret()
+    a.patch_j_here(j)
+   a.addi(T0,SP,off as int)
+   a.sw(T0,A0,0)
+   a.ret()
+   use_word=write_word(&a)
+   enter_frame(&a,start)
+   a.mv(A0,SP)
+   a.call_pos(write)
+   a.lw(A0,SP,0)
+   _finish_call(&a,use_word,off==8)
+
+test "RV32 a word loaded after a caller branch keeps both frame addresses":
+ for off in [8,12]:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  write=write_word(&a)
+  enter_frame(&a,start)
+  a.addi(T0,SP,4)
+  a.sw(T0,SP,0)
+  j=a.b_fwd(BR_EQ,A2,ZERO)
+  a.addi(T0,SP,off as int)
+  a.sw(T0,SP,0)
+  a.patch_j_here(j)
+  a.lw(A0,SP,0)
+  _finish_call(&a,write,off==8)
+
+test "RV32 partial and unaligned transfers keep frame origins across calls":
+ for path..5:
+  for reset in [false,true]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   write=write_word(&a)
+   leaf=a.pos()
+   a.ret()
+   enter_frame(&a,start)
+   a.addi(T0,SP,12)
+   if path<2:
+    if path==1: a.sw(T0,SP,0)
+    a.add(T0,SP,A2)
+    a.sw(T0,SP,2)
+    a.lw(T0,SP,2)
+    a.sw(T0,SP,0)
+   elif path==2:
+    a.sw(T0,SP,0)
+    a.sb(A2,SP,0)
+   elif path==3:
+    a.sw(T0,SP,4)
+    for i..4:
+     a.lbu(T1,SP,4+(i as int))
+     a.sb(T1,SP,i as int)
+   else:
+    a.sw(S1,SP,8)
+    a.add(S1,SP,A2)
+    a.call_pos(leaf)
+    a.sw(A0,SP,0)
+    a.sw(S1,SP,4)
+    a.lw(S1,SP,8)
+    a.lw(T0,SP,2)
+    a.sw(T0,SP,0)
+   if reset: a.sw(SP,SP,0)
+   a.lw(A0,SP,0)
+   _finish_call(&a,write,reset)
+
+test "RV32 a frame word on either incoming edge reaches the next call":
+ for first in [false,true]:
+  for reset in [false,true]:
+   use a=asm_new(false,24)
+   start=a.j_fwd()
+   write=write_word(&a)
+   enter_frame(&a,start)
+   a.addi(T0,SP,12)
+   if first: a.sw(T0,SP,0)
+   j=a.b_fwd(BR_EQ,A2,ZERO)
+   a.sw(if first: ZERO else: T0,SP,0)
+   a.patch_j_here(j)
+   if reset: a.sw(SP,SP,0)
+   a.lw(A0,SP,0)
+   _finish_call(&a,write,reset)
+
+test "RV32 a direct call checks unresolved results and untracked frame words":
+ for path..4:
+  for reset in [false,true]:
+   use a=asm_new(false,52)
+   start=a.j_fwd()
+   write=write_word(&a)
+   enter_frame(&a,start)
+   if path==0: a.jalr(RA,A2,0)
+   elif path==1: a.ecall()
+   elif path==2:
+    a.jalr(RA,A2,0)
+    a.lw(A0,SP,0)
+   else:
+    a.addi(SP,SP,-144)
+    a.addi(T0,SP,156)
+    for i..33: a.sw(T0,SP,4*(i as int))
+    a.lw(A0,SP,128)
+    a.addi(SP,SP,144)
+   if reset: a.addi(A0,SP,4)
+   _finish_call(&a,write,reset)
+
+test "RV32 interface dispatch traps unless the requested method is live":
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ offset=sm.tids.len
+ sm.tids.push(0)
+ sm.tids.push(ast.NO)
+ for i..2: sm.iimpls.push(tys.IfaceImpl{fids_s=offset+i fids_n=2-i})
+ for live in [false,true]:
+  for method..3: _dispatch(&sm,live,method)
+
+_dispatch(sm *tys.Sema,live bool,method uint) uses alloc mem:
+ g=init_gen(sm,false,false,true,false)
+ g.vtbl_off.push(if live: 0 else: ast.NO)
+ g.vtbl_off.push(0)
+ rv_call.checked_iface(&g,0,method)
+ if live&&method==0:
+  assert(g.a.fixups.len==1&&g.a.fixups[0].kind==FX_FNADDR&&g.a.fixups[0].a==0)
+  assert(g.a.words.len==5&&g.a.words[3]==EBREAK_W)
+  assert((g.a.words[4] as uint)==enc_i(0x67,RA,0,T0,0))
+ else:
+  assert(g.a.fixups.len==0&&g.a.words.len==1&&g.a.words[0]==EBREAK_W)

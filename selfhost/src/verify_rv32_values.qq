@@ -1,0 +1,235 @@
+/// RV32 register and frame state. Only a complete aligned word can restore a saved register.
+pkg const RV_CELLS=64
+pkg struct RvBank:
+ // A proven frame origin survives loss of the precise offset.
+ live,frame,code,known,written,origin,next,extra uint
+ collisions uint[8]
+ at,lo,hi i32[RV_CELLS]
+ overflow bool
+
+pkg struct RvWords:
+ bank RvBank[2]
+ views verify_rv32_ranges.Views
+ external_frame,external_code bool
+ released int
+
+pkg struct RvState:
+ pc uint
+ sv,dirty uint
+ slots int[13]
+ lowest,ceiling int
+ addr_valid,scalar,indexed,dynamic,returned uint
+ code,mixed uint
+ addr_uncertain,queued,outer_saved bool
+ value,span int[32]
+ words RvWords
+ trace verify_rv32_ranges.Trace
+ linked bool
+ reg,floor_reg uint
+ at,floor int
+
+// Alternate words between two banks. A bank uses one bit per cell.
+// Search collisions by the low bits of the preferred cell and check
+// the full address before loading a value.
+pkg word_home(at int) uint: ((at as uint)>>3)&(RV_CELLS-1)
+
+pkg drop_word(m *RvBank,bit uint):
+ keep=~bit
+ m.live&=keep
+ m.known&=keep
+ m.written&=keep
+ m.frame=m.frame&keep
+ m.origin=m.origin&keep
+ m.code=m.code&keep
+ if (m.extra&bit)!=0:
+  m.extra&=~bit
+  m.collisions[word_home(m.at[ctz(bit)] as int)&7]&=~bit
+
+// A later allocation can reuse a released word. Discard its value but
+// keep any frame origin until a complete write replaces it.
+release(st *RvState,sp int):
+ st.linked=false
+ for g..2:
+  m=&st.words.bank[g]
+  bits=m.written
+  gone=0
+  while bits!=0:
+   i=ctz(bits)
+   bits&=bits-1
+   if (m.at[i] as int)<sp: gone|=1<<i
+  m.known&=~gone
+  m.written&=~gone
+  gone&=~(m.frame|m.code)
+  m.live&=~gone
+  m.origin&=~gone
+  gone&=m.extra
+  while gone!=0:
+   drop_word(m,1<<ctz(gone))
+   gone&=gone-1
+
+pkg reset_trace(st *RvState): st.trace=verify_rv32_ranges.Trace{}
+
+pkg forget(st *RvState,mask uint,tracked bool=false):
+ if !tracked: verify_rv32_ranges.forget(&st.trace,mask)
+ keep=~mask
+ st.addr_valid=st.addr_valid&keep
+ st.scalar=st.scalar&keep
+ st.indexed=st.indexed&keep
+ st.dynamic=st.dynamic&keep
+ st.returned=st.returned&keep
+ st.code=st.code&keep
+ st.mixed=st.mixed&keep
+ if st.linked&&(mask&(1<<st.reg))!=0: st.linked=false
+ if st.floor!=0&&(mask&(1<<st.floor_reg))!=0: st.floor=0
+
+pkg set_value(st *RvState,r uint,frame bool,lo,hi int):
+ if frame: st.addr_valid=st.addr_valid|(1<<r)
+ else: st.scalar=st.scalar|(1<<r)
+ st.value[r]=lo
+ st.span[r]=hi-lo
+
+pkg const RV_SAVED=(1<<1)|(3<<8)|(0x3ff<<18) // RA, S0-S1 and S2-S11
+pkg cs_idx(r uint) uint:
+ if (RV_SAVED&(1<<r))==0: 32
+ elif r==1: 0
+ elif r<=9: r-7
+ else: r-15
+
+pkg reg_write(st *RvState,rd uint,tracked bool=false):
+ if rd==0: return
+ bit=1<<rd
+ forget(st,bit,tracked)
+ if (RV_SAVED&bit)!=0:
+  save=1<<cs_idx(rd)
+  if (st.sv&save)==0: st.dirty=st.dirty|save
+
+pkg reg_addr(st const *RvState,r uint) bool: (st.addr_valid&(1<<r))!=0
+
+// PC-relative offsets stay separate from integers and frame addresses.
+// A join between different targets cannot justify a single call replay.
+pkg merge_code(st *RvState,b const *RvState):
+ bits=st.code&b.code
+ diff=(st.code^b.code)|b.mixed
+ while bits!=0:
+  r=ctz(bits)
+  bits&=bits-1
+  if st.value[r]!=b.value[r]: diff|=1<<r
+ st.mixed|=diff
+ st.code&=~diff
+
+// Bound offsets in the target's signed frame range, including nested allocations.
+_FRAME_LIMIT int=0x7fff0000
+_rv_offset(off int) bool: off>=-_FRAME_LIMIT&&off<=_FRAME_LIMIT
+
+pkg set_sp(st *RvState,next int) bool:
+ if next>st.ceiling||!_rv_offset(next)||(next & 15)!=0: return false
+ if next>st.value[2]&&st.sv!=0:
+  live=st.sv
+  while live!=0:
+   if st.slots[ctz(live)]<next: return false
+   live&=live-1
+ if next>st.value[2]: release(st,next)
+ reset_trace(st)
+ verify_rv32_ranges.erase(&st.words.views,-0x80000000,next)
+ st.value[2]=next
+ true
+
+// ADDI uses zero for b. Read both operands before replacing the destination.
+pkg reg_add(st *RvState,rd,a,b uint,imm int) str:
+ if rd==0: return ""
+ if (a|b)==0&&rd!=2:
+  reg_write(st,rd)
+  set_value(st,rd,false,imm,imm)
+  return ""
+ am=1 <<a
+ bm=1 <<b
+ // A counted loop commonly updates a single exact scalar. Without
+ // outstanding relations or saved state, only the wrapped value changes.
+ if rd==a&&b==0&&rd!=2&&(st.scalar&am)!=0&&st.span[a]==0&&!st.linked&&st.floor==0:
+  if (((RV_SAVED|st.addr_valid|st.mixed|st.code|st.indexed|st.dynamic|st.returned)&am)==0&&
+   !verify_rv32_ranges.active(&st.trace)):
+   st.value[rd]=((st.value[a]+imm) as i32) as int
+   return ""
+ // ADDI preserves the width of a frame interval. Its signed 12-bit
+ // displacement needs no separate interval check.
+ if b==0&&rd!=2&&(st.addr_valid&am)!=0&&((st.mixed|st.code)&am)==0:
+  lo=st.value[a]+imm
+  hi=lo+st.span[a]
+  if !_rv_offset(lo)||!_rv_offset(hi): return "RV32 stack offset out of range"
+  reg_write(st,rd)
+  set_value(st,rd,true,lo,hi)
+  return ""
+ base=(st.addr_valid&am)!=0
+ other=(st.addr_valid&bm)!=0
+ off=st.value[a]
+ delta=st.value[b]
+ lhs=(st.scalar & am)!=0
+ rhs=(st.scalar & bm)!=0
+ exact=(base&&rhs)||(other&&lhs)
+ mixed=((st.code|st.mixed)&(am|bm))!=0
+ pc=mixed&&((st.code&am)!=0&&rhs&&st.span[b]==0||(st.code&bm)!=0&&lhs&&st.span[a]==0)
+ // An unresolved result can still be an address. Mixing it with a
+ // frame offset does not establish a definite indexed displacement.
+ pending=st.indexed&(am|bm)
+ dynamic=st.dynamic&(am|bm)
+ sum=off+delta+imm
+ span=st.span[a]+st.span[b]
+ if exact:
+  lo=if base: delta+imm else: off
+  hi=lo+(if base: st.span[b] else: st.span[a])
+  if !_rv_offset(sum)||!_rv_offset(sum+span)||!_rv_offset(lo)||!_rv_offset(hi): return "RV32 stack offset out of range"
+ if rd==2:
+  if !exact||span!=0: return "untracked RV32 stack pointer modification"
+  if set_sp(st,sum): return ""
+  return if sum&15!=0: "misaligned RV32 stack pointer" else: "invalid RV32 stack pointer"
+ bounded,first,last=verify_rv32_ranges.add(st,rd,a,b,imm)
+ reg_write(st,rd,true)
+ if bounded:
+  set_value(st,rd,true,first,last)
+  return ""
+ if pc:
+  st.code|=1<<rd
+  st.value[rd]=(sum as i32) as int
+  st.span[rd]=0
+ elif mixed: st.mixed|=1<<rd
+ if exact:
+  set_value(st,rd,true,sum,sum+span)
+ elif lhs&&rhs:
+  lo=(sum as i32) as int
+  if lo+span<=0x7fff_ffff: set_value(st,rd,false,lo,lo+span)
+ elif base||other||pending!=0:
+  st.indexed|=1<<rd
+  if dynamic!=0||pending==0: st.dynamic|=1<<rd
+ ""
+
+// Unknown callees can derive an address from SP or any preserved register
+// and pass it back through memory or any of the result registers.
+pkg clobber(st *RvState,mask uint):
+ reset_trace(st)
+ forget(st,mask)
+ st.linked=false
+ st.indexed|=mask
+ st.dynamic|=mask
+ st.mixed|=mask
+ st.words=RvWords{external_frame=true external_code=true}
+ for g..2: st.words.bank[g].overflow=true
+
+// A function proved to write only its own frame leaves the caller's
+// live words intact. Its results and released words can contain addresses.
+pkg local_call(st *RvState,mask uint):
+ reset_trace(st)
+ forget(st,mask)
+ st.indexed|=mask
+ st.dynamic|=mask
+ st.mixed|=mask
+ m=&st.words
+ verify_rv32_ranges.erase(&m.views,-0x80000000,st.value[2])
+ top=st.value[2]-1
+ if m.released==0||top>m.released: m.released=top
+ for g..2:
+  tab=&st.words.bank[g]
+  bits=tab.live
+  while bits!=0:
+   i=ctz(bits)
+   bits&=bits-1
+   if tab.at[i] as int<st.value[2]: drop_word(tab,1<<i)

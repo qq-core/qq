@@ -1,0 +1,266 @@
+import rv_common.*
+import verify_rv32_test_cases.*
+import verify_rv32_values: RvState,clobber,local_call,set_value,forget
+import verify_rv32_words: store,reload,join_words
+
+test "RV32 masked address intervals retain every possible byte":
+ for form..3:
+  for off in [4,8]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   first=a.pos()
+   j=a.b_fwd(BR_EQ,A2,ZERO)
+   a.addi(A0,SP,off as int)
+   a.ret()
+   a.patch_j_here(j)
+   a.addi(A0,SP,(off+1) as int)
+   a.ret()
+   enter_frame(&a,start)
+   a.call_pos(first)
+   a.li(T0,1)
+   if form==0: a.andi(T0,A0,1)
+   elif form==1: a.and_(T0,T0,A0)
+   else: a.and_(T0,A0,T0)
+   a.add(A0,A0,T0)
+   at=a.pos()
+   a.sb(ZERO,A0,2)
+   restore_link(&a)
+   check_frame(&a,if off==4: ~0 else: at)
+
+test "RV32 scalar results are definite on every returning path":
+ for r in [A0,A1,A2,A3]:
+  for mode..5:
+   use a=asm_new(false,48)
+   start=a.j_fwd()
+   fnpos=a.pos()
+   recurse=0
+   if mode<3:
+    j=a.b_fwd(BR_EQ,A4,ZERO)
+    a.li(r,if mode==0: 8 else: 12)
+    a.ret()
+    a.patch_j_here(j)
+    a.li(r,if mode==1: 12 else: 8)
+   else:
+    save_link(&a)
+    j=a.b_fwd(BR_EQ,A4,ZERO)
+    recurse=a.pos()
+    if mode==3: a.jalr(RA,A5,0)
+    else: a.call_pos(fnpos)
+    a.patch_j_here(j)
+    a.lw(RA,SP,12)
+    a.addi(SP,SP,16)
+   a.ret()
+   enter_frame(&a,start)
+   a.li(r,8)
+   a.call_pos(fnpos)
+   a.add(A0,SP,r)
+   at=a.pos()
+   a.sw(ZERO,A0,0)
+   restore_link(&a)
+   check_frame(&a,if mode==0: ~0 elif mode==4: recurse else: at)
+
+test "RV32 a long callee keeps the caller's frame boundary and memory origins":
+ for indirect in [false,true]:
+  for mode..7:
+   use a=asm_new(false,40)
+   start=a.j_fwd()
+   writer=a.pos()
+   if mode==5:
+    a.sw(ZERO,A0,12)
+    a.ret()
+   first=a.pos()
+   a.li(T0,9000)
+   loop=a.pos()
+   a.addi(T0,T0,-1)
+   a.b_pos(BR_NE,T0,ZERO,loop)
+   a.addi(SP,SP,-16)
+   if mode in 3,4: a.lw(A0,SP,if mode==3: 16 else: 0)
+   if mode==5:
+    a.sw(RA,SP,12)
+    a.call_pos(writer)
+    a.lw(RA,SP,12)
+   else: a.sw(ZERO,A0,if mode in 0,6: -4 elif mode==1: 12 else: 0)
+   if mode==6: a.li(A1,12)
+   a.addi(SP,SP,16)
+   a.ret()
+   enter_frame(&a,start)
+   a.addi(A0,SP,if mode in 2,3,4: 12 else: 0)
+   if mode==3: a.sw(A0,SP,0)
+   if mode==4:
+    a.addi(SP,SP,-16)
+    a.sw(A0,SP,0)
+    a.addi(SP,SP,16)
+   if mode in 3,4: a.li(A0,0)
+   if mode==6: a.li(A1,8)
+   at=a.pos()
+   if indirect: at=checked_call(&a,first)
+   else: a.call_pos(first)
+   if mode==6:
+    a.add(A1,SP,A1)
+    at=a.pos()
+    a.sw(ZERO,A1,0)
+   restore_link(&a)
+   check_frame(&a,if mode==0: ~0 else: at)
+
+test "RV32 arithmetic identities keep the address of the callee":
+ for form..4:
+  for mode..3:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   write=a.pos()
+   a.sw(A1,A0,0)
+   a.ret()
+   enter_frame(&a,start)
+   a.addi(A0,SP,if mode==1: 12 else: 4)
+   code_address(&a,T2,write)
+   if form==0: a.ori(T2,T2,0)
+   elif form==1: a.xor_(T2,ZERO,T2)
+   elif form==2: a.slli(T2,T2,0)
+   else: a.andi(T2,T2,-1)
+   call=a.pos()
+   a.jalr(RA,T2,if mode==2: 2 else: 0)
+   restore_link(&a)
+   check_frame(&a,if mode==0: ~0 else: call)
+
+// An unresolved callee can offset a frame argument before any access.
+// Check system calls in the same frame coordinates as ordinary calls.
+test "RV32 unresolved calls check frame origins against live saves":
+ for syscall in [false,true]:
+  for r in [A0,A7,T0,S1]:
+   for off in [4,12,15,16]:
+    use a=asm_new(false,16)
+    save_link(&a)
+    if r==S1: a.sw(S1,SP,8)
+    if off==16: a.add(r,SP,A3)
+    else: a.addi(r,SP,off as int)
+    call=a.pos()
+    if syscall: a.ecall()
+    else: a.jalr(RA,A2,0)
+    if r==S1: a.lw(S1,SP,8)
+    restore_link(&a)
+    check_frame(&a,call)
+
+test "RV32 a complete replacement retires the outgoing frame argument":
+ for replaced in [false,true]:
+  use a=asm_new(false,16)
+  save_link(&a)
+  a.addi(T0,SP,4)
+  a.sw(T0,SP,0)
+  a.mv(T0,ZERO)
+  if replaced: a.sw(ZERO,SP,0)
+  call=a.pos()
+  a.jalr(RA,A2,0)
+  restore_link(&a)
+  check_frame(&a,if replaced: ~0 else: call)
+
+test "RV32 only a complete code word justifies replay after a spill":
+ for mode..6:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  read=a.pos()
+  if mode==0: a.lbu(A0,SP,1)
+  elif mode==1: a.lhu(A0,SP,2)
+  else: a.lw(A0,SP,0)
+  a.ret()
+  target=a.pos()
+  a.ret()
+  enter_frame(&a,start)
+  code_address(&a,T2,target)
+  a.sw(T2,SP,0)
+  if mode==2: a.sb(ZERO,SP,2)
+  if mode in 3,4: a.ecall()
+  if mode==4: a.sw(T2,SP,0)
+  a.call_pos(read)
+  call=a.pos()
+  a.jalr(RA,A0,0)
+  restore_link(&a)
+  check_frame(&a,if mode in 4,5: ~0 else: call)
+
+test "RV32 unknown memory keeps frame and code origins distinct":
+ for mode..3:
+  use a=asm_new(false,24)
+  save_link(&a)
+  if mode==2: a.addi(T2,SP,12)
+  else:
+   code_address(&a,T2,0)
+  a.sw(T2,A3,0)
+  a.lw(A0,A3,0)
+  call=a.pos()
+  a.jalr(RA,if mode==1: A0 else: A2,0)
+  restore_link(&a)
+  check_frame(&a,if mode==0: ~0 else: call)
+
+test "RV32 repeated callbacks need every incoming target":
+ for mode..3:
+  use a=asm_new(false,48)
+  start=a.j_fwd()
+  target=a.pos()
+  a.addi(A0,A0,1)
+  a.ret()
+  twice=a.pos()
+  save_link(&a)
+  a.sw(S1,SP,8)
+  a.mv(S1,A2)
+  a.jalr(RA,S1,0)
+  a.jalr(RA,S1,0)
+  a.lw(S1,SP,8)
+  restore_link(&a)
+  enter_frame(&a,start)
+  code_address(&a,A2,target)
+  a.call_pos(twice)
+  if mode==1: a.mv(A2,A3)
+  if mode==2:
+   branch=a.b_fwd(BR_EQ,A0,ZERO)
+   a.mv(A2,A3)
+   a.patch_j_here(branch)
+  if mode==0:
+   code_address(&a,A2,target)
+  again=a.pos()
+  a.call_pos(twice)
+  restore_link(&a)
+  check_frame(&a,if mode==0: ~0 else: again)
+
+// A code value can occupy part of a word or arrive on just one edge.
+// Neither case establishes the other bytes of a previously released slot.
+test "RV32 replacing a released word requires all bytes on every path":
+ for unknown in [false,true]:
+  for width in [1,2,4]:
+   for joined in [false,true]:
+    st=RvState{}
+    if unknown: clobber(&st,0)
+    else: local_call(&st,0)
+    old=st.words
+    st.code=1<<T0
+    store(&st,true,-8,0,width,T0)
+    if joined: join_words(&st.words,&old,false)
+    reload(&st,true,-8,0,4,SP,T1)
+    if width==4&&!joined: assert((st.code&(1<<T1))!=0)
+    else: assert((st.dynamic&st.mixed&(1<<T1))!=0)
+    forget(&st,1<<T0)
+    set_value(&st,T0,false,7,7)
+    store(&st,true,-8,0,4,T0)
+    reload(&st,true,-8,0,4,SP,T1)
+    assert((st.scalar&(1<<T1))!=0&&st.value[T1]==7)
+
+test "RV32 an unsigned lower bound survives its own edge but not a write or a second path":
+ for way..3:
+  use a=asm_new(false,24)
+  a.short_br=true
+  save_link(&a)
+  a.li(T0,4)
+  a.li(T1,16)
+  later=if way==2: a.b_fwd(BR_EQ,A1,ZERO) else: ~0
+  a.bcc(BR_GEU,A0,T0,2)
+  skip=a.j_fwd()
+  top=a.pos()
+  if way==1: a.mv(A0,A2)
+  a.bcc(BR_GEU,A0,T1,3)
+  a.add(T2,SP,A0)
+  at=a.pos()
+  a.sb(A1,T2,-4)
+  a.patch_j_here(skip)
+  restore_link(&a)
+  if way==2:
+   a.patch_j_here(later)
+   a.j_pos(top)
+  check_frame(&a,if way==0: ~0 else: at)

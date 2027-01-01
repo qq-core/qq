@@ -1,0 +1,290 @@
+import rv_common.*
+import verify_rv32_test_cases.*
+import verify_rv32_abi: RvLoop,repeated
+import verify_rv32_values: RvState
+
+test "RV32 counted stores preserve code origins on every advanced pointer":
+ for copy in [false,true]:
+  use a=asm_new(false,5)
+  if copy: a.lw(T0,A1,0)
+  a.sw(T0,A0,0)
+  if copy: a.addi(A1,A1,4)
+  a.addi(A0,A0,4)
+  a.addi(A2,A2,-4)
+  ops=RvLoop{}
+  for i..a.pos(): ops.body[i]=a.words[i] as uint
+  for reg in [A0,A1,T2]:
+   for mixed in [false,true]:
+    st=RvState{scalar=1<<A2 reg=T2}
+    st.value[A2]=8
+    if mixed: st.mixed=1<<reg
+    else: st.code=1<<reg
+    result=repeated(&st,&ops,a.pos(),A2,0,none)
+    if reg==A0||copy&&reg==A1:
+     assert(result==0&&st.value[A2]==8&&st.reg==T2)
+    else: assert(result==2&&st.value[A2]==0)
+    assert((if mixed: st.mixed else: st.code)==1<<reg)
+
+test "RV32 direct and nested writes respect the current frame's saved registers":
+ for returned in [false,true]:
+  for nested in [false,true]:
+   for slot in [4,8,12]:
+    use a=asm_new(false,32)
+    start=a.j_fwd()
+    writer=write_word(&a)
+    // A previous call can return the same address the caller computes from SP.
+    previous=a.pos()
+    a.addi(SP,SP,-16)
+    a.addi(A0,SP,slot as int)
+    a.addi(SP,SP,16)
+    a.ret()
+    target=a.pos()
+    save_link(&a)
+    a.sw(S11,SP,8)
+    if nested: a.call_pos(writer)
+    else: a.sw(A1,A0,0)
+    a.lw(S11,SP,8)
+    restore_link(&a)
+    enter_frame(&a,start)
+    if returned: a.call_pos(previous)
+    else: a.addi(A0,SP,(slot as int)-16)
+    at=a.pos()
+    a.call_pos(target)
+    restore_link(&a)
+    check_frame(&a,if slot==4: ~0 else: at)
+
+_register_call(a *Asm,target uint,add bool) uses alloc:
+ pc=a.reserve_pair()
+ if add:
+  a.patch_auipc_addi(pc,T2,pc*4,target*4)
+  a.jalr(RA,T2,0)
+ else: a.patch_auipc_pair(pc,T2,RA,0x67,pc*4,target*4)
+
+test "RV32 register calls distinguish a caller output word from the saved link":
+ for add in [false,true]:
+  for route..3:
+   for slot in [8,12]:
+    use a=asm_new(false,24)
+    start=a.j_fwd()
+    writer=write_word(&a)
+    target=a.pos()
+    if route==1: a.j_pos(writer)
+    elif route==2:
+     save_link(&a)
+     _register_call(&a,writer,add)
+     restore_link(&a)
+    enter_frame(&a,start)
+    a.addi(A0,SP,slot as int)
+    if route==2: a.call_pos(target)
+    else: _register_call(&a,if route==1: target else: writer,add)
+    at=a.pos()-1
+    restore_link(&a)
+    check_frame(&a,if slot==8: ~0 else: at)
+
+test "RV32 a copied function address must agree on both incoming paths":
+ for kind..4:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  write=write_word(&a)
+  noop=a.pos()
+  a.ret()
+  enter_frame(&a,start)
+  a.addi(A0,SP,12)
+  code_address(&a,A2,(if kind==1: write else: noop))
+  a.mv(T2,A2)
+  branch=a.b_fwd(BR_EQ,A3,ZERO)
+  code_address(&a,T2,(if kind in 1,2,3: write else: noop))
+  a.patch_j_here(branch)
+  if kind==3:
+   code_address(&a,T2,noop)
+  at=a.pos()
+  a.jalr(RA,T2,1)
+  restore_link(&a)
+  check_frame(&a,if kind in 0,3: ~0 else: at)
+
+test "RV32 function offsets survive a spill, a bound or a returned register":
+ for route..5:
+  for slot in [4,12]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   write=write_word(&a)
+   make=a.pos()
+   code_address(&a,A0,write)
+   a.ret()
+   enter_frame(&a,start)
+   if route==0:
+    a.call_pos(make)
+    a.mv(T2,A0)
+   elif route!=1:
+    code_address(&a,T2,write)
+    if route==2:
+     a.li(T0,4096)
+     a.bcc(BR_LTU,T2,T0,2)
+     a.ebreak()
+    else:
+     a.sw(T2,SP,8)
+     a.mv(T2,ZERO)
+     if route==4: a.sb(A2,SP,8)
+     a.lw(T2,SP,8)
+   a.addi(A0,SP,slot as int)
+   if route==1:
+    at=a.reserve_pair()
+    a.patch_auipc_pair(at,T2,RA,0x67,at*4,write*4+1)
+   else: a.jalr(RA,T2,0)
+   at=a.pos()-1
+   restore_link(&a)
+   check_frame(&a,if slot==4&&route!=4: ~0 else: at)
+
+test "RV32 a long call rechecks nested results and discards its own target":
+ for route..3:
+  use a=asm_new(false,48)
+  start=a.j_fwd()
+  write=write_word(&a)
+  leaf=a.pos()
+  a.addi(A0,SP,0)
+  a.ret()
+  long=a.pos()
+  save_link(&a)
+  a.li(T0,9000)
+  loop=a.pos()
+  a.addi(T0,T0,-1)
+  a.b_pos(BR_NE,T0,ZERO,loop)
+  if route==0:
+   a.call_pos(leaf)
+   a.sw(ZERO,A0,0)
+  else:
+   code_address(&a,T2,write)
+   a.sw(ZERO,A0,-8)
+  restore_link(&a)
+  enter_frame(&a,start)
+  a.mv(A0,SP)
+  a.call_pos(long)
+  bad=~0
+  if route!=0:
+   a.addi(A0,SP,12)
+   if route==1: bad=a.pos()
+   else:
+    code_address(&a,T2,leaf)
+   a.jalr(RA,T2,0)
+  restore_link(&a)
+  check_frame(&a,bad)
+
+// The callee can return a link or either side of the checked equality.
+// An offset from that address identifies the same local writer.
+test "RV32 call link and checked target offsets survive the return":
+ for reg in [RA,T0,T1]:
+  for slot in [0,4]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   write=write_word(&a,8)
+   make=a.pos()
+   a.mv(A0,reg)
+   a.ret()
+   enter_frame(&a,start)
+   anchor=make
+   if reg==RA:
+    a.call_pos(make)
+    anchor=a.pos()
+   else: _=checked_call(&a,make)
+   a.addi(T2,A0,((write as int)-(anchor as int))*4)
+   a.addi(A0,SP,slot as int)
+   call=a.pos()
+   a.jalr(RA,T2,0)
+   restore_link(&a)
+   check_frame(&a,if slot==0: ~0 else: call)
+
+test "RV32 every live interface method must preserve the caller's saves":
+ for bad..3:
+  use a=asm_new(false,32)
+  start=a.j_fwd()
+  first=write_word(&a,if bad==1: 12 else: 0)
+  last=write_word(&a,if bad==2: 12 else: 4)
+  enter_frame(&a,start)
+  a.mv(A0,SP)
+  code_address(&a,T1,first)
+  a.bcc(BR_NE,T0,T1,3)
+  left=a.pos()
+  a.jalr(RA,T1,0)
+  done=a.j_fwd()
+  right=checked_call(&a,last)
+  a.patch_j_here(done)
+  restore_link(&a)
+  check_frame(&a,if bad==0: ~0 elif bad==1: left else: right)
+
+// A summary knows that all stores are local. Only replay can show
+// that a released word was scalar or completely replaced.
+_leaf(a *Asm,mode uint) uint uses alloc:
+ pc=a.pos()
+ a.addi(SP,SP,-16)
+ a.sw(if mode==0: ZERO else: A0,SP,8)
+ if mode==2: a.sw(ZERO,SP,8)
+ if mode==3: a.sh(ZERO,SP,8)
+ a.addi(SP,SP,16)
+ a.ret()
+ pc
+
+_clear(a *Asm) uses alloc:
+ for r in [GP,TP,T0,T1,T2,A0,A1,A2,A3,A4,A5,A6,A7,T3,T4,T5,T6]: a.li(r,0)
+
+test "RV32 unresolved calls include released words while a save is live":
+ for system in [false,true]:
+  for mode..4:
+   use a=asm_new(false,48)
+   start=a.j_fwd()
+   leaf=_leaf(&a,mode)
+   enter_frame(&a,start)
+   a.addi(A0,SP,12)
+   a.call_pos(leaf)
+   _clear(&a)
+   at=a.pos()
+   if system: a.ecall()
+   else: a.jalr(RA,S1,0)
+   restore_link(&a)
+   check_frame(&a,if mode in 0,2: ~0 else: at)
+
+test "RV32 a caller save remains live through a long call and nested replay":
+ for nested in [false,true]:
+  for keep in [false,true]:
+   use a=asm_new(false,32)
+   start=a.j_fwd()
+   syscall=a.pos()
+   if nested:
+    a.ecall()
+    a.ret()
+   long=a.pos()
+   a.li(T0,9000)
+   loop=a.pos()
+   a.addi(T0,T0,-1)
+   a.b_pos(BR_NE,T0,ZERO,loop)
+   if !keep: a.li(A0,0)
+   if nested:
+    save_link(&a)
+    a.call_pos(syscall)
+    restore_link(&a)
+   else:
+    a.ecall()
+    a.ret()
+   enter_frame(&a,start)
+   a.mv(A0,SP)
+   call=a.pos()
+   a.call_pos(long)
+   restore_link(&a)
+   check_frame(&a,if keep: call else: ~0)
+
+test "RV32 nested replay distinguishes scalar spills before a system call":
+ for mode..4:
+  use a=asm_new(false,64)
+  start=a.j_fwd()
+  leaf=_leaf(&a,mode)
+  wrapper=a.pos()
+  save_link(&a)
+  a.call_pos(leaf)
+  _clear(&a)
+  a.ecall()
+  restore_link(&a)
+  enter_frame(&a,start)
+  a.addi(A0,SP,12)
+  call=a.pos()
+  a.call_pos(wrapper)
+  restore_link(&a)
+  check_frame(&a,if mode in 0,2: ~0 else: call)

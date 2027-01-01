@@ -1,0 +1,213 @@
+/// Instruction decoding and scalar transfer shared by frame verification and replay.
+import verify_rv32_values: RvState,reg_write,set_value
+
+pkg rv_word(p const *byte,o uint) uint:
+ trust: (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)
+pkg rv_sext(v,bits uint) int:
+ sh=64 - bits
+ ((v <<sh) as int)>>sh
+
+pkg rv_bimm(w uint) int:
+ v=(((w>>31) & 1) <<12)|(((w>>7) & 1) <<11)|(((w>>25) & 63) <<5)|(((w>>8) & 15) <<1)
+ rv_sext(v,13)
+
+pkg rv_jimm(w uint) int:
+ v=(((w>>31) & 1) <<20)|(((w>>12) & 255) <<12)|(((w>>20) & 1) <<11)|(((w>>21) & 1023) <<1)
+ rv_sext(v,21)
+
+pkg rv_auipc_addi_target(p const *byte,pc uint) (bool,int):
+ up=rv_word(p,pc * 4)
+ add=rv_word(p,(pc+1) * 4)
+ rd=(up>>7) & 31
+ if (up & 0x7f)!=0x17||rd==0||(add & 0x707f)!=0x13||((add>>7) & 31)!=rd||((add>>15) & 31)!=rd: return (false,0)
+ imm=rv_sext(up & 0xfffff000,32)+rv_sext(add>>20,12)
+ (true,((pc * 4) as int)+imm)
+
+// Recognize the complete address load, comparison and call from its
+// first instruction. An edge into the middle still sees an unknown JALR.
+pkg rv_checked_call(p const *byte,pc,n uint) uint:
+ if n-pc<5: return n
+ if (rv_word(p,pc*4)&0xfff)!=0x317: return n
+ // BEQ t0,t1,+8, EBREAK, JALR ra,t0,0
+ if rv_word(p,(pc+2)*4)!=0x00628463||rv_word(p,(pc+3)*4)!=0x00100073||rv_word(p,(pc+4)*4)!=0x000280e7: return n
+ ok,t=rv_auipc_addi_target(p,pc)
+ if !ok||t<0||(t&3)!=0||(t as uint)/4>=n: return n
+ (t as uint)/4
+
+pkg rv_rd(w uint) uint:
+ op=w & 0x7f
+ if op in 0x13,0x17,0x33,0x37,0x03,0x67,0x6f: return (w>>7) & 31
+ 32
+
+// Bound both x <u n and x <=u n. A linked word contains the same value.
+// Comparisons cannot turn a possible frame address into a plain scalar.
+// Signed intervals crossing zero wrap in unsigned order.
+_unsigned_lt(x,sx,y,sy int) int:
+ if x<0&&x+sx>=0||y<0&&y+sy>=0: return 0
+ if ((x+sx) as uint)<(y as uint): return 1
+ if (x as uint)>=((y+sy) as uint): return -1
+ 0
+
+pkg rv_decide(st const *RvState,a,b,kind uint) int:
+ mask=(1<<a)|(1<<b)
+ exact=(st.scalar&mask)==mask
+ if !exact&&(kind>1||(st.addr_valid&mask)!=mask): return 0
+ x=st.value[a]
+ y=st.value[b]
+ if kind>=6:
+  lt=_unsigned_lt(x,st.span[a],y,st.span[b])
+  return if kind==6: lt else: -lt
+ if (st.span[a]|st.span[b])!=0: return 0
+ take=if kind<2: x==y else: x<y
+ if take==((kind&1)==0): 1 else: -1
+
+_below(st *RvState,r,limit uint,strict bool):
+ if r==0||((st.addr_valid|st.indexed|st.code|st.mixed)&(1<<r))!=0: return
+ if (st.scalar&(1<<limit))==0||st.value[limit]<0: return
+ hi=st.value[limit]+st.span[limit]
+ if strict: hi--
+ if hi<0: return
+ lo=0 as int
+ if !strict&&(st.scalar&(1<<r))!=0&&st.value[r]>=0:
+  lo=st.value[r]
+  if lo+st.span[r]<hi: hi=lo+st.span[r]
+ if st.floor_reg==r&&st.floor>lo: lo=st.floor
+ if lo>hi: return
+ set_value(st,r,false,lo,hi)
+ verify_rv32_words.refine(st,r)
+
+// A lower bound alone does not rule out negative signed values.
+// Keep it until a matching unsigned upper bound, a write or a join.
+_ge(st *RvState,a,b uint):
+ _below(st,b,a,false)
+ if a!=0&&(st.scalar&(1<<b))!=0&&st.value[b]>0:
+  st.floor_reg=a
+  st.floor=st.value[b]
+
+pkg rv_taken(st *RvState,a,b,kind uint):
+ verify_rv32_ranges.taken(st,a,b,kind)
+ if kind==6: _below(st,a,b,true)
+ elif kind==7: _ge(st,a,b)
+
+pkg bounds(t,f *RvState,a,b,kind uint):
+ if kind<2||kind==6||kind==7:
+  rv_taken(t,a,b,kind)
+  rv_taken(f,a,b,kind^1)
+
+// A full-width constant uses LUI then ADDI on the same register.
+// Both words remain separate at an incoming edge or replay boundary.
+pkg rv_constant(st *RvState,p const *byte,pc,w,rd uint) bool:
+ if rd==0||rd==2: return false
+ next=rv_word(p,(pc+1)*4)
+ if (next&0xfffff)!=(0x13|(rd<<7)|(rd<<15)): return false
+ value=((((w&0xfffff000) as int)+rv_sext(next>>20,12)) as i32) as int
+ reg_write(st,rd)
+ set_value(st,rd,false,value,value)
+ true
+
+// Non-add arithmetic can preserve a frame origin, but no exact offset.
+// Recognize masks and scaled nonnegative scalar indices without wrapping.
+pkg rv_arithmetic(st *RvState,w,rd uint,imm int,pc uint):
+ op=w&0x7f
+ kind=(w>>12)&7
+ // Neither upper immediate reads a source register.
+ if op in 0x17,0x37:
+  reg_write(st,rd)
+  if op==0x37: set_value(st,rd,false,imm,imm)
+  else:
+   st.code|=1<<rd
+   st.value[rd]=(((pc*4)+(w&0xfffff000)) as i32) as int
+   st.span[rd]=0
+  return
+ a=(w>>15)&31
+ b=(w>>20)&31
+ inputs=if op in 0x13,0x33: 1<<a else: 0
+ if op==0x33: inputs|=1<<b
+ dynamic=(st.dynamic&inputs)!=0||((st.indexed&inputs)==0&&(st.addr_valid&inputs)!=0)
+ frame=((st.addr_valid|st.indexed)&inputs)!=0
+ code=((st.code|st.mixed)&inputs)!=0
+ x=st.value[a]
+ y=st.value[b]
+ sx=st.span[a]
+ sy=st.span[b]
+ aligned=(st.addr_valid&(1<<a))!=0
+ other=(st.addr_valid&(1<<b))!=0
+ lhs=(st.scalar&(1<<a))!=0
+ rhs=(st.scalar&(1<<b))!=0
+ // Identity operations preserve the original address even with rd == rs1.
+ if code:
+  copy=0
+  if op==0x13:
+   if ((kind in 4,6)&&imm==0)||(kind==7&&imm==-1)||((kind in 1,5)&&b==0): copy=a
+  elif w>>25==0:
+   if (kind in 4,6)&&lhs&&sx==0&&x==0: copy=b
+   if (kind in 4,6,1,5)&&rhs&&sy==0&&y==0: copy=a
+  if copy!=0:
+   _=verify_rv32_values.reg_add(st,rd,copy,0,0)
+   return
+ // A frame remainder may still be an address. The distance to the
+ // next alignment is a scalar in [1,divisor], including at remainder zero.
+ padding=(w&0xfe00707f)==0x40000033&&b!=0&&st.trace.rem==b&&lhs&&sx==0&&x==st.trace.divisor
+ exact,value=verify_rv32_ranges.arithmetic(st,w,rd,a,b)
+ reg_write(st,rd,true)
+ if padding:
+  set_value(st,rd,false,1,x)
+  return
+ if exact:
+  set_value(st,rd,false,value,value)
+  return
+ if (w&0xfe00707f)==0x3033&&rhs&&sy==0&&y==0:
+  set_value(st,rd,false,0,0)
+  return
+ if kind==7&&((op==0x13&&imm==0)||(w>>25==0&&op==0x33&&((rhs&&sy==0&&y==0)||(lhs&&sx==0&&x==0)))):
+  set_value(st,rd,false,0,0)
+  return
+ if code:
+  st.mixed|=1<<rd
+  if frame:
+   st.indexed|=1<<rd
+   if dynamic: st.dynamic|=1<<rd
+  return
+ // Only the bottom four bits are independent of the frame baseline.
+ if (w&0xfe00707f)==0x02007033&&rhs&&sy==0&&y>0&&(y&(y-1))==0&&aligned:
+  if y<=16:
+   if sx==0: set_value(st,rd,false,x&(y-1),x&(y-1))
+   else: set_value(st,rd,false,0,y-1)
+   return
+  st.trace.rem=rd
+  st.trace.divisor=y
+ if frame:
+  // Masked frame offsets are bounded even across several alignments.
+  if op==0x13&&kind==7&&imm>=0&&imm<16&&aligned:
+   if sx==0: set_value(st,rd,false,x&imm,x&imm)
+   else: set_value(st,rd,false,0,imm)
+  elif (w&0xfe00707f)==0x7033&&((aligned&&rhs&&sy==0&&y>=0&&y<16)||(other&&lhs&&sx==0&&x>=0&&x<16)):
+   if sx==0&&sy==0: set_value(st,rd,false,x&y,x&y)
+   else: set_value(st,rd,false,0,if aligned: y else: x)
+  else:
+   st.indexed|=1<<rd
+   if dynamic: st.dynamic|=1<<rd
+  return
+ if kind==3&&lhs&&(op==0x13||op==0x33&&rhs&&w>>25==0):
+  if op==0x13:
+   y=imm
+   sy=0
+  lt=_unsigned_lt(x,sx,y,sy)
+  set_value(st,rd,false,if lt>0: 1 else: 0,if lt<0: 0 else: 1)
+ elif lhs&&sx==0&&(op==0x13||op==0x33&&rhs&&sy==0&&w>>25==0)&&kind in 4,6,7:
+  if op==0x13: y=imm
+  n=if kind==4: x^y elif kind==6: x|y else: x&y
+  set_value(st,rd,false,n,n)
+ elif (w&0xfe00707f)==0x40000033&&lhs&&rhs:
+  n=((x-y-sy) as i32) as int
+  if n+sx+sy<=0x7fff_ffff: set_value(st,rd,false,n,n+sx+sy)
+ elif kind==7&&(op==0x13||(op==0x33&&w>>25==0)):
+  if op==0x13&&imm>=0: set_value(st,rd,false,0,imm)
+  elif op==0x33&&rhs&&sy==0&&y>=0: set_value(st,rd,false,0,y)
+  elif op==0x33&&lhs&&sx==0&&x>=0: set_value(st,rd,false,0,x)
+ elif (w&0xfe00707f)==0x02000033&&lhs&&rhs&&x>=0&&y>=0:
+  hi=(x+sx)*(y+sy)
+  if hi<=0x7fff_ffff: set_value(st,rd,false,x*y,hi)
+ elif (w&0x707f)==0x1013&&lhs&&x>=0:
+  hi=(x+sx)<<b
+  if hi<=0x7fff_ffff: set_value(st,rd,false,x<<b,hi)

@@ -1,0 +1,264 @@
+/// A view relates two frame words. For every unsigned i below the second
+/// word, adding i to the first gives a frame offset in [lo,end). An empty
+/// view makes no promise about its pointer.
+import verify_rv32_values: RvState,RvWords
+
+pkg struct View: ptr,size,lo,end i32
+pkg struct Link: src,dst i32
+pkg struct Views:
+ count,links uint
+ items View[8]
+ alias Link[8]
+
+// Negative locations name aligned live frame words. Positive locations
+// in pending are registers that have yet to spill to the frame.
+pkg struct Trace:
+ loads uint
+ at i32[32]
+ src,dst i32
+ shift,rem uint
+ divisor int
+ root,delta i32
+ low,high,limit,diff uint
+ capacity,cap_at i32
+ pending View
+ cmp uint
+ inverse bool
+ index,bound i32
+
+pkg active(t const *Trace) bool:
+ (t.loads|t.shift|t.low|t.cmp|t.rem)!=0||t.src!=0||t.pending.ptr!=0||t.index!=0
+
+pkg forget(t *Trace,mask uint):
+ if !active(t): return
+ t.loads&=~mask
+ if (mask&(1<<t.rem))!=0: t.rem=0
+ if (mask&(1<<t.shift))!=0: t.shift=0
+ if (mask&((1<<t.low)|(1<<t.high)|(1<<t.limit)|(1<<t.diff)))!=0: t.low=0
+ if t.pending.ptr>0&&(mask&(1<<t.pending.ptr))!=0||t.pending.size>0&&(mask&(1<<t.pending.size))!=0: t.pending.ptr=0
+ if t.cmp!=0&&(mask&(1<<t.cmp))!=0:
+  t.cmp=0
+  t.index=0
+
+_hit(pos i32,addr,end int) bool: pos<0&&pos as int<end&&addr<(pos as int)+4
+
+// The links of a word share one source. If that slot is reused, make
+// its first intact copy the source for the views and the other copies.
+pkg erase(m *Views,addr,end int):
+ n=0
+ for i..m.links:
+  pair=m.alias[i]
+  if _hit(pair.dst,addr,end): continue
+  if _hit(pair.src,addr,end):
+   for j..m.count:
+    if m.items[j].ptr==pair.src: m.items[j].ptr=pair.dst
+    if m.items[j].size==pair.src: m.items[j].size=pair.dst
+   for j in i+1..m.links:
+    if m.alias[j].src==pair.src: m.alias[j].src=pair.dst
+   continue
+  if n!=i: m.alias[n]=pair
+  n++
+ m.links=n
+ n=0
+ for i..m.count:
+  v=m.items[i]
+  if _hit(v.ptr,addr,end)||_hit(v.size,addr,end): continue
+  if n!=i: m.items[n]=v
+  n++
+ m.count=n
+
+_put(m *Views,v View):
+ if m.count<m.items.len:
+  m.items[m.count]=v
+  m.count++
+
+// The caller has replayed a complete aligned copy in increasing order.
+// An overlapping copy may have read back its own writes.
+pkg copy(m *Views,src,dst,len int):
+ if src<dst+len&&dst<src+len: return
+ n=m.count
+ for i..n:
+  v=m.items[i]
+  if (v.ptr as int)<src||(v.size as int)<src||(v.ptr as int)+4>src+len||(v.size as int)+4>src+len: continue
+  v.ptr=((v.ptr as int)+dst-src) as i32
+  v.size=((v.size as int)+dst-src) as i32
+  _put(m,v)
+
+_find(m const *Views,p,n i32) uint:
+ for i..m.count:
+  if m.items[i].ptr==p&&m.items[i].size==n: return i
+ m.count
+
+// Merge only matching pairs. A known zero length on the other arm
+// permits the same conditional statement, including for absent results.
+pkg join(a *RvWords,b const *RvWords) bool:
+ m=&a.views
+ other=&b.views
+ if (m.count|other.count|m.links)==0: return false
+ n=0
+ for i..m.links:
+  pair=m.alias[i]
+  if _source(other,pair.dst)!=pair.src: continue
+  m.alias[n]=pair
+  n++
+ changed=n!=m.links
+ m.links=n
+ n=0
+ for i..m.count:
+  v=m.items[i]
+  j=_find(other,v.ptr,v.size)
+  if j<other.count:
+   u=other.items[j]
+   if u.lo<v.lo:
+    v.lo=u.lo
+    changed=true
+   if u.end>v.end:
+    v.end=u.end
+    changed=true
+  elif !verify_rv32_words.zero_word(b,v.size as int): continue
+  m.items[n]=v
+  n++
+ if n!=m.count: changed=true
+ m.count=n
+ for i..other.count:
+  v=other.items[i]
+  if m.count==m.items.len: break
+  if _find(m,v.ptr,v.size)==m.count&&verify_rv32_words.zero_word(a,v.size as int):
+   _put(m,v)
+   changed=true
+ changed
+
+_at(t const *Trace,r uint) i32: if (t.loads&(1<<r))!=0: t.at[r] else: 0
+
+_source(m const *Views,at i32) i32:
+ for i..m.links:
+  if m.alias[i].dst==at: return m.alias[i].src
+ at
+
+pkg loaded(t *Trace,m const *Views,r uint,addr int):
+ t.at[r]=_source(m,addr as i32)
+ t.loads|=1<<r
+
+pkg store(t *Trace,m *Views,sp int,known bool,addr,span int,width,src uint,bulk bool):
+ if !known:
+  m.count=0
+  m.links=0
+  *t=Trace{}
+  return
+ end=addr+span+width
+ erase(m,addr,end)
+ bits=t.loads
+ while bits!=0:
+  r=ctz(bits)
+  bits&=bits-1
+  if _hit(t.at[r],addr,end): t.loads&=~(1<<r)
+ if _hit(t.root,addr,end): t.shift=0
+ if _hit(t.index,addr,end)||_hit(t.bound,addr,end): t.index=0
+ if _hit(t.cap_at,addr,end): t.low=0
+ if _hit(t.pending.ptr,addr,end)||_hit(t.pending.size,addr,end): t.pending.ptr=0
+ t.src=0
+ if bulk||span!=0||width!=4||(addr&3)!=0||addr<sp||end>0: return
+ at=addr as i32
+ if t.pending.ptr!=0:
+  if t.pending.ptr==src as i32: t.pending.ptr=at
+  if t.pending.size==src as i32: t.pending.size=at
+  if t.pending.ptr<0&&t.pending.size<0:
+   _put(m,t.pending)
+   t.pending.ptr=0
+ from=_at(t,src)
+ if from==0: return
+ t.src=from
+ t.dst=at
+ // Keep one equality for each spill, independent of how many other
+ // copies of the descriptor exist. A write to either endpoint drops it.
+ if m.links==m.alias.len: return
+ for i..m.count:
+  v=m.items[i]
+  if v.ptr==from||v.size==from:
+   m.alias[m.links]=Link{src=from dst=at}
+   m.links++
+   return
+
+_zero(st const *RvState,r uint) bool:
+ (st.scalar&(1<<r))!=0&&st.value[r]==0&&st.span[r]==0
+
+// On the continuing edge of lo <= hi <= n, remember the three operands.
+// Writing any one before the subtraction discards the comparison.
+pkg taken(st *RvState,a,b,kind uint):
+ t=&st.trace
+ if kind==7&&a!=0&&b!=0&&a!=b:
+  if t.low!=0&&t.high==b&&t.limit==0&&a!=t.low:
+   t.limit=a
+   t.cap_at=_at(t,a)
+   t.capacity=-1
+   if (st.scalar&(1<<a))!=0&&st.value[a]>=0: t.capacity=(st.value[a]+st.span[a]) as i32
+  else:
+   t.low=b
+   t.high=a
+   t.limit=0
+   t.diff=0
+   t.cap_at=0
+ if kind<2&&t.cmp!=0&&((t.cmp==a&&b==0)||(t.cmp==b&&a==0))&&t.inverse==(kind==0):
+  t.cmp=0
+
+// SLTU produces a bit. A true AND proves both inputs, and OR with
+// zero leaves the bit unchanged. XORI 1 exchanges the two edges.
+pkg arithmetic(st *RvState,w,rd,a,b uint) (bool,int):
+ t=&st.trace
+ op=w&0xfe00707f
+ x=_at(t,a)
+ y=_at(t,b)
+ sub=op==0x40000033
+ same=sub&&x!=0&&y!=0&&(x==y||t.src==x&&t.dst==y||t.src==y&&t.dst==x)
+ cancel=sub&&a!=0&&t.shift==a&&y!=0&&t.root==y
+ width=sub&&t.low==b&&b!=0&&t.high==a&&t.limit!=0&&rd!=b
+ flip=(w&0xfff0707f)==0x104013
+ keep=t.cmp==rd&&a==rd&&(flip||op==0x7033&&!t.inverse||op==0x6033&&_zero(st,b))
+ if keep: t.cmp=0
+ forget(t,1<<rd)
+ if same: return (true,0)
+ if cancel: return (true,t.delta as int)
+ if width:
+  t.low=b
+  t.diff=rd
+  t.limit=0
+  t.high=0
+ if op==0x3033&&x!=0&&y!=0:
+  t.index=x
+  t.bound=y
+  t.cmp=rd
+  t.inverse=false
+ elif keep:
+  t.cmp=rd
+  if flip: t.inverse=!t.inverse
+ (false,0)
+
+// Return the range for a checked byte index. A subview inherits its
+// parent's entire extent because lo + (hi - lo) cannot exceed n.
+pkg add(st *RvState,rd,a,b uint,imm int) (bool,int,int):
+ t=&st.trace
+ if !active(t): return (false,0,0)
+ x=_at(t,a)
+ y=_at(t,b)
+ width=imm==0&&t.low!=0&&t.diff!=0&&rd!=t.diff&&(t.low==a||t.low==b)
+ base=if t.low==a: b else: a
+ forget(t,1<<rd)
+ m=&st.words.views
+ if imm==0&&t.index!=0&&t.cmp==0&&(x==t.index||y==t.index):
+  j=_find(m,if x==t.index: y else: x,t.bound)
+  if j<m.count: return (true,m.items[j].lo as int,(m.items[j].end as int)-1)
+ if width:
+  j=_find(m,if base==a: x else: y,t.cap_at)
+  if j<m.count:
+   v=m.items[j]
+   t.pending=View{ptr=rd as i32 size=t.diff as i32 lo=v.lo end=v.end}
+  elif (st.addr_valid&(1<<base))!=0&&t.capacity>0:
+   lo=st.value[base]
+   end=lo+st.span[base]+t.capacity as int
+   if lo>=st.value[2]&&end<=0:
+    t.pending=View{ptr=rd as i32 size=t.diff as i32 lo=lo as i32 end=end as i32}
+ if x!=0&&(st.scalar&(1<<b))!=0&&st.span[b]==0:
+  t.shift=rd
+  t.root=x
+  t.delta=(st.value[b]+imm) as i32
+ (false,0,0)

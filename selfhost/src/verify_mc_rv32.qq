@@ -1,378 +1,473 @@
 /// Independent post-codegen verifier for RV32IM raw images.
 /// It decodes only the linker-reported code prefix and never imports encoder logic.
 import verify_mc_a64: McVerifyRes
-
-struct _RvBr: site,target uint,call bool
+import verify_rv32_values: RvState,clobber,reg_addr,reg_add
+import verify_rv32_words: join_words
+import verify_rv32_decode.*
+import verify_rv32_abi.*
+import verify_rv32_replay.*
 
 _fail(msg str,off uint) McVerifyRes: McVerifyRes{ok=false err=msg err_off=off}
-_u32(p const *byte,o uint) uint {trust { (p[o] as uint)|((p[o+1] as uint) <<8)|((p[o+2] as uint) <<16)|((p[o+3] as uint) <<24)}}
-_sext(v,bits uint) int {sh=64 - bits;((v <<sh) as int)>>sh}
-
 _valid(w uint) bool:
- if (w & 3)!=3: return false
- op=w & 0x7f;f3=(w>>12) & 7;f7=w>>25
- if op==0x37||op==0x17||op==0x6f: return true
- if op==0x67: return f3==0
- if op==0x63: return f3 in 0,1,4,5,6,7
- if op==0x03: return f3 in 0,1,2,4,5
+ op=w & 0x7f
+ f3=(w>>12) & 7
+ f7=w>>25
+ if op==0x03: return f3<=5&&f3!=3
  if op==0x23: return f3 <=2
  if op==0x13:
-  if f3==1: return (w>>25)==0
-  if f3==5: return (w>>25)==0||(w>>25)==0x20
-  return f3 in 0,2,3,4,6,7
- if op==0x33:
-  if f7==0: return true
-  if f7==0x20: return f3 in 0,5
-  if f7==1: return true
-  return false
+  if f3==1: return f7==0
+  if f3==5: return f7==0||f7==0x20
+  return true
+ if op==0x33: return f7==0||f7==1||f7==0x20&&(f3 in 0,5)
+ if op==0x63: return f3 in 0,1,4,5,6,7
+ if op==0x37||op==0x17||op==0x6f: return true
+ if op==0x67: return f3==0
  if op==0x0f: return f3==0&&(w & 0x000fffff)==0x0000000f&&(((w>>28)==0)||w==0x8330000f)
  if op==0x73: return w in 0x00000073,0x00100073,0x10500073
  false
 
-_bimm(w uint) int:
- v=(((w>>31) & 1) <<12)|(((w>>7) & 1) <<11)|(((w>>25) & 63) <<5)|(((w>>8) & 15) <<1)
- _sext(v,13)
-
-_jimm(w uint) int:
- v=(((w>>31) & 1) <<20)|(((w>>12) & 255) <<12)|(((w>>20) & 1) <<11)|(((w>>21) & 1023) <<1)
- _sext(v,21)
-
 _rv_jalr_target(p const *byte,pc uint) (bool,int):
- w=_u32(p,pc * 4)
+ w=rv_word(p,pc * 4)
  if (w & 0x707f)!=0x67||(((w>>7) & 31)!=0&&((w>>7) & 31)!=1): return (false,0)
  rs1=(w>>15) & 31
- if rs1==0: return (true,_sext(w>>20,12))
+ if rs1==0: return (true,rv_sext(w>>20,12))
  if pc==0: return (false,0)
- prev=_u32(p,(pc - 1) * 4)
+ prev=rv_word(p,(pc - 1) * 4)
  rd=(prev>>7) & 31
  if (prev & 0x7f)!=0x17||rd==0||rs1!=rd: return (false,0)
- imm=_sext(prev & 0xfffff000,32)+_sext(w>>20,12)
- (true,(((pc - 1) * 4) as int)+imm)
+ imm=rv_sext(prev & 0xfffff000,32)+rv_sext(w>>20,12)
+ (true,rv_jalr_offset(((pc-1)*4) as int,imm) as int)
 
-_rv_auipc_addi_target(p const *byte,pc uint) (bool,int):
- up=_u32(p,pc * 4);add=_u32(p,(pc+1) * 4)
- rd=(up>>7) & 31
- if (up & 0x7f)!=0x17||rd==0||(add & 0x707f)!=0x13||((add>>7) & 31)!=rd||((add>>15) & 31)!=rd: return (false,0)
- imm=_sext(up & 0xfffff000,32)+_sext(add>>20,12)
- (true,((pc * 4) as int)+imm)
-
-// t6 holds either a frame address or a signed RV32 immediate. These bits
-// also encode its state in the per-instruction flags.
-_T6_ADDR byte=4
-_T6_IMM byte=8
-
-struct _RvSt:
- pc,ra_pc uint
- sp,fp,t6 int
- ra_ok,fp_ok bool
- t6_kind byte
- sv,dirty uint
- slots int[13]
- addr_valid uint
- addr_off int[32]
- addr_uncertain bool
-
-_rv_flags(st *_RvSt) byte:
- (if st.ra_ok: 1 else: 0)|(if st.fp_ok: 2 else: 0)|st.t6_kind
-
-_rv_cs_idx(r uint) uint:
- if r==1: 0
- elif r==8: 1
- elif r==9: 2
- elif r>=18&&r <=27: r - 15
- else: 32
-
-_rv_rd(w uint) uint:
- op=w & 0x7f
- if op in 0x13,0x17,0x33,0x37,0x03,0x67,0x6f: return (w>>7) & 31
- 32
-
-_rv_write(st *_RvSt,rd uint):
- if rd==0: return
- idx=_rv_cs_idx(rd)
- if idx < 13&&(st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
- if rd==1: st.ra_ok=false
- if rd==8: st.fp_ok=false
- if rd==31: st.t6_kind=0
-
-_rv_addr(st *_RvSt,r uint) (bool,int):
- if r==2: return (true,st.sp)
- if r==8&&st.fp_ok: return (true,st.fp)
- if r==31&&st.t6_kind==_T6_ADDR: return (true,st.t6)
- if (st.addr_valid & (1 <<r))!=0: return (true,st.addr_off[r])
- (false,0)
-
-_rv_call(st *_RvSt):
- st.addr_valid&=~0xf003fce2
- st.t6_kind=0
-
-_rv_add_t6_sp(w uint) bool:
- (w & 0xfe00707f)==0x33&&((w>>7) & 31)==31&&((w>>15) & 31)==2&&((w>>20) & 31)==31
-
-// Bound offsets in the target's signed frame range, including nested allocations.
-_FRAME_LIMIT int=0x7fff0000
-_rv_offset(off int) bool: off>=-_FRAME_LIMIT&&off<=_FRAME_LIMIT
-
-_rv_set_sp(st *_RvSt,next int) (bool,str):
- if (next & 15)!=0: return (false,"misaligned RV32 stack pointer")
- if next>0||!_rv_offset(next): return (false,"invalid RV32 stack pointer")
- if next>st.sp&&st.sv!=0:
-  live=st.sv
-  while live!=0:
-   if st.slots[ctz(live)]<next: return (false,"invalid RV32 stack pointer")
-   live&=live-1
- st.sp=next
- (true,"")
-
-_rv_save(st *_RvSt,idx uint,addr int) bool:
- bit=1 <<idx
- if st.sp>=0||(st.sv & bit)!=0||(st.dirty & bit)!=0||(addr & 3)!=0||addr>=0||addr < st.sp||addr+4 > 0: return false
- for i..13:
-  if (st.sv & (1 <<i))!=0&&st.slots[i]==addr: return false
- st.slots[idx]=addr;st.sv|=bit;true
-
-_rv_restore(st *_RvSt,idx uint,addr int):
- bit=1 <<idx
- if (st.sv & bit)!=0&&st.slots[idx]==addr:
-  st.sv&=~bit;st.dirty&=~bit
-  if idx==0: st.ra_ok=false
-  if idx==1: st.fp_ok=false
- elif (st.sv & bit)==0: st.dirty|=bit
-
-_rv_check_ret(st *_RvSt) (bool,str):
- if st.sp!=0: return (false,"unbalanced RV32 stack pointer at return")
- if st.sv!=0: return (false,"unrestored RV32 callee-saved register at return")
- if st.dirty!=0: return (false,"clobbered unsaved RV32 callee-saved register at return")
- (true,"")
-
-_rv_bget(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
-
-// Drop a conflicting frame address only if every path overwrites it before a read
-// or ends at a trap. Splitting the budget bounds the whole walk, including loops.
-_overwritten(p const *byte,pc,n,mask uint,is_fn *Vec<uint>,budget uint=64) bool uses mem:
+// Frame offsets and signed scalar values share one slot per register.
+// SP and FP must agree. T6 can also hold a temporary field address.
+// A disagreement leaves it indexed until a write replaces it.
+_FRAME_REGS uint=(1 <<2)|(1 <<8)
+// Prove no local use before a write, trap or return with only scratch registers left.
+// Call replay independently tracks all register origins back to the caller.
+// Splitting the budget bounds the whole walk, including loops.
+_SCRATCH=0xf00000e0
+_unused(p const *byte,pc,n,mask uint,is_fn *Vec<uint>,budget uint=64,callee bool=false) bool uses mem:
  while budget!=0:
   budget--
-  w=_u32(p,pc * 4);op=w & 0x7f
+  w=rv_word(p,pc * 4)
+  op=w & 0x7f
   if w==0x00100073: return true
-  // Direct targets were checked before frame replay. Follow calls only for
-  // t0 through t6 and require an actual overwrite in the callee.
-  if op==0x6f&&((w>>7) & 31)==1&&(mask & ~0xf00000e0)==0:
-   pc=((((pc * 4) as int)+_jimm(w)) as uint)/4
+  // A callee can return to a read of a scratch register. Follow a direct
+  // call only to prove an actual overwrite or a trap.
+  if w==0x8067: return !callee&&(mask&~_SCRATCH)==0
+  if op==0x6f:
+   rd=(w>>7)&31
+   if rd!=0&&(rd!=1||(mask&~_SCRATCH)!=0): return false
+   pc=((((pc * 4) as int)+rv_jimm(w)) as uint)/4
+   if rd==0&&rv_bget(is_fn,pc): return false
+   if rd!=0: callee=true
    continue
   if !(op in 0x03,0x13,0x23,0x33,0x37,0x17,0x63): return false
   if !(op in 0x37,0x17)&&(mask & (1 <<((w>>15) & 31)))!=0: return false
   if (op in 0x23,0x33,0x63)&&(mask & (1 <<((w>>20) & 31)))!=0: return false
   if op==0x63:
-   target=((((pc * 4) as int)+_bimm(w)) as uint)/4
+   target=((((pc * 4) as int)+rv_bimm(w)) as uint)/4
    budget/=2
-   if _rv_bget(is_fn,target)||!_overwritten(p,target,n,mask,is_fn,budget): return false
+   if rv_bget(is_fn,target)||!_unused(p,target,n,mask,is_fn,budget,callee): return false
   elif op!=0x23: mask&=~(1 <<((w>>7) & 31))
   if mask==0: return true
   pc++
-  if pc>=n||_rv_bget(is_fn,pc): return false
+  if pc>=n||rv_bget(is_fn,pc): return false
  false
 
-/// Checks reachable RV32 paths for aligned calls and balanced saved-register frames.
-_verify_frames(p const *byte,size uint,fns,is_fn *Vec<uint>) McVerifyRes uses alloc mem:
- n=size/4
- vgen=vec.zeros<uint>(n);vsp=vec.zeros<int>(n);vfp=vec.zeros<int>(n);vt6=vec.zeros<int>(n);vra=vec.zeros<uint>(n)
- vflags=vec.zeros<byte>(n);vsv=vec.zeros<uint>(n);vdirty=vec.zeros<uint>(n)
- vslots=vec.zeros<int>(n * 13);vaddr_valid=vec.zeros<uint>(n);vaddr_off=vec.zeros<int>(n * 32);vuncertain=vec.zeros<byte>(n);wl=vec.with_cap<_RvSt>(64)
- for fi..fns.len:
-  entry=fns[fi];gen=fi+1
-  wl.clear();wl.push(_RvSt{pc=entry sp=0})
-  while wl.len > 0:
-   st=wl[wl.len - 1];wl.len--
-   pc=st.pc
-   while pc < n:
-    if pc!=entry&&_rv_bget(is_fn,pc):
-     ok,_=_rv_check_ret(&st)
-     if !ok: return _fail("unrestored RV32 frame before next function",pc * 4)
+// Cache branch targets only. Straight-line instructions have one incoming state.
+_merge(st *RvState,old *RvState,p const *byte,pc,n uint,is_fn *Vec<uint>) int uses mem:
+ if !rv_same_slots(st,old): return -1
+ diff=rv_merge_regs(st,old)
+ // A returned offset is usable like any other address. It need not
+ // agree across calls, even in a register also used as a frame base.
+ returned=st.returned|old.returned
+ if (diff&_FRAME_REGS&~returned)!=0: return -1
+ st.addr_uncertain=st.addr_uncertain||old.addr_uncertain
+ if diff!=0:
+  diff&=~returned
+  if diff!=0&&!_unused(p,pc,n,diff,is_fn): st.addr_uncertain=true
+ st.returned=returned&st.addr_valid
+ // A pending target has yet to consume either range. Widen on a revisit.
+ changed=join_words(&old.words,&st.words,old.queued)
+ if (!changed&&!verify_rv32_ranges.active(&old.trace)&&old.floor==0&&
+  st.returned==old.returned&&st.addr_valid==old.addr_valid&&st.scalar==old.scalar):
+  if (st.indexed==old.indexed&&st.dynamic==old.dynamic&&st.addr_uncertain==old.addr_uncertain&&
+   st.code==old.code&&st.mixed==old.mixed): return 0
+ rv_cache_regs(old,st)
+ 1
+
+// Process earlier blocks first so both arms normally meet at the join.
+_schedule(wl *Vec<uint>,pc uint) uses alloc mem:
+ i=wl.len
+ wl.push(pc)
+ while i!=0&&wl[i-1]<pc:
+  wl[i]=wl[i-1]
+  i--
+ wl[i]=pc
+
+_queue(st *RvState,p const *byte,pc,n uint,is_fn,join,wl *Vec<uint>,cache *Vec<RvState>) bool uses alloc mem:
+ st.linked=false
+ st.pc=pc
+ j=join[pc]
+ if j==~0:
+  st.queued=true
+  cache.push(*st)
+  join[pc]=cache.len
+ else:
+  state=_merge(st,&cache[j-1],p,pc,n,is_fn)
+  if state<=0: return state==0
+  pending=cache[j-1].queued
+  cache[j-1].queued=true
+  if pending: return true
+ _schedule(wl,pc)
+ true
+
+// A long call can exhaust sequential replay. Recheck its control flow
+// with all aliases of the incoming SP and protect the entire caller frame.
+// Require empty memory origins and discard every result of the call.
+_recheck(st *RvState,p const *byte,target,n uint,is_fn,join,own *Vec<uint>,
+ cache *Vec<RvState>,run *RvRun) bool uses alloc mem:
+ if run.confirmed!=none||!run.exhausted||target==0||target>=n||!rv_bget(is_fn,target): return false
+ if (st.addr_uncertain||(st.dynamic|st.indexed)!=0||
+  st.words.external_frame||st.words.external_code||st.words.released!=0): return false
+ for g..2:
+  bank=&st.words.bank[g]
+  if bank.frame!=0||bank.overflow: return false
+ base=st.value[2]
+ seed=RvState{addr_valid=st.addr_valid scalar=1 queued=true pc=target
+  lowest=base ceiling=base code=st.code mixed=st.mixed}
+ // A recheck has its own save slots and cannot restore a caller save.
+ // Keep that obligation visible to calls whose effects are unknown.
+ seed.outer_saved=st.sv!=0
+ // The caller may have saved its link. Keep code and scalar words
+ // across the second pass so reloads retain their original meaning.
+ seed.words=st.words
+ code=st.code
+ while code!=0:
+  r=ctz(code)
+  code&=code-1
+  seed.value[r]=st.value[r]
+ bits=st.addr_valid
+ while bits!=0:
+  r=ctz(bits)
+  bits&=bits-1
+  if st.value[r]!=base||st.span[r]!=0: return false
+  seed.value[r]=base
+ use wl=vec.new<uint>()
+ use child=vec.new<RvState>()
+ // Recheck only once, so retain the results of nested calls.
+ inner=RvRun{}
+ for i..cache.len: join[cache[i].pc]=~0
+ res=_check_function(p,n,target,is_fn,join,own,&wl,&child,&inner,&seed)
+ for i..child.len: join[child[i].pc]=~0
+ for i..cache.len: join[cache[i].pc]=i+1
+ if !res.ok: return false
+ run.local=false
+ rv_clobber(st)
+ true
+
+_check_function(p const *byte,n,entry uint,is_fn,join,own,wl *Vec<uint>,
+ cache *Vec<RvState>,run *RvRun,seed ?const *RvState=none,required ?*Vec<uint> =none) McVerifyRes uses alloc mem:
+ size=n*4
+ for i..cache.len: join[cache[i].pc]=~0
+ cache.clear()
+ wl.clear()
+ // The empty worklist has no other predecessors to merge at entry.
+ if initial=seed: cache.push(*initial)
+ else: cache.push(RvState{addr_valid=1<<2 scalar=1 mixed=2 queued=true pc=entry})
+ join[entry]=1
+ wl.push(entry)
+ while wl.len > 0:
+  pc=wl[wl.len-1]
+  wl.len--
+  j=join[pc]-1
+  cache[j].queued=false
+  st=cache[j]
+  first=true
+  while pc < n:
+   if pc!=entry&&rv_bget(is_fn,pc):
+    if seed!=none||run.confirmed!=none: return McVerifyRes{}
+    run.local=false
+    ok,_=rv_check_ret(&st,st.ceiling)
+    if !ok: return _fail("unrestored RV32 frame before next function",pc * 4)
+    break
+   if join[pc]!=0&&!first:
+    if !_queue(&st,p,pc,n,is_fn,join,wl,cache):
+     return _fail("inconsistent RV32 frame state at control-flow merge",pc*4)
+    break
+   first=false
+   w=rv_word(p,pc * 4)
+   op=w & 0x7f
+   // `_start` chooses the physical initial stack only when entering from a cold reset.
+   // Both sides of its first branch use the same abstract frame baseline.
+   if entry==0&&pc==1&&w==0x80100137&&rv_word(p,0)==0x00011463&&st.value[2]==0:
+    pc++
+    continue
+   if op==0x63:
+    t=((pc * 4) as int)+rv_bimm(w)
+    target=(t as uint)/4
+    cmp=(w>>12)&7
+    a=(w>>15)&31
+    b=(w>>20)&31
+    if join[target]==~0:
+     slot=cache.len
+     cache.push(st)
+     join[target]=slot+1
+     next=&cache[slot]
+     bounds(next,&st,a,b,cmp)
+     next.pc=target
+     next.linked=false
+     next.queued=true
+     _schedule(wl,target)
+    else:
+     nx=st
+     bounds(&nx,&st,a,b,cmp)
+     if !_queue(&nx,p,target,n,is_fn,join,wl,cache):
+      return _fail("inconsistent RV32 frame state at control-flow merge",target*4)
+    pc++
+    continue
+   if op==0x17:
+    target=rv_checked_call(p,pc,n)
+    if target<n:
+     for k in 1..5:
+      if rv_bget(is_fn,pc+k): target=n
+    if target<n:
+     if (st.value[2]&15)!=0: return _fail("misaligned RV32 stack at indirect call",(pc+4)*4)
+     rv_checked_regs(&st,target)
+     if !rv_call(&st,p,target,n,pc+5,run,own)&&(seed!=none||!_recheck(&st,p,target,n,is_fn,join,own,cache,run)):
+      return _fail("RV32 call may overwrite a saved register",(pc+4)*4)
+     pc+=5
+     continue
+   if op==0x6f:
+    rd=(w>>7) & 31
+    if rd!=0:
+     if rd!=1: return _fail("unsupported RV32 call link register",pc * 4)
+     if (st.value[2] & 15)!=0: return _fail("misaligned RV32 stack at call",pc * 4)
+     target=(((pc*4) as int)+rv_jimm(w)) as uint
+     if !rv_call(&st,p,target/4,n,pc+1,run,own)&&(seed!=none||!_recheck(&st,p,target/4,n,is_fn,join,own,cache,run)):
+      return _fail("RV32 call may overwrite a saved register",pc*4)
+     pc++
+     continue
+    t=((pc * 4) as int)+rv_jimm(w)
+    tu=(t as uint)/4
+    if tu!=entry&&rv_bget(is_fn,tu):
+     if seed!=none||run.confirmed!=none: return McVerifyRes{}
+     run.local=false
+     ok,_=rv_check_ret(&st,st.ceiling)
+     if !ok: return _fail("unrestored RV32 frame at tail call",pc * 4)
      break
-    if vgen[pc]==gen:
-     flags=_rv_flags(&st)
-     same=vsp[pc]==st.sp&&((flags & 2)==0||vfp[pc]==st.fp)
-     same=same&&(st.t6_kind!=_T6_ADDR||vt6[pc]==st.t6)&&(vflags[pc] & 6)==(flags & 6)&&vsv[pc]==st.sv&&vdirty[pc]==st.dirty
-     if same:
-      for i..13:
-       if (st.sv & (1 <<i))!=0&&vslots[pc * 13+i]!=st.slots[i] {same=false;break}
-     if !same: return _fail("inconsistent RV32 frame state at control-flow merge",pc * 4)
-     diff=vaddr_valid[pc]^st.addr_valid
-     common=st.addr_valid & vaddr_valid[pc]
-     while common!=0:
-      r=ctz(common);common&=common - 1
-      if vaddr_off[pc * 32+r]!=st.addr_off[r]: diff|=1 <<r
-     st.addr_uncertain=st.addr_uncertain||vuncertain[pc]!=0
-     if diff!=0:
-      if _overwritten(p,pc,n,diff,is_fn): st.addr_valid&=~diff
-      else {st.addr_valid=0;st.addr_uncertain=true}
-     alias_changed=st.addr_valid!=vaddr_valid[pc]||st.addr_uncertain!=(vuncertain[pc]!=0)
-     ra_same=((vflags[pc] & 1)!=0)==st.ra_ok&&(!st.ra_ok||vra[pc]==st.ra_pc)
-     // Revisit successors only when a previously known immediate is lost.
-     had_imm=(vflags[pc] & _T6_IMM)!=0
-     lost_imm=had_imm&&(st.t6_kind!=_T6_IMM||vt6[pc]!=st.t6)
-     if ra_same&&!alias_changed&&!lost_imm: break
-     if st.t6_kind==_T6_IMM&&(!had_imm||lost_imm): st.t6_kind=0
-     if !ra_same {st.ra_ok=false;st.ra_pc=0}
-    vgen[pc]=gen;vsp[pc]=st.sp;vfp[pc]=st.fp;vt6[pc]=st.t6;vra[pc]=if st.ra_ok: st.ra_pc else: 0
-    vflags[pc]=_rv_flags(&st);vsv[pc]=st.sv;vdirty[pc]=st.dirty
-    vaddr_valid[pc]=st.addr_valid;vuncertain[pc]=st.addr_uncertain as byte
-    for i..13: vslots[pc * 13+i]=st.slots[i]
-    for r..32: vaddr_off[pc * 32+r]=st.addr_off[r]
-    w=_u32(p,pc * 4);op=w & 0x7f
-    // `_start` chooses the physical initial stack only when entering from a cold reset.
-    // Both sides of its first branch use the same abstract frame baseline.
-    if entry==0&&pc==1&&w==0x80100137&&_u32(p,0)==0x00011463&&st.sp==0 {pc++;st.pc=pc;continue}
-    if op==0x63:
-     t=((pc * 4) as int)+_bimm(w);nx=st;nx.pc=(t as uint)/4;wl.push(nx)
-     pc++;st.pc=pc;continue
-    if op==0x6f:
-     rd=(w>>7) & 31
-     if rd!=0:
-      if rd!=1: return _fail("unsupported RV32 call link register",pc * 4)
-      if (st.sp & 15)!=0: return _fail("misaligned RV32 stack at call",pc * 4)
-      _rv_write(&st,rd);_rv_call(&st);st.ra_ok=true;st.ra_pc=pc+1
-      pc++;st.pc=pc;continue
-     t=((pc * 4) as int)+_jimm(w);tu=(t as uint)/4
-     if tu!=entry&&_rv_bget(is_fn,tu):
-      ok,_=_rv_check_ret(&st)
-      if !ok: return _fail("unrestored RV32 frame at tail call",pc * 4)
-      break
-     pc=tu;st.pc=pc;continue
-    if op==0x67:
-     rd=(w>>7) & 31;rs1=(w>>15) & 31;imm=_sext(w>>20,12)
-     if rd==0&&rs1==1&&imm==0:
-      ok,msg=_rv_check_ret(&st)
-      if !ok: return _fail(msg,pc * 4)
-      break
-     has_target,target=_rv_jalr_target(p,pc)
-     if has_target&&(target < 0||(target as uint)>=size||((target as uint) & 3)!=0): return _fail("RV32 direct JALR target out of bounds",pc * 4)
-     if rd!=0:
-      if rd!=1: return _fail("unsupported RV32 indirect-call link register",pc * 4)
-      if (st.sp & 15)!=0: return _fail("misaligned RV32 stack at indirect call",pc * 4)
-      _rv_write(&st,rd);_rv_call(&st);st.ra_ok=true;st.ra_pc=pc+1
-      pc++;st.pc=pc;continue
-     if has_target:
-      tu=(target as uint)/4
-      if _rv_bget(is_fn,tu):
-       ok,_=_rv_check_ret(&st)
-       if !ok: return _fail("unrestored RV32 frame at direct tail call",pc * 4)
-       break
-      pc=tu;st.pc=pc;continue
-     ok,_=_rv_check_ret(&st)
-     if !ok: return _fail("unrestored RV32 frame at indirect tail call",pc * 4)
+    pc=tu
+    continue
+   if op==0x67:
+    rd=(w>>7) & 31
+    rs1=(w>>15) & 31
+    imm=rv_sext(w>>20,12)
+    if rd==0&&rs1==1&&imm==0:
+     ok,msg=rv_check_ret(&st,st.ceiling)
+     if !ok: return _fail(msg,pc * 4)
      break
-    if op==0x73&&w==0x00100073: break
-    if w==0x00000073:
-     if (st.sp & 15)!=0: return _fail("misaligned RV32 stack at syscall",pc * 4)
-     // The two integer result words no longer name their input stack slots.
-     st.addr_valid&=~((1<<10)|(1<<11))
-     pc++;st.pc=pc;continue
-    if op==0x13&&((w>>12) & 7)==0:
-     rd=(w>>7) & 31;rs1=(w>>15) & 31;imm=_sext(w>>20,12)
-     known,base=_rv_addr(&st,rs1)
-     if known&&rd!=0&&rd!=2&&!_rv_offset(base+imm): return _fail("RV32 stack offset out of range",pc * 4)
-     if rd==2:
-      if !known: return _fail("untracked RV32 stack pointer modification",pc * 4)
-      ok,msg=_rv_set_sp(&st,base+imm)
-      if !ok: return _fail(msg,pc * 4)
-     elif rd==8:
-      _rv_write(&st,rd)
-      st.fp_ok=known
-      if known: st.fp=base+imm
-     elif rd==31:
-      if known {st.t6_kind=_T6_ADDR;st.t6=base+imm}
-      elif rs1==0||(rs1==31&&st.t6_kind==_T6_IMM):
-       value=if rs1==0: imm else: st.t6+imm
-       st.t6_kind=_T6_IMM;st.t6=_sext(value as uint,32)
-      else: st.t6_kind=0
+    run.local=false
+    resolved=rv_target(&st,rs1,imm,n)
+    if seed!=none: return McVerifyRes{}
+    if resolved>n: return _fail("invalid RV32 indirect call target",pc * 4)
+    if rd!=0:
+     if rd!=1: return _fail("unsupported RV32 indirect-call link register",pc * 4)
+     if (st.value[2] & 15)!=0: return _fail("misaligned RV32 stack at indirect call",pc * 4)
+     if resolved<n:
+      if !rv_call(&st,p,resolved,n,pc+1,run,own)&&!_recheck(&st,p,resolved,n,is_fn,join,own,cache,run):
+       return _fail("RV32 call may overwrite a saved register",pc*4)
      else:
-      _rv_write(&st,rd)
-      if rd!=0&&known {st.addr_valid|=1 <<rd;st.addr_off[rd]=base+imm}
-      elif rd!=0: st.addr_valid&=~(1 <<rd)
-     pc++;st.pc=pc;continue
-    if op==0x33&&((w>>12) & 7)==0&&(w>>25)==0x20&&((w>>7) & 31)==2&&((w>>15) & 31)==2&&((w>>20) & 31)==31:
-     // A zero low part can disappear in the peephole pass. Use the
-     // size that reached this subtraction, including at a branch target.
-     if pc+1>=n||!_rv_add_t6_sp(_u32(p,(pc+1) * 4)): return _fail("invalid wide RV32 frame prologue",pc * 4)
-     if st.t6_kind!=_T6_IMM||st.t6 <=2032: return _fail("invalid wide RV32 frame size",pc * 4)
-     ok,_=_rv_set_sp(&st,st.sp-st.t6)
-     if !ok: return _fail("invalid wide RV32 frame size",pc * 4)
-     pc++;st.pc=pc;continue
-    if _rv_add_t6_sp(w):
-     if st.t6_kind!=_T6_IMM: return _fail("untracked RV32 stack offset",pc * 4)
-     if !_rv_offset(st.t6)||!_rv_offset(st.sp+st.t6): return _fail("RV32 stack offset out of range",pc * 4)
-     st.t6+=st.sp;st.t6_kind=_T6_ADDR
-     pc++;st.pc=pc;continue
-    if op==0x23:
-     f3=(w>>12) & 7;rs1=(w>>15) & 31;rs2=(w>>20) & 31
-     imm=_sext(((w>>25) <<5)|((w>>7) & 31),12)
-     known,base=_rv_addr(&st,rs1)
-     if known:
-      addr=base+imm;width=1 <<f3;idx=_rv_cs_idx(rs2)
-      if addr < st.sp||addr+width > 0: return _fail("RV32 store outside allocated stack frame",pc * 4)
-      for i..13:
-       if (st.sv & (1 <<i))!=0&&addr < st.slots[i]+4&&st.slots[i] < addr+width: return _fail("RV32 store overwrites a saved register",pc * 4)
-      if f3==2&&idx < 13&&(st.sv & (1 <<idx))==0&&(st.dirty & (1 <<idx))==0:
-       if !_rv_save(&st,idx,addr): return _fail("invalid RV32 callee-save slot",pc * 4)
-     elif st.addr_uncertain:
-      for i..13:
-       if (st.sv & (1 <<i))!=0: return _fail("untracked store may overwrite RV32 saved register",pc * 4)
-     pc++;st.pc=pc;continue
-    if op==0x03:
-     f3=(w>>12) & 7;rd=(w>>7) & 31;rs1=(w>>15) & 31;imm=_sext(w>>20,12)
-     known,base=_rv_addr(&st,rs1)
-     idx=_rv_cs_idx(rd)
-     if rd==2: return _fail("untracked RV32 stack pointer load",pc * 4)
-     if idx < 13:
-      if f3==2&&known: _rv_restore(&st,idx,base+imm)
-      elif (st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
-     if rd==8: st.fp_ok=false
-     if rd==31: st.t6_kind=0
-     if rd!=0: st.addr_valid&=~(1 <<rd)
-     pc++;st.pc=pc;continue
-    rd=_rv_rd(w)
-    if rd < 32:
-     if rd==2: return _fail("untracked RV32 stack pointer write",pc * 4)
-     _rv_write(&st,rd)
-     if rd==31&&op==0x37 {st.t6_kind=_T6_IMM;st.t6=_sext(w & 0xfffff000,32)}
-     st.addr_valid&=~(1 <<rd)
-    pc++;st.pc=pc
-   if pc>=n: return _fail("RV32 function falls through raw code",size - 4)
+      if run.confirmed!=none: return McVerifyRes{}
+      if !rv_unknown_args(&st):
+       if entry==0||required==none: return _fail("RV32 call may overwrite a saved register",pc*4)
+       if sites=required: sites.push(pc)
+      rv_link(&st,pc+1)
+      rv_clobber(&st)
+     pc++
+     continue
+    if resolved<n:
+     tu=resolved
+     if rv_bget(is_fn,tu):
+      if run.confirmed!=none: return McVerifyRes{}
+      ok,_=rv_check_ret(&st,st.ceiling)
+      if !ok: return _fail("unrestored RV32 frame at direct tail call",pc * 4)
+      break
+     if join[tu]==0: join[tu]=~0
+     pc=tu
+     continue
+    if run.confirmed!=none: return McVerifyRes{}
+    ok,_=rv_check_ret(&st,st.ceiling)
+    if !ok: return _fail("unrestored RV32 frame at indirect tail call",pc * 4)
+    break
+   if op==0x73&&w==0x00100073: break
+   if w==0x00000073:
+    if (st.value[2] & 15)!=0: return _fail("misaligned RV32 stack at syscall",pc * 4)
+    run.local=false
+    if !rv_unknown_args(&st): return _fail("RV32 system call may overwrite a saved register",pc*4)
+    clobber(&st,0xc00)
+    pc++
+    continue
+   add=(w & 0xfe00707f)==0x33
+   if add||(w & 0x707f)==0x13:
+    rd=(w>>7) & 31
+    rs1=(w>>15) & 31
+    rs2=if add: (w>>20) & 31 else: 0
+    imm=if add: 0 else: rv_sext(w>>20,12)
+    if rv_add_t6_sp(w)&&(st.scalar & (1 <<31))==0: return _fail("untracked RV32 stack offset",pc * 4)
+    msg=reg_add(&st,rd,rs1,rs2,imm)
+    if msg.len!=0: return _fail(msg,pc * 4)
+    pc++
+    continue
+   if w==0x41f10133:
+    if pc+1>=n||!rv_add_t6_sp(rv_word(p,(pc+1)*4)): return _fail("invalid wide RV32 frame prologue",pc*4)
+    if !rv_allocate(&st): return _fail("invalid wide RV32 frame size",pc*4)
+    pc++
+    continue
+   if op==0x23:
+    f3=(w>>12) & 7
+    rs1=(w>>15) & 31
+    rs2=(w>>20) & 31
+    imm=rv_sext(((w>>25) <<5)|((w>>7) & 31),12)
+    known=reg_addr(&st,rs1)
+    base=st.value[rs1]
+    if known:
+     addr=base+imm
+     width=1 <<f3
+     end=addr+st.span[rs1]+width
+     if addr < st.value[2]||end > 0: return _fail("RV32 store outside allocated stack frame",pc * 4)
+     if saved_span(&st,addr,end): return _fail("RV32 store overwrites a saved register",pc * 4)
+     if !rv_save(&st,rs2,addr,st.span[rs1],width,st.ceiling): return _fail("invalid RV32 callee-save slot",pc * 4)
+    elif (st.indexed & (1 <<rs1))!=0||st.sv!=0&&st.addr_uncertain:
+     if st.sv!=0: return _fail("untracked store may overwrite RV32 saved register",pc * 4)
+     return _fail("untracked RV32 indexed stack store",pc * 4)
+    if !known: run.local=false
+    verify_rv32_words.store(&st,known,base+imm,st.span[rs1],1<<f3,rs2)
+    pc++
+    continue
+   if op==0x03:
+    f3=(w>>12)&7
+    rd=(w>>7)&31
+    rs1=(w>>15)&31
+    imm=rv_sext(w>>20,12)
+    known=reg_addr(&st,rs1)
+    base=st.value[rs1]
+    if rd==2: return _fail("untracked RV32 stack pointer load",pc * 4)
+    if rd!=0:
+     width=1<<(f3&3)
+     verify_rv32_words.reload(&st,known,base+imm,st.span[rs1],width,rs1,rd)
+    pc++
+    continue
+   rd=rv_rd(w)
+   if op==0x37&&pc+1<n&&join[pc+1]==0&&!rv_bget(is_fn,pc+1)&&rv_constant(&st,p,pc,w,rd):
+    pc+=2
+    continue
+   if rd < 32:
+    if rd==2: return _fail("untracked RV32 stack pointer write",pc * 4)
+    if rd!=0:
+     imm=if op==0x37: rv_sext(w&0xfffff000,32) else: rv_sext(w>>20,12)
+     rv_arithmetic(&st,w,rd,imm,pc)
+   pc++
+  if pc>=n: return _fail("RV32 function falls through raw code",size - 4)
+ if run.local&&entry!=0&&seed==none: own[entry>>6]|=1<<(entry&63)
+ McVerifyRes{ok=true}
+
+/// Check every function before using its local-store proof. A conservative
+/// call result can require a second pass with precise register transfer.
+_verify_frames(p const *byte,n uint,is_fn,join *Vec<uint>) McVerifyRes uses alloc mem:
+ wl=vec.with_cap<uint>(16)
+ cache=vec.with_cap<RvState>(16)
+ own=vec.zeros<uint>(is_fn.len)
+ pending=vec.with_cap<uint>(is_fn.len)
+ for i..is_fn.len:
+  bits=if i==0: is_fn[0]&~1 else: is_fn[i]
+  while bits!=0:
+   pending.push((i<<6)+ctz(bits))
+   bits&=bits-1
+ pending.push(0)
+ use required=vec.new<uint>()
+ for pass..2:
+  count=0
+  for j..pending.len:
+   entry=pending[j]
+   before=required.len
+   run=RvRun{local=true fast=true}
+   res=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&run,required=&required)
+   if run.used&&(!res.ok||required.len!=before):
+    required.len=before
+    run=RvRun{local=true}
+    res=_check_function(p,n,entry,is_fn,join,&own,&wl,&cache,&run,required=&required)
+   if !res.ok:
+    required.len=before
+    if pass!=0: return res
+    pending[count]=entry
+    count++
+  if count==0: break
+  pending.len=count
+ if required.len!=0:
+  // An isolated function starts without the caller's callback addresses.
+  // Replay every call from reset without local summaries. Require the
+  // whole walk to succeed and every deferred call to have a known target.
+  use sites=vec.zeros<uint>(is_fn.len)
+  for i..own.len: own[i]=0
+  strict=RvRun{confirmed=&sites}
+  res=_check_function(p,n,0,is_fn,join,&own,&wl,&cache,&strict)
+  for i..required.len:
+   at=required[i]
+   if !res.ok||!rv_bget(&sites,at): return _fail("RV32 call may overwrite a saved register",at*4)
  McVerifyRes{ok=true}
 
 /// Verifies an RV32 raw image using the exact code prefix reported by its linker.
 verify_raw(data str,code_len uint) McVerifyRes uses alloc mem:
  if code_len==0||(code_len & 3)!=0||code_len > data.len: return _fail("invalid RV32 raw code boundary",0)
- p=data.ptr;n=code_len/4
- branches=vec.with_cap<_RvBr>(128);fns=vec.with_cap<uint>(64);is_fn=vec.zeros<uint>((n+63)/64)
- fns.push(0);is_fn[0]=1
- syscalls=0;indirect_calls=0
+ p=data.ptr
+ n=code_len/4
+ branches=0
+ join=vec.zeros<uint>(n)
+ fns=1
+ is_fn=vec.zeros<uint>((n+63)/64)
+ is_fn[0]=1
+ syscalls=0
+ indirect_calls=0
  for i..n:
-  w=_u32(p,i * 4)
+  w=rv_word(p,i * 4)
   if !_valid(w): return _fail("illegal or unsupported RV32 instruction encoding",i * 4)
-  op=w & 0x7f;rd=(w>>7) & 31
+  op=w & 0x7f
+  rd=(w>>7) & 31
   if op==0x63||op==0x6f:
-   d=if op==0x63: _bimm(w) else: _jimm(w);t=((i * 4) as int)+d
+   d=if op==0x63: rv_bimm(w) else: rv_jimm(w)
+   t=((i * 4) as int)+d
    if t < 0||(t as uint)>=code_len||((t as uint) & 3)!=0: return _fail("RV32 direct branch target out of bounds",i * 4)
-   br=_RvBr{site=i target=(t as uint)/4 call=op==0x6f&&rd==1};branches.push(br)
-   if br.call&&!_rv_bget(&is_fn,br.target) {is_fn[br.target>>6]|=1 <<(br.target & 63);fns.push(br.target)}
+   ti=(t as uint)/4
+   branches++
+   join[ti]=~0
+   if op==0x6f&&rd==1&&!rv_bget(&is_fn,ti):
+    is_fn[ti>>6]|=1 <<(ti & 63)
+    fns++
   elif op==0x73&&w==0x00000073: syscalls++
   if op==0x17&&i+1 < n:
-   has_ptr,ptr=_rv_auipc_addi_target(p,i)
+   has_ptr,ptr=rv_auipc_addi_target(p,i)
    if has_ptr&&ptr>=0&&(ptr as uint) < code_len&&((ptr as uint) & 3)==0:
     ti=(ptr as uint)/4
-    if !_rv_bget(&is_fn,ti) {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
+    if !rv_bget(&is_fn,ti):
+     is_fn[ti>>6]|=1 <<(ti & 63)
+     fns++
   if op==0x67:
    if rd!=0&&rd!=1: return _fail("unsupported RV32 call link register",i * 4)
-   has,target=_rv_jalr_target(p,i);rs1=(w>>15) & 31;imm=_sext(w>>20,12)
+   has,target=_rv_jalr_target(p,i)
+   rs1=(w>>15) & 31
+   imm=rv_sext(w>>20,12)
    if has:
-    if target < 0||(target as uint)>=code_len||((target as uint) & 3)!=0: return _fail("RV32 direct JALR target out of bounds",i * 4)
+    if target < 0||(target as uint)>=code_len||((target as uint) & 3)!=0:
+     return _fail("RV32 direct JALR target out of bounds",i * 4)
     if rs1==0: return _fail("absolute RV32 JALR target in relocatable raw image",i * 4)
+    join[(target as uint)/4]=~0
     if rd==1:
      ti=(target as uint)/4
-     if !_rv_bget(&is_fn,ti) {is_fn[ti>>6]|=1 <<(ti & 63);fns.push(ti)}
+     if !rv_bget(&is_fn,ti):
+      is_fn[ti>>6]|=1 <<(ti & 63)
+      fns++
    if !has&&(rd==1||(rd==0&&!(rs1==1&&imm==0))): indirect_calls++
- fr=_verify_frames(p,code_len,&fns,&is_fn)
+ fr=_verify_frames(p,n,&is_fn,&join)
  if !fr.ok: return fr
- McVerifyRes{ok=true fns=fns.len insns=n branches=branches.len indirect_calls=indirect_calls syscalls=syscalls}
+ McVerifyRes{ok=true fns=fns insns=n branches=branches indirect_calls=indirect_calls syscalls=syscalls}

@@ -75,6 +75,8 @@ def check_join(probe, tmp):
     tail = (0x0005a023, 0x00c12083, 0x01010113, 0x00008067)
     reject = "untracked store may overwrite RV32 saved register"
     clear, copy, ret = 0x00000293, 0x00028313, 0x00008067
+    indirect = 0x000300e7  # jalr ra, t1
+    call_error = f"RV32 call may overwrite a saved register at offset {4 * len(head):#x}"
     for name, body, callee, expected in (
         ("overwrite", (clear,), (), None),
         ("read_modify", (0x00428293, clear), (), reject),
@@ -86,10 +88,15 @@ def check_join(probe, tmp):
         ("fallthrough_read", (0x00051463, copy, clear), (), reject),
         ("direct", (0x018000ef, clear), (clear, ret), None),
         ("callee_read", (0x018000ef, clear), (copy, clear, ret), reject),
-        ("indirect", (0x000300e7, clear), (), reject),
+        # A live frame address reaches the unknown callee before the store.
+        ("indirect", (indirect, clear), (), call_error),
+        ("indirect_store", (clear, indirect), (), reject),
     ):
         data = rv32_words(*head, *body, *tail, *callee)
         run_probe(probe, TARGET, data, tmp, name, expected, len(data))
+    # Clearing t0 permits the call. Its result in a1 is still unknown.
+    data = rv32_words(*head, clear, indirect, *tail[1:])
+    run_probe(probe, TARGET, data, tmp, "indirect_return", None, len(data))
     # The same register can hold different offsets at a join.
     offsets = (*head[:-1], 0x00810293)
     for name, body, expected in (("offset_dead", (clear,), None), ("offset_read", (copy, clear), reject)):

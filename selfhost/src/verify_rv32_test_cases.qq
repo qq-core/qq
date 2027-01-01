@@ -1,0 +1,41 @@
+import rv_common.*
+import std/bytes
+import verify_mc_rv32: verify_raw
+
+pkg check_frame(a *Asm,fail_at uint=~0) uses alloc mem:
+ assert(!a.overflow)
+ data=bytes.u32_le_view(a.words[..])
+ r=verify_raw(data,data.len)
+ if fail_at==~0: assert(r.ok)
+ else: assert(!r.ok&&r.err_off==fail_at*4)
+
+pkg save_link(a *Asm,n int=16,slot int=12) uses alloc:
+ a.addi(SP,SP,-n)
+ a.sw(RA,SP,slot)
+
+pkg restore_link(a *Asm,n int=16,slot int=12) uses alloc:
+ a.lw(RA,SP,slot)
+ a.addi(SP,SP,n)
+ a.ret()
+
+pkg enter_frame(a *Asm,start uint) uses alloc:
+ a.patch_j_here(start)
+ save_link(a)
+
+pkg write_word(a *Asm,offset int=0) uint uses alloc:
+ entry=a.pos()
+ a.sw(A1,A0,offset)
+ a.ret()
+ entry
+
+pkg code_address(a *Asm,reg,target uint) uses alloc:
+ at=a.reserve_pair()
+ a.patch_auipc_addi(at,reg,at*4,target*4)
+
+pkg checked_call(a *Asm,target uint) uint uses alloc:
+ code_address(a,T1,target)
+ a.bcc(BR_EQ,T0,T1,2)
+ a.ebreak()
+ at=a.pos()
+ a.jalr(RA,T0,0)
+ at
