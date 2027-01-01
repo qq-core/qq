@@ -22,6 +22,7 @@ build(n uint) uint uses alloc:
 """
 PROBE = """import first
 import other
+import std/str
 import Worker as helper
 struct Worker: n uint
 Worker.build() uint: n+1
@@ -34,6 +35,8 @@ walk(n uint) uint uses io:
  x*2+n
 main() uses io alloc state:
  w=Worker{seed}
+ search fn(str,byte) ?uint=if seed==1: str.index_of_byte else: str.last_index_of_byte
+ print_u(search("aba",'a')??9)
  print_u(walk(first.build(args_len())+other.build(1)))
  print_u(__qq_entry(w.build()+helper.build(seed)))
 """
@@ -106,6 +109,13 @@ def main():
                 start = found[name]
                 pair = struct.unpack_from("<II", data, start + 4)
                 assert pair == (0xA9007BFD, 0x910003FD), (name, pair, found)
+            for name in ("_std/str.index_of_byte", "_std/str.last_index_of_byte"):
+                start = found[name]
+                end = min(pos for pos in found.values() if pos > start)
+                # Symbol builds should retain the release scan's vector byte comparisons.
+                words = struct.iter_unpack("<I", data[start:end])
+                if not any(w & 0xFFE0FC00 == 0x6E208C00 for w, in words):
+                    raise AssertionError((name, "missing vector compare"))
             if flags == ["--profile"] and sys.platform == "darwin":
                 nm = subprocess.check_output(["xcrun", "nm", "-n", exe], text=True, timeout=10)
                 commands = subprocess.check_output(["xcrun", "otool", "-l", exe], text=True, timeout=10)
