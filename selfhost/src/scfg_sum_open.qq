@@ -5,18 +5,31 @@ import scfg_sum_util.*
 import scfg_ir.*
 import scfg_indirect
 import scfg_slots.*
+import safety_util
+import record_storage
+import std/vec
 
 _open_params(sm *Sema,slots *SlotTable,out *ScfgFnSum,first,n uint,is_iface bool) uses alloc:
  if n>=63: out.mut_p&=~(1<<63)
  flags=SLOT_BORROW|SLOT_INVOKE|(if out.glob_p!=0: SLOT_GLOBAL else: 0)
+ use seen=vec.new<uint>()
  for i..n:
   ty=if is_iface: sm.fparams[first+i].ty else: sm.tids[first+i]
   readonly=scfg_indirect.readonly_param(sm,ty)
+  closes=false
+  if is_iface&&safety_util.contains_mut_ptr0(sm,ty):
+   seen.clear()
+   closes=record_storage.contains_ptr(sm,ty,&seen,sdk=false,closing=true)
+   if closes: out.close_p|=slot_bit(i+1)
   if i<62:
    if readonly: out.mut_p&=~(1<<(i+1))
    continue
   if !readonly: out.mut_p|=1<<63
-  if n>=64: slots.record(&out.wide,i+1,flags|(if readonly: 0 else: SLOT_MUTATE))
+  if n>=64:
+   row=flags
+   if !readonly: row|=SLOT_MUTATE
+   if closes: row|=SLOT_CLOSE
+   slots.record(&out.wide,i+1,row)
 
 pkg unknown_fnptr_summary(sm *Sema,slots *SlotTable,t Ty,found,captured bool,wide uint) ScfgFnSum uses alloc:
  ovf=t.b>=63;cl=t.kind==K_CLOSURE
@@ -36,7 +49,8 @@ pkg unknown_iface_summary(sm *Sema,slots *SlotTable,idx uint) ScfgFnSum uses all
  gp=if (m.eff & (EFF_MEM|EFF_STATE))!=0: ~0 else: 0
  ovf=m.par_n>=63
  ret_b=if is_view_ty(sm,m.ret): ~0 else: 0
- out=ScfgFnSum{ret_b=ret_b mut_p=~0 invoke_p=~0 glob_p=gp glob_mut=gp ret_all=ovf glob_all=ovf&&gp!=0}
+ out=ScfgFnSum{ret_b=ret_b mut_p=~0 close_p=1 invoke_p=~0 glob_p=gp glob_mut=gp
+  ret_all=ovf glob_all=ovf&&gp!=0}
  _open_params(sm,slots,&out,m.par_s,m.par_n,true)
  out
 

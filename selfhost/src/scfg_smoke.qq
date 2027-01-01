@@ -142,6 +142,18 @@ pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
     msg=f"cannot reassign '{name}' while managed by 'defer'"
     return sm.ctx.sp.take(&msg)
   return diag_msg(k)
+ // A view live before an unresolved call can be invalidated by either
+ // a write or a close. A later borrow observes the owner's closed state.
+ if k==SC_DIAG_VIEW_CLOSED:
+  prior=false
+  for op in cfg.ops:
+   if op.kind==SC_CALL&&op.span==d.invalidation:
+    if !prior: break
+    id=call_callee_expr(sm,op.origin_expr)
+    if id<sm.einfo.len&&sm.einfo[id].rk==RK_IFACE_CALL&&boxed_iface_target(sm,op.origin_expr)==NO:
+     return diag_msg(SC_DIAG_VIEW_MUT as byte)
+    break
+   if op.span==d.origin: prior=true
  if k==SC_DIAG_REPLACE: return scfg_replacement.message(sm,cfg,d)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:

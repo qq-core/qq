@@ -39,9 +39,10 @@ _projected_input_string(sm *Sema,cfg const *Scfg,st const *ScfgState,ty,key uint
  _inline_field_type(sm,ty,key_field_tag(d.place))==T_STR
 
 // Follow inline fields only. A pointer field may name separate mutable storage.
-_inline_field_type(sm *Sema,ty,tag uint) uint:
+_inline_field_type(sm *Sema,ty,tag uint,unwrap bool=false) uint:
  if tag==0: return ty
- base=_inline_field_type(sm,ty,parent_tag(tag))
+ base=_inline_field_type(sm,ty,parent_tag(tag),unwrap)
+ if unwrap&&base<sm.tys.len: base=sm.unwrap_opts(base)
  if base>=sm.tys.len||sm.tys[base].kind!=K_STRUCT: return NO
  si=sm.structs[sm.tys[base].a];i=last_field(tag)
  if i<si.f_n: sm.sfields[si.f_s+i].ty else: NO
@@ -110,9 +111,57 @@ pkg returned_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,o
 
 pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 
+// Only unresolved interface calls infer a close from the parameter type.
+// A known callee can delegate cleanup through a read-only field.
+pkg open_argument(sm *Sema,sum const *ScfgSum,eid uint) bool:
+ ce=call_callee_expr(sm,eid)
+ if ce>=sm.einfo.len: return false
+ callee=sm.einfo[ce]
+ if callee.rk!=RK_IFACE_CALL||callee.r1>=sm.ifaces.len: return false
+ idx=sm.ifaces[callee.r1].im_s+callee.r2
+ if idx>=sum.iface_has.len||(!sum.open_world&&sum.iface_has[idx]!=0): return false
+ boxed_iface_target(sm,eid)==NO
+
+_close_input(sm *Sema,ty uint) bool uses alloc:
+ if ty>=sm.tys.len: return false
+ use seen=vec.new<uint>()
+ record_storage.contains_ptr(sm,ty,&seen,sdk=false,closing=true)
+
+// Copies retain a field loan and its aggregate fallback. Walk the field
+// once with its own qualifier. An unmatched fallback still covers every payload.
+_copy_input(sm *Sema,st const *ScfgState,ty uint,d ScfgDep) bool uses alloc:
+ if saturated_path(d.place): return true
+ tag=key_field_tag(d.place)
+ if tag==0&&!st.saturated:
+  for other in st.deps:
+   if other.place==d.place||key_root_only(other.place)!=d.place: continue
+   edge=d;edge.place=other.place
+   if edge==other: return false
+ field=_inline_field_type(sm,ty,tag,unwrap=true)
+ _close_input(sm,if field==NO: ty else: field)
+
+// A mutable address permits writes to a non-owning record. Only its
+// reachable owners can be closed, so preserve the record's other fields.
+_record_address(sm *Sema,cfg const *Scfg,d ScfgDep) uint:
+ if key_root_kind(d.target)!=SC_ROOT_LOCAL||key_root_only(d.target)!=d.target||d.storage_place!=0: return NO
+ for op in cfg.ops:
+  if op.kind!=SC_BORROW||op.subkind!=0||op.span!=d.origin||place_key(cfg,op.place)!=d.target: continue
+  if op.origin_expr>=sm.ctx.exprs.len: return NO
+  e=sm.ctx.exprs[op.origin_expr]
+  if e.kind!=EK_ADDROF||e.a>=sm.einfo.len: return NO
+  ty=sm.einfo[e.a].ty
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&!owns_type(sm,ty): return ty
+  return NO
+ NO
+
+struct EffectSlot: key,ty uint
+_queued(frontier const *Vec<EffectSlot>,key uint) bool:
+ for item in *frontier: if item.key==key: return true
+ false
+
 pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
  do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO,
- saved ?*Vec<uint> =none,owner uint=NO,vo uint=0) uses alloc:
+ saved ?*Vec<uint> =none,owner uint=NO,vo uint=0,inferred bool=false) uses alloc:
  if pid==NO||pid>=cfg.places.len: return
  if !do_close&&arg_eid!=NO&&arg_eid<sm.einfo.len:
   ty=sm.einfo[arg_eid].ty
@@ -145,7 +194,16 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  // its root again would turn the field write into a whole-record write.
  if owner!=NO&&epk==pk&&key_root_kind(pk)==SC_ROOT_LOCAL&&key_field_tag(pk)!=0&&(pk & (1<<52))==0:
   if slot_base(&st.deps,pk)==NO: inline_field=true
- use frontier=vec.new<uint>();frontier.push(pk);if rk!=pk&&!inline_field: frontier.push(rk)
+ indirect=iface_ptr
+ if inferred&&arg_eid<sm.einfo.len&&sm.einfo[arg_eid].ty<sm.tys.len:
+  t=sm.tys[sm.einfo[arg_eid].ty]
+  if !t.flag:
+   if direct_ptr&&!indirect: indirect=_close_input(sm,t.a)
+   if t.kind==K_SLICE&&!owner_slice: owner_slice=_close_input(sm,t.a)
+ copy=if do_close&&!is_ptr&&!owner_slice&&pk==rk&&arg_eid<sm.einfo.len: sm.einfo[arg_eid].ty else: NO
+ use frontier=vec.new<EffectSlot>()
+ frontier.push(EffectSlot{key=pk ty=copy})
+ if rk!=pk&&!inline_field: frontier.push(EffectSlot{key=rk ty=NO})
  // Growing a row changes its storage but keeps the enclosing handle active.
  use active=vec.new<uint>()
  if !do_close&&!inc_ar&&(vo in SC_VEC_PUSH,SC_VEC_EXTEND)&&arg_eid<sm.ctx.exprs.len:
@@ -161,8 +219,8 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  initial=frontier.len;fi=0
  record_ty=if do_mut&&!do_close&&!st.saturated: _addressed_record_type(sm,cfg,arg_eid,epk) else: NO
  while fi<frontier.len:
-  if do_close&&direct_ptr&&!iface_ptr&&fi>=initial: break
-  current=frontier[fi];fi++
+  if do_close&&direct_ptr&&!indirect&&fi>=initial: break
+  current=frontier[fi].key;ty=frontier[fi].ty;fi++
   if !do_close&&current==epk:
    if scfg_reach.string_array(sm,epk,arg_eid): continue
    if scfg_string_fields.addressed_scalar_vector(sm,cfg,st,arg_eid,epk): continue
@@ -171,11 +229,20 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    d=st.deps[j]
    if record!=NO&&current==epk&&scfg_reach.input_string_field(sm,cfg,st,record,current,d): continue
    if record_ty!=NO&&current==epk&&_projected_input_string(sm,cfg,st,record_ty,current,d): continue
-   if d.target==current||d.target==pk||d.target==rk||(!is_ptr&&!owner_slice&&d.kind==0): continue
+   if d.target==current||d.target==pk||d.target==rk: continue
+   if !inferred&&!is_ptr&&!owner_slice&&ty==NO&&d.kind==0: continue
    if vector&&fi<=initial&&key_root_only(d.place)==rk&&string_field(sm,cfg,d): continue
    tgt=slot_target(current,d,base)
-   if tgt==NO||safety_util.has_u(&frontier,tgt): continue
-   frontier.push(tgt)
+   if tgt==NO||_queued(&frontier,tgt): continue
+   // A forwarding call can carry a slice loan in a copy. Keep explicit cleanup edges even on read-only fields.
+   if ty!=NO&&(inferred||d.kind==0)&&!_copy_input(sm,st,ty,d): continue
+   if inferred&&d.target==tgt:
+    addr_ty=_record_address(sm,cfg,d)
+    if addr_ty!=NO:
+     if do_mut: st.invalidate_deps_on_except(tgt,exc,sp,inc_ar)
+     if _close_input(sm,addr_ty): frontier.push(EffectSlot{key=tgt ty=addr_ty})
+     continue
+   frontier.push(EffectSlot{key=tgt ty=NO})
    if do_close {scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out)}
    elif do_mut:
     st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,

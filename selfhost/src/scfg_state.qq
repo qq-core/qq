@@ -61,10 +61,10 @@ diag_msg(kind byte) str:
   SC_DIAG_TEMP_OWNER_ADDRESS: "cannot take address of a temporary owner (bind it first)"
   _: "safety CFG violation"
 SC_DIAG_OPTIONAL_PLACE=63
-SC_DEP_TABLE=4; SC_DEP_EMBEDDED_TABLE=5; SC_FLAG_CARRIED=8
+SC_DEP_TABLE=4;SC_DEP_EMBEDDED_TABLE=5;SC_FLAG_CARRIED=8;SC_FLAG_RESULT=16
 
 /// Generation 0 is live, 1 is stale, and values >=2 record the first invalidating operation plus two.
-/// `flags`: bit 0 = address (pointer identity), bit 1 = conditional, bit 2 = epoch-only, bit 3 = carried backing.
+/// `flags`: bit 0 = address (pointer identity), bit 1 = conditional, bit 2 = epoch-only, bit 3 = carried backing, bit 4 = post-call loan.
 /// `storage_place`: 0 if none, otherwise `pid + 1` for partial-cleanup storage reference.
 struct ScfgDep:
  place, target, gen uint
@@ -279,7 +279,7 @@ _dep_same_id(a, b ScfgDep) bool:
 ScfgState._merge_dep(i, gen uint, flags byte) bool:
  chg=false; d=deps[i]
  if gen!=0 && d.gen==0 { deps[i].gen=gen; chg=true }
- lost=(d.flags & (1|SC_FLAG_CARRIED)) & (~flags)
+ lost=(d.flags & (1|SC_FLAG_CARRIED|SC_FLAG_RESULT)) & (~flags)
  if lost!=0 { deps[i].flags&=~lost; chg=true }
  if (d.flags & 2)==0 && (flags & 2)!=0 { deps[i].flags|=2; chg=true }
  chg

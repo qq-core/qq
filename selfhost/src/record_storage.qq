@@ -43,24 +43,29 @@ pkg protected_field(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc mem:
   elif drop_plan.explicit_close_recv(sm,RECV_ENUM|t.a): return true
  false
 
-// Record checks include read-only views and interior mutation. Borrow checks only need mutable pointers.
-pkg contains_ptr(sm *Sema,ty uint,seen *Vec<uint>,sdk bool) bool uses alloc:
+// Record checks include read-only views and interior mutation. Close effects need a mutable path to an owner.
+pkg contains_ptr(sm *Sema,ty uint,seen *Vec<uint>,sdk bool,closing bool=false) bool uses alloc:
  if ty==NO||ty==T_ERR: return false
  t=sm.tys[ty];k=t.kind
- if k in K_PTR,K_SLICE: return sdk||!t.flag
- if k in K_IFACE,K_BYTES,K_CLOSURE: return true
- if k==K_ARRAY&&sdk&&t.b==0: return false
- if k in K_OPT,K_ARRAY: return contains_ptr(sm,t.a,seen,sdk)
+ if k in K_PTR,K_SLICE:
+  if !closing: return sdk||!t.flag
+  if t.flag: return false
+  if t.a<sm.ty_flags.len&&(sm.ty_flags[t.a]&safety_flags.OWN)!=0: return true
+  return contains_ptr(sm,t.a,seen,sdk,closing)
+ if k in K_IFACE,K_CLOSURE: return true
+ if k==K_BYTES: return !closing
+ if k==K_ARRAY&&(sdk||closing)&&t.b==0: return false
+ if k in K_OPT,K_ARRAY: return contains_ptr(sm,t.a,seen,sdk,closing)
  if !(k in K_STRUCT,K_ENUM)||safety_util.has_u(seen,ty): return false
  seen.push(ty)
  if k==K_STRUCT:
   si=sm.structs[t.a]
-  for i..si.f_n: if contains_ptr(sm,sm.sfields[si.f_s+i].ty,seen,sdk): return true
+  for i..si.f_n: if contains_ptr(sm,sm.sfields[si.f_s+i].ty,seen,sdk,closing): return true
  else:
   ei=sm.enums[t.a]
   for i..ei.v_n:
    vi=sm.evars[ei.v_s+i]
-   for j..vi.f_n: if contains_ptr(sm,sm.vfields[vi.f_s+j].ty,seen,sdk): return true
+   for j..vi.f_n: if contains_ptr(sm,sm.vfields[vi.f_s+j].ty,seen,sdk,closing): return true
  false
 
 pkg contains_callable(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:

@@ -221,6 +221,16 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
  ty=sm.einfo[re].ty; key=place_key(cfg,op.place)
  if scfg_reach.element_reference_table(sm,cfg,st,op,re,key): _=st.add_dep(dst,key,0,op.span,SC_DEP_TABLE)
  if ty>=sm.tys.len: return false
+ // An unresolved call can end the previous loan and return a new one.
+ // Preserve earlier backing loans and the identity of this call's result.
+ if sm.is_iface(ty)&&(cs.close_p & cs.ret_b & 1)!=0&&!st.saturated:
+  rt=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].ty else: NO
+  if (!is_view_ty(sm,rt)||_is_owning_ty(sm,rt)||resolved_callee_fid(sm,op.origin_expr)!=NO||
+   !incoming_parameter(sm,cfg,st,re,key)||has_any_place_dep(st,key)): return false
+  i=st.find_closed(key)
+  if i==NO||st.closed[i].span!=op.span: return false
+  _=st.add_dep(dst,key,0,op.span,0,SC_FLAG_RESULT)
+  return true
  indirect=sm.is_ptr(ty)
  if indirect: ty=sm.tys[ty].a
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false

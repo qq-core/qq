@@ -113,7 +113,157 @@ def owned_callbacks(fixtures):
     ], "err:E122"), [saved(10), captured(9, 66)]
 
 
-def samples():
+def open_interfaces(view):
+    def check(name, source, owner, element=False, *, module=False, flags=()):
+        case = Case(name, "temporal", "check", "err:E123" if owner else "pass",
+                    source + ("\n" if module else "\nmain(): _=0\n"), check_flags=flags)
+        if not owner:
+            return case, []
+        line = len(source.splitlines())
+        code, _, binding, mutation, message = closed(line, owner)
+        site = (line, source.splitlines()[-1].index(owner) + 1)
+        expected = [(code, site, binding, mutation, message)]
+        if element:
+            expected.append(("E130", site, site, mutation, view))
+        return case, expected
+
+    yield check("open_wrapped_input", """iface Reading: read() uint
+struct Packet: input Reading
+iface Desk: accept(x Packet)
+review(d Desk,sensor Reading) uint:
+ v=Packet{input=sensor}
+ d.accept(v)
+ sensor.read()""", "sensor", module=True)
+    for mode, arg, ref in (("copy", "pair", ""), ("address", "&pair", "*")):
+        record = f"""struct Meter: value uint
+Meter.close(): value=0
+struct Pair: first **Meter,second const *Meter,flag uint
+iface Desk: accept(x {ref}Pair)
+review(d Desk) uint:
+ unit=Meter{{value=7}}
+ other=Meter{{value=8}}
+ link=&unit
+ pair=Pair{{first=&link second=&other flag=4}}
+ d.accept({arg})
+"""
+        yield check(f"open_{mode}_link", record + " unit.value", "unit", module=True)
+        yield check(f"open_{mode}_readonly", record + " other.value+pair.flag", None, module=True)
+    yield check("open_fresh_result", """struct Meter: value uint
+iface Desk: sample() *Meter
+review(d Desk) uint:
+ m=d.sample()
+ m.value""", None, module=True)
+
+    receiver = """iface Sink:
+ flush() uses alloc
+forward(s Sink) uses alloc: s.flush()
+visit(s Sink) uses alloc:
+ forward(s)
+ s.flush()"""
+    yield check("open_receiver", receiver, "s")
+
+    owner = """struct Ticket:
+ id int
+Ticket.close() uses alloc: id=0
+"""
+    local = owner + """iface Ask:
+ take(x *Ticket) uses alloc
+struct Reader:
+ n uint
+Reader.take(x *Ticket) uses alloc: _=x.id
+send(q Ask, x *Ticket) uses alloc:
+ q.take(x)
+ _=x.id"""
+    yield check("known_reader", local, None)
+    yield check("external_reader", local, "x", module=True)
+    yield check("library_reader", local, "x", flags=("--library",))
+
+    # A direct slice parameter retains a copy dependency across the wrapper.
+    for key, prefix in (("write", ""), ("read", "const ")):
+        item = prefix + "[]Ticket"
+        for wrapper, decl, ty, value in (
+            ("enum", f"enum Parcel: batch({item}), empty", "Parcel", "Parcel.batch(a)"),
+            ("optional", "", f"?{item}", "a"),
+        ):
+            yield check(f"open_{wrapper}_{key}", owner + f"""{decl}
+iface Inspector:
+ take(x {ty}) uses alloc
+visit(q Inspector, a {item}) uses alloc:
+ box {ty}={value}
+ q.take(box)
+ _=a[0].id""", None if prefix else "a", element=True)
+
+    # The first slot using the high bit must retain its other effects.
+    params = ", ".join(f"v{i} uint" for i in range(62))
+    values = ", ".join("0" for _ in range(62))
+    yield check("open_first_high", owner + f"""iface Wide:
+ take({params}, x *Ticket) uses alloc
+visit(q Wide, x *Ticket) uses alloc:
+ q.take({values}, x)
+ _=x.id""", "x")
+
+    for n in (0, 62):
+        # The last two parameters share a mask bit in the wide signature.
+        prefix = "".join(f"n{i} int," for i in range(n))
+        args = "0," * n
+        body = owner + f"""iface Sink:
+ take({prefix}item *Ticket,view const *Ticket) uses alloc
+forward(s Sink,a,b *Ticket) uses alloc: s.take({args}a,b)
+visit(s Sink,a,b *Ticket) uses alloc:
+ forward(s,a,b)
+"""
+        yield check(f"open_owner_{n}", body + " _=a.id", "a")
+        yield check(f"open_view_{n}", body + " _=b.id", None)
+
+    for key, field, code in (("empty", "", None), ("owner", " ticket *Ticket\n", "E123")):
+        yield check(f"open_cycle_{key}", owner + f"""struct Node:
+ next ?*Node
+{field}iface Sink:
+ take(value *Node) uses alloc
+visit(s Sink,x *Node) uses alloc:
+ s.take(x)
+ _=x""", "x" if code else None)
+    for key, kind, closed_input in (("write", "*Ticket", "x"), ("read", "const *Ticket", None)):
+        yield check(f"open_moved_{key}", owner + f"""struct Packet:
+ held Ticket
+ target {kind}
+iface Sink:
+ take(v Packet) uses alloc
+forward(s Sink,v Packet) uses alloc: s.take(v)
+visit(s Sink,x *Ticket) uses alloc:
+ p=Packet{{held=Ticket{{id=1}} target=x}}
+ forward(s,p)
+ _=x.id""", closed_input)
+
+    for key, kind, closed_input in (("write", "[]*Ticket", "p"), ("read", "const []*Ticket", None)):
+        yield check(f"open_nested_{key}", owner + f"""struct Packet:
+ target {kind}
+iface Sink:
+ take(v *Packet) uses alloc
+visit(s Sink,p *Packet) uses alloc:
+ s.take(p)
+ _=p""", closed_input)
+
+        yield check(f"open_slice_{key}", owner + f"""iface Sink:
+ take(v {kind}) uses alloc
+visit(s Sink,xs {kind}) uses alloc:
+ s.take(xs)
+ _=xs[0].id""", "xs" if closed_input else None, element=True)
+        yield check(f"open_slice_field_{key}", owner + f"""struct Packet:
+ target {kind}
+iface Sink:
+ take(v Packet) uses alloc
+forward(s Sink,v Packet) uses alloc: s.take(v)
+visit(s Sink,xs {kind}) uses alloc:
+ p=Packet{{target=xs}}
+ forward(s,p)
+ _=xs[0].id""", "xs" if closed_input else None, element=True)
+
+
+def samples(selfhost_only=False):
+    view = "use of view after owner was closed"
+    if selfhost_only:
+        yield from open_interfaces(view)
     yield from wide_closes()
     prefix = "ownership_callback_"
     all_cases = {c.name: c for c in build_cases()}
@@ -121,7 +271,6 @@ def samples():
     fixtures = {k[len(prefix):]: c for k, c in all_cases.items() if k.startswith(prefix)}
     yield fixtures["branch"], [closed(11, "p")]
     owner = "use of closed/freed variable 'p'"
-    view = "use of view after owner was closed"
     yield fixtures["backedge"], [
         ("E123", (11, 5), None, (11, 3), owner), ("E123", (13, 2), None, (11, 3), owner),
     ]
@@ -216,7 +365,7 @@ def main():
     pair, mode = parse_compilers(parser)
     failures = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_callback_closes_") as folder:
-        for case, expected in samples():
+        for case, expected in samples(selfhost_only=len(pair) == 1):
             total += 1
             (Path(folder) / case.src_rel).write_text(case.code, encoding="utf-8")
             try:

@@ -185,7 +185,7 @@ _argument_effects(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op S
     direct=direct&&(cs.close_p|cs.close_borrow|cs.invoke_p|cs.reset_p|cs.glob_mut|cs.glob_p)==0
     use saved=if direct: scfg_call_effect.incoming_copies(sm,cfg,st,sum,efid,ae0) else: vec.new<uint>()
     scfg_call_effect.apply_slot_effect(sm,cfg,st,src,ae0,op.span,sf.mut_p,sf.close_p,
-     false,direct_write,emit,out,rec,&saved)
+     false,direct_write,emit,out,rec,&saved,inferred=sf.close_p&&efid==NO&&scfg_call_effect.open_argument(sm,sum,eid))
   if sf.mut_p||sf.scalar_mut||sf.close_p: st.kill_splits_touching(place_key(cfg,cfg.values[arg_s+i]))
 
 pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
@@ -326,7 +326,8 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     k=place_key(cfg,op.place);st.invalidate_deps_on_except(k,k,op.span,inc_ar)
    else:
     scfg_call_effect.apply_slot_effect(sm,cfg,st,op.place,recv_e,op.span,
-     (cs.mut_p & 1)!=0,(cs.close_p & 1)!=0,inc_ar,false,emit,out,owner=write_owner,vo=vo)
+     (cs.mut_p & 1)!=0,(cs.close_p & 1)!=0,inc_ar,false,emit,out,owner=write_owner,vo=vo,
+     inferred=(cs.close_p & 1)!=0&&efid==NO&&scfg_call_effect.open_argument(sm,sum,eid))
  if vo==SC_VEC_CLEAR&&table!=NO&&_cleared_vector(sm,cfg,st,table,recv_e):
   st.clear_deps_of(table)
   handle=place_key(cfg,op.place)

@@ -11,6 +11,10 @@ POINTER=5
 
 // A local ending at the return itself is reported by the escape check.
 pkg return_drop(cfg const *Scfg,st const *ScfgState,d ScfgDep) bool:
+ // A result created after this call's receiver effect still observes later changes.
+ if d.gen==0&&(d.flags & SC_FLAG_RESULT)!=0&&key_root_kind(d.target)==SC_ROOT_PARAM&&key_root_only(d.target)==d.target:
+  i=st.find_closed(d.target)
+  return i!=NO&&st.closed[i].span==d.origin&&st.find_moved(d.target)==NO
  if d.gen<2||d.gen-2>=cfg.ops.len||st.current_op==0||st.current_op>cfg.ops.len: return false
  if key_root_kind(d.target)!=SC_ROOT_LOCAL: return false
  drop=cfg.ops[d.gen-2];ret=cfg.ops[st.current_op-1]
