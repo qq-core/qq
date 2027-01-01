@@ -145,6 +145,10 @@ pkg lower(b *Builder,eid uint,allow_void bool=false) ?uint uses alloc mem:
    if saved.slot!=NO&&saved.slot>=first: b.initialize(saved.slot)
  result
 
+_shared_bytes(sm *Sema,id uint) bool:
+ ty=sm.einfo[id].ty
+ ty<sm.tys.len&&sm.is_str_like(ty)&&!sm.is_mut_slice(ty)
+
 _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  if eid==NO: return none
  sm=b.sm
@@ -156,7 +160,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  loc=location(ex.file,ex.line,ex.col)
  if ei.rk==RK_NONE&&ty==types.BOOL:
   if ex.kind==EK_IN&&sm.einfo[ex.a].ty==T_STR: return mirv2_bridge_text.lower(b,eid,loc)
-  if ex.kind==EK_BINARY&&(ex.a in BO_EQ,BO_NE)&&sm.einfo[ex.b].ty==T_STR&&sm.einfo[ex.c].ty==T_STR:
+  if ex.kind==EK_BINARY&&(ex.a in BO_EQ,BO_NE)&&_shared_bytes(sm,ex.b)&&_shared_bytes(sm,ex.c):
    return mirv2_bridge_text.lower(b,eid,loc)
  if ex.kind==EK_CALL&&ei.rk==RK_NONE:
   if ex.ival==1&&sm.einfo[ex.a].rk==RK_BUILTIN:

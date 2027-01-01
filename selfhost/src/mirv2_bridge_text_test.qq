@@ -51,7 +51,9 @@ main() int!bad: score("hi",34)? as int
 // The zero byte makes both two-byte alternatives equal. The eight-byte
 // alternatives share their low seven bytes and differ only in their high bit.
 test "MirV2 reads a string once per length and preserves a pending operand":
- src="score(k int,s str) int: k+((s in (\"A\\0BCDEF\\xff\",\"A\\0\",\"\",\"A\\x00\",\"A\\0BCDEF\\x7f\")) as int)\nmain() int: score(41,\"A\\0\")\n"
+ src=r#"score(k int,s str) int: k+((s in ("A\0BCDEF\xff","A\0","","A\x00","A\0BCDEF\x7f")) as int)
+main() int: score(41,"A\0")
+"#
  use body=_score(src)
  t=body.blocks[0].term
  assert(t.kind==ir.SWITCH&&t.cases.count==3&&body.code[t.value].op==ir.VIEW_LEN)
@@ -72,8 +74,15 @@ test "MirV2 reads a string once per length and preserves a pending operand":
   assert(reads==(n!=0) as uint&&tests==i)
   assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
 
-test "MirV2 compares string bytes only after equal lengths and a nonempty range":
- src="score(k int,a,b str) int: k+((a==b) as int)\nmain() int: score(41,\"q\",\"q\")\n"
+test "MirV2 only compares shared bytes after equal lengths and a nonempty range":
+ _compare(r#"score(k int,a,b str) int: k+((a==b) as int)
+main() int: score(41,"q","q")
+"#)
+ _compare(r#"score(k int,a,b const []byte) int: k+((a!=b) as int)
+main() int: score(41,"q","r")
+"#)
+
+_compare(src str) uses alloc mem:
  use body=_score(src)
  entry=body.blocks[0].term
  assert(entry.kind==ir.BRANCH)
