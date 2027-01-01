@@ -21,7 +21,41 @@ pkg save(w *Walk,id uint,before *Vec<opt.Binding>) ?pkg_audit_bool.Store uses al
 
 // Each bit names one execution of the same store. An unknown value
 // belongs to both sets.
-pkg struct Choices: yes,no byte
+pkg struct Choices: yes,no u16
+
+// The same pointer targets can appear in opposite orders. Align every
+// row with one surviving pair, unless a new pair needs the two sides.
+_orientation(a,b const []opt.Binding) ?bool:
+ reverse ?bool=none
+ j=0
+ for i..a.len:
+  row=&a[i]
+  if row.target==0: continue
+  while j<b.len&&b[j].lid<row.lid: j++
+  if j==b.len: break
+  if b[j].lid!=row.lid||b[j].target==0: continue
+  if row.other==0&&b[j].other==0&&row.target!=b[j].target: return none
+  if row.other==0||b[j].other==0: continue
+  if row.target==b[j].target&&row.other==b[j].other: reverse=false
+  elif reverse==none&&row.target==b[j].other&&row.other==b[j].target: reverse=true
+ reverse
+
+pkg intersect(values *Vec<opt.Binding>,other const []opt.Binding,arms Choices=Choices{}):
+ reverse=_orientation(values[..],other)
+ replay=arms.yes!=0
+ if !replay: arms=_active(values[..],other,reverse!=none)
+ out=0;j=0
+ unknown=opt.Binding{value=opt.Presence{ty=T_BOOL}}
+ for i..values.len:
+  lid=values[i].lid
+  while j<other.len&&other[j].lid<lid: j++
+  found=j<other.len&&other[j].lid==lid
+  if !found&&(!replay||values[i].value.ty!=T_BOOL): continue
+  right=if found: &other[j] else: &unknown
+  if row=values[i].joined(right,arms,reverse):
+   values[out]=row
+   out++
+ values.truncate(out)
 
 pkg Choices.inverted(flip bool) Choices:
  if flip: Choices{no yes} else: *self
@@ -31,36 +65,50 @@ pkg insert(values *Vec<opt.Binding>,i uint,row opt.Binding) uses alloc:
  j=values.len-1
  while j>i {values.swap(j,j-1);j--}
 
-_mask(rows const []opt.Binding) byte:
- for row in rows:
-  if row.value.ty!=T_BOOL: continue
-  mask=row.choices.yes|row.choices.no
+_mask(rows const []opt.Binding) u16:
+ for i..rows.len:
+  mask=rows[i].choices.yes|rows[i].choices.no
   if mask!=0: return mask
  0
 
-// At a later join the two arms can still select separate executions.
-// If an execution could come from either side, discard the old relation.
-pkg active(a,b const []opt.Binding) Choices:
+// A store on each arm can reuse the same bits for different executions.
+// Two stores can each contribute up to eight paths.
+// When the pointer pair already describes an earlier decision, give
+// each untracked arm a bit for the new decision.
+_active(a []opt.Binding,b const []opt.Binding,paired bool) Choices:
  left=_mask(a)
- if left==0: return Choices{}
+ if left==0&&!paired: return Choices{}
  right=_mask(b)
- if right==0||(left&right)!=0: return Choices{}
+ if right==0&&!paired: return Choices{}
+ if left==0: left=1
+ if right==0: right=1
+ shift=0
+ while (left&right)!=0:
+  // The earlier paths no longer fit. Keep only the truth on each new arm.
+  if left>=32768: return Choices{}
+  left<<=1
+  shift++
+ if shift!=0:
+  for i..a.len:
+   a[i].choices.yes<<=shift
+   a[i].choices.no<<=shift
  Choices{left right}
 
-_values(row opt.Binding,mask byte) Choices:
+_values(row const *opt.Binding,mask u16) Choices:
  if v=row.value.truth: return if v: Choices{mask 0} else: Choices{0 mask}
  yes=row.choices.yes
  no=row.choices.no
- if (yes|no)==0: return Choices{mask mask}
- Choices{yes&mask no&mask}
+ // Missing evidence does not rule out either outcome.
+ unknown=mask&~(yes|no)
+ Choices{(yes&mask)|unknown (no&mask)|unknown}
 
-pkg Choices.joined(a,b opt.Binding) Choices:
- if yes==0: return Choices{}
+pkg Choices.joined(a,b const *opt.Binding,flip bool=false) Choices:
+ if (yes|no)==0: return Choices{}
  left=_values(a,yes)
- right=_values(b,no)
+ right=_values(b,no).inverted(flip)
  Choices{left.yes|right.yes left.no|right.no}
 
-_record(rows *Vec<opt.Binding>,bit byte):
+_record(rows *Vec<opt.Binding>,bit u16):
  for i..rows.len:
   row=&rows[i]
   row.choices=Choices{}
@@ -70,20 +118,20 @@ _record(rows *Vec<opt.Binding>,bit byte):
 
 // A condition may read a parameter on just one path. A missing local
 // contributes both outcomes on every path where its value was unknown.
-_complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask byte) uses alloc:
+_complete(rows *Vec<opt.Binding>,other const []opt.Binding,mask u16) uses alloc:
  i=0
- for b in other:
+ for j..other.len:
+  b=&other[j]
   if b.value.ty!=T_BOOL: continue
   while i<rows.len&&rows[i].lid<b.lid: i++
   if i<rows.len&&rows[i].lid==b.lid: continue
   value=opt.Presence{ty=T_BOOL}
   insert(rows,i,opt.Binding{lid=b.lid =value choices=Choices{mask mask}})
 
-_merge(a,b *Vec<opt.Binding>,prior,added byte) uses alloc:
+_merge(a,b *Vec<opt.Binding>,prior,added u16) uses alloc:
  if prior==0 {a.extend_slice(b[..]);return}
  _complete(a,b[..],prior)
- _complete(b,a[..],added)
- opt.intersect(a,b[..])
+ intersect(a,b[..],Choices{prior added})
 
 pkg Choices.select(w *Walk,truth bool):
  keep=if truth: yes else: no
@@ -91,13 +139,12 @@ pkg Choices.select(w *Walk,truth bool):
  r=w.sites else return
  _restrict(r.bindings[..],keep)
 
-_restrict(rows []opt.Binding,keep byte):
+_restrict(rows []opt.Binding,keep u16):
  for i..rows.len:
   row=&rows[i]
-  if row.value.ty!=T_BOOL: continue
   row.choices.yes&=keep
   row.choices.no&=keep
-  if row.value.truth!=none: continue
+  if row.value.ty!=T_BOOL||row.value.truth!=none: continue
   if (row.choices.yes==0)!=(row.choices.no==0): row.value.truth=row.choices.yes!=0
 
 // Eight leaves allow up to seven decisions on one path. Each decision
@@ -146,6 +193,10 @@ _Path._read(w *Walk,id uint) ?bool uses alloc:
  left--
  term,invert=opt.strip(sm,id)
  if value=opt.constant(sm,term,invert): return value
+ if sm.ctx.exprs[term].kind==EK_IF:
+  tail=_arm(w,term) else return none
+  value=_read(w,tail) else return none
+  return value!=invert
  if sm.ctx.exprs[term].kind==EK_CALL:
   result=_returned(w,term) else return none
   return result!=invert
@@ -289,8 +340,8 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
  use result=vec.new<opt.Binding>()
  use other=vec.new<opt.Binding>()
  pivot=_partition(w)
- yes byte=0
- no byte=0
+ yes u16=0
+ no u16=0
  row=0
  start=0
  target=0
@@ -318,7 +369,7 @@ pkg refine(w *Walk,id uint,store pkg_audit_bool.Store,before const []opt.Binding
    // Named arguments can evaluate the value before the destination.
    if row==0: target=path.destination
    first=path.destination==target
-  bit byte=1<<row
+  bit u16=1<<row
   _record(&work,bit)
   if first:
    _merge(&result,&work,yes,bit)
@@ -345,7 +396,7 @@ _atom(w *Walk,id uint) ?Choices:
   if truth==none:
    if read.choices.yes==0&&read.choices.no==0: return none
    return read.choices.inverted(read.invert)
- if truth==true: Choices{255 0} else: Choices{0 255}
+ if truth==true: Choices{65535 0} else: Choices{0 65535}
 
 _read_choices(w *Walk,id uint) ?Choices:
  sm=w.sm

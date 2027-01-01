@@ -182,7 +182,7 @@ pkg Join.start(r *Recorder) uses alloc:
  before.extend_slice(r.locals[..])
 
 pkg Join.include(r *Recorder) uses alloc:
- if live: pkg_audit_optional.intersect(&common,r.bindings[..])
+ if live: pkg_audit_argument_paths.intersect(&common,r.bindings[..])
  else: pkg_audit_optional.restore(&common,r.bindings[..])
  live=true
  if after.len==0: after.extend_slice(r.locals[..])
@@ -197,7 +197,7 @@ pkg Join.arm(r *Recorder,exits bool) uses alloc:
  for i..before.len: r.locals[i]=before[i]
 
 pkg Join.finish(r *Recorder,fallthrough bool=false) uses alloc:
- if fallthrough: arm(r,false)
+ if fallthrough: include(r)
  if live: pkg_audit_optional.restore(r.bindings,common[..])
  for i..after.len: r.locals[i]=after[i]
 

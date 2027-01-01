@@ -61,10 +61,6 @@ _Sides._link() ?bool:
  if right!=none: return left
  none
 
-_Sides._select(w *Walk,truth bool):
- if left==!truth: split(w,false)
- elif right==!truth: split(w,true)
-
 // Pointer targets are Boolean local IDs plus one. When other is present,
 // target and other belong to the same two sides as the Boolean values.
 pkg struct Binding: lid uint,value Presence,sides _Sides,target,other uint,choices pkg_audit_argument_paths.Choices
@@ -141,20 +137,28 @@ pkg split(w *Walk,first bool):
   if r.bindings[i].other!=0:
    if !first: r.bindings[i].target=r.bindings[i].other
    r.bindings[i].other=0
+   r.bindings[i].choices=pkg_audit_argument_paths.Choices{}
 
 // Choosing one successor consumes the relations from a previous join.
 // Both successors must start from the same relations.
 Read._select(w *Walk,truth bool) uses alloc:
- sides._select(w,truth!=invert)
- choices.select(w,truth!=invert)
- if !indirect: assume(w,lid,truth!=invert)
+ bit=truth!=invert
+ choices.select(w,bit)
+ if sides.left==!bit: split(w,false)
+ elif sides.right==!bit: split(w,true)
+ elif other!=0:
+  // Each destination has the tested value on its own side only.
+  fact=Write{target=lid+1 =other input=bit refining=true}
+  fact.update(w,pkg_audit_bool.assign())
+  return
+ assume(w,if other!=0&&sides.left==!bit: other-1 else: lid,bit)
 
-pkg Read.choose(w *Walk,want bool,other *pkg_audit_origins.Join) uses alloc:
+pkg Read.choose(w *Walk,want bool,skipped *pkg_audit_origins.Join) uses alloc:
  use saved=vec.new<Binding>()
- if sides._any()||(choices.yes|choices.no)!=0: if r=w.sites: saved.extend_slice(r.bindings[..])
+ if other!=0||sides._any()||(choices.yes|choices.no)!=0: if r=w.sites: saved.extend_slice(r.bindings[..])
  _select(w,!want)
  if r=w.sites:
-  other.include(r)
+  skipped.include(r)
   if saved.len!=0: restore(r.bindings,saved[..])
  _select(w,want)
 
@@ -162,29 +166,30 @@ pkg restore(values *Vec<Binding>,saved const []Binding) uses alloc:
  values.clear()
  values.extend_slice(saved)
 
-pkg intersect(values *Vec<Binding>,other const []Binding):
- arms=pkg_audit_argument_paths.active(values[..],other)
- out=0;j=0
- for i..values.len:
-  lid=values[i].lid
-  while j<other.len&&other[j].lid<lid: j++
-  if j==other.len: break
-  if other[j].lid!=lid: continue
-  a=values[i];b=other[j]
-  value=a.value.common(b.value)
-  // A previous pair of paths may be independent of this one.
-  sides=_Sides{}
-  if value.ty==tys.T_BOOL&&a.value.truth!=b.value.truth: sides=_Sides{a.value.truth b.value.truth}
-  target=0;second=0
-  if a.other==0&&b.other==0&&a.target!=0&&b.target!=0:
-   target=a.target
-   if a.target!=b.target: second=b.target
-  if value._known()||target!=0||value.ty==tys.T_BOOL:
-   values[out]=Binding{=lid =value =sides =target other=second}
-   if second!=0: values[out].choices=arms
-   elif value.ty==tys.T_BOOL: values[out].choices=arms.joined(a,b)
-   out++
- values.truncate(out)
+pkg Binding.joined(b const *Binding,arms pkg_audit_argument_paths.Choices,reverse ?bool) ?Binding:
+ flip=reverse==true&&b.other!=0
+ v=value.common(b.value)
+ r=Binding{=lid value=v}
+ if v.ty==tys.T_BOOL:
+  if reverse!=none&&arms.yes==0:
+   lhs=Binding{=value};rhs=Binding{value=b.value}
+   r.choices=pkg_audit_argument_paths.Choices{1 2}.joined(&lhs,&rhs)
+  else: r.choices=arms.joined(self,b)
+  if reverse!=none:
+   left=_at(true);right=_at(false)
+   if left!=b._at(reverse!=true): left=none
+   if right!=b._at(reverse==true): right=none
+   if left!=right: r.sides=_Sides{left right}
+  elif value.truth!=b.value.truth: r.sides=_Sides{value.truth b.value.truth}
+ elif reverse!=none&&target!=0:
+  if target!=(if flip: b.other else: b.target)||other!=(if flip: b.target else: b.other): return none
+  r.target=target;r.other=other
+  if other!=0: r.choices=arms.joined(self,b,flip)
+ elif reverse==none&&other==0&&b.other==0&&target!=0&&b.target!=0:
+  r.target=target
+  if target!=b.target {r.other=b.target;r.choices=arms}
+ elif !v._known(): return none
+ r
 
 // Only a direct local or an exact local pointer has a stable identity here.
 pkg boolean_local(w *Walk,id uint) uint:
@@ -207,12 +212,8 @@ pkg strip(sm const *tys.Sema,id uint) (uint,bool):
  (id,invert)
 
 // A stable Boolean read can name one local or a pointer whose two
-// targets came from the same join. Sides refer to the value before negation.
-pkg struct Read: lid uint,indirect,invert bool,choices pkg_audit_argument_paths.Choices,truth ?bool,sides _Sides
-
-Read._link() ?bool:
- if v=sides._link(): return v!=invert
- none
+// targets came from the same join. lid names the first local and other is one-based.
+pkg struct Read: lid,other uint,invert bool,choices pkg_audit_argument_paths.Choices,truth ?bool,sides _Sides
 
 Read._copy() _Sides:
  if !invert: return sides
@@ -247,9 +248,9 @@ _read(w *Walk,term uint,invert bool) ?Read:
  if src.rk!=tys.RK_LOCAL: return none
  row=_binding(w,src.r1)
  if row.other==0: return none
- result=Read{lid=src.r1 indirect=true =invert}
+ result=Read{lid=row.target-1 other=row.other =invert}
  first=_binding(w,row.target-1);second=_binding(w,row.other-1)
- result.choices=row.choices.joined(first,second)
+ result.choices=row.choices.joined(&first,&second)
  a=first._at(true);b=second._at(false)
  if a!=b: result.sides=_Sides{a b}
  elif v=a: result.truth=v!=invert
@@ -258,8 +259,8 @@ _read(w *Walk,term uint,invert bool) ?Read:
 pkg related(w *Walk,left,right uint) ?bool:
  a=read(w,left) else return none
  b=read(w,right) else return none
- if a.lid==b.lid&&a.indirect==b.indirect: return a.invert!=b.invert
- if x=a._link(): if y=b._link(): return x!=y
+ if a.lid==b.lid&&a.other==b.other: return a.invert!=b.invert
+ if x=a._copy()._link(): if y=b._copy()._link(): return x!=y
  none
 
 pkg bitwise(w *Walk,ex const *Expr,left,right ?bool) ?bool:
@@ -313,7 +314,7 @@ _pointee(w *Walk,target uint) uint:
 
 // Keep each argument at its evaluation point. The next argument can
 // reassign a pointer or change the Boolean before the callee runs.
-pkg struct Write: target,other uint,input ?bool,sides _Sides
+pkg struct Write: target,other uint,input ?bool,sides _Sides,refining bool
 
 pkg Write.capture(w *Walk,id uint,truth ?bool,last bool):
  sm=w.sm;info=sm.einfo[id];kind=sm.ctx.exprs[id].kind
@@ -362,7 +363,8 @@ Write._transfer(w *Walk,store pkg_audit_bool.Store,dest uint,selected ?bool=none
  if selected!=true: b=store.result(b,sides._at(input,false))
  value=if a==b: a else: none
  pair=if a==b: _Sides{} else: _Sides{a b}
- remember(w,dest-1,Presence{ty=tys.T_BOOL truth=value},sides=pair)
+ if !refining: row.choices=pkg_audit_argument_paths.Choices{}
+ remember(w,dest-1,Presence{ty=tys.T_BOOL truth=value},sides=pair,choices=row.choices)
 
 pkg Write.apply(w *Walk,id uint,replay ?pkg_audit_bool.Store,before const []Binding) uses alloc:
  r=w.sites else return

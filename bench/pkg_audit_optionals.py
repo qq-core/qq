@@ -1,6 +1,60 @@
 """Expected receiver origins through optional expressions, bindings and assignments."""
 
 OPTIONAL_ROUTES = [
+    ("x=(*p&1)!=0\n k=(*p&2)!=0\n y=false\n z=true\n r=&y\n if x: r=&z\n saved=false\n"
+     " t0=(*p&4)!=0\n if t0: saved=true\n t1=(*p&8)!=0\n if t1: saved=true\n"
+     " t2=(*p&16)!=0\n if t2: saved=true\n t3=(*p&32)!=0\n if t3: saved=true\n"
+     " if k {saved=true} else {saved=false}\n if saved!=k&&*r: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==1\n y=false\n z=true\n r=&y\n if x: r=&z\n saved=false\n"
+     " if t {saved=true} else {saved=false}\n if saved!=t&&*r: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==1\n u=*p==0\n w=false\n y=false\n z=true\n r=&y\n"
+     " if x {write_flag(&w,(if t: true else: false)); if t {r=&z}}\n"
+     " else {write_flag(&w,(if u: true else: false)); r=&z; if u {r=&y}}\n"
+     " if *r==w: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n t=*p==1\n u=*p==0\n w=false\n y=false\n z=true\n r=&y\n"
+     " if x {write_flag(&w,(if t: true else: false)); if t {r=&z}}\n"
+     " else {write_flag(&w,(if u: false else: true)); r=&z; if u {r=&y}}\n"
+     " if *r==w: return a.make().read(p)\n b.make().read(p)", "a"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n y=false\n z=true\n r=&y\n q=&y\n"
+     " if x {if t {r=&z; q=&y} else {r=&y; q=&z}}\n"
+     " else {if u {r=&y; q=&z} else {r=&z; q=&y}}\n"
+     " if *q==*r: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n y=false\n z=true\n r=&y\n q=&y\n"
+     " if x {if t {r=&z; q=&y} else {r=&y; q=&z}}\n"
+     " else {if u {r=&y; q=&y} else {r=&z; q=&z}}\n"
+     " if *q==*r: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n "
+     "if *r&&!y&&!z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n "
+     "if !*r&&y&&z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n "
+     "if *r&&!y&&z: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n "
+     "if !*r&&y&&!z: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n q=r\n "
+     "if *r!=*q: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n y=*p==1\n z=*p==2\n r=&y\n if x: r=&z\n q=&y\n if *p==3: q=&z\n "
+     "if *r!=*q: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n v=*p==5\n w=false\n z=true\n r=&w\n"
+     " if x {write_flag((if t: &w else: &z),(if u: t else: !t)); r=&w}\n"
+     " else {write_flag((if t: &z else: &w),(if u: !t else: t)); r=&z}\n"
+     " copy=r\n if u&&v: return b.make().read(p)\n if *copy&&!w&&!z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=true\n r=&y\n if x: r=&z\n saved=*r\n if t: x=!x\n"
+     " if saved!=*r: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n y=false\n z=true\n r=&y\n if x: r=&z\n saved=false\n if t: saved=true\n"
+     " if saved!=*r: return a.make().read(p)\n b.make().read(p)", "ab"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n v=*p==5\n w=false\n z=true\n r=&w\n"
+     " if x {write_flag((if t: &w else: &z),(if v: (if u: t else: !t) else: (if u: !t else: t))); r=&w}\n"
+     " else {write_flag((if t: &z else: &w),(if v: (if u: !t else: t) else: (if u: t else: !t))); r=&z}\n"
+     " if *r&&!w&&!z: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n u=*p==4\n v=*p==5\n w=false\n y=false\n z=false\n r=&y\n"
+     " if x {write_flag(&y,(if t {w=true; false} else {w=false; true})); r=&y}\n"
+     " else {*(&z)=(if (if t: u else: v) {w=false; true} else {w=true; false}); r=&z}\n"
+     " copy=r\n saved=!*copy\n if saved!=w: return a.make().read(p)\n b.make().read(p)", "b"),
+    ("x=*p!=0\n t=*p==3\n w=false\n y=false\n z=false\n r=&y\n"
+     " if x {write_flag(&y,(if t {w=true; false} else {w=false; true})); r=&y}\n"
+     " else {*(&z)=(if t {w=false; true} else {w=true; false}); r=&z}\n"
+     " if !*r!=w: return a.make().read(p)\n b.make().read(p)", "b"),
     ("x=*p!=0\n t=*p==3\n y=false\n z=false\n q=&y\n if x: q=&z\n w=false\n"
      " *q=(if x {q=&y; w=t; w} else {q=&z; w=!t; w})\n r=&y\n if x: r=&z\n"
      " copy=r\n value=!*copy\n if value==w: return a.make().read(p)\n b.make().read(p)", "b"),
