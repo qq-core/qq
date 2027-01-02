@@ -236,9 +236,11 @@ _permits(s str,start uint,kind byte,name str) bool uses alloc:
   p=group.end
  true
 
-_smtp_host(s str,out bytes) ?uint:
+_smtp_host(s str,out bytes) ?str:
  host=ident.mail_host(s,ident.SMTP_LIMIT,true)?
- idna.to_ascii(host,out)
+ if host[0]=='[': return host
+ n=idna.to_ascii(host,out)?
+ out[..n] as str
 
 _has_rules(s str,p uint,kind byte) bool:
  while p<s.len:
@@ -250,26 +252,32 @@ _has_rules(s str,p uint,kind byte) bool:
    p=base.end
  false
 
-// RFC 5280 OtherName is an OID followed by one explicitly tagged value.
-pkg other_name(s str,n der.Tlv) ?(der.Tlv,der.Tlv):
+// An OtherName contains one explicitly tagged value. Return the comparison
+// host for SmtpUTF8Mailbox (RFC 8398 §3) and an empty string for other OIDs.
+_other_host(s str,n der.Tlv,out bytes) ?str:
  oid=der.read_tlv(s,n.head,n.end)?
  if !der.valid_oid(s,oid): return none
  v=der.read_tlv(s,oid.end,n.end)?
  if v.tag!=0xa0||v.end!=n.end: return none
  a=der.read_tlv(s,v.head,v.end)?
  if a.end!=v.end: return none
- (oid,a)
+ if s[oid.head..oid.end]=="\x2b\x06\x01\x05\x05\x07\x08\x09":
+  if a.tag!=0x0c: return none
+  return _smtp_host(s[a.head..a.end],out)
+ if !der.valid_tree(s,a): return none
+ ""
+
+pkg valid_other(s str,n der.Tlv) bool:
+ out byte[253]
+ _other_host(s,n,out[..])!=none
 
 // RFC 8398 §6 extends email constraints to id-on-SmtpUTF8Mailbox.
-// Other GeneralName choices do not share this namespace.
+// Compare address literals just like rfc822Name. They match no DNS subtree.
 _other(s str,start uint,san str,n der.Tlv) bool uses alloc:
- pair=other_name(san,n) else return false
- oid=pair.0;a=pair.1
- if san[oid.head..oid.end]!="\x2b\x06\x01\x05\x05\x07\x08\x09"||!_has_rules(s,start,_MAIL): return true
- if a.tag!=0x0c: return false
- host byte[253]
- size=_smtp_host(san[a.head..a.end],host[..]) else return false
- _permits(s,start,_MAIL,host[..size] as str)
+ if !_has_rules(s,start,_MAIL): return true
+ out byte[253]
+ host=_other_host(san,n,out[..]) else return false
+ host.len==0||_permits(s,start,_MAIL,host)
 
 // RFC 5280 §4.2.1.10 applies the legacy emailAddress fallback only without a SAN.
 _subject(s str,start uint,dn str) bool uses alloc:
@@ -364,6 +372,9 @@ test "mail host constraints do not include descendants or individual mailboxes":
 test "email constraints cover legacy subjects and international mailboxes":
  deny="0\x0d\xa1\x0b0\x09\x81\x07CA.test"
  assert(valid(deny))
+ only="0\x0d\xa0\x0b0\x09\x81\x07CA.test"
+ for san in ["0\x0f\x81\x0da@[192.0.2.4]","0\x1f\xa0\x1d\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0\x11\x0c\x0f名@[192.0.2.4]"]:
+  assert(allows(deny,san)&&!allows(only,san))
  assert(!allows(deny,"","0\x1a1\x180\x16\x06\x09*\x86H\x86\xf7\x0d\x01\x09\x01\x16\x09x@ca.test"))
  assert(allows(deny,"0\x0d\x81\x0ba@x.ca.test","0\x1a1\x180\x16\x06\x09*\x86H\x86\xf7\x0d\x01\x09\x01\x16\x09x@ca.test"))
  assert(!allows(deny,"0\x1b\xa0\x19\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0\x0d\x0c\x0b\xe5\x90\x8d@ca.test"))
@@ -374,8 +385,7 @@ test "email constraints cover legacy subjects and international mailboxes":
 
 test "international mail checks NFC in the domain only":
  host byte[253]
- n=_smtp_host("e\xcc\x81@bücher.test",host[..])?
- assert(host[..n] as str=="xn--bcher-kva.test")
+ assert(_smtp_host("e\xcc\x81@bücher.test",host[..])?=="xn--bcher-kva.test")
  assert(_smtp_host("名@bu\xcc\x88cher.test",host[..])==none)
 
 test "internationalized mail rejects mapped hostnames and local controls":
@@ -385,7 +395,7 @@ test "internationalized mail rejects mapped hostnames and local controls":
 
 test "otherName has one explicit value after its identifier":
  for raw in ["\x04\x01*\xa0\x02\x05\x00","\x06\x01*\xa1\x02\x05\x00","\x06\x01*\xa0\x02\x05\x00\x05\x00","\x06\x01*\xa0\x04\x05\x00\x05\x00"]:
-  assert(other_name(raw,der.Tlv{tag=0xa0 head=0 end=raw.len})==none)
+  assert(!valid_other(raw,der.Tlv{tag=0xa0 head=0 end=raw.len}))
 
 test "directory subtrees cover the subject and each directoryName SAN":
  permit="\x30\x15\xa0\x13\x30\x11\xa4\x0f\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x0c\x02CA"
@@ -423,3 +433,16 @@ test "URI A-labels round trip and participate in Unicode domain checks":
   assert(valid_uri(name))
  for name in ["x://xn--a.b%C3%BCcher","x://xn--e-xbb.test","x://42.xn--mgbh0fb","x://%78n--a.test"]:
   assert(!valid_uri(name))
+
+test "SMTP decimal padding applies to octets and IPv6 tails only":
+ host byte[253]
+ assert(ident.mail_host("a@[192.000.002.004]")!=none)
+ assert(_smtp_host("名@[IPv6:::ffff:192.00.2.4]",host[..])?=="[IPv6:::ffff:192.00.2.4]")
+ for addr in ["名@[192.0000.2.4]","名@[256.00.2.4]","名@[.0.2.4]","名@[IPv6:192.00.2.4]"]:
+  assert(_smtp_host(addr,host[..])==none)
+ ip byte[16]
+ assert(_ip.parse("192.00.2.4",&ip)==0&&_ip.parse("::ffff:192.00.2.4",&ip)==0)
+ assert(_ip.parse("1:2:3:4:5:6::8",&ip)==16)
+ assert(_smtp_host("名@[IPv6:1:2:3:4:5:6::8]",host[..])==none)
+ assert(_smtp_host("名@[IPv6:1:2:3:4::192.00.2.4]",host[..])!=none)
+ assert(_smtp_host("名@[IPv6:1:2:3:4:5::192.00.2.4]",host[..])==none)

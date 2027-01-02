@@ -60,9 +60,7 @@ _general_name(s str,n _tls_der.Tlv) bool:
  if n.tag==0x87: return n.end-n.head==4||n.end-n.head==16
  if n.tag==0x81: return _tls_name.mail_host(s[n.head..n.end])!=none
  if n.tag==0x86: return nc.valid_uri(s[n.head..n.end])
- if n.tag==0xa0:
-  other=nc.other_name(s,n) else return false
-  return _tls_der.valid_tree(s,other.1)
+ if n.tag==0xa0: return nc.valid_other(s,n)
  if n.tag==0xa4: return _tls_name.directory(s,n)
  if n.tag==0xa3: return _tls_der.valid_tree(s,n)
  if n.tag==0xa5: return _edi_party(s,n)
@@ -470,3 +468,14 @@ test "X.509 EDI names require one party after an optional assigner":
   "\xa1\x03\x0c\x01p\xa0\x03\x13\x01a","\xa1\x06\x13\x01a\x13\x01b",
   "\xa0\x03\x0c\x01\xff\xa1\x03\x13\x01p","\xa1\x03\x1e\x01p"]:
   assert(!_edi_party(body,_tls_der.Tlv{tag=0xa5 head=0 end=body.len}))
+
+test "SmtpUTF8Mailbox syntax is independent of mail constraints":
+ for value in ["\x0c\x0b名@ca.test","\x0c\x09a@ca.test","\x0c\x0b名@CA.test","\x16\x09a@ca.test","\x05\x00"]:
+  use name=str.buf_from("\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0")
+  name.push_byte(value.len as byte)
+  name.push(value)
+  n=_tls_der.Tlv{tag=0xa0 head=0 end=name.len}
+  assert(_general_name(name.as_str(),n)==(value=="\x0c\x0b名@ca.test"))
+  // Unrelated open types still accept any complete DER value.
+  name[9]=8
+  assert(_general_name(name.as_str(),n))

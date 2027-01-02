@@ -7,22 +7,30 @@ pkg parse(host str,out *byte[16]) uint:
  if str.index_of_byte(host,':')!=none: return if _ipv6(host,out): 16 else: 0
  if _ipv4(host,out): 4 else: 0
 
-_ipv4(host str,out *byte[16]) bool:
- if host.len==0||host[host.len-1]=='.': return false
- p=0;count=0
- while p<host.len:
-  if count>=4: return false
-  start=p;value=0
+// RFC 5321 §4.1.3 allows padded decimal octets in address literals.
+// Socket addresses keep the unpadded syntax used by parse.
+pkg mail_literal(host str,v6 bool) bool:
+ if host.len>45: return false
+ ip byte[16]
+ if v6: return _ipv6(host,&ip,true)
+ _ipv4(host,&ip,true)
+
+_ipv4(host str,out *byte[16],mail bool=false) bool:
+ p=0
+ for i..4:
+  start=p
+  value=0
   while p<host.len&&host[p]!='.':
    c=host[p]
-   if c<'0'||c>'9'||p-start>=3: return false
-   if p>start&&host[start]=='0': return false
-   value=value*10+((c-'0') as uint);if value>255: return false
+   if c<'0'||c>'9': return false
+   value=value*10+((c-'0') as uint)
    p++
-  if p==start: return false
-  (*out)[count]=value as byte;count++
-  if p<host.len: p++
- count==4
+   if p-start>3: return false
+  if p==start||value>255||p-start>1&&!mail&&host[start]=='0': return false
+  (*out)[i]=value as byte
+  if p==host.len: return i==3
+  p++
+ false
 
 _hex_group(host str,start,end uint) ?uint:
  if start==end||end-start>4: return none
@@ -36,25 +44,25 @@ _hex_group(host str,start,end uint) ?uint:
   value=(value<<4)|d
  value
 
-_ipv6_side(host str,start,end uint,out *byte[16],at *uint,allow_v4 bool) bool:
+_ipv6_side(host str,start,end uint,out *byte[16],at *uint,mail bool) bool:
  if start==end: return true
  p=start
  while p<end:
-  q=p;while q<end&&host[q]!=':': q++
-  dot=false;for i in p..q: if host[i]=='.': dot=true
-  if dot:
-   if !allow_v4||q!=end||*at>12: return false
-   ip byte[16];if !_ipv4(host[p..q],&ip): return false
-   (*out)[*at]=ip[0];(*out)[*at+1]=ip[1];(*out)[*at+2]=ip[2];(*out)[*at+3]=ip[3];*at+=4
-  else:
-   let g=_hex_group(host,p,q) else: return false
-   if *at>14: return false
-   (*out)[*at]=(g>>8) as byte;(*out)[*at+1]=g as byte;*at+=2
+  q=p;while q<end&&host[q]!=':'&&host[q]!='.': q++
+  if q<end&&host[q]=='.':
+   if end!=host.len||*at>12: return false
+   ip byte[16];if !_ipv4(host[p..],&ip,mail): return false
+   for i..4: (*out)[*at+i]=ip[i]
+   *at+=4
+   return true
+  let g=_hex_group(host,p,q) else: return false
+  if *at>14: return false
+  (*out)[*at]=(g>>8) as byte;(*out)[*at+1]=g as byte;*at+=2
   p=q+1
  if end>start&&host[end-1]==':': return false
  true
 
-_ipv6(host str,out *byte[16]) bool:
+_ipv6(host str,out *byte[16],mail bool=false) bool:
  if host.len<2: return false
  split=none;i=0
  while i+1<host.len:
@@ -62,19 +70,20 @@ _ipv6(host str,out *byte[16]) bool:
    if split!=none: return false
    split=i;i++
   i++
- if s=split: return _ipv6_parts(host,s,out)
+ if s=split: return _ipv6_parts(host,s,out,mail)
  if host[0]==':'||host[host.len-1]==':': return false
  left byte[16];ln=0
- if !_ipv6_side(host,0,host.len,&left,&ln,true)||ln!=16: return false
+ if !_ipv6_side(host,0,host.len,&left,&ln,mail)||ln!=16: return false
  for j..16: (*out)[j]=left[j]
  true
 
-_ipv6_parts(host str,s uint,out *byte[16]) bool:
+_ipv6_parts(host str,s uint,out *byte[16],mail bool) bool:
  left byte[16];right byte[16];ln=0;rn=0
  if s>0&&host[s-1]==':': return false
  if s+2<host.len&&host[s+2]==':': return false
- if !_ipv6_side(host,0,s,&left,&ln,false)||!_ipv6_side(host,s+2,host.len,&right,&rn,true): return false
- if ln+rn>=16: return false
+ if !_ipv6_side(host,0,s,&left,&ln,mail)||!_ipv6_side(host,s+2,host.len,&right,&rn,mail): return false
+ // In SMTP, :: must stand for at least two 16-bit groups.
+ if ln+rn>=16||mail&&ln+rn>12: return false
  for j..ln: (*out)[j]=left[j]
  for j in ln..16-rn: (*out)[j]=0
  for j..rn: (*out)[16-rn+j]=right[j]
