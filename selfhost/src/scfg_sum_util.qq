@@ -420,21 +420,19 @@ call_summary(sm *Sema,sum const *ScfgSum,call_eid uint,resolved ?uint=none,calle
  ScfgFnSum{}
 
 pkg rebuild_store_index(sum *ScfgSum, nf uint) uses alloc:
- sum.store_s.clear(); sum.store_n.clear()
- for _..nf { sum.store_s.push(0); sum.store_n.push(0) }
+ sum.store_n.reset_zeros(nf)
  for i..sum.stores.len { fid=sum.stores[i].fid; if fid<nf: sum.store_n[fid]++ }
+ sum.store_s.clear()
  cur=0
- for fid..nf { sum.store_s[fid]=cur; cur+=sum.store_n[fid] }
+ for fid..nf {sum.store_s.push(cur);cur+=sum.store_n[fid];sum.store_n[fid]=0}
  if cur==0: return
- use sorted=vec.with_cap<ScfgStoreEdge>(cur)
- for _..cur: sorted.push(ScfgStoreEdge{})
- use pos=vec.with_cap<uint>(nf)
- for fid..nf: pos.push(sum.store_s[fid])
- for i..sum.stores.len:
-  e=sum.stores[i]
-  if e.fid<nf { sorted[pos[e.fid]]=e; pos[e.fid]++ }
- sum.stores.clear()
- for i..cur: sum.stores.push(sorted[i])
+ use edges=vec.with_cap<ScfgStoreEdge>(cur)
+ for e in sum.stores: if e.fid<nf: edges.push(e)
+ sum.stores.truncate(cur)
+ // Each count is the next free offset in its function's range.
+ for e in edges:
+  sum.stores[sum.store_s[e.fid]+sum.store_n[e.fid]]=e
+  sum.store_n[e.fid]++
 
 pkg init_open_summaries(sm *Sema, sum *ScfgSum) uses alloc:
  for xid..sm.externs.len:
