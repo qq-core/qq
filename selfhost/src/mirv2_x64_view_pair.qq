@@ -1,7 +1,7 @@
 /// Evaluate a pair of words over disjoint ranges of the input length.
 /// Every reachable access must fit the range, including unused results.
 import ast: NO
-import tys: Sema,T_STR,T_U64
+import tys: Sema,T_STR,T_U8,T_U64
 import mir2/ir
 import mir2/types: U8,U64
 import mir2/storage: Storage
@@ -236,8 +236,10 @@ _emit(m const *ir.Mir,widths const []uint,fid uint,text str) ?Body uses alloc:
 
 _input(sm *Sema,id uint) bool:
  f=sm.fns[id]
- (f.par_n==1&&sm.fparams[f.par_s].ty==T_STR&&f.decl!=0&&f.body_n>0&&
-  !f.fallible&&f.nlocals<=128&&mirv2_bridge_calls.eligible(sm,id,false))
+ if f.par_n!=1||f.decl==0||f.body_n==0||f.fallible||f.nlocals>128: return false
+ ty=sm.fparams[f.par_s].ty
+ if ty!=T_STR&&(!sm.is_const_slice(ty)||sm.elem_ty(ty)!=T_U8): return false
+ mirv2_bridge_calls.eligible(sm,id,false)
 
 _pair(sm *Sema,id uint) bool:
  if sm.fns[id].ret>=sm.tys.len: return false

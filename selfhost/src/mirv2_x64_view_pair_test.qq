@@ -22,9 +22,9 @@ _check(src str,want bool) uses alloc mem io:
  assert(mirv2_x64.select(&sm,&c,fid,text,[],positions=true)==none)
  assert(mirv2_x64.select(&sm,&c,fid,text,[Fix{kind=FX_FN off=1 a=fid}])==none)
 
-_edges(width,shift,cut,back uint,want bool) uses alloc mem io:
- use src=f"word(k str) uint: (k[0] as uint)|((k[1] as uint)<<{shift})\n"
- src.push(f"edges(k str) (uint,uint):\n n=k.len\n if n>={cut}:\n")
+_edges(width,shift,cut,back uint,want bool,view str="str") uses alloc mem io:
+ use src=f"word(k {view}) uint: (k[0] as uint)|((k[1] as uint)<<{shift})\n"
+ src.push(f"edges(k {view}) (uint,uint):\n n=k.len\n if n>={cut}:\n")
  src.push(f"  x=word(k[..{width}]);t=k[n-{back}..]\n")
  src.push(r"  return (x,if t.len==2: word(t) else: 0)
  if n==0: return (0,0)
@@ -42,6 +42,15 @@ test "MirV2 proves both byte ranges through the pair return and the conditional 
  _edges(1,8,2,2,false)
  _edges(2,8,2,3,false)
  _edges(2,7,2,2,false)
+
+test "MirV2 checks both slice bounds through a pair of shared byte reads":
+ _edges(2,8,2,2,true,"const []byte")
+ _edges(2,8,1,2,false,"const []byte")
+ _edges(2,8,2,3,false,"const []byte")
+ for view in ["[]byte","const []u16"]:
+  use src=f"edges(k {view}) (uint,uint):\n if k.len==0: return (0,0)\n"
+  src.push(" (k[0] as uint,0)\nmain() uses io: print_u(0)\n")
+  _check(src.as_str(),false)
 
 test "MirV2 declines a short unused read":
  _check(r"word(s str) uint:
