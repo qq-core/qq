@@ -287,3 +287,14 @@ read(it *map_iter.MapRefIter<uint,uint>) uint:
 """)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     require(sites == {"map_iter.MapIter.next", "map_iter.MapRefIter.next"}, sites)
+    # Draining a live scalar pair needs no raw move from either slot.
+    d = report("""import std/map
+import std/map_iter
+import std/vec
+move(it *map_iter.MapIntoIter<str,uint>) ?(str,uint): it.next()
+drain(m *map.Map<uint,str>) vec.Vec<(uint,str)> uses alloc: m.into_entries()
+""")
+    require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
+    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    require({"map_iter.MapIntoIter.next", "map.Map.into_entries"} <= sites, sites)
+    require({"mem.Uninit.take", "mem.Uninit._take_live_owned"}.isdisjoint(sites), sites)
