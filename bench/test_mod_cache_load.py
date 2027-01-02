@@ -209,6 +209,19 @@ def parallel(trial):
     edited = trial.compare(*flags, exit_code=128)
     require(edited[1] == initial[1] and edited[0][1] != initial[0][1], 'comment edit lost its source digest')
 
+    # The caller verifies the edited module before the worker needs its rows.
+    source = 'score(n uint) uint: n+7\n' + padding
+    change(trial.main, ENTRY.replace('(v+core.layout()+core.label()[0] as uint)&255', 'core.score(v)'))
+    change(trial.core, source)
+    same(trial, 8)
+    records = trial.records()
+    module, = (p for p in images(trial, 'qmi') if b'score(n uint)' in p.read_bytes())
+    change(trial.core, source.replace('n+7', 'n+9', 1))
+    fresh = trial.build(False, '--verify-output')
+    require(fresh[2] == (10, b'', b'') and watched(trial, module, True, once=True) == fresh,
+            'sharing the edited module changed the release build')
+    require(trial.records() == records, 'the edited module replaced its checked graph')
+
 
 def redirect(trial):
     # Keep both targets loaded in the same order. Only the manifest changes which one the peer denotes.

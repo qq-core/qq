@@ -4,6 +4,7 @@ import mod_cache_codec as codec
 import mod_cache_io as disk
 import pool.*
 import std/serde
+import std/par
 
 _MAX_GRAPH=128<<20
 _MAX_UNIT=32<<20
@@ -368,13 +369,13 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
    live.sm.reach_state.origin=origin
    return true
  if probe!=none: return false
- use changed=if fi==ast.NO: str.buf_new() else:
-  disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
+ use changed=par.shared(if fi==ast.NO: str.buf_new() else:
+  disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir))
  use edits=mod_cache_scalar_edit.Edits{file=fi}
  literal=mod_cache_edit.Literal{required=origin.edited&&!serve_inc.can_copy_errors(header.errors)}
  text,payload,layout=("","","")
  if fi!=ast.NO:
-  data=changed.as_str()
+  data=changed.as_ref().as_str()
   src=bytes.reader(data)
   text=_text(&src) !_: return false
   payload=data[src.pos..]
@@ -409,7 +410,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   keys=mod_cache_x64_ahead.Keys{}
   if native&&origin.edited&&origin.image_miss:
    keys=header.hint.keys(live.sm.ctx,stamp.digest,compiler,unchecked,live.sm.reach_state.parts.mir_image)
-  if !prefix.parse(live.sm.ctx,plan,&current,&rows,key,dir.dir,_MAX_UNIT,keys): return false
+  if !prefix.parse(live.sm.ctx,plan,&current,&rows,key,dir.dir,_MAX_UNIT,keys,fi,&changed): return false
  if fi!=ast.NO:
   ready=mod_cache_restore.preflight(live.sm.ctx,fi,text,rows[fi].blocked,if native: &edits else: none)
   if !ready||!literal.accept(&edits):

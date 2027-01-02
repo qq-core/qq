@@ -6,10 +6,17 @@ import pool.*
 import std/par
 
 struct Unit: digest byte[32],exprs,stmts uint
-struct Request: graph Buf,dir int,limit uint,units Vec<Unit>,keys mod_cache_x64_ahead.Keys
+struct Request:
+ graph Buf
+ dir int
+ limit,edited uint
+ units Vec<Unit>
+ keys mod_cache_x64_ahead.Keys
+ changed par.Shared<Buf>
 struct Tail: start,end,room uint
 
-Request.close() uses alloc:
+Request.close() uses alloc sync:
+ changed.close()
  graph.close()
  units.close()
 
@@ -48,9 +55,10 @@ Prefix._load(req const *Request) bool uses alloc mem io:
  key=req.graph.as_str()
  for i,unit in req.units:
   slot=disk.ModuleSlot{graph=key index=i}
-  use raw=slot.read(&sp,unit.digest[..] as str,req.limit,&dir)
-  if raw.len==0: return false
-  data=raw.as_str()
+  // The caller already verified the edited record against the same graph and row.
+  use raw=if i==req.edited: str.buf_new() else: slot.read(&sp,unit.digest[..] as str,req.limit,&dir)
+  data=if i==req.edited: req.changed.as_ref().as_str() else: raw.as_str()
+  if data.len==0: return false
   use s=codec.reader(data)
   n=codec.get(&s.input) !_: return false
   _=s.input.take_str(n) !_: return false
@@ -62,7 +70,7 @@ Prefix._load(req const *Request) bool uses alloc mem io:
  native.load(&sp,&dir,req.keys)
  true
 
-_read(req Request) Prefix uses alloc mem io:
+_read(req Request) Prefix uses alloc mem io sync:
  use input=req
  last=input.units[input.units.len-1]
  out=Prefix{exprs=vec.with_cap<tys.ExprInfo>(last.exprs) stmts=vec.with_cap<tys.StmtInfo>(last.stmts)}
@@ -81,7 +89,8 @@ pkg fits(n uint,counts query_cache.Counts) bool:
 
 // The caller retains the directory until the worker joins, including early exits.
 pkg Prefix.parse(ctx *ast.Ctx,plan *query_cache.Plan,current *Vec<ast.File>,rows const *Vec<mod_cache_check.Row>,
- key str,dir int,limit uint,keys mod_cache_x64_ahead.Keys) bool uses io alloc mem sync:
+ key str,dir int,limit uint,keys mod_cache_x64_ahead.Keys,
+ edited uint,changed const *par.Shared<Buf>) bool uses io alloc mem sync:
  if rows.len==0||!fits(rows.len,(*rows)[rows.len-1].end)||mod_cache_c_jobs.limit(2)<2:
   return mod_cache_load.parse(ctx,plan,current)
  use units=vec.with_cap<Unit>(rows.len)
@@ -93,7 +102,7 @@ pkg Prefix.parse(ctx *ast.Ctx,plan *query_cache.Plan,current *Vec<ast.File>,rows
   x=Unit{exprs=row.end.exprs stmts=row.end.stmts}
   for j,b in row.record: x.digest[j]=b
   units.push(x)
- req=Request{graph=str.buf_from(key) dir limit units=units.take() keys=keys}
+ req=Request{graph=str.buf_from(key) dir limit edited units=units.take() keys=keys changed=changed.clone()}
  use job=par.go(_read,req) !_: return mod_cache_load.parse(ctx,plan,current)
  if !mod_cache_load.parse(ctx,plan,current): return false
  use old=mem.replace(self,job.join())

@@ -62,18 +62,23 @@ class ReachBuild(Build):
         return super().build(enabled, *flags)
 
 
-def watched(trial, path, expected, *flags):
+def watched(trial, path, expected, *flags, once=False):
     # Read events also work on mounts which do not update access times.
     libc = ctypes.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_CLOEXEC)
     if fd < 0:
         raise OSError(ctypes.get_errno(), "inotify_init1")
     try:
-        if libc.inotify_add_watch(fd, os.fsencode(path), 1) < 0:  # IN_ACCESS
+        mask = 0x20 | 0x10 if once else 1  # IN_OPEN | IN_CLOSE_NOWRITE or IN_ACCESS
+        if libc.inotify_add_watch(fd, os.fsencode(path), mask) < 0:
             raise OSError(ctypes.get_errno(), "inotify_add_watch")
         result = trial.build(True, *flags)
         seen = bool(select.select([fd], [], [], 0)[0])
         require(seen == expected, (path.name, seen, expected))
+        if once and seen:
+            # Alternating opens and closes stay distinct. File events have no name and take 16 bytes each.
+            events = len(os.read(fd, 64)) // 16
+            require(events == 2, f'{path.name} expected one open and close, got {events} events')
         return result
     finally:
         os.close(fd)
