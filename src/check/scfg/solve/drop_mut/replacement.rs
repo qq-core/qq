@@ -1,4 +1,4 @@
-//! Projected replacement needs a writable owner or an exact empty slot.
+//! Replacement needs a writable owner or an exact empty slot.
 use super::*;
 
 const LIVE: u8 = 1;
@@ -116,7 +116,7 @@ fn owner(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> bool {
             }
             Expr::Deref(_) if i == 0 && p.root_kind == SC_ROOT_LOCAL => active = replacement_slot(c, cfg, st, root, TyId(op.target)),
             Expr::Ident(_) if i == 0 => match c.expr_res.get(&id) {
-                Some(ExprRes::SelfField(s, _)) => active = c.types.owned_invoke(*s) == Some(FnId(cfg.fn_id)),
+                Some(ExprRes::SelfField(s, _)) => return p.projection_len == 1 && c.types.owned_invoke(*s) == Some(FnId(cfg.fn_id)),
                 Some(ExprRes::WithField(_, sid, _)) if !c.types.structs[sid.0 as usize].packed => {
                     if p.root_kind == SC_ROOT_PARAM { continue; }
                     if !with_slot(c, cfg, st, op, root) { return false; }
@@ -168,8 +168,8 @@ pub(in crate::check::scfg::solve) fn with_owner(c: &Checked, cfg: &Scfg, facts: 
 
 pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, out: &mut Vec<Diag>) {
     let Some(p) = cfg.places.get(op.dst as usize) else { return };
-    // A whole global has no frame cleanup. Initializers carry no replacement target.
-    if p.projection_len == 0 && p.root_kind != SC_ROOT_GLOBAL { return; }
+    let capture = p.root_kind == SC_ROOT_PARAM && u64::from(p.root) >= SC_CAPTURE_BASE;
+    if p.projection_len == 0 && p.root_kind != SC_ROOT_GLOBAL && !capture { return; }
     let root = root_key(cfg, op.dst);
     let key = place_key(cfg, op.dst);
     let field = p.projection_len == 1 && cfg.projections[p.projection_start as usize].kind == SC_PROJ_FIELD;
@@ -232,7 +232,7 @@ pub(in super::super) fn message(c: &Checked, facts: &Facts, cfg: &Scfg, d: &Diag
             if o.kind == SC_SWAP { return root_key(cfg, o.place) == root || root_key(cfg, o.src) == root; }
             root_key(cfg, o.dst) == root && cfg.places[o.dst as usize].projection_len == 0
         });
-        if !rebound && p.root_kind == SC_ROOT_PARAM && p.projection_len == 1 {
+        if !rebound && p.root_kind == SC_ROOT_PARAM && u64::from(p.root) < SC_CAPTURE_BASE && p.projection_len == 1 {
             return c.slot_replacement(ExprId(last.origin_expr), op.origin_expr, cfg.fn_id, method);
         }
         return None;

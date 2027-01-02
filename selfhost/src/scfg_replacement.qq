@@ -1,4 +1,4 @@
-/// Projected replacement needs a writable owner or an exact empty slot.
+/// Replacement needs a writable owner or an exact empty slot.
 import ast.*
 import tys.*
 import scfg_ir.*
@@ -133,8 +133,7 @@ _owner(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool uses alloc:
   elif e.kind==EK_IDENT&&i==0:
    info=sm.einfo[id]
    if info.rk==RK_SELF_FIELD:
-    active=cfg.fn_id!=NO&&owned.invoke(sm,info.r1)==cfg.fn_id
-    continue
+    return p.projection_n==1&&cfg.fn_id!=NO&&owned.invoke(sm,info.r1)==cfg.fn_id
    if info.rk!=RK_WITH_FIELD||info.r4>=sm.structs.len||sm.structs[info.r4].is_packed: return false
    if p.root_kind==SC_ROOT_PARAM: continue
    if !_with_slot(sm,cfg,st,op,root): return false
@@ -148,8 +147,9 @@ _owner(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool uses alloc:
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
  if op.dst>=cfg.places.len: return
  p=cfg.places[op.dst]
- // A whole global has no frame cleanup. Initializers carry no replacement target.
- if p.projection_n==0&&p.root_kind!=SC_ROOT_GLOBAL: return
+ // Whole globals and borrowed captures have no cleanup in this frame.
+ capture=p.root_kind==SC_ROOT_PARAM&&p.root>=SC_CAPTURE_BASE
+ if p.projection_n==0&&p.root_kind!=SC_ROOT_GLOBAL&&!capture: return
  root=root_key(cfg,op.dst);key=place_key(cfg,op.dst)
  field=p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_FIELD
  closed=if key_field_tag(key)!=0: st.find_closed(key) else: NO
@@ -175,7 +175,7 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
 
 // Suggest replacement only for a direct parameter or an unpacked field.
 _replace_arg(sm const *Sema,cfg const *Scfg,p ScfgPlace) str.Buf uses alloc:
- if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1: return str.buf_new()
+ if p.root_kind!=SC_ROOT_PARAM||p.root>=SC_CAPTURE_BASE||p.projection_n!=1: return str.buf_new()
  id=cfg.projections[p.projection_s].origin_expr
  if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return str.buf_new()
  e=sm.ctx.exprs[id];info=sm.einfo[id]

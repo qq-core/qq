@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check captured close sites in borrowed and owning closure bodies."""
+"""Check closes and replacements in borrowed and owning closure bodies."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -27,6 +27,7 @@ def borrowed(name):
 
 
 def cases():
+    replace = "cannot drop the old value automatically (mutate in place or assign directly to the owner)"
     borrowed_move = ("cannot move captured owning variable 'o' out of closure "
                      "(create the value inside the closure or transfer ownership where it is defined)")
     for prefix, literal in (("borrowed", "||"), ("owned", "move ||")):
@@ -38,6 +39,12 @@ def cases():
         record = "r=Record{Owner{1}}"
         captured = borrowed("o") if literal == "||" else OWNED
         field = borrowed("r") if literal == "||" else OWNED
+        if literal == "||":
+            yield case("replace_owner", owner, "@o=Owner{2}", replace)
+        else:
+            yield case("replace_owner", owner, "o=Owner{2}")
+        yield case("replace_inner", record, "@r.inner=Owner{2}", replace)
+        yield case("replace_local", owner, "q=Record{Owner{o.n}}; q.inner=Owner{2}")
         yield case("uninvoked", owner, "@o.close()", captured, call="_=c")
         yield case("field", record, "@r.inner.close()", field)
         yield case("helper", record, "@retire(&r.inner); _=r.inner.n", field)
