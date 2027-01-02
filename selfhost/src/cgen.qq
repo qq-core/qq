@@ -158,7 +158,6 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  if strict_mir==none: cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if !debug: _runtime_needs(&g,is_test)
  if library == none: cframe.emit_main(&g, entry, is_test)
- cgen_str_slot.definitions(&g.out,&g.long_text)
  body=g._take_body(wide_mmio)
  _emit_prefix(&g,&r,is_test,library,runtime,layout)
  n=g.out.len
@@ -180,6 +179,7 @@ _emit_prefix(g *CGen,r *reach.Reach,is_test bool,library ?str,runtime ?*RuntimeS
   mem.swap(dst,&g.layout)
 
 CGen._take_body(loc ?*SourceLoc) Buf:
+ cgen_str_slot.definitions(&out,&long_text)
  if dst=loc: *dst=wide_mmio
  body=mem.replace(&out,eb.take())
  out.clear()
