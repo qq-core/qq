@@ -3,7 +3,8 @@
 import ast.*;import tys.*
 
 pkg explicit_enum(fc *chk.FnCtx,id uint) uint uses alloc mem io:
- g=infer.enum_base(fc,fc.sm.ctx.exprs[id].a)
+ head=fc.sm.ctx.exprs[id].a
+ g=_enum_base(fc,head,head)
  if g>=imports.IMP_AMBIG: return g
  ex=fc.sm.ctx.exprs[id]
  t=fc.sm.genums[g]
@@ -11,18 +12,107 @@ pkg explicit_enum(fc *chk.FnCtx,id uint) uint uses alloc mem io:
  eid=mono.inst_enum(fc.sm,t.module,fc.sm.ctx.decls[t.decl_idx].name,args,ex.file,ex.line,ex.col,fc.report)
  if eid==NO: imports.IMP_AMBIG else: eid
 
+// A module alias can still resolve the member when the enum name is ambiguous.
+_enum_prefix(fc *chk.FnCtx,id uint) uint uses alloc mem io:
+ sm=fc.sm
+ field=sm.ctx.exprs[id]
+ nm=sm.ctx.exprs[field.a].s
+ owner=imports.imported(sm,fc.module,nm,imports.PK_ENUM)
+ if owner==NO||cexpr.shadows_type(fc,nm): return NO
+ if owner!=imports.IMP_AMBIG: return owner
+ if !fc.report: return NO
+ mi=sm.lookup_member_mod(fc.module,nm,field.s)
+ if mi!=NO:
+  if imports.has_sym(sm,mi,field.s,imports.PK_VALUE)||imports.has_sym(sm,mi,field.s,imports.PK_GFN): return NO
+ imports.resolve_imported(sm,fc.module,nm,imports.PK_ENUM,field.file,field.line,field.col,true,fc)
+
+// The callee's head decides lookup. The complete call decides where to report it.
+_enum_base(fc *chk.FnCtx,base,at uint) uint uses alloc mem io:
+ sm=fc.sm
+ be=sm.ctx.exprs[base]
+ site=sm.ctx.exprs[at]
+ tmi=fc.module
+ kb byte[128]
+ if be.kind==EK_IDENT:
+  if fc.lookup(be.s)!=NO||cexpr.shadows_type(fc,be.s): return NO
+  if g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)): return g
+  tmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GENUM,site.file,site.line,site.col,fc.report,fc)
+  if tmi>=imports.IMP_AMBIG: return tmi
+ elif be.kind==EK_FIELD:
+  tmi=reexport.prefix(fc,be.a,be.s)
+  if tmi==NO: return NO
+ else: return NO
+ nm=sm.ctx.exprs[base].s
+ g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,nm,&sm.ctx.sp)) ??NO
+ if g!=NO&&imports.hidden(sm.ctx,fc.module,tmi,nm):
+  where=sm.ctx.exprs[at]
+  mono.check_priv(sm,fc.module,tmi,nm,where.file,where.line,where.col,fc.report)
+  return imports.IMP_AMBIG
+ g
+
+pkg concrete_enum(fc *chk.FnCtx,field_id,loc uint) uint uses alloc mem io:
+ sm=fc.sm
+ field=sm.ctx.exprs[field_id]
+ be=sm.ctx.exprs[field.a]
+ if be.kind==EK_IDENT&&be.s.len>5&&be.s[0]=='_':
+  ty=reflect.parse_rf_ty(be.s,'v')
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_ENUM: return sm.tys[ty].a
+ if be.kind==EK_GENERIC_REF&&sm.genum_map.len!=0: return explicit_enum(fc,field.a)
+ if sm.enum_map.len==0||loc!=NO: return NO
+ kb byte[128]
+ if be.kind==EK_IDENT:
+  eid=sm.enum_map.get(pool.key_mi_buf(kb,fc.module,be.s,&sm.ctx.sp)) ??NO
+  if eid==NO:
+   mi=_enum_prefix(fc,field_id)
+   if mi>=imports.IMP_AMBIG: return mi
+   nm=fc.sm.ctx.exprs[fc.sm.ctx.exprs[field_id].a].s
+   return fc.sm.enum_map.get(pool.key_mi_buf(kb,mi,nm,&fc.sm.ctx.sp)) ??NO
+  return if cexpr.shadows_type(fc,be.s): NO else: eid
+ if be.kind!=EK_FIELD: return NO
+ mi=reexport.prefix(fc,be.a,be.s)
+ if mi==NO: return NO
+ base=fc.sm.ctx.exprs[field.a]
+ eid=fc.sm.enum_map.get(pool.key_mi_buf(kb,mi,base.s,&fc.sm.ctx.sp)) else return NO
+ if imports.hidden(fc.sm.ctx,fc.module,mi,base.s):
+  mono.check_priv(fc.sm,fc.module,mi,base.s,field.file,field.line,field.col,fc.report)
+  return imports.IMP_AMBIG
+ eid
+
+// Check surplus type arguments only after identifying the constructor.
+pkg field_ctor(fc *chk.FnCtx,id uint,ex Expr,exp uint) ?uint uses alloc mem io:
+ base=fc.sm.ctx.exprs[ex.a].a
+ be=fc.sm.ctx.exprs[base]
+ if !(be.kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF): return none
+ loc=if be.kind==EK_IDENT: fc.lookup(be.s) else: NO
+ before=fc.sm.ctx.errs
+ eid=concrete_enum(fc,ex.a,loc)
+ if eid==NO&&loc!=NO: return none
+ if eid<imports.IMP_AMBIG:
+  vi=fc.sm.var_idx(eid,fc.sm.ctx.exprs[ex.a].s)
+  if vi!=NO:
+   if ex.c!=0: ccall.non_generic(fc,ex)
+   return ccall.finish_enum_call(fc,id,ex,eid,vi)
+  if fc.report: suggest.variant(fc,ex.a,eid)
+  return ccall.check_args_err(fc,ex)
+ if fc.sm.genums.len!=0:
+  g=_enum_base(fc,base,id)
+  if g!=NO: return infer.enum_call(fc,id,ex,g,exp)
+ if fc.sm.ctx.errs!=before: return ccall.check_args_err(fc,ex)
+ none
+
+pkg call_priv(fc const *chk.FnCtx,mi uint,ex Expr) uses alloc mem io:
+ mono.check_priv(fc.sm,fc.module,mi,fc.sm.ctx.exprs[ex.a].s,ex.file,ex.line,ex.col,fc.report)
+
 pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses alloc mem io:
  cid=ex.a
  base=fc.sm.ctx.exprs[cid].a
  // Resolve enum constructors before module functions and receiver methods.
- if fc.sm.genums.len!=0:
-  g=infer.enum_base(fc,base)
-  if g!=NO: return infer.enum_call(fc,id,ex,g,exp)
+ if ty=field_ctor(fc,id,ex,exp): return ty
  if fc.sm.may_be_gfn(fc.sm.ctx.exprs[cid].s):
   mi=reexport.prefix(fc,base,fc.sm.ctx.exprs[cid].s)
   name=fc.sm.ctx.exprs[cid].s
   if mi!=NO&&imports.has_sym(fc.sm,mi,name,imports.PK_GFN):
-   return infer.infer_gen_call(fc,id,ex,mi,name,exp,literal_hint)
+   return infer.infer_gen_call(fc,id,ex,mi,exp,literal_hint)
  name=fc.sm.ctx.exprs[cid].s
  if fc.sm.may_be_poly_m(name)&&reexport.prefix(fc,base,name)==NO:
   sr=fc.report;se=fc.eff;srl=fc.raised.len;fc.report=false
@@ -31,15 +121,12 @@ pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses a
   sid0=fc.sm.source_record(bt0);eid0=fc.sm.enum_of(bt0)
   rid0=if sid0!=NO: sid0 elif eid0!=NO: RECV_ENUM|eid0 else: NO
   if rid0!=NO:
-   mt=infer.try_infer_method_call(fc,id,ex,rid0,false,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+   mt=infer.try_infer_method_call(fc,id,ex,rid0,false,exp,literal_hint)
    if mt!=NO: return mt
  none
 
 pkg finish_method(fc *chk.FnCtx,id uint,ex Expr,fid uint,is_self bool,exp uint=NO) uint:
- inferred=ex.c==0
- if inferred||!is_self:
-  callee=fc.sm.ctx.exprs[ex.a]
-  ccall.check_method(fc,fid,callee.s,if inferred: ex else: callee)
+ ccall.check_method(fc,fid,fc.sm.ctx.exprs[ex.a].s,ex)
  info=&fc.sm.einfo[ex.a]
  info.rk=RK_METHOD;info.r1=fid;info.r2=if is_self: 1 else: 0
  ccall.finish_fn_call(fc,id,ex,fid,exp)

@@ -46,7 +46,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  as_cal = (mode & 1) != 0; allow_err = (mode & 6) != 0
  ex = ctx.exprs[id]; ty = T_ERR
  if k == EK_DOTIDENT: ty = _check_dot_ident(fc, id, ex, ein, as_cal)
- elif k == EK_IDENT: ty = _check_ident(fc, id, ex, ein, mode)
+ elif k==EK_IDENT: ty=_check_ident(fc,id,ex,ein,mode,site.id)
  elif k == EK_UNARY:
   before = ctx.errs
   if ex.a == UO_NOT:
@@ -233,16 +233,19 @@ check_mod_val(fc *FnCtx, id uint, tmi uint, nm str, ein, mode uint, fi uint, ln 
  if imports.rejected_const(fc.sm, tmi, nm) { mono.check_priv(fc.sm, fc.module, tmi, nm, fi, ln, col, fc.report); return T_ERR }
  if (kinds & imports.SYM_FN) == 0: return NO
  if fid = fc.sm.fn_map.get(mk):
-  mono.check_priv(fc.sm, fc.module, tmi, nm, fi, ln, col, fc.report)
+  if (mode&MODE_EXPLICIT)==0: mono.check_priv(fc.sm,fc.module,tmi,nm,fi,ln,col,fc.report)
   if as_cal { fc.sm.einfo[id].rk = RK_FN; fc.sm.einfo[id].r1 = fid; return fc.sm.fns[fid].ret }
   return erased.fn_value(fc, id, fid, ein)
  if xid = fc.sm.ext_map.get(mk):
-  mono.check_priv(fc.sm, fc.module, tmi, nm, fi, ln, col, fc.report)
+  if (mode&MODE_EXPLICIT)==0: mono.check_priv(fc.sm,fc.module,tmi,nm,fi,ln,col,fc.report)
   if !as_cal { if fc.report { err_code(fc.sm.ctx, "E116", fi, ln, col, pool.join3(&fc.sm.ctx.sp, "extern function '", nm, "' must be called directly")) }; return T_ERR }
   fc.sm.einfo[id].rk = RK_EXTERN; fc.sm.einfo[id].r1 = xid; return fc.sm.externs[xid].ret
  NO
 
-_check_ident(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
+// Lookup uses the whole call. Unknown names and field reads keep their own positions.
+_lookup_site(id,call uint,as_cal bool) uint: if as_cal&&call!=NO: call else: id
+
+_check_ident(fc *FnCtx,id uint,ex Expr,ein,mode,call uint) uint:
  as_cal = (mode & 1) != 0
  if ex.s == "self" && fc.recv != NO { fc.sm.einfo[id].rk = RK_SELF; rt_ = fc.sm.recv_ty(fc.recv); return fc.sm.mk_ptr(false, rt_) }
  if fc.cap_n > 0 { ci = closure.lookup_capture(fc, ex.s); if ci != NO { cp = fc.sm.caps[fc.cap_s + ci]; fc.sm.einfo[id].rk = RK_CAPTURE; fc.sm.einfo[id].r1 = ci; fc.sm.einfo[id].r2 = if cp.is_self: 1 else: 0; return cp.ty } }
@@ -256,10 +259,12 @@ _check_ident(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
   if fc.sm.mono_limit_hit: return T_ERR
  mv = check_mod_val(fc, id, fc.module, ex.s, ein, mode, ex.file, ex.line, ex.col)
  if mv != NO: return mv
- itmi = imports.resolve_imported(fc.sm, fc.module, ex.s, if as_cal: imports.PK_CALLABLE else: imports.PK_VALUE, ex.file, ex.line, ex.col, fc.report, fc)
+ at=fc.sm.ctx.exprs[_lookup_site(id,call,as_cal)]
+ pk=if as_cal: imports.PK_CALLABLE else: imports.PK_VALUE
+ itmi=imports.resolve_imported(fc.sm,fc.module,ex.s,pk,at.file,at.line,at.col,fc.report,fc)
  if itmi == imports.IMP_AMBIG: return T_ERR
  if itmi != NO:
-  mv2 = check_mod_val(fc, id, itmi, ex.s, ein, mode, ex.file, ex.line, ex.col)
+  mv2=check_mod_val(fc,id,itmi,ex.s,ein,mode,at.file,at.line,at.col)
   if mv2 != NO: return mv2
  if as_cal:
   ty=if fc.sub_n!=0: mono.subst_lookup(fc.sm,fc.sub_s,fc.sub_n,ex.s) else: NO
@@ -295,13 +300,13 @@ _check_dot_ident(fc *FnCtx, id uint, ex Expr, ein uint, as_cal bool) uint:
   if vi!=NO: return _variant(fc,id,expected,vi,as_cal)
  eid, vi = patterns.local_variant(sm, fc.module, ex.s)
  if eid != NO: return _variant(fc,id,eid,vi,as_cal)
- if fc.report: suggest.variant(fc,ex,expected)
+ if fc.report: suggest.variant(fc,id,expected,ex.s)
  T_ERR
 
-_named_variant(fc *FnCtx,id uint,ex Expr,eid uint,as_cal bool) uint:
+_named_variant(fc *FnCtx,id uint,ex Expr,eid uint) uint:
  vi=fc.sm.var_idx(eid,ex.s)
- if vi!=NO: return _variant(fc,id,eid,vi,as_cal)
- if fc.report: suggest.variant(fc,ex,eid)
+ if vi!=NO: return _variant(fc,id,eid,vi,false)
+ if fc.report: suggest.variant(fc,id,eid,ex.s)
  T_ERR
 
 shadows_type(fc const *FnCtx,nm str) bool uses alloc mem io:
@@ -327,43 +332,28 @@ _ty_prop(fc *FnCtx, id, ty uint, ex Expr) uint:
 
 _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
  as_cal = (mode & 1) != 0
- is_val_prop = ex.s in "size","align","has_close"
- if reflect.is_any_ty_prop(ex.s):
+ is_val_prop=!as_cal&&(ex.s in "size","align","has_close")
+ if !as_cal&&reflect.is_any_ty_prop(ex.s):
   rt = resolve_type_node(fc, ex.a)
   if rt==T_ERR: return T_ERR
   if rt != NO { pt = _ty_prop(fc, id, rt, ex); if pt != NO: return pt }
+ pos=_lookup_site(id,site.id,as_cal)
  be = fc.sm.ctx.exprs[ex.a]; bt = NO; loc = NO
  if be.kind == EK_IDENT:
-  if be.s.len > 5 && be.s[0] == '_':
-   ty = reflect.parse_rf_ty(be.s, 'v')
-   if ty < fc.sm.tys.len && fc.sm.tys[ty].kind == K_ENUM: return _named_variant(fc,id,ex,fc.sm.tys[ty].a,as_cal)
   loc = fc.lookup(be.s)
   if loc != NO && (fc.module >= fc.sm.mod_has_enum.len || fc.sm.mod_has_enum[fc.module] == 0):
    sv = fc.scopes[loc]; fc.sm.einfo[ex.a].fallible = false; fc.sm.einfo[ex.a].err_n = 0; fc.sm.einfo[ex.a].arr_flags = 0
    fc.sm.einfo[ex.a].rk = RK_LOCAL; fc.sm.einfo[ex.a].r1 = sv.lid; fc.sm.einfo[ex.a].ty = sv.ty; bt = sv.ty
  if bt == NO:
-  if fc.sm.enum_map.len>0&&be.kind==EK_IDENT&&loc==NO:
-   kb byte[128]
-   enid=fc.sm.enum_map.get(pool.key_mi_buf(kb,fc.module,be.s,&fc.sm.ctx.sp)) ?? NO
-   if enid==NO:
-    etmi=imports.imported(fc.sm,fc.module,be.s,imports.PK_ENUM)
-    if etmi<imports.IMP_AMBIG: enid=fc.sm.enum_map.get(pool.key_mi_buf(kb,etmi,be.s,&fc.sm.ctx.sp)) ?? NO
-   if enid!=NO&&!shadows_type(fc,be.s): return _named_variant(fc,id,ex,enid,as_cal)
-  elif fc.sm.enum_map.len>0&&be.kind==EK_FIELD:
-   tmi=reexport.prefix(fc,be.a,be.s)
-   if tmi!=NO:
-    kb byte[128]
-    if enid=fc.sm.enum_map.get(pool.key_mi_buf(kb,tmi,be.s,&fc.sm.ctx.sp)):
-     if imports.hidden(fc.sm.ctx,fc.module,tmi,be.s) { mono.check_priv(fc.sm,fc.module,tmi,be.s,be.file,be.line,be.col,fc.report); return T_ERR }
-     return _named_variant(fc,id,ex,enid,as_cal)
-  elif fc.sm.genum_map.len > 0 && be.kind == EK_GENERIC_REF:
-   geid=ccall_infer_field.explicit_enum(fc,ex.a)
-   if geid==imports.IMP_AMBIG: return T_ERR
-   if geid!=NO: return _named_variant(fc,id,ex,geid,as_cal)
+  if !as_cal&&(be.kind in EK_IDENT,EK_FIELD,EK_GENERIC_REF):
+   eid=ccall_infer_field.concrete_enum(fc,id,loc)
+   if eid==imports.IMP_AMBIG: return T_ERR
+   if eid!=NO: return _named_variant(fc,id,ex,eid)
   tmi = reexport.prefix(fc, ex.a, ex.s)
   if tmi != NO:
    ein=if exp==NO: NO else: fc.sm.unwrap_opts(exp)
-   mv = check_mod_val(fc, id, tmi, ex.s, ein, mode, ex.file, ex.line, ex.col)
+   at=fc.sm.ctx.exprs[pos]
+   mv=check_mod_val(fc,id,tmi,ex.s,ein,mode,at.file,at.line,at.col)
    if mv != NO: return mv
    if fc.report: suggest.name(fc,ex,tmi,as_cal)
    return T_ERR
@@ -393,14 +383,14 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
  if bty.kind == K_IFACE:
   iid = bty.a; mi = fc.sm.imethod_idx(iid, ex.s)
   if mi != NO:
-   ccall_infer_field.bind_iface(fc,id,iid,mi,ex)
+   ccall_infer_field.bind_iface(fc,id,iid,mi,fc.sm.ctx.exprs[pos])
    return fc.sm.imethods[fc.sm.ifaces[iid].im_s + mi].ret
  sid = fc.sm.source_record(bt)
  if sid != NO:
   kb byte[128]
   if as_cal:
    if mfid0 = fc.sm.method_map.get(pool.key_mi_buf(kb, sid, ex.s, &fc.sm.ctx.sp)):
-    ccall.check_method(fc,mfid0,ex.s,ex)
+    ccall.check_method(fc,mfid0,ex.s,fc.sm.ctx.exprs[pos])
     fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid0; fc.sm.einfo[id].r2 = 0; return fc.sm.fns[mfid0].ret
   fi = fc.sm.field_idx(sid, ex.s)
   if fi != NO:
@@ -413,7 +403,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
   if mfid == NO: mfid = ccall.lookup_method_c(fc, sid, ex.s, vec.new<uint>(), ex.file, ex.line, ex.col)
   if mfid != NO:
    if !as_cal { if fc.report { err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, pool.join3(&fc.sm.ctx.sp, "method '", ex.s, "' must be called")) }; return T_ERR }
-   ccall.check_method(fc,mfid,ex.s,ex)
+   ccall.check_method(fc,mfid,ex.s,fc.sm.ctx.exprs[pos])
    fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid; fc.sm.einfo[id].r2 = 0; return fc.sm.fns[mfid].ret
   if fc.sm.mono_limit_hit: return T_ERR
  eid_m = fc.sm.enum_of(bt)
@@ -422,7 +412,7 @@ _check_field(fc *FnCtx,id uint,ex Expr,exp,mode uint,site CallSite) uint:
   mfid = fc.sm.method_map.get(pool.key_mi_buf(kb, rid, ex.s, &fc.sm.ctx.sp)) ?? ccall.lookup_method_c(fc, rid, ex.s, vec.new<uint>(), ex.file, ex.line, ex.col)
   if mfid != NO:
    if !as_cal { if fc.report { err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, pool.join3(&fc.sm.ctx.sp, "method '", ex.s, "' must be called")) }; return T_ERR }
-   ccall.check_method(fc,mfid,ex.s,ex)
+   ccall.check_method(fc,mfid,ex.s,fc.sm.ctx.exprs[pos])
    fc.sm.einfo[id].rk = RK_METHOD; fc.sm.einfo[id].r1 = mfid; fc.sm.einfo[id].r2 = 0; return fc.sm.fns[mfid].ret
   if fc.sm.mono_limit_hit: return T_ERR
  if is_val_prop && bt != T_ERR { fc.sm.einfo[id].rk = RK_CONST; if ex.s == "has_close" { hc = if drop_plan.has_close(fc, bt): 1 else: 0; fc.sm.einfo[id].r1 = hc; return T_BOOL }; fc.sm.einfo[id].r1 = if ex.s == "size": fc.sm.ty_size(bt) else: fc.sm.ty_align(bt); return T_U64 }

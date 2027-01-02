@@ -286,6 +286,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_enum_field_base(&mut self, arena: &Arena, ctx: &FnCtx, base: ExprId, vname: &str, span: Span) -> Option<(EnumId, usize)> {
+        let eid = self.resolve_enum_owner(arena, ctx, base, vname, span)?;
+        self.checked_variant(ctx, eid, vname, span)
+    }
+
+    pub(super) fn resolve_enum_owner(
+        &mut self, arena: &Arena, ctx: &FnCtx, base: ExprId, vname: &str, span: Span,
+    ) -> Option<EnumId> {
         let eid = match arena.get_expr(base).0 {
             Expr::Ident(en) if let Some(t) = en.strip_prefix("__rv$") => {
                 let Ty::Enum(eid) = *self.types.get(TyId(t.parse().ok()?)) else { return None };
@@ -312,7 +319,7 @@ impl Checker<'_> {
             }
             _ => return None,
         };
-        self.checked_variant(ctx, eid, vname, span)
+        Some(eid)
     }
 
     #[inline]

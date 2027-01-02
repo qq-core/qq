@@ -361,6 +361,65 @@ def verify(exes, scratch, std):
             (3, "E110", "cannot call value of type 'uint'"),
         ]), (flags, results)
 
+    for module in ("left", "right"):
+        (scratch / f"{module}.qq").write_text("enum E: ok(uint), empty\ncount() uint: 1\n", encoding="utf-8")
+    (scratch / "calls.qq").write_text(
+        "_f(x uint) uint: x\n_g<T>(x uint) uint: x\nstruct R: _cb fn() uint\nR._read() uint: 1\n"
+        "R._id<T>(x T) T: x\n", encoding="utf-8"
+    )
+    (scratch / "alias.qq").write_text(
+        "import left.*\nimport right.*\nimport calls as E\nmain():\n"
+        " _=(E._f)<Missing>(1)\n _=E._g<Missing>(1)\n _=(E._g<Missing>)(1)\n"
+        " _=((count))()\ncheck(r E.R):\n _=(r._read)()\n _=(r._id)<uint>(1)\n _=(r._cb)()\n",
+        encoding="utf-8"
+    )
+    for flags in ((), ("--safety-cfg-cutover",)):
+        results = [run(exe, "check", "--json", *flags, "alias.qq") for exe in exes]
+        if any(result != results[0] for result in results):
+            raise AssertionError((flags, results))
+        status, stdout, stderr = results[0]
+        data = json.loads(stdout)
+        rows = [(d["line"], d["col"], d["code"]) for d in data["errors"]]
+        if (status, stderr, data["ok"], rows) != (1, "", False, [
+            (5, 4, "E102"), (5, 4, "E111"), (5, 4, "E113"),
+            (6, 4, "E113"), (6, 4, "E102"),
+            (7, 5, "E102"), (7, 5, "E113"),
+            (8, 4, "E118"), (10, 4, "E113"), (11, 4, "E113"), (12, 7, "E113"),
+        ]):
+            raise AssertionError((flags, results))
+
+    (scratch / "shapes.qq").write_text("struct E: x uint\n", encoding="utf-8")
+    (scratch / "sizes.qq").write_text("size() uint: 9\n", encoding="utf-8")
+    (scratch / "calls_and_properties.qq").write_text(
+        "import shapes.*\nimport sizes as E\nmain() uint: E.size()+E.size\n", encoding="utf-8"
+    )
+    for exe in exes:
+        result = run(exe, "run", "-t", "interp", "calls_and_properties.qq")
+        if result != (17, "", ""):
+            raise AssertionError((exe, result))
+
+    (scratch / "plain.qq").write_text("enum E: ok(uint), empty\nE.kind() uint: 11\n", encoding="utf-8")
+    (scratch / "generic.qq").write_text("enum E<T>: ok(T), pick(T)\nE<T>.kind() uint: 17\n", encoding="utf-8")
+    imports = "import plain.*\nimport generic.*\n"
+    (scratch / "priority.qq").write_text(
+        imports + "main() uint: 2*E.ok(1).kind()+generic.E<uint>.ok(1).kind()\n", encoding="utf-8"
+    )
+    (scratch / "missing.qq").write_text(
+        imports + "main():\n _=E.bad(absent)\n _=E.pick<uint>(true)\n", encoding="utf-8"
+    )
+    for exe in exes:
+        result = run(exe, "run", "-t", "interp", "priority.qq")
+        if result != (39, "", ""):
+            raise AssertionError((exe, result))
+    for flags in ((), ("--safety-cfg-cutover",)):
+        results = [run(exe, "check", "--json", *flags, "missing.qq") for exe in exes]
+        if any(result != results[0] for result in results):
+            raise AssertionError((flags, results))
+        status, stdout, stderr = results[0]
+        rows = [(d["code"], d["line"], d["col"]) for d in json.loads(stdout)["errors"]]
+        if (status, stderr, rows) != (1, "", [("E107", 4, 6), ("E108", 4, 10), ("E107", 5, 6)]):
+            raise AssertionError(results)
+
     (scratch / "ptr_effect.qq").write_text('main(): _="x".ptr()\n', encoding="utf-8")
     for flags in ((), ("--safety-cfg-cutover",)):
         results = [run(exe, "check", "--json", *flags, "ptr_effect.qq") for exe in exes]

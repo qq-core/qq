@@ -142,7 +142,12 @@ impl Checker<'_> {
 
     fn check_field_call(&mut self, ctx: &mut FnCtx, base: ExprId, name: &str, call: &CallSite<'_>) -> TyId {
         let prev_d = self.diags.items.len();
-        if let Some((eid, idx)) = self.resolve_enum_field_base(call.arena, ctx, base, name, call.arena.get_expr(call.callee).1) {
+        let span = call.arena.get_expr(call.callee).1;
+        if let Some(eid) = self.resolve_enum_owner(call.arena, ctx, base, name, span) {
+            let Some((_, idx)) = self.checked_variant(ctx, eid, name, span) else {
+                return self.check_args_untyped(ctx, call);
+            };
+            self.non_generic(ctx, call);
             return self.check_enum_ctor(ctx, eid, idx, call);
         }
         if let Some((tmi, en)) = self.resolve_generic_enum_base(call.arena, ctx, base, call.span) {

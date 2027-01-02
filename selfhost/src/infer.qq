@@ -389,22 +389,24 @@ _pending_gen(fc *FnCtx,id uint,ex *Expr,fdid,result uint) uint:
   fc.sm.fns[fc.fn_id].settled_void=true
  ty
 
-infer_gen_call(fc *FnCtx,id uint,ex Expr,tmi uint,nm str,exp uint,literal_hint bool) uint uses alloc mem io:
+infer_gen_call(fc *FnCtx,id uint,ex Expr,tmi,exp uint,literal_hint bool) uint uses alloc mem io:
+ ccall_infer_field.call_priv(fc,tmi,ex)
  sm=fc.sm;ctx=sm.ctx;kb byte[128]
- tidx=sm.gfn_map.get(pool.key_mi_buf(kb,tmi,nm,&ctx.sp)) ??0
+ tidx=sm.gfn_map.get(pool.key_mi_buf(kb,tmi,ctx.exprs[ex.a].s,&ctx.sp)) ??0
  fdid=ctx.decls[sm.gfns[tidx].decl_idx].a;fd=infer_unify.parameter_shape(ctx,fdid)
  provisional=T_VOID;use probe_args=Vec<uint>{}
  targs=_infer_targs(fc,id,&ex,&fd,exp,tmi,&provisional,literal_hint,true,&probe_args,fdid) else {
-  if probe_args.len!=0: _probe_named_call(fc,id,ex,tmi,nm,probe_args.take())
+  if probe_args.len!=0: _probe_named_call(fc,id,ex,tmi,probe_args.take())
   return _pending_gen(fc,id,&ex,fdid,provisional)
  }
- fid=ccall.inst_fn_c(fc,tmi,nm,targs,ex.file,ex.line,ex.col)
+ fid=mono.inst_fn(fc.sm,tmi,fc.sm.ctx.exprs[ex.a].s,targs,ex.file,ex.line,ex.col,fc.report)
  if fid==NO: return ccall.check_args_err(fc,ex)
  fc.sm.einfo[ex.a].rk=RK_FN;fc.sm.einfo[ex.a].r1=fid
  ccall.finish_fn_call(fc,id,ex,fid,exp)
 
-_probe_named_call(fc *FnCtx,id uint,ex Expr,tmi uint,nm str,args Vec<uint>,rid uint=NO,tmpl uint=NO) uses alloc mem io:
+_probe_named_call(fc *FnCtx,id uint,ex Expr,tmi uint,args Vec<uint>,rid uint=NO,tmpl uint=NO) uses alloc mem io:
  sm=fc.sm;old=sm.in_named_probe;sm.in_named_probe=true
+ nm=sm.ctx.exprs[ex.a].s
  fid=if rid==NO: mono.inst_fn(sm,tmi,nm,args,ex.file,ex.line,ex.col,false) else:
   mono.lookup_method(sm,rid,nm,args,ex.file,ex.line,ex.col,false,tmpl)
  sm.in_named_probe=old
@@ -419,8 +421,8 @@ _probe_errors(sm *Sema,id,fid uint):
   sm.einfo[id].fallible=true;sm.einfo[id].err_s=f.err_s;sm.einfo[id].err_n=f.err_n
 
 try_infer_method_call(fc *FnCtx,id uint,ex Expr,rid uint,is_self bool,
- nm str,exp uint,literal_hint bool) uint uses alloc mem io:
- tidx=mono.method_template(fc.sm,rid,nm)
+ exp uint,literal_hint bool) uint uses alloc mem io:
+ tidx=mono.method_template(fc.sm,rid,fc.sm.ctx.exprs[ex.a].s)
  if tidx==NO: return NO
  tmpl=fc.sm.gmethods[tidx];tmi=tmpl.module
  fdid=fc.sm.ctx.decls[tmpl.decl_idx].a;fd=infer_unify.parameter_shape(fc.sm.ctx,fdid)
@@ -440,30 +442,12 @@ try_infer_method_call(fc *FnCtx,id uint,ex Expr,rid uint,is_self bool,
   rn=ctx.decls[di].b
  provisional=T_VOID;use probe_args=Vec<uint>{}
  targs=_infer_targs(fc,id,&ex,&fd,exp,tmi,&provisional,literal_hint,false,&probe_args,fdid,rs,rn) else {
-  if probe_args.len!=0: _probe_named_call(fc,id,ex,tmi,nm,probe_args.take(),rid,tidx)
+  if probe_args.len!=0: _probe_named_call(fc,id,ex,tmi,probe_args.take(),rid,tidx)
   return _pending(fc,&ex,provisional)
  }
- mfid=ccall.lookup_method_c(fc,rid,nm,targs,ex.file,ex.line,ex.col,tidx)
+ mfid=mono.lookup_method(fc.sm,rid,fc.sm.ctx.exprs[ex.a].s,targs,ex.file,ex.line,ex.col,fc.report,tidx)
  if mfid==NO: return ccall.check_args_err(fc,ex)
  ccall_infer_field.finish_method(fc,id,ex,mfid,is_self,exp)
-
-// A value with the same name takes precedence over a type or module.
-enum_base(fc *FnCtx,base uint) uint uses alloc mem io:
- sm=fc.sm;be=sm.ctx.exprs[base];tmi=fc.module;kb byte[128]
- if be.kind==EK_IDENT:
-  if fc.lookup(be.s)!=NO||cexpr.shadows_type(fc,be.s): return NO
-  if g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)): return g
-  tmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GENUM,be.file,be.line,be.col,fc.report,fc)
-  if tmi>=imports.IMP_AMBIG: return tmi
- elif be.kind==EK_FIELD:
-  tmi=reexport.prefix(fc,be.a,be.s)
-  if tmi==NO: return NO
- else: return NO
- g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)) ??NO
- if g!=NO&&imports.hidden(sm.ctx,fc.module,tmi,be.s):
-  mono.check_priv(sm,fc.module,tmi,be.s,be.file,be.line,be.col,fc.report)
-  return imports.IMP_AMBIG
- g
 
 enum_call(fc *FnCtx,id uint,ex Expr,g,exp uint) uint uses alloc mem io:
  if g==imports.IMP_AMBIG: return ccall.check_args_err(fc,ex)

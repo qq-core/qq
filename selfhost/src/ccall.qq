@@ -34,29 +34,30 @@ _local_callee(fc *chk.FnCtx,name str) bool:
  fc.lookup(name)!=NO || (fc.cap_n!=0 && closure.lookup_capture(fc,name)!=NO) || implicit_field(fc,name,true)!=NO
 
 // An uninstantiated method of a generic receiver may have no type parameters of its own.
-_has_method(fc *chk.FnCtx,name str) bool:
+_has_method(fc const *chk.FnCtx,name str) bool:
  if fc.recv==NO: return false
- kb byte[128]
- fc.sm.method_map.has(pool.key_mi_buf(kb,fc.recv,name,&fc.sm.ctx.sp)) || mono.method_template(fc.sm,fc.recv,name)!=NO
+ use key=pool.LookupKey{}
+ fc.sm.method_map.has(key.make(fc.recv,name))||mono.method_template(fc.sm,fc.recv,name)!=NO
 
 // Resolve the callable first. Restricting import lookup to generics would skip a nearer
 // ordinary function or an ambiguity that check_expr_m must diagnose.
-_generic_module(fc *chk.FnCtx,ce Expr) uint:
- sm=fc.sm
- mi=if imports.has_sym(sm,fc.module,ce.s,imports.PK_CALLABLE): fc.module else: imports.resolve_imported(sm,fc.module,ce.s,imports.PK_CALLABLE,ce.file,ce.line,ce.col,false)
- if mi<imports.IMP_AMBIG && imports.has_sym(sm,mi,ce.s,imports.PK_GFN): mi else: NO
+_generic_module(fc const *chk.FnCtx,name str) uint:
+ mi=fc.module
+ if !imports.has_sym(fc.sm,mi,name,imports.PK_CALLABLE):
+  mi=imports.imported(fc.sm,mi,name,imports.PK_CALLABLE)
+ if mi<imports.IMP_AMBIG&&imports.has_sym(fc.sm,mi,name,imports.PK_GFN): mi else: NO
 
 _infer_bare_call(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint,gf,gm bool) ?uint uses alloc mem io:
  cid=ex.a
  if _local_callee(fc,fc.sm.ctx.exprs[cid].s): return none
  if gm:
-  mt=infer.try_infer_method_call(fc,id,ex,fc.recv,true,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+  mt=infer.try_infer_method_call(fc,id,ex,fc.recv,true,exp,literal_hint)
   if mt!=NO: return mt
  if gf:
-  ce=fc.sm.ctx.exprs[cid]
-  if !_has_method(fc,ce.s):
-   mi=_generic_module(fc,ce)
-   if mi!=NO: return infer.infer_gen_call(fc,id,ex,mi,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+  name=fc.sm.ctx.exprs[cid].s
+  if !_has_method(fc,name):
+   mi=_generic_module(fc,name)
+   if mi!=NO: return infer.infer_gen_call(fc,id,ex,mi,exp,literal_hint)
  none
 
 check_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint,literal_hint bool) uint uses alloc mem io:
@@ -138,27 +139,28 @@ _check_gen_call(fc *chk.FnCtx,site CallSite,ex Expr,exp uint) uint:
    if fc.report:
     args=type_args(fc,ex)
     args.close()
-  gtmi=_generic_module(fc,fc.sm.ctx.exprs[cid])
+  gtmi=_generic_module(fc,fc.sm.ctx.exprs[cid].s)
  elif kind==EK_FIELD:
   base=fc.sm.ctx.exprs[cid].a
-  if fc.sm.genums.len!=0:
-   g=infer.enum_base(fc,base)
-   if g!=NO: return infer.enum_call(fc,site.id,ex,g,NO)
+  if ty=ccall_infer_field.field_ctor(fc,site.id,ex,exp): return ty
   mi=reexport.prefix(fc,base,fc.sm.ctx.exprs[cid].s)
   if mi==NO: return ccall_infer_field.explicit(fc,site,ex,exp)
   if imports.has_sym(fc.sm,mi,fc.sm.ctx.exprs[cid].s,imports.PK_GFN): gtmi=mi
  if gtmi!=NO:
+  ccall_infer_field.call_priv(fc,gtmi,ex)
   args=type_args(fc,ex)
-  fid=inst_fn_c(fc,gtmi,fc.sm.ctx.exprs[cid].s,args,ex.file,ex.line,ex.col)
+  fid=mono.inst_fn(fc.sm,gtmi,fc.sm.ctx.exprs[cid].s,args,ex.file,ex.line,ex.col,fc.report)
   if fid==NO: return check_args_err(fc,ex)
   fc.sm.einfo[ex.a].rk=RK_FN
   fc.sm.einfo[ex.a].r1=fid
   return finish_fn_call(fc,site.id,ex,fid)
- ct=check_expr_m(fc,ex.a,NO,1|MODE_EXPLICIT)
+ ct=check_expr_m(fc,ex.a,NO,1|MODE_EXPLICIT,site)
  k=fc.sm.einfo[ex.a].rk
  if k in RK_FN,RK_EXTERN:
   non_generic(fc,ex)
-  fid=fc.sm.einfo[ex.a].r1
+  fid=fc.sm.einfo[cid].r1
+  mi=if k==RK_FN: fc.sm.fns[fid].module else: fc.sm.externs[fid].module
+  ccall_infer_field.call_priv(fc,mi,ex)
   return if k==RK_FN: finish_fn_call(fc,site.id,ex,fid) else: _finish_ext_call(fc,site.id,ex,fid)
  value=k in RK_LOCAL,RK_CAPTURE,RK_GLOBAL,RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD
  ccall_infer_field.reject_type_args(fc,ex,ct,value)

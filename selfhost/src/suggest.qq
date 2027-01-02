@@ -362,15 +362,21 @@ member(fc *chk.FnCtx,id,bt uint,call bool,expected uint,
   return
  _report(fc.sm.ctx,fc.sm.ctx.exprs[id],c,"E109",prefix.as_str(),end)
 
-variant(fc *chk.FnCtx,ex Expr,eid uint) uses io mem alloc:
- c=Choice{want=ex.s}; sm=fc.sm; end="'"
+variant(fc const *chk.FnCtx,id,eid uint,want str="") uses io mem alloc:
+ c=Choice{want=if want.len==0: fc.sm.ctx.exprs[id].s else: want}
+ sm=fc.sm
+ end="'"
  if eid!=NO:
   mi=imports.visible_enum_module(sm,fc.module,eid)
   if mi!=NO:
    en=&sm.enums[eid]
    for i..en.v_n: c=_add(c,sm.evars[en.v_s+i].name)
-   if _needs_guide(c): end=std_suffix(sm.ctx,std_name(sm.ctx,mi))
- _report(sm.ctx,ex,c,"E107","unknown enum variant '",end)
+   if _needs_guide(c):
+    nm=std_name(sm.ctx,mi)
+    hint=std_suffix(sm.ctx,nm)
+    _report(sm.ctx,sm.ctx.exprs[id],Choice{},"E107","unknown enum variant '",hint)
+    return
+ _report(sm.ctx,sm.ctx.exprs[id],c,"E107","unknown enum variant '",end)
 
 ctor(fc const *chk.FnCtx,id,decl uint) uses io mem alloc:
  ctx=fc.sm.ctx

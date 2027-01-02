@@ -309,6 +309,14 @@ capture() { pick=4; cb=move || { pick(1) }; cb() }
     Case("explicit_callee_variant", "cap", "check", "err:E107", """enum Pick<T>: some(T),empty
 main(): _=Pick.missing<Unknown>(1)
 """, must_not_contain_re=r"E102", selfhost_strict=True),
+    Case("explicit_variant_concrete", "cap", "check", "err:E111", """enum Pick: some(uint),empty
+main():
+ _=Pick.some<uint>(1)
+ _=Pick.empty<Missing>()
+""", min_count=2, allow_extra=("E102",), must_contain=("non-generic call", "Missing"), selfhost_strict=True),
+    Case("explicit_variant_specialized", "cap", "check", "err:E111", """enum Pick<T>: some(T),empty
+main(): _=Pick<uint>.some<byte>(false)
+""", allow_extra=("E116",), must_contain=("non-generic call", "bool", "uint"), selfhost_strict=True),
     Case("explicit_callee_interface", "cap", "check", "err:E116", """extern struct Handle
 iface Action:
  run(n uint) uint
