@@ -1,0 +1,136 @@
+/// Replay a descending byte search one iteration at a time. The cursor
+/// starts at the length and only the preceding byte may be inspected.
+import mir2/ir
+import mir2/types: U8,U64,BOOL
+import mir2/signatures: Signatures
+import mir2/verify
+import x64_asm: Asm,RAX,RDI,RDX,CC_E,CC_NE
+
+// Keep byte literals and booleans at their numeric values.
+const CURSOR=256
+const PREVIOUS=257
+const VIEW=258
+const ADDRESS=259
+const DATA=260
+const LENGTH=261
+const UNKNOWN=262
+
+struct Path:
+ m const *ir.Mir
+ empty,hit bool
+ cmp uint
+ values uint[64]
+
+Path.literal(id,n uint) bool: m.code[id].op==ir.LIT&&values[id]==n
+
+Path.step(id uint) ?uint:
+ v=m.code[id]
+ match v.op:
+  ir.LIT:
+   if v.x>255||!(v.ty in U8,U64,BOOL): return none
+   return v.x
+  ir.VIEW_ARG: return VIEW
+  ir.VIEW_LEN:
+   if values[v.x]!=VIEW: return none
+   return LENGTH
+  ir.PLACE_INDEX:
+   p=m.places[v.x]
+   if empty||!p.formal||!p.read_only||p.root!=0||values[p.base]!=VIEW||values[p.item]!=PREVIOUS: return none
+   return ADDRESS
+  ir.LOAD:
+   if v.ty!=U8||values[v.x]!=ADDRESS: return none
+   return DATA
+  ir.SUB:
+   if empty||values[v.x]!=CURSOR||!literal(v.y,1): return none
+   return PREVIOUS
+  ir.ADD:
+   if values[v.x]!=PREVIOUS||!literal(v.y,1): return none
+   return CURSOR
+  ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE:
+   if values[v.x]==CURSOR&&literal(v.y,0):
+    if v.op in ir.GT,ir.NE: return (!empty) as uint
+    if v.op in ir.LE,ir.EQ: return empty as uint
+   if values[v.x]!=DATA||m.code[v.y].op!=ir.LIT||values[v.y]>255||cmp!=0: return none
+   cmp=id
+   return hit as uint
+  _: return none
+
+// The zero case must return zero without a load. For a positive cursor
+// each outcome either returns it or passes its predecessor to the header.
+Path.stop(header uint) ?bool:
+ // Exhaustion can follow a nonempty input. The original length stays
+ // distinct from the cursor, even when the cursor has reached zero.
+ for i..values.len: values[i]=UNKNOWN
+ values[0]=VIEW
+ values[1]=LENGTH
+ at=header
+ values[m.blocks[header].first]=CURSOR
+ while true:
+  b=m.blocks[at]
+  for i in b.first+b.params..b.end:
+   u=step(i) else: return none
+   values[i]=u
+  t=b.term
+  if t.kind==ir.RET:
+   result=values[t.value]
+   if result!=CURSOR&&!(empty&&result==0): return none
+   return true
+  e=t.yes
+  if t.kind==ir.BRANCH:
+   cond=values[t.value]
+   if cond>1: return none
+   if cond==0: e=t.no
+  elif t.kind!=ir.JUMP: return none
+  if e.target==header:
+   if empty||e.count!=1||values[m.args[e.first]]!=PREVIOUS: return none
+   return false
+  // Forward edges keep the source arguments disjoint from the new parameters.
+  if e.target<=at: return none
+  at=e.target
+  first=m.blocks[at].first
+  for i..e.count:
+   u=values[m.args[e.first+i]]
+   if u==UNKNOWN: return none
+   values[first+i]=u
+ none
+
+_plan(m const *ir.Mir) ?(uint,uint):
+ entry=m.blocks[0]
+ e=entry.term.yes
+ if entry.params!=0||entry.end!=2||entry.term.kind!=ir.JUMP||e.count!=1||m.args[e.first]!=1: return none
+ for v in m.views:
+  if !v.formal||!v.read_only||v.root!=0||v.element!=U8: return none
+ zero=Path{=m empty=true}
+ if zero.stop(e.target)!=true: return none
+ yes=Path{=m hit=true}
+ no=Path{=m}
+ hit=yes.stop(e.target) else: return none
+ miss=no.stop(e.target) else: return none
+ if hit==miss||yes.cmp==0||yes.cmp!=no.cmp: return none
+ v=m.code[yes.cmp]
+ cc=mirv2_x64_emit.condition(v.op,false) else: return none
+ (m.code[v.y].x,if hit: cc else: cc^1)
+
+pkg emit(a *Asm,m const *ir.Mir,t const *Signatures,fid uint) bool uses alloc:
+ if m.blocks.len<3||m.code.len>64||m.places.len!=1||m.calls.len!=0||m.slots.len!=0: return false
+ if m.result!=U64||m.fallible||m.code.len<2: return false
+ if m.code[0].op!=ir.VIEW_ARG||m.code[1].op!=ir.VIEW_LEN||m.code[1].x!=0: return false
+ if verify.check_body(m,t,fid)!=none||t.entries[fid].params.count!=1: return false
+ key,stop=_plan(m) else: return false
+ a.load(RAX,RDI,8,8)
+ a.test_(RAX,RAX)
+ a.jcc_rel8(CC_E,0)
+ empty=a.pos()
+ a.load(RDX,RDI,0,8)
+ top=a.pos()
+ a.u8(0x80)
+ a.sib_rm(7,RDX,RAX,0,-1)
+ a.u8(key)
+ a.jcc_rel8(stop,0)
+ found=a.pos()
+ a.sub_i(RAX,1)
+ a.jcc_pos(CC_NE,top)
+ a.code[found-1]=(a.pos()-found) as byte
+ a.code[empty-1]=(a.pos()-empty) as byte
+ a.ret_()
+ true

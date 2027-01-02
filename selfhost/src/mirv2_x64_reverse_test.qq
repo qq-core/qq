@@ -1,0 +1,133 @@
+import ast
+import mir2/ir
+import mir2/signatures: VIEW_SHARED
+import mir2/types: U8,U64,BOOL
+import mir2/verify
+import x64_asm: Asm,Fix,FX_TRAP
+
+test "MirV2 proves each reverse read and distinguishes the cursor from the byte index":
+ src=r"trim(s str) uint:
+ i=s.len
+ while i>0&&s[i-1]=='/': i--
+ i
+seek(s str) uint:
+ i=s.len
+ while i>0 {i--;if s[i]=='/': return i+1}
+ 0
+skip(s const []byte) uint:
+ i=s.len
+ while i!=0&&s[i-1]<=32: i--
+ i
+past(s str) uint:
+ i=s.len
+ while i>0&&s[i]=='/': i--
+ i
+bad(s str) uint:
+ i=s.len
+ while i>0 {i--;if s[i]=='/': return i}
+ 0
+step(s str) uint:
+ i=s.len
+ while i>0&&s[i-1]=='/': i-=2
+ i
+miss(s str) uint:
+ i=s.len
+ while i>0 {i--;if s[i]=='/': return i+1}
+ 1
+length(s str) uint:
+ i=s.len
+ while i>0 {i--;if s[i]=='/': return i+1}
+ s.len
+different(s str) uint:
+ i=s.len
+ while i!=s.len {i--;if s[i]=='/': return i+1}
+ 0
+main() uses io:
+ f fn(str) uint=trim
+ g fn(str) uint=seek
+ h fn(const []byte) uint=skip
+ s=arg(1)
+ print_u(f(s))
+ print_u(g(s))
+ print_u(h(s))
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="reverse.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use ends=vec.filled<uint>(sm.fns.len,64)
+ use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ bounds=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=8}
+ count=0
+ for i..sm.fns.len:
+  name=sm.fns[i].name
+  ok=name in "trim","seek","skip"
+  if !ok&&!(name in "past","bad","step","miss","length","different"): continue
+  count++
+  use body=mirv2_x64.select(&sm,&c,i,text,[bounds]) else:
+   assert(!ok)
+   continue
+  assert(ok&&body.fixes.len==0)
+  assert(mirv2_x64.select(&sm,&c,i,text[..body.code.len],[bounds])==none)
+ assert(count==9)
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==3)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+// Substitute the input length for either zero in a reverse search.
+// A direct cross-block reference also tests the verifier boundary.
+enum Source: literal,entry,reread,carried
+
+_search(source Source,compare bool) ir.Mir uses alloc:
+ m=ir.Mir{result=U64}
+ loc=ir.SourceLoc{line=5 col=3}
+ desc=ir.View{formal=true read_only=true element=U8}
+ carry=source==Source.carried
+ entry=m.start([])
+ v=m.view(ir.VIEW_ARG,desc)
+ n=m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=v})
+ first=if carry: m.edge(1,[n,n]) else: m.edge(1,[n])
+ m.finish(entry,ir.Term{kind=ir.JUMP yes=first})
+ header=if carry: m.start([U64,U64]) else: m.start([U64])
+ pos=m.blocks[header].first
+ length=n
+ if carry: length=pos+1
+ if source==Source.reread:
+  base=m.view(ir.VIEW_ARG,desc)
+  length=m.add(ir.Inst{op=ir.VIEW_LEN ty=U64 x=base})
+ zero=m.add(ir.Inst{op=ir.LIT ty=U64})
+ if source==Source.literal: length=zero
+ guard=m.add(ir.Inst{op=ir.NE ty=BOOL x=pos y=if compare: length else: zero})
+ next=if carry: m.edge(2,[pos,length]) else: m.edge(2,[pos])
+ stop=m.edge(3,[if compare: zero else: length])
+ m.finish(header,ir.Term{kind=ir.BRANCH value=guard yes=next no=stop})
+ body=if carry: m.start([U64,U64]) else: m.start([U64])
+ cur=m.blocks[body].first
+ one=m.add(ir.Inst{op=ir.LIT ty=U64 x=1})
+ prev=m.add(ir.Inst{op=ir.SUB ty=U64 x=cur y=one})
+ view=m.view(ir.VIEW_ARG,desc)
+ p=ir.Place{formal=true read_only=true ty=U8 base=view item=prev}
+ at=m.place(ir.PLACE_INDEX,p,loc)
+ x=m.add(ir.Inst{op=ir.LOAD ty=U8 x=at})
+ key=m.add(ir.Inst{op=ir.LIT ty=U8 x=47})
+ found=m.add(ir.Inst{op=ir.EQ ty=BOOL =x y=key})
+ hit=m.edge(3,[cur])
+ miss=if carry: m.edge(1,[prev,cur+1]) else: m.edge(1,[prev])
+ m.finish(body,ir.Term{kind=ir.BRANCH value=found yes=hit no=miss})
+ exit=m.start([U64])
+ m.finish(exit,ir.Term{kind=ir.RET value=m.blocks[exit].first})
+ m
+
+test "reverse search needs a zero guard and a zero result after the final miss":
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[U8],[VIEW_SHARED],U64))
+ for source in [Source.literal,Source.entry,Source.reread,Source.carried]:
+  for compare in [false,true]:
+   use m=_search(source,compare)
+   assert((verify.check_body(&m,&t,0)==none)==(source!=Source.entry))
+   use a=Asm{}
+   assert(mirv2_x64_reverse.emit(&a,&m,&t,0)==(source==Source.literal))
+   assert((a.pos()>0)==(source==Source.literal))
