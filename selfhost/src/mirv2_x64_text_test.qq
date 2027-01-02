@@ -220,3 +220,33 @@ main() uses io:
  f fn(str) byte=code
  print_u(f(arg(1)) as uint)
 "#,1)
+
+test "four-byte text keys with bit 31 set use exact immediate comparisons":
+ use ctx=ast.ctx_new()
+ src=r#"code(s str) byte:
+ if s=="\0\0\0\x80": return 1
+ if s=="\x7f\xff\xff\xff": return 2
+ if s=="\x80\xff\xff\xff": return 3
+ if s=="\xff\xff\xff\xff": return 4
+ if s=="\xff\xff\xff\x7f": return 5
+ 0
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+"#
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="width.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use end=vec.filled<uint>(sm.fns.len,256)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use c=mirv2_x64.declare(&sm,pos[..],end[..],pos[..],pos[..])
+ use a=x64_asm.Asm{}
+ for i..256: a.u8(0x90)
+ for id..sm.fns.len:
+  if sm.fns[id].name!="code": continue
+  use body=mirv2_x64.select(&sm,&c,id,a.code.as_str(),[]) else: trap()
+  text=body.code.as_str()
+  assert(str.contains(text,"\x3d\0\0\0\x80")&&str.contains(text,"\x3d\x7f\xff\xff\xff"))
+  assert(str.contains(text,"\x83\xf8\x80")&&str.contains(text,"\x83\xf8\xff"))
+  assert(!str.contains(text,"\x48\x39\xd0"))
+  return
+ trap()

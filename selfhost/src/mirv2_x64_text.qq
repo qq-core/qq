@@ -96,7 +96,15 @@ _group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,
  if rest==0:
   _load(a,off,left)
   for i in first..end:
-   _compare(a,d.word(i,j),reuse,i,off,left,pool)
+   bits=d.word(i,j)
+   // A four-byte load clears the high half of RAX. Compare EAX to avoid
+   // sign extension of bit 31. Keep multiword layout choices unchanged.
+   if left==4&&bits>0x7fffffff&&d.keys[d.keys.len-1].size<=8:
+    if bits>=0xffffff80: mirv2_x64_record_inputs.literal_cmp(a,RAX,4,bits)
+    else:
+     a.u8(0x3d) // cmp eax, imm32
+     a.u32(bits)
+   else: _compare(a,bits,reuse,i,off,left,pool)
    reuse=0
    hits[i]=a.jcc_rel32(CC_E)
   return
