@@ -116,8 +116,8 @@ class LinksOutputTest(unittest.TestCase):
     expected = b'{"links":[{"href":"a&b"}],"fields":[]}'
 
     def measure(self, *rows):
-        results = [subprocess.CompletedProcess([], 0, row, b"") for row in rows]
-        with patch.object(runner.subprocess, "run", side_effect=results):
+        results = [(subprocess.CompletedProcess([], 0, row, b""), 1) for row in rows]
+        with patch.object(runner, "timed_run", side_effect=results):
             return runner.measure({"qq": ["qq"]}, Path("links"), self.expected, [["qq"]] * len(rows))
 
     def test_warmup_refuses_ambiguous_fields_and_other_encodings(self):

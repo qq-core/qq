@@ -109,6 +109,39 @@ def check_shared_rounds():
         raise RuntimeError(f"missing runtime comparisons: {seen}")
 
 
+def check_exit_wait():
+    if os.name != "posix":
+        return
+    import subprocess
+    from agent_cost import compare_langs
+    from apps import run as apps
+
+    # The last read can reach EOF before the process is waitable. Reject polling without a wall clock threshold.
+    wait = subprocess.Popen.wait
+
+    def blocking(child, timeout=None):
+        if timeout is not None:
+            raise RuntimeError("timed wait can count polling sleeps after output closes")
+        return wait(child)
+
+    emit = [sys.executable, "-IS", "-c", "print(42)"]
+    with patch.object(subprocess.Popen, "wait", blocking):
+        apps.measure({"qq": emit}, Path("terrain"), b"42\n", [["qq"]])
+        compare_langs.timed_runs({"qq": emit}, [["qq"]], warmup=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            cmd = [sys.executable, "-IS", "-c", "import pathlib, sys\npathlib.Path(sys.argv[1]).touch()", output]
+            compare_langs.timed_builds({"qq": (cmd, output)}, [["qq"]], {})
+
+    from measure import timed_run
+    close = "import os, time\nos.close(1)\nos.close(2)\ntime.sleep(5)"
+    try:
+        timed_run([sys.executable, "-IS", "-c", close], timeout=0.1)
+    except subprocess.TimeoutExpired:
+        return
+    raise RuntimeError("process deadline lost after pipe EOF")
+
+
 def check_kernel_reports():
     # A possible leak can leave the compiler exit status and the top-level ok flag unchanged.
     clean = dict(ok=True, root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, ownership_errors=0, possible_leaks=0)
@@ -158,6 +191,7 @@ if source.is_file():
 def main() -> None:
     check_compiler_flags()
     check_kernel_reports()
+    check_exit_wait()
     check_shared_rounds()
     with tempfile.TemporaryDirectory(prefix="qq-measure-") as directory:
         root = Path(directory)

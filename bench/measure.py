@@ -11,6 +11,7 @@ True
 import os
 import platform
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -115,6 +116,41 @@ def run(cmd, cwd=ROOT, env=None, ok_codes=(0,), *, text=True):
             msg = msg.decode(errors="replace")
         raise RuntimeError(f"{msg}\nExit {p.returncode}: {' '.join(map(str, cmd))}".strip())
     return p
+
+
+def timed_run(cmd, *, cwd=None, env=None, check=True, timeout=60):
+    """Time a CLI process through exit, including startup and both output pipes."""
+    # POSIX timed waits can add milliseconds of polling sleep after the last read.
+    # In these single-threaded drivers, bound the blocking wait with a separate alarm.
+    def expired(signum, frame):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    alarm = os.name == "posix"
+    if alarm:
+        if signal.getitimer(signal.ITIMER_REAL)[0] or signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, ()):
+            raise RuntimeError("Benchmark timing requires an available, unblocked alarm")
+        previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        start = time.perf_counter_ns()
+        with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                if alarm:
+                    signal.setitimer(signal.ITIMER_REAL, timeout)
+                out, err = child.communicate(timeout=None if alarm else timeout)
+            except BaseException:
+                child.kill()
+                raise
+            finally:
+                if alarm:
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+        elapsed = time.perf_counter_ns() - start
+    finally:
+        if alarm:
+            signal.signal(signal.SIGALRM, previous)
+    result = subprocess.CompletedProcess(cmd, child.returncode, out, err)
+    if check:
+        result.check_returncode()
+    return result, elapsed
 
 
 def bench(cmd, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True):

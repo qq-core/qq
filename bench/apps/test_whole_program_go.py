@@ -135,8 +135,8 @@ class ReferenceEnvironmentTest(unittest.TestCase):
             return SimpleNamespace(stdout=b"result", returncode=0)
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(os, "environ", parent), \
-                patch.object(runner.subprocess, "run", run), \
-                patch.object(runner.time, "perf_counter_ns", return_value=0):
+                patch.object(runner, "timed_run", lambda *a, **kw: (run(*a, **kw), 1)), \
+                patch.object(runner.subprocess, "run", run):
             path = Path(tmp) / "stacks"
             commands = {"qq": ["qq"], "Go": ["go"]}
             runner.measure(commands, path, b"result", [["qq", "Go"], ["Go", "qq"]])

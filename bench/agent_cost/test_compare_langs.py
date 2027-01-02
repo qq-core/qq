@@ -81,8 +81,8 @@ class ReportTests(unittest.TestCase):
 
     def test_inconsistent_output(self):
         for outputs, warmup in (((b"1", b"2"), 0), ((b"42\n", b" 42\t"), 0), ((b"42\n", b"42\r\n"), 1)):
-            runs = [subprocess.CompletedProcess([], 0, out) for out in outputs]
-            with self.subTest(outputs=outputs, warmup=warmup), patch("subprocess.run", side_effect=runs), \
+            runs = [(subprocess.CompletedProcess([], 0, out), 1) for out in outputs]
+            with self.subTest(outputs=outputs, warmup=warmup), patch.object(compare, "timed_run", side_effect=runs), \
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
                 compare.timed_runs({"qq": ["fixture"]}, [("qq",), ("qq",)], warmup)
 
@@ -127,6 +127,7 @@ class ReportTests(unittest.TestCase):
                 patch.object(compare, "qq_build_receipt", return_value={}), \
                 patch.object(compare, "file_sha256", return_value="fixture"), \
                 patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
+                patch.object(compare, "timed_run", lambda *a, **kw: (invoke(*a, **kw), 1)), \
                 patch("subprocess.run", side_effect=invoke):
             return compare.run_suite("qq", compile_runs=compile_runs, exec_runs=runs, warmup=warmup), builds
 
@@ -292,13 +293,14 @@ class ReportTests(unittest.TestCase):
                     patch.object(
                         compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)
                     ), \
+                    patch.object(compare, "timed_run", lambda *a, **kw: (invoke(*a, **kw), 1)), \
                     patch.object(compare, "stripped_size", side_effect=strip), \
                     patch("shutil.which", return_value=None), patch("subprocess.run", side_effect=invoke) as runner:
                 data = compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0, strip_tool=tool)
                 self.assertTrue(data["tasks"])
                 self.assertEqual(data["meta"]["suite_source_revision"], "a" * 40)
                 count = len(data["tasks"])
-                self.assertEqual(runner.call_count, 4 * count + 1)
+                self.assertEqual(runner.call_count, 2 * count + 1)
                 self.assertEqual(builds[count:], [cmd + ["--receipt", "-"] for cmd in builds[:count]])
                 expected = ["build", "run"] * count + ["receipt"] * count
                 self.assertEqual(events, expected + (["strip"] * count if tool else []))

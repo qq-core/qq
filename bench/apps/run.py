@@ -9,7 +9,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,7 +17,7 @@ sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
 from measure import (GO_RUNTIME_UNSET, PYTHON_FLAGS, ROOT, RUN_A64, cpu_affinity, cpu_model, go_build_env,
-                     go_runtime_env, require_tools, round_orders, run)
+                     go_runtime_env, require_tools, round_orders, run, timed_run)
 from apps import fixtures
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
@@ -64,9 +63,7 @@ def measure(commands, path, expected, orders):
     for i, order in enumerate(orders):
         for lang in order:
             cmd = [*commands[lang], path]
-            start = time.perf_counter_ns()
-            result = subprocess.run(cmd, check=False, capture_output=True, cwd=ROOT, timeout=60, env=child)
-            ns = time.perf_counter_ns() - start
+            result, ns = timed_run(cmd, check=False, cwd=ROOT, env=child)
             if i == 0 and path.name == "links" and not result.returncode:
                 # Object key order and escape spellings vary. Freeze each verified serialization.
                 if parse_links(result.stdout, lang) != parse_links(expected, "fixture"):

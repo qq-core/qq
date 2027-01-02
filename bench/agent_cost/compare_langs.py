@@ -10,20 +10,19 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ == "bench.agent_cost":
     from ..measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
-                           cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders)
+                           cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders, timed_run)
     from ..verify_receipts import unique_fields
     from .compare_report import render_markdown
 else:
     if not __package__:
         sys.path.insert(0, str(ROOT / "bench"))
     from measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
-                         cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders)
+                         cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders, timed_run)
     from verify_receipts import unique_fields
     from agent_cost.compare_report import render_markdown
 
@@ -116,9 +115,7 @@ def timed_runs(commands, order, warmup):
     for i, keys in enumerate(order):
         for key in keys:
             cmd = commands[key]
-            start = time.perf_counter_ns()
-            result = subprocess.run(cmd, env=child, capture_output=True, check=True, timeout=60)
-            elapsed = time.perf_counter_ns() - start
+            result, elapsed = timed_run(cmd, env=child)
             if i >= warmup:
                 samples[key].append(elapsed)
             prior = outputs.setdefault(key, result.stdout)
@@ -137,16 +134,15 @@ def timed_builds(builds, order, env):
             cmd, output = builds[key]
             output.unlink(missing_ok=True)
             options = {"cwd": ROOT, "env": environments[key]} if key in environments else {"env": reference_env}
-            start = time.perf_counter_ns()
             try:
-                subprocess.run(cmd, capture_output=True, check=True, timeout=60, **options)
+                _, elapsed = timed_run(cmd, **options)
             except subprocess.CalledProcessError as error:
                 if "-lz" in cmd:
                     detail = error.stderr.decode(errors="replace").strip()
                     msg = f"{cmd[0]} failed on 05_crc32. Check the zlib development files."
                     raise RuntimeError(f"{msg}\n{detail}") from error
                 raise
-            samples[key].append(time.perf_counter_ns() - start)
+            samples[key].append(elapsed)
             if not output.is_file():
                 raise ValueError(f"{cmd[0]} did not produce {output.name}")
             if number < len(order):
