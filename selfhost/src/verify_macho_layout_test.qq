@@ -46,7 +46,7 @@ test "Mach-O maps the code section at its file offset in executable text":
  assert(_reject(&b,_TEXT+48,0))
 
 test "Mach-O segments retain their distinct permissions and sizes":
- use b=_image(true,true)
+ use b=_image(true,false)
  dc=_TEXT+read_u32_le(b[..],_TEXT+4)
  data=dc+152
  link=data+152
@@ -58,7 +58,9 @@ test "Mach-O segments retain their distinct permissions and sizes":
 
 test "Mach-O distinguishes code, stubs and constant ranges":
  use b=_image(true,true)
- ro=_CODE+160
+ l=verify_macho_dyn.Layout{}
+ assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+ ro=l.data-80
  assert(_reject(&b,ro+48,read_u32_le(b[..],_CODE+48)))
  assert(_reject(&b,ro+64,a64_macho.S_ATTR_CODE))
  assert(_reject(&b,_CODE+80+52,0))
@@ -105,7 +107,7 @@ test "Mach-O signed bytes fit the signature offset with and without imports":
  limit=1<<32
  page=a64_macho.PAGE
  for n in [0,1]:
-  // At the last encodable GOT page the stub displacement still fits.
+ // Signed bytes include the page-aligned constant data after any import table.
   use l=a64_macho.compute_layout(4,n,limit-(1+n)*page,0,macho_dyn.Dylibs{})
   assert(l.le_fileoff==limit)
   if n==1: assert(a64_asm.fits21(a64_asm.adrp_pages(l.stubs_off,l.dc_off)))
@@ -113,3 +115,51 @@ test "Mach-O signed bytes fit the signature offset with and without imports":
   use prev=a64_macho.compute_layout(4,n,limit-(2+n)*page,0,macho_dyn.Dylibs{})
   assert((prev.signature_offset(page-16) ??0)==limit-16)
   assert(prev.signature_offset(page)==none)
+
+test "Mach-O text padding ends at the segment boundary":
+ for imports in [false,true]:
+  for constants in [false,true]:
+   use b=_image(imports,constants)
+   header=32+read_u32_le(b,20)
+   code=read_u32_le(b,_CODE+48)
+   if header<code: assert(_reject(&b,header,1))
+   limit=read_u32_le(b[..],_TEXT+48)
+   assert(_reject(&b,limit-4,1))
+   assert(verify_mc_a64.verify_macho(b.as_str()).ok)
+
+test "Mach-O constants occupy read-only pages after text and imports":
+ for imports in [false,true]:
+  use b=_image(imports,true)
+  l=verify_macho_dyn.Layout{}
+  assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+  seg=l.data-152
+  first=read_u32_le(b,seg+40)
+  limit=first+read_u32_le(b,seg+48)
+  end=l.text_off+l.text_sz+l.stubs_sz
+  assert(first==read_u32_le(b,_TEXT+48)+(imports as uint)*a64_macho.PAGE)
+  assert(read_u32_le(b,seg+56)==1&&read_u32_le(b,seg+60)==1)
+  assert(_reject(&b,seg+56,5))
+  assert(_reject(&b,seg+60,5))
+  assert(_reject(&b,seg+64,0))
+  assert(_reject(&b,seg+72+40,0))
+  assert(_reject(&b,seg+72+44,1))
+  assert(_reject(&b,seg+72+52,0))
+  assert(_reject(&b,end,1))
+  if imports: assert(_reject(&b,first-4,1))
+  assert(_reject(&b,limit-4,1))
+  assert(_reject(&b,first,1,signature=true))
+  assert(verify_mc_a64.verify_macho(b.as_str()).ok)
+
+test "Mach-O chained segments include the optional constants and zero alignment":
+ for constants in [false,true]:
+  use b=_image(true,constants)
+  l=verify_macho_dyn.Layout{}
+  assert(verify_macho_dyn.read(b.as_str(),&l).ok)
+  start=read_u32_le(b,l.fx+8)+32
+  assert(read_u32_le(b,start)==5+(constants as uint))
+  assert(_reject(&b,start,4))
+  assert(_reject(&b,start+12,0))
+  if constants:
+   assert(_reject(&b,start+24,1))
+   assert(_reject(&b,start+28,1))
+  assert(verify_mc_a64.verify_macho(b.as_str()).ok)

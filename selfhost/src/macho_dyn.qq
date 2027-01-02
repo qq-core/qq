@@ -154,7 +154,7 @@ pkg fixups(l const *a64_macho.MachoLayout,imps const []str,tail uint,copy_names 
  imports_off *uint) Buf uses alloc:
  n_pages=l.dc_size/a64_macho.PAGE
  // The GOT lives in __DATA_CONST after __PAGEZERO and __TEXT.
- seg_cnt=5
+ seg_cnt=5+(l.has_rodata as uint)
  got_seg=2
  sii_hdr=align_up(4+4*seg_cnt,8)
  seg_size=align_up(22+2*n_pages,4)

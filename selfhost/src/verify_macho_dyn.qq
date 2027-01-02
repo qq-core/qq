@@ -8,7 +8,7 @@ _bad(msg str,off uint) McVerifyRes: McVerifyRes{err=msg err_off=off}
 pkg struct Layout:
  dc,le,fx,sqlite,zlib,libs,stub,sym,dysym,sig uint
  siblings bool
- zero,text,data,main,dyld,uuid,version uint
+ zero,text,ro,data,main,dyld,uuid,version uint
  text_off,text_sz,stubs_off,stubs_sz,entry uint
 
 struct _ImportSymbols:
@@ -31,42 +31,57 @@ _section(d str,p uint,name,seg str,va,off,al uint) bool:
 
 // The writer places code after the complete command list. A long library list
 // can put the first instruction beyond the first page.
+// Match the zero fill emitted before the next section or segment.
+_padded(d str,start,alignment uint) ?uint:
+ end=align_up(start,alignment)
+ if end>d.len: return none
+ for b in d[start..end]:
+  if b!=0: return none
+ end
+
 _map(d str,l *Layout,end uint) McVerifyRes:
  if l.zero==0||l.text==0||l.data==0||l.le==0: return _bad("missing Mach-O segment",end)
  if !_segment(d,l.zero,"__PAGEZERO",0,TEXT_VMADDR,0,0,0,0,0): return _bad("invalid Mach-O __PAGEZERO",l.zero)
  count=read_u32_le(d,l.text+64)
- if count<1||count>3: return _bad("invalid Mach-O __TEXT section count",l.text)
- off=align_up(end,16)
+ if count!=1+((l.dc!=0) as uint): return _bad("invalid Mach-O __TEXT section count",l.text)
+ off=_padded(d,end,16) else return _bad("Mach-O section padding",end)
  for i..count:
   s=l.text+72+i*80
   size=read_u64_le(d,s+40)
-  stub=i==1&&l.dc!=0
-  name=if i==0: "__text" elif stub: "__stubs" else: "__const"
-  al=if i==0||stub: 2 else: 4
-  if al==4: off=align_up(off,16)
-  if off>d.len||size==0||size>d.len-off||!_section(d,s,name,"__TEXT",TEXT_VMADDR+off,off,al):
+  stub=i==1
+  name=if stub: "__stubs" else: "__text"
+  if off>d.len||size==0||size>d.len-off||!_section(d,s,name,"__TEXT",TEXT_VMADDR+off,off,2):
    return _bad("invalid Mach-O __TEXT section mapping",s)
   if stub:
    if size%12!=0: return _bad("invalid Mach-O stub size",s)
    l.stub=s;l.stubs_off=off;l.stubs_sz=size
   else:
-   flags=if i==0: a64_macho.S_ATTR_CODE else: 0
-   if read_u64_le(d,s+64)!=flags||read_u64_le(d,s+72)!=0: return _bad("invalid Mach-O __TEXT section flags",s)
-   if i==0:
-    if (size&3)!=0: return _bad("unaligned Mach-O code size",s)
-    l.text_off=off;l.text_sz=size
-   elif i+1!=count: return _bad("duplicate Mach-O constant section",s)
+   if read_u64_le(d,s+64)!=a64_macho.S_ATTR_CODE||read_u64_le(d,s+72)!=0: return _bad("invalid Mach-O __TEXT section flags",s)
+   if (size&3)!=0: return _bad("unaligned Mach-O code size",s)
+   l.text_off=off;l.text_sz=size
   off+=size
- off=align_up(off,PAGE)
+ off=_padded(d,off,PAGE) else return _bad("Mach-O text segment padding",off)
  if !_segment(d,l.text,"__TEXT",TEXT_VMADDR,off,0,off,PROT_RX,count,0):
   return _bad("invalid Mach-O __TEXT segment",l.text)
  if l.dc!=0:
-  span=align_up(l.stubs_sz/12*8,PAGE)
+  next=_padded(d,off+l.stubs_sz/12*8,PAGE) else return _bad("Mach-O import table padding",off)
+  span=next-off
   if span==0||!_segment(d,l.dc,"__DATA_CONST",TEXT_VMADDR+off,span,off,span,PROT_RW,1,a64_macho.SG_READ_ONLY):
    return _bad("invalid Mach-O __DATA_CONST segment",l.dc)
   if !_section(d,l.dc+72,"__got","__DATA_CONST",TEXT_VMADDR+off,off,3):
    return _bad("invalid Mach-O __got section",l.dc+72)
-  off+=span
+  off=next
+ if l.ro!=0:
+  s=l.ro+72
+  if read_u32_le(d,l.ro+64)!=1||off>=d.len: return _bad("invalid Mach-O constant mapping",l.ro)
+  size=read_u64_le(d,s+40)
+  if size==0||size>d.len-off||!_section(d,s,"__const","__RODATA",TEXT_VMADDR+off,off,4)||
+   read_u64_le(d,s+64)!=0||read_u64_le(d,s+72)!=0:
+   return _bad("invalid Mach-O __const section",s)
+  next=_padded(d,off+size,PAGE) else return _bad("Mach-O constant padding",off+size)
+  if !_segment(d,l.ro,"__RODATA",TEXT_VMADDR+off,next-off,off,next-off,PROT_R,1,0):
+   return _bad("invalid Mach-O __RODATA segment",l.ro)
+  off=next
  if off>=d.len||read_u32_le(d,l.data+64)!=1: return _bad("invalid Mach-O data mapping",l.data)
  va=TEXT_VMADDR+off
  bss=l.data+72
@@ -133,7 +148,8 @@ pkg read(d str,l *Layout) McVerifyRes uses alloc:
    if size<72||size!=72+80*read_u32_le(d,pos+64): return _bad("invalid Mach-O segment size",pos)
    if l.zero==0: l.zero=pos
    elif l.text==0: l.text=pos
-   elif l.dc==0&&l.data==0&&_name(d[pos+8..pos+24],"__DATA_CONST"): l.dc=pos
+   elif l.dc==0&&l.ro==0&&l.data==0&&_name(d[pos+8..pos+24],"__DATA_CONST"): l.dc=pos
+   elif l.ro==0&&l.data==0&&_name(d[pos+8..pos+24],"__RODATA"): l.ro=pos
    elif l.data==0: l.data=pos
    elif l.le==0: l.le=pos
    else: return _bad("unexpected Mach-O segment",pos)
@@ -250,13 +266,16 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *Layout,m const *_ImportSymbol
  pool=f+read_u32_le(d,f+12)
  fmt=read_u32_le(d,f+20)
  stride=if fmt==1: 4 else: 16
- seg=f+56
+ count=5+((l.ro!=0) as uint)
+ starts=align_up(4+4*count,8)
+ seg=f+32+starts
  if fmt==1&&l.libs>0xf0: return _bad("too many libraries for compact Mach-O ordinals",f+20)
  if !(fmt in 1,3)||read_u32_le(d,f+16)!=n||table<seg+22+2*pages||table+n*stride!=pool||pool>=f+sz:
   return _bad("invalid Mach-O chained imports table",f+8)
  // Only __DATA_CONST (segment 2) has chains, one per 16 KiB page.
- if read_u32_le(d,f+32)!=5||read_u64_le(d,f+36)!=0||read_u32_le(d,f+44)!=24||read_u64_le(d,f+48)!=0:
+ if read_u32_le(d,f+32)!=count||read_u64_le(d,f+36)!=0||read_u32_le(d,f+44)!=starts||read_u64_le(d,f+48)!=0:
   return _bad("invalid Mach-O chained segment starts",f+32)
+ if l.ro!=0&&read_u64_le(d,f+56)!=0: return _bad("invalid Mach-O chained segment padding",f+56)
  if (read_u32_le(d,seg)!=align_up(22+2*pages,4)||read_u16_le(d,seg+4)!=16384||read_u16_le(d,seg+6)!=6||
   read_u64_le(d,seg+8)!=got||read_u32_le(d,seg+16)!=0||read_u16_le(d,seg+20)!=pages):
   return _bad("invalid Mach-O chained page layout",seg)
