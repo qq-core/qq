@@ -26,6 +26,12 @@ class Case:
 
 
 CASES = (
+    Case(
+        "enum_integer_values",
+        "enum Wire: ping=-1, pong, data(uint)=0x20\nmain(): _ = Wire.pong\n",
+        ("E011", "E011"),
+        "Use 'match' to map variants to integers",
+    ),
     # Runtime bool binary arithmetic and shifts
     Case("rt_bool_add", "f(a bool, b bool) bool: a + b\nmain(): _ = f(true, false)\n", ("E116",), NUM_MSG, old_passed=True),
     Case("rt_bool_sub", "f(a bool, b bool) bool: a - b\nmain(): _ = f(true, false)\n", ("E116",), NUM_MSG, old_passed=True),

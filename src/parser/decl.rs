@@ -177,6 +177,17 @@ impl Parser<'_> {
             }
             self.expect(&TokKind::RParen, "`)`");
         }
+        if self.at(&TokKind::Eq) {
+            use TokKind::*;
+            let off = 1 + usize::from(matches!(self.peek(1).kind, Minus | Plus));
+            if matches!(self.peek(off).kind, Int(_))
+                && matches!(self.peek(off + 1).kind, Comma | Newline | Semi | Dedent | RBrace | Eof)
+            {
+                let eq = self.bump();
+                self.diags.error("E011", eq.span, "enum values are implicit. Use 'match' to map variants to integers.");
+                for _ in 0..off { self.bump(); }
+            }
+        }
         Some(EnumVariant { name, fields, span: self.span_from(vsp) })
     }
 

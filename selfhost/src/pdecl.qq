@@ -357,6 +357,11 @@ _parse_variant(p *Parser):
     _parse_field_grp(p, true)
    if p.pos == bef: p.bump()
   _=p.expect(TK_RPAREN, "`)`")
+ if p.at(TK_EQ):
+  off=if p.peek_kind(1) in TK_MINUS,TK_PLUS: 2 else: 1
+  if p.peek_kind(off)==TK_INT&&(p.peek_kind(off+1) in TK_COMMA,TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF):
+   p.perr("enum values are implicit. Use 'match' to map variants to integers.","E011")
+   p.pos+=off+1
  p.ctx.variants.push(Variant{name=vn f_s=fm f_n=p.ctx.fields.len-fm line=vt.line col=vt.col})
 
 // Grouped names are already in declaration order. Fill in their shared type.
