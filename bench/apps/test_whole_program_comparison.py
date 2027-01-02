@@ -128,7 +128,9 @@ class ComparisonScheduleTest(unittest.TestCase):
         def verified(names, rounds, rss):
             self.assertEqual(names, ["reports"])
             self.assertFalse(rss)
-            programs = {lang: dict(ns=[2_000_000] * rounds, lines=10, o200k=20) for lang in runner.LANGS}
+            programs = {lang: dict(ns=[2_000_000] * rounds, lines=10, o200k=20, prod_o200k=20)
+                        for lang in runner.LANGS}
+            programs["qq"].update(prod_o200k=12, test_o200k=8, qq_pretty_prod_o200k=15)
             task = dict(input_bytes=20, output_bytes=10, programs=programs)
             return dict(platform="test", target="native", versions={}, runs=rounds, tasks={"reports": task})
 
@@ -156,7 +158,8 @@ class ComparisonScheduleTest(unittest.TestCase):
             with self.subTest(rounds=rounds):
                 output = self.run_cli(*flags)
                 self.assertIn(f"Median of {rounds} runs", output)
-                self.assertEqual(sum(line.startswith("qq ") for line in output.splitlines()), 1)
+                rows = [line.split() for line in output.splitlines() if line.startswith("qq ")]
+                self.assertEqual(rows, [["qq", "2.00", "10", "20", "15"]])
                 report = json.loads(self.run_cli(*flags, "--json"))
                 self.assertEqual(report["comparison_schedule"], dict(complete=True, block_rounds=12))
 

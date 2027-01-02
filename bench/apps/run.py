@@ -270,13 +270,19 @@ def main():
         print(f"Verified {args.runs} {unit} per workload. Comparison requires complete {block_rounds}-round blocks.")
         return
     print(f"Median of {args.runs} runs after one warmup. Startup, input and output included.")
+    print("Both token counts use o200k_base. File counts include tests. Production counts exclude tests and use "
+          "qq fmt --pretty for qq and the checked-in formatting for other languages.")
+    columns = "{:<10} {:>10} {:>10} {:>11} {:>17}" + (" {:>11}" if args.rss else "")
     for task, info in data["tasks"].items():
         print(f"\n{task} · {info['input_bytes']:,} bytes in · {info['output_bytes']:,} reference bytes verified")
-        print("Program           Median ms   Lines   o200k_base" + ("    Peak KiB" if args.rss else ""))
+        print(columns.format("Program", "Median ms", "File lines", "File tokens", "Production tokens", "Peak KiB"))
         for lang, row in info["programs"].items():
             ms = statistics.median(row["ns"]) / 1e6
-            peak = f"{row['peak_kib']:12}" if args.rss else ""
-            print(f"{lang:<15} {ms:11.2f} {row['lines']:7} {row['o200k'] or '—':>12}{peak}")
+            key = "qq_pretty_prod_o200k" if lang == "qq" else "prod_o200k"
+            tokens = row["o200k"]
+            raw, production = ("—", "—") if tokens is None else (tokens, row[key])
+            peak = row["peak_kib"] if args.rss else ""
+            print(columns.format(lang, f"{ms:.2f}", row["lines"], raw, production, peak))
 
 
 if __name__ == "__main__":
