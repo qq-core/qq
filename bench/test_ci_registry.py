@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import ci_registry
+from ci_regressions import select_shard
 
 CI_SUITE = ()
 
@@ -57,6 +58,28 @@ class Discovery(unittest.TestCase):
         self.jobs["test_one"] = []
         with self.assertRaisesRegex(ValueError, "duplicate suite test_one"):
             self.registry.discover(self.jobs)
+
+
+class Shards(unittest.TestCase):
+    def test_different_runner_inventories(self):
+        # A runner may discover extra tools or list the same suites in another order.
+        jobs = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = ci_registry.Registry("shell driver", "seed driver", Path(tmp))
+            registry.discover(jobs)
+        first = list(select_shard(jobs, 1, 2))
+        other = ["optional_tool", *reversed(jobs)]
+        second = [name for name in select_shard(other, 2, 2) if name in jobs]
+        self.assertTrue(first and second)
+        self.assertCountEqual([*first, *second], jobs)
+        assigned = set(first)
+        self.assertEqual(first, [name for name in jobs if name in assigned])
+        self.assertEqual(second, [name for name in reversed(jobs) if name not in assigned])
+
+        # The suite count alone cannot detect losing a compiler import graph.
+        imports = [jobs[name][2:] for name in (*first, *second)
+                   if jobs[name][1] == "bench/test_scfg_stdlib_cutover.py" and "--imports-only" in jobs[name]]
+        self.assertCountEqual(imports, [[*registry.pair, "--imports-only", part] for part in ("main", "c11", "mir")])
 
 
 if __name__ == "__main__":

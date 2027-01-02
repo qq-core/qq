@@ -415,7 +415,11 @@ jobs:
         run: python3 -B bench/ci_linux_repro.py
 
   linux-x64-safety:
-    name: Linux x64 (Safety + ASan + UBSan + LSan)
+    name: Linux x64 (Safety + ASan + UBSan + LSan, ${{ matrix.compiler }})
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [selfhost, stage0]
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
@@ -427,10 +431,12 @@ jobs:
       - *linux-compilers
       - *linux-executables
 
-      - name: Full strict safety matrix and ASan, UBSan, and LSan suites
-        run: |
-          QQ_STD=std python3 -B bench/safety_matrix.py --both --strict
-          QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler both --strict-warnings --oracle-seeds 300
+      - name: Full strict safety matrix for both compilers
+        if: matrix.compiler == 'selfhost'
+        run: QQ_STD=std python3 -B bench/safety_matrix.py --both --strict
+
+      - name: ASan, UBSan, and LSan suites
+        run: QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler ${{ matrix.compiler }} --strict-warnings --oracle-seeds 300
 
   linux-x64-core:
     name: Linux x64 (CBMC + Z3)
@@ -467,7 +473,11 @@ jobs:
           QQ_STD=std python3 -B -u bench/check_core_slots.py --qq ./bin/qq --qqc ./target/release/qqc
 
   linux-x64-regressions:
-    name: Linux x64 (Regressions)
+    name: Linux x64 (Regressions ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
@@ -482,7 +492,7 @@ jobs:
       - name: Security, Soundness & SCFG Regression Gate
         env:
           QQ_REGRESSION_JOBS: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && '7' || '6' }}
-        run: python3 bench/ci_regressions.py --jobs "$QQ_REGRESSION_JOBS"
+        run: python3 bench/ci_regressions.py --jobs "$QQ_REGRESSION_JOBS" --shard "${{ matrix.shard }}"
 
   linux-x64-differential:
     name: Linux x64 (Differential + high-level)

@@ -6,6 +6,7 @@ import argparse
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -158,11 +159,28 @@ def verify_marks(qq: str, qqc: str, settings: dict[str, str]) -> str:
     return f"{len(reports['Stage 0'])} Stage 0/Selfhost compiler tests match in {time.monotonic() - t0:.2f}s"
 
 
+def parse_shard(value: str) -> tuple[int, int]:
+    if re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", value):
+        index, count = map(int, value.split("/"))
+        if index <= count:
+            return index, count
+    raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N")
+
+
+def select_shard(names, index: int, count: int) -> deque[str]:
+    # Tool availability changes discovery. Inserting a suite on one runner
+    # must not shift other suites between runners.
+    return deque(name for name in names
+                 if int.from_bytes(hashlib.sha256(name.encode()).digest(), "big") % count == index - 1)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--jobs", type=int, default=6, help="number of concurrent regression suites")
+    parser.add_argument("--shard", type=parse_shard, metavar="K/N",
+                        help="run part K of N by suite name, starting at 1 (default: all suites)")
     parser.add_argument("--max-failures", type=int, default=0,
                         help="stop starting suites after N failures and finish active suites (0 runs all)")
     args = parser.parse_args()
@@ -329,7 +347,8 @@ def main() -> int:
         passed = failures = 0
         with ThreadPoolExecutor(args.jobs) as pool:
             # Start the longest suites before short jobs fill the queue.
-            heavy_first = ("test_verify_programs", "test_scfg_cutover_imports", "test_thumbv7em_raw",
+            heavy_first = ("test_verify_programs", "test_tcp_deadline_window", "test_scfg_cutover_imports",
+                           "test_thumbv7em_raw", "verify_output",
                            *sorted(name for name in jobs if name.startswith("test_shared_mirv2_")),
                            "test_shared_mir", "fuzz_tier3_parsers", "safety_cfg_parity",
                            "test_err_alias_sites", "diff_fuzz", "fuzz_soundness",
@@ -360,6 +379,15 @@ def main() -> int:
                 raise ValueError(f"duplicate suites: {sorted(duplicate)}")
             ready.extend(extra)
             tasks.update(extra)
+            if args.shard:
+                index, count = args.shard
+                if count > len(tasks):
+                    parser.error(f"--shard count exceeds {len(tasks)} suites")
+                ready = select_shard(ready, index, count)
+                if not ready:
+                    parser.error(f"--shard {index}/{count} selects no suites")
+                print(f"Shard {index}/{count}: {len(ready)} of {len(tasks)} suites", flush=True)
+            selected = len(ready)
 
             # Keep the queue outside the executor so shutdown only waits for active suites.
             active = {}
@@ -394,8 +422,8 @@ def main() -> int:
                         passed += 1
     if ready:
         print(f"Stopped at --max-failures {args.max_failures}, {len(ready)} suites not run", file=sys.stderr)
-    print(f"Regression gate: {passed}/{len(tasks)} passed in {time.monotonic() - start:.2f}s")
-    return int(passed != len(tasks))
+    print(f"Regression gate: {passed}/{selected} passed in {time.monotonic() - start:.2f}s")
+    return int(passed != selected)
 
 
 if __name__ == "__main__":
