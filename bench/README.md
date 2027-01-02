@@ -111,7 +111,12 @@ The `qq-gzip` app also has a streaming `-t INPUT [MAX_BYTES]` mode. It checks co
 
 Set `QQ_BIN` to select the compiler in `suite.py`, `suite_v3.py` and `suite_all.py`. These runners default to `bin/qq` and `qq build --release`. Set `QQ_TIKTOKEN_PATH` to the package directory if `js-tiktoken` is outside `node_modules/`.
 
-With four programs, each block of four measured rounds puts each program in every position once. Within those rounds, each program follows every other program once. Other group sizes rotate the first program each round. Timings include startup, input generation, the calculation, checksums and exit. Sorting checks every adjacent pair and weights each value by its one-based position. Matrix multiplication weights each cell by `1 + i % 251` in row order and scales by 65,536 to retain the exact fractional bits. A plain sum cannot distinguish the product from its transpose. The reference values in [measure.py](measure.py) also apply to the Go and Swift runs.
+In the default runtime tests, [suite.py](suite.py) and [suite_v3.py](suite_v3.py) run two warmup rounds and time the next 12. Each program runs once per round.
+
+- `suite.py` runs qq, C and Rust in all six possible orders twice.
+- `suite_v3.py` adds Go. In each block of four measured rounds, every program runs once in each position. Counting only runs within the same round, each program immediately follows every other program once per block.
+
+Timings include startup, input generation, the calculation, checksums and exit. Sorting checks every adjacent pair and weights each value by its one-based position. Matrix multiplication weights each cell by `1 + i % 251` in row order and scales by 65,536 to retain the exact fractional bits. A plain sum cannot distinguish the product from its transpose. The reference values in [measure.py](measure.py) also apply to the Go and Swift runs.
 
 Rerun both sides when comparing with 0.8.10. The checks above changed, `div_mix` now divides by 1,000,003 so the quotient can be nonzero, and `iface_disp` lets every compiler optimize the calls.
 
