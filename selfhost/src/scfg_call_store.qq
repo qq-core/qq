@@ -110,6 +110,7 @@ pkg store_source(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,src_pid,expr,p
  out.selected=true;out
 
 import scfg_sum_copies
+import scfg_temp_view
 import scfg_call_util
 
 struct _FieldCall: row,pid,expr uint
@@ -170,9 +171,12 @@ _direct_source(sm *Sema,cfg const *Scfg,sum const *ScfgSum,at,key uint,address b
   if key_root_kind(key)==SC_ROOT_LOCAL:
    if o.kind in SC_BORROW,SC_CHECK_SEND: continue
    if o.kind==SC_CALL:
+    fid=scfg_sum_copies.direct_callee(sm,o.origin_expr)
+    if o.target==0&&key_root_kind(dst)==SC_ROOT_TEMP&&scfg_temp_view.read_only_receiver(sm,sum,fid):
+     continue
     // A copy between inline fields cannot rebind a standalone local
     // pointer. An address stored in a field may itself be overwritten.
-    arg=_field_call(sm,cfg,sum,o) else return NO
+    arg=_field_call(sm,cfg,sum,o,fid) else return NO
     if address:
      if key!=key_root_only(key): return NO
      continue

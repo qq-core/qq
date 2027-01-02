@@ -414,11 +414,20 @@ pkg argument_view(sm *Sema,cfg const *Scfg,st const *ScfgState,ae,callback,index
  for d in st.deps: if d.place==callback&&scfg_capture.marker(d): return false
  true
 
+// A value in a sibling can contribute a loan at the record root.
+// Only a descendant describes a field of the selected operand.
+_operand_fields(st const *ScfgState,arg uint,keys *Vec<uint>) uses alloc:
+ for d in st.deps:
+  if !dep_lifetime(d)||!keys_overlap(d.place,arg): continue
+  if ((d.place|arg) & (1<<52))==0&&key_field_tag(d.place)<=key_field_tag(arg): continue
+  if !safety_util.has_u(keys,d.target): keys.push(d.target)
+
 // Siblings of the invoked field remain inputs to the call. The active
 // closure's own captures are already accounted for by its write summary.
 pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
  receiver,active uint,keys *Vec<uint>,changes bool) uses alloc:
  use deps=vec.new<ScfgDep>()
+ use addresses=vec.new<uint>()
  for pos..op.target+1:
   arg=receiver
   if pos!=0:
@@ -426,15 +435,26 @@ pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
    arg=place_key(cfg,cfg.values[op.aux+pos-1])
   if arg==NO||arg==active: continue
   same=keys_overlap(arg,active)
-  if !same&&(pos==0||!changes):
-   // Scalar writes can overlap the receiver itself or an address supplied
-   // by another operand. Backing loans do not name the addressed slot.
-   if pos==0: keys.push(arg)
-   scfg_reach.follow(&st.deps,keys,arg,scfg_reach.POINTEE)
-   continue
+  if !same:
+   if pos==0:
+    keys.push(arg)
+    if changes: _operand_fields(st,arg,keys)
+   if !changes:
+    scfg_reach.follow(&st.deps,keys,arg,scfg_reach.POINTEE)
+    continue
+   // Rebase the selected field before looking for descriptor loans.
+   // The backing storage itself does not bind a pointer.
+   for d in st.deps:
+    if (d.flags & 1)==0||!dep_physical(d): continue
+    target=copy_dep_place(arg,d.target,d.place)
+    if target!=NO&&!safety_util.has_u(&addresses,target): addresses.push(target)
+   if pos==0: continue
   collect_source_deps(&st.deps,arg,&deps)
   literal=same&&scfg_string_fields.copied_literal(cfg,st,active)
   for d in deps:
    if !dep_lifetime(d)||d.place==active&&!saturated_path(active): continue
    if literal&&scfg_string_fields.mirrored_capture(st,active,d): continue
    if !safety_util.has_u(keys,d.target): keys.push(d.target)
+ for target in addresses:
+  if !safety_util.has_u(keys,target): keys.push(target)
+  _operand_fields(st,target,keys)

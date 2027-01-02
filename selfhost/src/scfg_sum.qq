@@ -36,24 +36,6 @@ _expr_masks(w *SumWalk, eid uint, next_pos uint=0, next_n uint=0) SumMask uses a
  value=_expr_value(w,eid,next_pos,next_n)
  if value.interior: value.interior=interior_result(w.sm,w.fid,eid)
  value
-
-// For a copied record the low and high masks select the first two fields.
-// Bit 31 leaves the entire first field in play until a child is selected.
-_record_pointer_fields(w *SumWalk,base,field,source uint) uint:
- sm=w.sm;f=sm.fns[w.fid]
- if f.par_n==0||field>=31: return 1<<63
- ty=sm.fparams[f.par_s].ty
- if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return 1<<63
- s=sm.structs[sm.tys[ty].a]
- if s.f_n>31: return 1<<63
- if is_param0_ident(w,base):
-  if field>=s.f_n: return 1<<63
-  ft=sm.unwrap_opts(sm.sfields[s.f_s+field].ty)
-  pending=sm.is_ptr(ft)||ft<sm.tys.len&&sm.tys[ft].kind==K_STRUCT
-  return (if pending: 1<<31 else: 0)|(1<<field)
- if source>>31==1: return (source & ~(1<<31))|(1<<(32+field))
- if source>>32!=0: source else: 1<<63
-
 _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
  if eid==NO || eid>=w.sm.ctx.exprs.len || eid>=w.sm.einfo.len: return SumMask{}
  sm=w.sm; ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; k=ex.kind
@@ -77,7 +59,7 @@ _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
    if pf!=0:
     ty=ei.ty; vb=sm.vec_buf_elem(ty)
     if ty==T_STR || !is_view_ty(sm, ty) || (vb!=NO && !is_view_ty(sm, vb)): val.p0f=pf
-   elif ei.rk==RK_FIELD: val.p0f=_record_pointer_fields(w,ex.a,ei.r2,source)
+   elif ei.rk==RK_FIELD: val.p0f=record_pointer_fields(w,ex.a,ei.r2,source)
   return val
  if k==EK_ADDROF:
   val=_expr_masks(w, ex.a)
@@ -277,6 +259,9 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   pi=safety_util.arg_to_param(sm, eid, i); slot=pi+1
   exp_ty=call_param_ty(sm,eid,pi,efid)
   m=_payload_masks(w,av,exp_ty);m.interior=false;au=m.b|m.a
+  // A later argument can update the local that supplied this value.
+  if (w.record_call??NO)==eid&&pi<ex.ival:
+   w.record_args[w.record_args.len-ex.ival+pi]=m
   effect=slot_facts(w.sum,cs,slot)
   g=global_root_bit(sm, av)
   if indirect: record_invoke_args(w,invoked,ce_id,slot,0,m,av,0)

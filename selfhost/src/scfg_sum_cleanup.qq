@@ -2,6 +2,8 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
 import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
 import return_flow;import scfg_lower_loop;import scfg_sum_transfer.*;import scfg_sum_counted
+import scfg_typed_returns
+import scfg_sum_stability
 
 _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
  if (value.b|value.a)==0&&value.high.end==0: return value
@@ -36,42 +38,118 @@ _bind_fields(w *SumWalk,dst,root,mask uint,kind byte) uses alloc:
   src=if bit==63: root else: bit
   if add_intra_edge(w.sum,w.fid,dst,src,kind): w.changed=true
 
+// Assigning p.a adds its backing to reads of p. It cannot redirect a later store to p.b.
+_direct_destination(w *SumWalk,lhs uint,dst SumMask) SumMask uses alloc:
+ sm=w.sm
+ if lhs>=sm.ctx.exprs.len||sm.ctx.exprs[lhs].kind!=EK_FIELD: return dst
+ base=sm.ctx.exprs[lhs].a
+ if base>=sm.einfo.len||sm.ctx.exprs[base].kind!=EK_IDENT: return dst
+ info=sm.einfo[base]
+ if info.rk!=RK_LOCAL||info.r1>=sm.fns[w.fid].par_n||info.r1>=62: return dst
+ slot=info.r1+1
+ bit=1<<slot
+ if (dst.b&bit)==0||((dst.b|dst.a)&~bit)==0: return dst
+ if !sm.is_ptr(info.ty)||sm.tys[sm.tys[info.ty].a].kind!=K_STRUCT: return dst
+ if !scfg_sum_stability.stable(sm,w.fid,slot): return dst
+ param_mask(w,slot)
+
+// A whole-record edge would make each descriptor inherit all siblings.
+// Use separate field edges only when they account for every returned source.
+_record_sources(w *SumWalk,dst,value SumMask,lhs,rhs,ty,start uint) bool uses alloc:
+ if value.a!=0||(value.b&1)!=0: return false
+ sm=w.sm
+ fid=resolved_callee_fid(sm,rhs)
+ if fid>=w.sum.fns.len||fid>=sm.fns.len||w.record_args.len-start!=sm.fns[fid].par_n: return false
+ cs=w.sum.fns[fid]
+ required=cs.ret_b
+ if required==0||(required&1)!=0||cs.ret_all||cs.wide!=0: return false
+ use record=scfg_typed_returns.RecordMap{}
+ if !scfg_typed_returns.collect(sm,rhs,ty,required,&record): return false
+ // A nested callee may contribute more slots in a later round.
+ // A coarse edge installed now would persist after that refinement.
+ covered=0
+ high=SlotRange{}
+ slots=0
+ for i in record.start..record.rows.len:
+  field=record.rows[i]
+  if (required & (1<<field.slot))==0: continue
+  if field.path.key==0||field.path.unknown||field.path.loads!=0: return false
+  arg=w.sm.call_arg(rhs,field.slot-1)
+  if arg>=w.sm.einfo.len||w.sm.einfo[arg].ty!=field.ty: return false
+  src=w.record_args[start+field.slot-1]
+  if src.a!=0: return false
+  if src.high.end!=0: high=join_sources(&w.origins,high,src.high)
+  slots|=1<<field.slot
+  covered|=src.b
+ if slots!=required||covered!=value.b: return false
+ // Bit 63 marks a range. Compare the actual slots and their flags.
+ if high!=value.high:
+  if high.end-high.start!=value.high.end-value.high.start: return false
+  for i..high.end-high.start:
+   if w.origins[high.start+i]!=w.origins[value.high.start+i]: return false
+ for i in record.start..record.rows.len:
+  field=record.rows[i]
+  if (required & (1<<field.slot))==0: continue
+  arg=w.sm.call_arg(rhs,field.slot-1)
+  src=w.record_args[start+field.slot-1]
+  add_store_edges(w,dst,src,lhs,key_field_tag(field.path.key),arg,0,false)
+ true
+
 _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses alloc:
- sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
+ ex=w.sm.ctx.exprs[lhs]
+ ei=w.sm.einfo[lhs]
+ ty=ei.ty
  // The address can exit before the value runs. Only ??= can skip the store itself.
  l=if ei.rk in RK_LOCAL,RK_GLOBAL: SumMask{} else: expr_masks(w,lhs)
  l=_inline_write_mask(w,lhs,l)
  skipped=w.closed
- r=expr_masks(w,rhs);gbit=global_root_bit(sm,lhs)
+ store_ty=ei.rk!=RK_LOCAL&&rhs<w.sm.einfo.len&&is_view_ty(w.sm,w.sm.einfo[rhs].ty)
+ record=store_ty&&ty<w.sm.tys.len&&w.sm.tys[ty].kind==K_STRUCT
+ n=0
+ if record&&(l.a|l.b)!=0&&rhs<w.sm.ctx.exprs.len:
+  call=w.sm.ctx.exprs[rhs]
+  if call.kind==EK_CALL&&call.ival<=62&&!(w.sm.einfo[rhs].rk in RK_GLOBAL,RK_SELF_FIELD):
+   n=call.ival
+ // Nested assignments share the vector. Keep indices across growth and restore the outer call.
+ start=w.record_args.len
+ defer w.record_args.truncate(start)
+ outer=w.record_call
+ if n!=0:
+  w.record_args.grow_fill(start+n,SumMask{})
+  w.record_call=rhs
+ r=expr_masks(w,rhs)
+ w.record_call=outer
+ gbit=global_root_bit(w.sm,lhs)
  restore_pointee(w,lhs)
  if lazy: w.closed=common_closes(w,skipped)
  w.cur.glob_mut|=gbit
  if ei.rk==RK_LOCAL:
   // A guard or a fallible value can run pending defers before this store.
   replace=w.depth==1&&(registered==NO||registered==w.exit_count)
-  if replace&&ei.r1>=sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&sm.is_ptr(ei.ty): w.loc[ei.r1]=r
+  if replace&&ei.r1>=w.sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&w.sm.is_ptr(ty): w.loc[ei.r1]=r
   else: scfg_nested.bind_mask(w,ei.r1,r)
   return
- store_ty=is_view_ty(sm,sm.einfo[rhs].ty)
  if gbit!=0&&store_ty: mark_effect(w,r,SLOT_GLOBAL)
  if ei.rk==RK_GLOBAL: return
  lu=l.b|l.a
  is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
- descriptor=ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ descriptor=ty<w.sm.tys.len&&(w.sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
  is_vf=is_fld&&descriptor
- if is_vf&&!w.const_validation&&(lu & (r.a|r.b))!=0: w.sum.field_writes.copies.candidate(w.fid,w.sum.fns.len)
+ if is_fld&&(descriptor||record)&&!w.const_validation&&(lu & (r.a|r.b))!=0:
+  w.sum.field_writes.copies.candidate(w.fid,w.sum.fns.len)
  non_own=false
  if is_vf:
-  if ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
-   bt=sm.einfo[ex.a].ty
-   if bt<sm.tys.len&&sm.tys[bt].kind==K_PTR: bt=sm.tys[bt].a
-   non_own=!is_owns_ty(sm,bt)
+  if ex.kind==EK_FIELD&&ex.a<w.sm.einfo.len:
+   bt=w.sm.einfo[ex.a].ty
+   if bt<w.sm.tys.len&&w.sm.tys[bt].kind==K_PTR: bt=w.sm.tys[bt].a
+   non_own=!is_owns_ty(w.sm,bt)
   elif ei.rk==RK_SELF_FIELD:
-   rv=sm.fns[w.fid].recv;non_own=rv<w.non_own_recv.len&&w.non_own_recv[rv]!=0
+   rv=w.sm.fns[w.fid].recv
+   non_own=rv<w.non_own_recv.len&&w.non_own_recv[rv]!=0
  direct=(ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD)||(ex.kind==EK_FIELD&&is_receiver_ident(w,ex.a))
  // A scalar binding needs a single source. Aggregate replacement stays a full write.
  binding=false
- if ((r.b|r.a) & 1)!=0&&(is_vf||is_view_ty(w.sm,ei.ty)):
+ if ((r.b|r.a) & 1)!=0&&(is_vf||is_view_ty(w.sm,ty)):
   dst=self_field_root(w,lhs)
   if dst!=NO:
    src=self_field_root(w,rhs,true)
@@ -79,16 +157,19 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
    if (r.b & 1)!=0: _bind_fields(w,dst,src,r.sf,0)
    if (r.a & 1)!=0: _bind_fields(w,dst,src,r.arena_fields,3)
  if ((descriptor&&(binding||ex.kind==EK_DEREF))||
-  (is_fld&&((is_scalar_ty(sm,ei.ty)&&!scalar_metadata_receiver(w,lhs))||non_own))):
+  (is_fld&&((is_scalar_ty(w.sm,ty)&&!scalar_metadata_receiver(w,lhs))||non_own))):
   mark_effect(w,l,SLOT_SCALAR,lhs,true)
   if (lu&1)!=0: mark_self_scalar(w,lhs)
  else:
   mark_effect(w,l,SLOT_MUTATE,lhs,true)
   if (lu&1)!=0: mark_self_mut(w,lhs)
   if (lu&2)!=0: mark_param0_mut(w,lhs)
- if store_ty&&ex.kind==EK_FIELD&&ex.a<sm.einfo.len&&sm.einfo[ex.a].rk==RK_LOCAL:
-  scfg_nested.bind_mask(w,sm.einfo[ex.a].r1,r,false)
- if store_ty: add_store_edges(w,l,r,lhs,0,rhs,0,false)
+ if store_ty&&ex.kind==EK_FIELD&&ex.a<w.sm.einfo.len&&w.sm.einfo[ex.a].rk==RK_LOCAL:
+  scfg_nested.bind_mask(w,w.sm.einfo[ex.a].r1,r,false)
+ if store_ty&&(r.a|r.b)!=0:
+  dest=_direct_destination(w,lhs,l)
+  if n!=0&&r.b!=0&&_record_sources(w,dest,r,lhs,rhs,ty,start): return
+  add_store_edges(w,dest,r,lhs,0,rhs,0,false)
 
 pkg if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc:
  d=w.sm.ctx.ifs[idx];m=expr_masks(w,d.cond)

@@ -71,9 +71,85 @@ def operand_cases():
             yield f"{name}_operand_{field}", expected, "\n".join(lines) + "\n"
 
 
+def record_copy_cases():
+    records = ["import std/str", "struct Reader: text str", "struct Pair: left,right Reader"]
+    method = "Reader.run(cb Fn() uint uses alloc) uint uses alloc: cb()+text.len"
+    declarations = [*records, method, "struct Boxed: pair Pair"]
+    copy = "select(x *Pair): x.left=x.right"
+    saved = ["select(x *Pair):", " saved=x.right", " x.left.text=saved.text"]
+    outer_copy = "select(x *Boxed): x.pair.left=x.pair.right"
+    setup = ["sample(flag bool) uint uses alloc:", ' a=str.buf_from("a")', ' b=str.buf_from("b")']
+    nested = [' h=Boxed{Pair{Reader{""},Reader{b.as_str()}}}', " h.pair.left.text=a.as_str()"]
+    direct = [' h=Pair{Reader{""},Reader{b.as_str()}}', " h.left.text=a.as_str()"]
+    inner = " select(&h.pair)"
+    outer = " select(&h)"
+    returned = [
+        'pair_of(x str) Pair: Pair{Reader{x},Reader{""}}',
+        "replace(p *Pair,x str): *p=pair_of(x)",
+    ]
+    joined = [" h=pair_of(a.as_str())", ' if flag: h.left.text=""', " p=&h"]
+    stored = [
+        " x=a.as_str()", " h=Pair{Reader{},Reader{}}", " replace(&h,x)",
+        " h.right=Reader{x}", " r=&h",
+    ]
+    # Both inputs follow the last inline slot. The named call evaluates one through a helper.
+    parameters = ",".join(f"v{i}" for i in range(62)) + " uint,"
+    values = "0," * 62
+    sibling = [
+        *records, method, "struct Envelope: pair Pair,tag Reader",
+        "assemble(first,second str) Pair: Pair{wrapElement(first),Reader{second}}",
+        "wrapElement(source str) Reader: Reader{source}",
+        "relay(text str) str: text",
+        f"update({parameters}dst,prior *Envelope,one,two str):", " dst.tag=prior.tag",
+        " dst.pair=assemble(second=relay(two),first=one)", *setup,
+        " first=a.as_str()", " second=b.as_str()",
+        " current=Envelope{}", " previous=Envelope{}",
+        f" update({values}&current,&previous,first,second)", " addr=&current.pair",
+    ]
+    for owner in ("a", "b"):
+        projected = f' h.pair.left.run(|| {{ {owner}.push("z"); 1 }})'
+        local = f' chosen.run(|| {{ {owner}.push("z"); 1 }})'
+        plain = f' h.left.run(|| {{ {owner}.push("z"); 1 }})'
+        calls = (
+            ("local", [copy], nested, [inner, " chosen=h.pair.left", local]),
+            ("outer", [outer_copy], nested, [outer, projected]),
+            ("inner", [copy], nested, [inner, projected]),
+            ("direct", [copy], direct, [outer, plain]),
+            ("saved", saved, direct, [outer, plain]),
+        )
+        for name, helper, fields, call in calls:
+            lines = [*declarations, *helper, *setup, *fields, *call]
+            expected = (("E132", len(lines)),) if owner == "b" else ()
+            yield f"record_copy_{name}_{owner}", expected, "\n".join(lines) + "\n"
+        selected = f' r.left.run(|| {{ {owner}.push("z"); 1 }})'
+        through_pointer = (
+            ("joined", joined, f' p.left.run(|| {{ {owner}.push("z"); 1 }})'),
+            ("stored", stored, selected),
+            ("nested", [*nested, " r=&h.pair"], selected),
+        )
+        for name, body, call in through_pointer:
+            lines = [*declarations, *returned, *setup, *body, call]
+            expected = (("E132", len(lines)),) if owner == "a" else ()
+            yield f"record_receiver_{name}_{owner}", expected, "\n".join(lines) + "\n"
+        lines = [*sibling, f' addr.left.run(|| {{ {owner}.push("delta"); 1 }})']
+        expected = (("E132", len(lines)),) if owner == "a" else ()
+        yield f"record_named_{owner}", expected, "\n".join(lines) + "\n"
+    for field in ("left", "right"):
+        lines = [
+            *records, "iface Read: run(cb Fn() uint uses alloc) uint uses alloc", method,
+            "read(r *Reader,cb Fn() uint uses alloc) uint uses alloc: cb()+r.text.len",
+            "sample() uint uses alloc:", ' b=str.buf_from("x")',
+            ' pair=Pair{Reader{"a"},Reader{"b"}}', f" pair.{field}.text=b.as_str()",
+            " p=&pair.left", ' read(p,|| { b.push("z"); 1 })',
+        ]
+        expected = (("E132", len(lines)),) if field == "left" else ()
+        yield f"record_argument_{field}", expected, "\n".join(lines) + "\n"
+
+
 CASES = (
     *invocation_cases(),
     *operand_cases(),
+    *record_copy_cases(),
     *(
         ("projected_" + field, [("E132", 9)] if field == "height" else [],
          f"""struct Size: height,width uint

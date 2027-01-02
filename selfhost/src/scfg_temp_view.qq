@@ -61,6 +61,17 @@ _typed(f const *FnInfo) bool:
 
 _plain(f const *FnInfo) bool: _typed(f)&&((f.decl_eff|f.inf_eff)&EFF_STATE)==0
 
+// An empty summary proves nothing for a missing or generated body.
+pkg read_only_receiver(sm *Sema,sum const *ScfgSum,fid uint) bool:
+ if !sum.converged||fid>=sm.fns.len||fid>=sum.fns.len||fid>=sum.store_n.len: return false
+ f=&sm.fns[fid]
+ if f.recv==NO||f.par_n!=0||f.cap_n!=0||!_plain(f)||!_scanned(sm,fid): return false
+ if owned.is_invoke(sm,fid)||sum.store_n[fid]!=0: return false
+ s=sum.fns[fid]
+ if s.has_defer||s.has_cleanup_or_dispatch||s.glob_all||s.wide!=0: return false
+ if (s.glob_mut|s.glob_p|s.invoke_p|s.close_borrow|s.mut_self_fmask|s.scalar_self_fmask)!=0: return false
+ slot_facts(sum,s,0).write_flags()==0
+
 _sdk_buffer(sm *Sema,fid uint) bool:
  f const *FnInfo=&sm.fns[fid]
  if f.recv!=NO||f.fallible||f.err_n!=0: return false

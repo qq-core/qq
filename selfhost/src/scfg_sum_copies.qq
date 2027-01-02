@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import scfg_ir.*
 import scfg_lower
+import scfg_sum_util: is_view_ty
 import scfg_copy_forwards
 import scfg_slot_store
 import std/vec
@@ -78,7 +79,7 @@ pkg mutable_record_param(sm *Sema,fid,slot uint) uint:
  inner=sm.tys[ty].a
  if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: ty else: NO
 
-_field(sm *Sema,cfg const *Scfg,p const *ScfgPlace,sid,count uint) (uint,uint):
+_field(sm *Sema,cfg const *Scfg,p const *ScfgPlace,sid,count uint,record bool=false) (uint,uint):
  path=0
  for i..count:
   pr=&cfg.projections[p.projection_s+i]
@@ -90,7 +91,8 @@ _field(sm *Sema,cfg const *Scfg,p const *ScfgPlace,sid,count uint) (uint,uint):
   path=compose_field_key(path,pr.value)
   if ty>=sm.tys.len||saturated_path(path): return (NO,NO)
   if i+1==count:
-   if sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR: return (path,ty)
+   if sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR||record&&sm.tys[ty].kind==K_STRUCT:
+    return (path,ty)
    return (NO,NO)
   if sm.tys[ty].kind!=K_STRUCT: return (NO,NO)
   sid=sm.tys[ty].a
@@ -179,14 +181,49 @@ _Plan.cell(sm *Sema,cfg const *Scfg,pid,at uint,write bool=false) uint:
  if p.root_kind==SC_ROOT_PARAM&&p.root==copies.slot:
   path,ty=_field(sm,cfg,p,copies.sid,p.projection_n)
   if path==NO: return NO
-  for i..copies.n: if copies.paths[i]==path: return i
-  if copies.n==copies.paths.len: return NO
-  copies.paths[copies.n]=path
-  copies.types[copies.n]=ty
-  copies.n++
-  return copies.n-1
- if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP)||p.projection_n!=0: return NO
- _local(root_key(cfg,pid))
+  return _leaf(root_key(cfg,pid)|path,ty)
+ if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return NO
+ for j..p.projection_n:
+  if write||cfg.projections[p.projection_s+j].kind!=SC_PROJ_FIELD: return NO
+ _local(place_key(cfg,pid))
+
+_Plan._leaf(key,ty uint) uint:
+ if key_root_kind(key)!=SC_ROOT_PARAM: return _local(key)
+ path=key & ~key_root_only(key)
+ for i..copies.n: if copies.paths[i]==path: return i
+ if copies.n==copies.paths.len: return NO
+ copies.paths[copies.n]=path
+ copies.types[copies.n]=ty
+ copies.n++
+ return copies.n-1
+
+// Preserve every descriptor through temporaries before updating a formal.
+// Parameter paths must stay within inline storage of the same record type.
+_Plan._record_place(sm *Sema,cfg const *Scfg,pid,ty uint) uint:
+ if pid>=cfg.places.len: return NO
+ p=&cfg.places[pid]
+ if p.projection_n==0&&p.root_kind in SC_ROOT_TEMP,SC_ROOT_LOCAL: return root_key(cfg,pid)
+ if p.root_kind!=SC_ROOT_PARAM||p.root!=copies.slot: return NO
+ path,ft=_field(sm,cfg,p,copies.sid,p.projection_n,true)
+ if path!=NO&&ft==ty: root_key(cfg,pid)|path else: NO
+
+_Plan._inline(sm *Sema,steps *Vec<_Step>,ty,dst,src,block uint) bool uses alloc:
+ if ty>=sm.tys.len||dst==NO||src==NO||saturated_path(dst)||saturated_path(src): return false
+ if sm.tys[ty].kind==K_STRUCT:
+  sid=sm.tys[ty].a
+  start=sm.structs[sid].f_s
+  for j..sm.structs[sid].f_n:
+   ft=sm.sfields[start+j].ty
+   if !is_view_ty(sm,ft): continue
+   if !_inline(sm,steps,ft,compose_field_key(dst,j),compose_field_key(src,j),block): return false
+  return true
+ if !(sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR): return false
+ d=_leaf(dst,ty)
+ s=_leaf(src,ty)
+ if d==NO||s==NO: return false
+ if d<copies.paths.len: copies.written|=1<<d
+ steps.push(_Step{block d s})
+ true
 
 _Plan._local(key uint) uint:
  if key==NO||saturated_path(key): return NO
@@ -320,6 +357,15 @@ _Plan.build(sm *Sema,cfg const *Scfg,steps *Vec<_Step>) bool uses alloc:
     continue
    if p.projection_n==0&&_record_copy(sm,cfg,op):
     if !_compound(sm,cfg,op,steps): return false
+    continue
+  elif op.origin_expr<sm.einfo.len:
+   ty=sm.einfo[op.origin_expr].ty
+   if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&is_view_ty(sm,ty):
+    if !_assigned(op)&&!(op.kind==SC_COPY&&op.flags==0&&op.subkind==0): return false
+    from=if op.kind==SC_COPY&&op.place!=NO: op.place else: op.src
+    dst=_record_place(sm,cfg,op.dst,ty)
+    src=_record_place(sm,cfg,from,ty)
+    if !_inline(sm,steps,ty,dst,src,op.block): return false
     continue
   dst=cell(sm,cfg,op.dst,i,true)
   if dst==NO: return false

@@ -63,6 +63,8 @@ pkg struct SumWalk:
  origins Vec<SlotSource>
  globals Vec<ScfgReturnGlobal>
  loc Vec<SumMask>
+ record_call ?uint
+ record_args Vec<SumMask>
  cur ScfgFnSum
  has_calls,changed,in_defer,in_postcondition bool
 
@@ -70,6 +72,7 @@ pkg SumWalk.close() uses alloc:
  origins.close()
  globals.close()
  loc.close()
+ record_args.close()
  defers.close()
 
 pkg param_mask(w *SumWalk, slot uint) SumMask uses alloc:
@@ -405,24 +408,27 @@ _sibling_source(w *SumWalk, slot, dst_path, lhs uint, inherited bool, rhs, rhs_s
  if p==NO || p==0 || p==dst_path: return false
  *out_path=p; *out_borrow=brw; true
 
-// Assigning p.a adds its backing to reads of p. It cannot redirect a later store to p.b.
-_direct_destination(w *SumWalk,lhs uint,dst SumMask) SumMask uses alloc:
+// For a copied record the low and high masks select the first two fields.
+// Bit 31 leaves the entire first field in play until a child is selected.
+pkg record_pointer_fields(w *SumWalk,base,field,source uint) uint:
  sm=w.sm
- if lhs>=sm.ctx.exprs.len||sm.ctx.exprs[lhs].kind!=EK_FIELD: return dst
- base=sm.ctx.exprs[lhs].a
- if base>=sm.einfo.len||sm.ctx.exprs[base].kind!=EK_IDENT: return dst
- info=sm.einfo[base]
- if info.rk!=RK_LOCAL||info.r1>=sm.fns[w.fid].par_n||info.r1>=62: return dst
- slot=info.r1+1;bit=1<<slot
- if (dst.b&bit)==0||((dst.b|dst.a)&~bit)==0: return dst
- if !sm.is_ptr(info.ty)||sm.tys[sm.tys[info.ty].a].kind!=K_STRUCT: return dst
- if !scfg_sum_stability.stable(sm,w.fid,slot): return dst
- param_mask(w,slot)
+ f=sm.fns[w.fid]
+ if f.par_n==0||field>=31: return 1<<63
+ ty=sm.fparams[f.par_s].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return 1<<63
+ s=sm.structs[sm.tys[ty].a]
+ if s.f_n>31: return 1<<63
+ if is_param0_ident(w,base):
+  if field>=s.f_n: return 1<<63
+  ft=sm.unwrap_opts(sm.sfields[s.f_s+field].ty)
+  pending=sm.is_ptr(ft)||ft<sm.tys.len&&sm.tys[ft].kind==K_STRUCT
+  return (if pending: 1<<31 else: 0)|(1<<field)
+ if source>>31==1: return (source & ~(1<<31))|(1<<(32+field))
+ if source>>32!=0: source else: 1<<63
 
 pkg add_store_edges(w *SumWalk, dst, src SumMask, lhs, suffix, rhs, rhs_sfx uint, rhs_borrow bool) uses alloc:
  if (src.b|src.a)==0: return
- dest=if suffix==0: _direct_destination(w,lhs,dst) else: dst
- store_edges(w,dest,src,lhs,suffix,rhs,rhs_sfx,rhs_borrow,NO,ScfgStoreEdge{})
+ store_edges(w,dst,src,lhs,suffix,rhs,rhs_sfx,rhs_borrow,NO,ScfgStoreEdge{})
 
 // A store through a pointer variable can change the target of later field assignments.
 _rebind(w *SumWalk,addr uint,dst,src SumMask) uses alloc:
