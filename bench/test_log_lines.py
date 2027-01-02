@@ -15,6 +15,7 @@ from direct_host import build_verified, direct_runner, require_output
 from direct_linux import TARGETS
 from verify_receipts import unique_fields
 
+CI_SUITE = "sh"
 ROOT = Path(__file__).resolve().parents[1]
 LENGTH = 1024 * 1024
 PROGRAM = r'''
