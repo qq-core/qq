@@ -219,7 +219,7 @@ _write_interval(sm *Sema,cfg const *Scfg,st const *ScfgState,arg uint) ?ScfgSpli
  scfg_split.resolve_expr_split(sm,cfg.fn_id,st,arg,true)
 
 // The call checks its own operands for conflicts. Carry the write forward
-// to saved slices and their record fields, including the aggregate edge.
+// to saved slices, strings and their enclosing records.
 _slice_write(sm *Sema,cfg const *Scfg,st *ScfgState,arg,key,exc,elem,target uint,sp ScfgSpan) uses alloc:
  place=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,arg)
  writer=if place.path.unknown: key else: exc
@@ -233,7 +233,7 @@ _slice_write(sm *Sema,cfg const *Scfg,st *ScfgState,arg,key,exc,elem,target uint
    if si!=NO&&split_disjoint(window,st.splits[si]): continue
   if !_array_loan(sm,cfg,d,elem): continue
   ty=scfg_element_address.owner_type(sm,cfg,d.place)
-  if ty<sm.tys.len&&!(sm.tys[ty].kind in K_STRUCT,K_SLICE,K_BYTES): continue
+  if ty<sm.tys.len&&!(sm.tys[ty].kind in K_STRUCT,K_SLICE,K_BYTES,K_STR): continue
   st.deps[i].gen=st.current_op+1
   changed=true
  if changed: st.record_inval(target,sp)

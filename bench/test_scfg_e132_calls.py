@@ -113,7 +113,7 @@ f(s str):
     before = "map<T>(x T) T: x\nf(s str):\n dst byte[16]\n" + " _=(map<byte>)(1)\n" * 180
     yield "copy_after_calls", imports + before + named + tail, False
     alias = typed.replace("mid[1..]", "a[..] as str")
-    yield "typed_alias", alias + " bytes.copy_slice(a[1..],part)\n", (2, ("E122", 2))
+    yield "typed_alias", alias + " bytes.copy_slice(a[1..],part)\n", (2, ("E122", 2), ("E130", 26))
     bounds = imports + """idx(a bytes) uint { a[0]=1; 0 }
 f(s str):
  a byte[8]

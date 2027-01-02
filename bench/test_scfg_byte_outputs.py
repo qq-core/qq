@@ -69,8 +69,74 @@ def incoming_windows():
     yield "indirect_overlap", direct + caller + call, [("E132", 7, 2)]
 
 
+def local_windows():
+    source = """import std/bytes
+test "copy two windows":
+ data byte[8]
+ out byte[8]
+ out[0]=1
+ _=bytes.copy_slice(out[..],data[..] as str)
+ _=bytes.copy_slice(src=data[1..],dst=out[..5])
+"""
+    yield "local_windows", source, []
+    saved = source.replace(" _=bytes.copy_slice(src", " saved=out[..] as str\n _=bytes.copy_slice(src")
+    yield "used_after_copy", saved + " _=saved[0]\n", [("E130", 9, 4)]
+    yield "same_window", source.replace("src=data", "src=out"), [("E132", 7, 4)]
+
+
+def saved_text():
+    source = """import std/bytes
+main():
+ data byte[8]
+ saved=data[2..6] as str
+ bytes.fill(data[..],1)
+ _=saved[0]
+"""
+    yield "saved_text", source, [("E130", 6, 4)]
+    yield "beside_text", source.replace("fill(data[..]", "fill(data[..2]"), []
+    yield "other_text", source.replace(" saved=data", " other byte[8]\n saved=other"), []
+
+
+def forward_windows():
+    source = """import std/bytes
+write(src const []byte,dst bytes) uint: bytes.copy_slice(dst,src)
+main():
+ data byte[8]
+ out byte[8]
+ out[0]=1
+ for i..4: _=write(data[i..i+1],out[i..i+1])
+"""
+    yield "reverse_loop", source, []
+    named = source.replace("write(data[i..i+1],out[i..i+1])", "write(dst=out[i..i+1],src=data[i..i+1])")
+    yield "reverse_named", named, []
+    yield "reverse_overlap", named.replace("src=data", "src=out"), [("E132", 7, 14)]
+    forward = named.replace("src const []byte,dst bytes", "dst bytes,src const []byte")
+    yield "forward_loop", forward, []
+
+
+def void_windows():
+    source = """import std/bytes: copy_slice
+
+transfer(data str,out []byte):
+ _=copy_slice(out,data)
+
+test "repeat":
+ source byte[12]
+ sink byte[12]
+ transfer(out=sink[..4],data=source[1..5] as str)
+ transfer(out=sink[..4],data=source[1..5] as str)
+"""
+    yield "repeat_text", source, []
+    overlap = source.replace(" sink byte[12]\n", "").replace("sink[..4]", "source[..4]")
+    yield "repeat_overlap", overlap, [("E132", 8, 2), ("E132", 9, 2)]
+
+
 def cases():
     yield from incoming_windows()
+    yield from saved_text()
+    yield from local_windows()
+    yield from forward_windows()
+    yield from void_windows()
     args = "src[..],dst[..]"
     yield "copy", COPY, []
     yield "named", COPY.replace("dst[..],src[..]", "src=src[..],dst=dst[..]"), []

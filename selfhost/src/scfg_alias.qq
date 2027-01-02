@@ -427,9 +427,9 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
       if first_field_bit(v.key)!=field {exact=false;break}
       found=true
     if found&&exact: return false
- if total!=2||ex.ival!=2||cs.mut_p!=2||returns||cs.glob_all: return true
+ if total!=2||ex.ival!=2||returns||cs.glob_all: return true
  for v in vals: if v.expr==NO: return true
- !scfg_byte_sink.byte_windows(sm,cfg,st,op)
+ !scfg_byte_sink.byte_windows(sm,cfg,st,op,cs.mut_p)
 
 check_lit_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,eid uint) bool uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len: return false

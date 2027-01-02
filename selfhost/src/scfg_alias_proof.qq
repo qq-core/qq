@@ -133,19 +133,19 @@ pkg reserved_sibling(sm *Sema,key,base uint,writes const *Vec<uint>) bool:
   if !direct||sm.is_ptr(b.ty)||sm.is_ptr(t)||!is_scalar_ty(sm,elem)||!is_scalar_ty(sm,item): return true
  false
 
-_byte_pair(sm *Sema,fid uint) bool:
+_byte_pair(sm *Sema,fid,output uint) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if f.recv!=NO||f.par_n!=2||f.fallible||f.ret!=T_U64||f.req_n!=0||f.ens_n!=0: return false
- p=sm.fparams[f.par_s];q=sm.fparams[f.par_s+1]
- if p.ty!=T_BYTES||p.has_def||q.has_def||p.use_fields||q.use_fields||q.ty>=sm.tys.len: return false
- t=sm.tys[q.ty]
- t.kind==K_SLICE&&t.flag&&t.a==T_U8
+ if f.recv!=NO||f.par_n!=2||f.fallible||!(f.ret in T_VOID,T_U64)||f.req_n!=0||f.ens_n!=0: return false
+ p=sm.fparams[f.par_s+output];q=sm.fparams[f.par_s+1-output]
+ if p.has_def||q.has_def||p.use_fields||q.use_fields||p.ty>=sm.tys.len||q.ty>=sm.tys.len: return false
+ if !sm.is_mut_slice(p.ty)||sm.elem_ty(p.ty)!=T_U8: return false
+ q.ty==T_STR||sm.is_const_slice(q.ty)&&sm.elem_ty(q.ty)==T_U8
 
 pkg copies_bytes(sm *Sema,fid uint) bool:
- if !_byte_pair(sm,fid): return false
+ if !_byte_pair(sm,fid,0): return false
  f=sm.fns[fid];ctx=sm.ctx
- if f.body_n!=4: return false
+ if f.body_n!=4||f.ret!=T_U64||sm.fparams[f.par_s].ty!=T_BYTES||sm.fparams[f.par_s+1].ty==T_STR: return false
  // The same local holds the minimum of the two window lengths.
  a=ctx.stmts[ctx.ids[f.body_s]];b=ctx.stmts[ctx.ids[f.body_s+1]]
  if a.kind!=SK_ASSIGN||a.b!=AO_SET||b.kind!=SK_ASSIGN||b.b!=AO_MIN: return false
@@ -188,16 +188,22 @@ _input_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,id uint) uint:
   id=scfg_alias_slot.binding(sm,cfg,st,id,key,window=true)
  NO
 
-pkg byte_inputs(sm *Sema,cfg const *Scfg,st const *ScfgState,id,fid uint) (uint,uint):
+pkg byte_inputs(sm *Sema,cfg const *Scfg,st const *ScfgState,id,fid,output uint) (uint,uint):
  e=sm.ctx.exprs[id]
- if e.ival!=2||!_byte_pair(sm,fid): return (NO,NO)
- a=safety_util.arg_to_param(sm,id,0)
- b=safety_util.arg_to_param(sm,id,1)
+ if e.ival!=2||output>1||!_byte_pair(sm,fid,output): return (NO,NO)
+ a=safety_util.arg_to_param(sm,id,0);b=safety_util.arg_to_param(sm,id,1)
  if a>1||b>1||a==b: return (NO,NO)
- // The only two orders are identity and transposition.
- dst=_window(sm,sm.ctx.cargs[e.d+a].val)
+ // Recover source order after resolving the written parameter.
+ pos=if a==output: 0 else: 1;dst=_window(sm,sm.ctx.cargs[e.d+pos].val)
  if dst>=sm.einfo.len||sm.einfo[dst].rk!=RK_LOCAL: return (NO,NO)
- (dst,_input_bytes(sm,cfg,st,sm.ctx.cargs[e.d+b].val))
+ src=sm.ctx.cargs[e.d+1-pos].val
+ cast=src<sm.einfo.len&&sm.ctx.exprs[src].kind==EK_CAST&&sm.einfo[src].ty==T_STR
+ base=_window(sm,if cast: sm.ctx.exprs[src].b else: src)
+ if base<sm.einfo.len&&sm.ctx.exprs[base].kind==EK_IDENT:
+  r=sm.einfo[base]
+  if r.rk==RK_LOCAL&&r.ty<sm.tys.len&&sm.tys[r.ty].kind==K_ARRAY&&sm.tys[r.ty].a==T_U8:
+   if local_root_kind(sm,cfg.fn_id,r.r1)==SC_ROOT_LOCAL: return (dst,local_root_key(sm,cfg.fn_id,r.r1))
+ (dst,_input_bytes(sm,cfg,st,src))
 
 _choice(sm *Sema,s,n,params uint) bool:
  if n!=1: return false
