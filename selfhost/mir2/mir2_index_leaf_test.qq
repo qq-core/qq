@@ -1,5 +1,5 @@
 import ir.*
-import signatures: BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
+import signatures: BY_VALUE,SHARED,VIEW_SHARED,VIEW_MUTABLE
 import types: U64,U8,VOID
 import storage: Storage
 import verify
@@ -67,3 +67,45 @@ test "a returned place cannot be consumed by the ordinary void or slice ABI":
  assert(verify.check_body(&m,&s,0)==none)
  s.entries[1].view_from=0
  assert(verify.check_body(&m,&s,0)!=none)
+
+test "only the declared shared element can return an address without a value layout":
+ use l=Storage{}
+ assert(l.opaque_element(0)==none&&l.opaque_element(~0)==none)
+ tag=l.opaque_element(U64) else: trap()
+ other=l.opaque_element(tag) else: trap()
+ assert(l.record([tag])==none&&l.optional(tag)==none&&l.array(tag,2)==none)
+ use t=signatures.new(2)
+ assert(t.define_borrows(0,[U64,tag],[BY_VALUE,VIEW_SHARED],VOID,element_from=1))
+ assert(t.define_borrows(1,[tag,U64],[VIEW_SHARED,BY_VALUE],VOID,element_from=0))
+ use leaf=_body(tag,1)
+ use m=Mir{}
+ b=m.start([U64])
+ v=m.view(VIEW_ARG,View{element=other formal=true read_only=true})
+ assert(mir2_index_leaf.inline_at(&m,&leaf,&t,0,[0,v],&l)==none)
+ m.views[0].element=tag
+ p=mir2_index_leaf.inline_at(&m,&leaf,&t,0,[0,v],&l) else: trap()
+ m.finish(b,Term{kind=RET_ELEMENT value=p})
+ plan=mir2_index_leaf.select(&m,&t,1,&l) else: trap()
+ assert(plan.element==tag&&plan.loc==leaf.code[2].loc&&plan.view==0&&plan.index==1)
+ t.entries[1].element_from=none
+ m.blocks[b].term=Term{kind=RET}
+ assert(verify.check_body(&m,&t,1,&l)!=none)
+
+test "an opaque indexed address never becomes a value, a field or an ordinary argument":
+ use l=Storage{}
+ tag=l.opaque_element(U64) else: trap()
+ use t=signatures.new(3)
+ assert(t.define_borrows(0,[tag,U64],[VIEW_SHARED,BY_VALUE],VOID,element_from=0))
+ assert(t.define_borrows(1,[tag],[VIEW_SHARED],VOID))
+ assert(t.define_borrows(2,[tag],[SHARED],VOID))
+ use m=_body(tag,0)
+ assert(verify.check_body(&m,&t,0,&l)==none)
+ at=m.call(1,VOID,[1],SourceLoc{line=9 col=1},borrow_order=[0])
+ ref=m.call(2,VOID,[2],SourceLoc{line=11 col=1},borrow_order=[0])
+ field=m.places.len
+ m.places.push(Place{ty=U64 base=2 formal=true read_only=true})
+ for v in [m.code[at],m.code[ref],Inst{op=CAPTURE x=2},Inst{op=LOAD ty=U64 x=2},
+  Inst{op=PLACE_FIELD x=field},Inst{op=STORE x=2}]:
+  m.code[at]=v
+  error=verify.check_body(&m,&t,0,&l) else: trap()
+  assert(error.at==at)

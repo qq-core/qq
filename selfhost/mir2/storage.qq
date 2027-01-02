@@ -11,8 +11,9 @@ const FUNCTION byte=4
 const POINTER byte=5
 const RECEIVER byte=6
 const OWNER byte=7
+pkg const OPAQUE_ELEMENT byte=8
 
-/// Fields describe members or function inputs. Element holds an array type, result or cleanup ID.
+/// Fields describe members or function inputs. Element holds a type, result, cleanup ID or opaque source key.
 struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
 pkg struct LayoutPrefix: layouts,fields uint
 pkg struct SourceLayouts: first,layouts,types uint
@@ -160,6 +161,13 @@ Storage.opaque_pointee(tag uint) ?uint:
  l=lookup(tag) else: return none
  if l.kind!=POINTER||l.element!=VOID||l.fields.count!=1: return none
  _fields[l.fields.first]
+
+/// A shared index can return an address without a value layout. Each
+/// declaration gets a fresh tag with no fields or storage operations.
+Storage.opaque_element(source uint) ?uint uses alloc:
+ if source==0||source==~0: return none
+ _layouts.push(Layout{kind=OPAQUE_ELEMENT element=source})
+ _last_id()
 
 /// Declare an optional with a void or exact storable payload.
 Storage.optional(element uint) ?uint uses alloc:

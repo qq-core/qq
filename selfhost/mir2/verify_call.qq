@@ -1,8 +1,8 @@
 /// Replay call operands against the checked declaration or function value type.
 import ir.*
 import types: VOID,PTR
-import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,view_mode,can_write
-import storage: Storage,known_type
+import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_SHARED,VIEW_MUTABLE,view_mode,can_write
+import storage: Storage,known_type,OPAQUE_ELEMENT
 import verify_order: Orders,Order,Relation,index_offset
 
 _cite(m const *Mir,block uint,orders ?const *Orders,fact *?uint,need Order) bool:
@@ -91,10 +91,19 @@ _separate(m const *Mir,c const *Call,first,end,block uint,orders ?const *Orders,
   depth=n
  true
 
+/// Only the shared source of a returned address may lack a value layout.
+/// A normal call cannot consume that address or the view that produced it.
+pkg parameter_type(ty uint,mode byte,layouts ?const *Storage,element bool=false) bool:
+ if mode>VIEW_MUTABLE||mode!=BY_VALUE&&ty==PTR: return false
+ if known_type(ty,layouts,(mode in SHARED,MUTABLE)): return true
+ if !element||mode!=VIEW_SHARED: return false
+ table=layouts else: return false
+ layout=table.lookup(ty) else: return false
+ layout.kind==OPAQUE_ELEMENT
+
 struct BorrowRoot: root uint,formal bool
 
 _borrow_root(m const *Mir,b Block,id,limit,ty uint,mode byte) ?BorrowRoot:
- if ty==PTR: return none
  if view_mode(mode):
   v=prior_view(m,b,id,limit) else: return none
   if v.element!=ty||(v.read_only&&can_write(mode)): return none
@@ -160,14 +169,14 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
  borrowed=0
  for i in 0..a.count:
   formal=s.params.first+i
-  if storage.is_owner(table.param_types[formal],layouts): return none
-  id=m.args[a.first+i]
   mode=table.param_modes[formal]
+  if !parameter_type(table.param_types[formal],mode,layouts): return none
+  id=m.args[a.first+i]
   if mode==BY_VALUE:
    ty=prior_abi_type(m,b,id,limit)
    if ty==VOID||ty!=table.param_types[formal]: return none
   elif earlier(b,id,limit)&&m.code[id].op==ARG_BYTES:
-   if mode!=signatures.VIEW_SHARED||table.param_types[formal]!=types.U8: return none
+   if mode!=VIEW_SHARED||table.param_types[formal]!=types.U8: return none
   else: borrowed+=1
  if borrowed==0:
   if !_no_borrows(m,c): return none

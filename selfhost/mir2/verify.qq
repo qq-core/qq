@@ -2,7 +2,7 @@
 import ir.*
 import types.*
 import verify_graph.*
-import signatures: Signatures,BY_VALUE,SHARED,MUTABLE,VIEW_MUTABLE
+import signatures: Signatures,BY_VALUE
 import storage: Storage,known_type,OPTIONAL,is_owner
 import verify_owner
 import verify_place
@@ -131,7 +131,7 @@ check(m const *Mir,layouts ?const *Storage=none) ?Failure uses alloc:
  _blocks(m,layouts=layouts)
 
 _declaration(m const *Mir,params const []uint,result uint,layouts ?const *Storage,
- fallible bool=false,modes const []byte=[],fid uint=~0,table ?const *Signatures=none) ?Failure:
+ fallible bool=false,modes const []byte=[],fid uint=~0,table ?const *Signatures=none,element_from ?uint=none) ?Failure:
  if m.result!=result||m.fallible!=fallible: return Failure{issue=Issue.signature block=~0}
  entry=m.blocks[0]
  scalar_count=0
@@ -140,8 +140,7 @@ _declaration(m const *Mir,params const []uint,result uint,layouts ?const *Storag
    if !verify_owner.declared(ty,layouts,table,receiver=fid): return Failure{issue=Issue.signature block=0 at=i}
    continue
   if i < modes.len&&modes[i]!=BY_VALUE:
-   mode=modes[i]
-   if mode>VIEW_MUTABLE||ty==PTR||!known_type(ty,layouts,(mode in SHARED,MUTABLE)):
+   if !verify_call.parameter_type(ty,modes[i],layouts,element_from==i):
     return Failure{issue=Issue.signature block=0 at=i}
    continue
   scalar=scalar_type(ty)
@@ -168,7 +167,7 @@ check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage
  a=decl.params.first
  params=table.param_types[a..a+decl.params.count]
  modes=table.param_modes[a..a+decl.params.count]
- if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes,fid,table): return error
+ if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes,fid,table,decl.element_from): return error
  if i=decl.element_from:
   if is_owner(params[i],layouts): return Failure{issue=Issue.signature block=0 at=i}
  _blocks(m,params,modes,table,layouts,orders,decl.view_from,decl.element_from)
