@@ -4,6 +4,10 @@ import lambda;import safety_thread;import safety_util;import scfg_split;import e
 
 struct SendSite: eid,elem uint,module,name str
 
+_future_elem(sm *Sema,ty uint) uint:
+ elem=safety_util.send_container_elem(sm,ty)
+ if elem!=NO&&sm.structs[sm.tys[ty].a].orig_name=="Future": elem else: NO
+
 // Resolve one checked call and, for a result check, the element of its future.
 _send_site(sm *Sema,cfg const *Scfg,d ScfgDiag) SendSite:
  missing=SendSite{eid=NO elem=NO}
@@ -35,8 +39,8 @@ _send_site(sm *Sema,cfg const *Scfg,d ScfgDiag) SendSite:
  name=eff_blame_label.strip_mono(f.name)
  if d.place==0: return SendSite{eid,NO,module,name}
  if callee.rk!=RK_FN||module!="par"||name!="spawn"||f.ret!=result_ty||f.sub_n!=1: return missing
- elem=safety_util.send_container_elem(sm,f.ret)
- if elem==NO||sm.structs[sm.tys[f.ret].a].orig_name!="Future": return missing
+ elem=_future_elem(sm,f.ret)
+ if elem==NO: return missing
  SendSite{=eid elem}
 
 pkg has_result_field(sm *Sema,cfg const *Scfg,d ScfgDiag) bool uses alloc:
@@ -76,7 +80,7 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   if !(name in "with","with_mut")||f.sub_n!=2: return ""
   if !recv.is_mono||recv.orig_mod!=f.module||recv.orig_n!=1: return ""
   value=sm.substs[f.sub_s];result=sm.substs[f.sub_s+1]
-  if value.name!="T"||value.ty!=sm.tids[recv.orig_s]||result.name!="R"||result.ty!=f.ret: return ""
+  if value.ty!=sm.tids[recv.orig_s]||result.ty!=f.ret: return ""
  single=f.sub_n==1&&(name in "go_void","pool_submit","for_each","reduce")
  pair=f.sub_n==2&&(name in "go","map","map_owned","with","with_mut")
  joined=f.sub_n==4&&(name in "join","join2")
@@ -94,7 +98,7 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   if bad==NO: return ""
   sub=sm.substs[bad]
   label=eff_blame_label.strip_mono(sm.fns[callee.r1].name)
-  if label=="go"&&sub.name=="R":
+  if label=="go"&&_future_elem(sm,f.ret)==sub.ty:
    return _future_result(sm,sub.ty)
   prefix=f"'par.{label}' requires a Send type argument, got '"
   return safety_thread.send_field_message(sm,sub.ty,prefix.as_str(),"'")

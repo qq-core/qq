@@ -435,15 +435,16 @@ def check_renamed_transfers(clis, root, env):
     callers = root / "callers"
     callers.mkdir()
     sdk = shutil.copytree(ROOT / "std", root / "std", symlinks=True)
-    # Give the output the old input name to catch both missing and excessive Sync requirements.
-    names = {"A": "Z", "F": "Y", "T": "X", "R": "T"}
+    # Give the go argument the old result name and the map result the old input name.
+    names = {"A": "R", "F": "Y", "T": "X", "R": "T"}
     for module in ("par.qq", "sync.qq"):
         path = sdk / module
         source = path.read_text(encoding="utf-8")
         path.write_text(re.sub(r"\b[AFTR]\b", lambda m: names[m[0]], source), encoding="utf-8")
     roles = {"cutover_scope_argument", "cutover_spawn_record", "cutover_scope_record", "cutover_pool_record",
              "cutover_spawn_copy", "channel_send", "channel_send_repaired",
-             "map_sync_input", "map_send_output", "map_shared_input"}
+             "map_sync_input", "map_send_output", "map_shared_input",
+             "cutover_future_argument", "cutover_future_result", "lock_result", "lock_value", "lock_both"}
     cases = [case for case in cutover_cases() if case[0] in roles]
     if {name for name, *_ in cases} != roles:
         raise AssertionError("missing renamed transfer case")

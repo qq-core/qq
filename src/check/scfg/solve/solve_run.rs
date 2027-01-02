@@ -181,22 +181,26 @@ pub(super) fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<St
         name = match name { "go" => "Scope.go", "spawn" => "Scope.spawn", _ => return None };
     }
     if substs.values().any(|ty| *ty == c.types.error || ty.0 == SC_NO) { return None; }
-    let mut failed = substs.iter().filter(|&(_, &ty)| {
+    let mut failed = substs.values().filter(|&&ty| {
         let mode = if name == "map" && f.has_const_slice_of(&c.types, ty) { 3 } else { 2 };
         substs.len() == 1 || !is_send_ty(&c.types, modules, ty, &mut Vec::new())
             || send::check_ty(c, None, ty, mode, &mut Vec::new()).is_some()
     });
-    let (param, &ty) = failed.next()?;
+    let &ty = failed.next()?;
     if failed.next().is_some() { return None; } // Multiple transfers can fail.
-    let ty = if d.place == 0 { ty } else if (module, name, f.ret.0) == ("par", "spawn", op.aux)
-        && let ("Future", [result]) = super::super::send_container_args(&c.types, modules, f.ret)?
-    { *result } else { return None };
+    let future_elem = || match super::super::send_container_args(&c.types, modules, f.ret)? {
+        ("Future", [elem]) => Some(*elem),
+        _ => None,
+    };
+    let ty = if d.place == 0 { ty } else if (module, name, f.ret.0) == ("par", "spawn", op.aux) {
+        future_elem()?
+    } else { return None };
     let kind = || diagnostic_type(&c.types, ty);
     let mut msg = match (module, name, substs.len()) {
         ("par", "spawn" | "pool_spawn" | "Scope.spawn", 1) if send::check_ty(c, None, f.ret, 0, &mut Vec::new()).is_none() =>
             return crate::check::safety::thread::send_capture(&c.types, modules, ty, "par", name, true),
         ("par", "Scope.go", 1) => format!("'par.Scope.go' requires a Send argument, got '{}'", kind()),
-        ("par", "go", 2) | ("par", "spawn", 1) if d.place != 0 || param == "R" =>
+        ("par", "go", 2) | ("par", "spawn", 1) if d.place != 0 || future_elem() == Some(ty) =>
             format!("'Future<{}>' requires a Send result type", kind()),
         ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)
         | ("par", "map_owned", 2)
