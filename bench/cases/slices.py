@@ -191,6 +191,11 @@ main() uses alloc:
  r=copy(&h)
  assert(r.name=="name" && r.fields[1]=="b")
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("slice_zero_sized_cell", "temporal", "check", "err:E123", """import std/vec
+import std/cell
+struct Z {}
+f(v *vec.Vec<cell.Cell<Z>>,s const []cell.Cell<Z>) uses alloc: v.extend_slice(s)
+""", selfhost_strict=True, expected_file="std/vec.qq"),
     Case("slice_const_storage_write", "temporal", "check", "err:E114", """import std/vec
 struct Row: names vec.Vec<str>, counts []uint
 edit(h const *Row):
