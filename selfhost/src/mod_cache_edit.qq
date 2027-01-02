@@ -50,7 +50,10 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
  t,next=(pair.before[i],pair.after[i])
  if t.kind==tok.TK_STR:
   first=i
-  while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind==tok.TK_STR: i-=2
+  names=false
+  while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind in tok.TK_STR,tok.TK_IDENT:
+   if pair.before[i-2].kind==tok.TK_IDENT: names=true
+   i-=2
   if i==0: return
   prev=pair.before[i-1].kind
   // The checked call must also match the changed token at its exact position.
@@ -58,7 +61,7 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
    if first+1<pair.before.len&&pair.before[first+1].kind in tok.TK_COMMA,tok.TK_RPAREN:
     if t.len==next.len&&t.text.len==next.text.len&&t.text!=next.text: kind=prev
    return
-  if prev==tok.TK_IN||first==i&&prev in tok.TK_COLON,tok.TK_RETURN,tok.TK_EQEQ,tok.TK_BANGEQ: kind=t.kind
+  if !names&&prev==tok.TK_IN||first==i&&prev in tok.TK_COLON,tok.TK_RETURN,tok.TK_EQEQ,tok.TK_BANGEQ: kind=t.kind
   return
  if t.kind!=tok.TK_INT||t.ival==next.ival: return
  // A width change must leave every later executable column unchanged.

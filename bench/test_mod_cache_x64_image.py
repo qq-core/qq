@@ -698,16 +698,25 @@ dispatch() uint uses io:
 
     # Match by position when a different argument has the very same bytes.
     pair = source.replace("emit(s str)", "emit(prefix,s str)").replace("io.print(s)", "io.print(prefix)\n io.print(s)")
-    for prefix, value, expected in ((r'read\n', r'read\n', b'read\nread\n'), (r'read\n', r'load\n', b'read\nload\n'),
-                                    (r'load\n', r'read\n', b'load\nread\n')):
-        change(trial.core, pair.replace(r'emit("read\n")', f'emit("{prefix}","{value}")'))
-        fresh = trial.build(False, '--verify-output', *flags)
-        require(fresh[0][0] == 0 and fresh[2][:2] == (1, expected), fresh[0::2])
-        require(trial.build(True, *flags) == fresh, 'cached string arguments differ from verified output')
-        if prefix == value:
-            seed = trial.records(pin=True)
-        else:
-            require(seed and trial.records() == seed, 'one changed string in a call lost its graph')
+    for first, second in (('"read\\n"', '"read\\n"'), ('label', '"read\\n"'), ('"read\\n"', 'label')):
+        local = 'label="read\\n"\n ' if 'label' in (first, second) else ''
+        for position in (None, 0, 1):
+            args = [first, second]
+            output = [b'read\n', b'read\n']
+            if position is not None:
+                if args[position] == 'label':
+                    continue
+                args[position] = r'"load\n"'
+                output[position] = b'load\n'
+            call = local + f'emit({args[0]},{args[1]})'
+            change(trial.core, pair.replace(r'emit("read\n")', call))
+            fresh = trial.build(False, '--verify-output', *flags)
+            require(fresh[2][:2] == (1, b''.join(output)), fresh[0::2])
+            require(trial.build(True, *flags) == fresh, 'cached string arguments differ from verified output')
+            if position is None:
+                seed = trial.records(pin=True)
+            else:
+                require(seed and trial.records() == seed, 'one changed string in a call lost its graph')
 
 
 def foreign_integer(trial, *flags):

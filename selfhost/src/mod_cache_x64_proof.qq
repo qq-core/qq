@@ -61,16 +61,21 @@ _strings(pair const *mod_cache_check.TokenPair) ?uint:
   return i
  none
 
-// For a list of positional string literals, match by location even if
-// several arguments have the same text. Width changes still need one argument.
+// Match the edited literal by location. A checked local can be another
+// positional argument, but cannot stand in for the changed string.
 _argument(live const *serve_inc.Live,c const *Expr,token ?const *tok.Tok) ?uint:
  sm=&live.sm
  selected=NO
  for i..c.ival:
   arg=&sm.ctx.cargs[c.d+i]
-  if arg.has_name||arg.is_def||arg.val<live.counts.exprs||!_string(sm,arg.val,live.file): return none
+  if arg.has_name||arg.is_def||arg.val<live.counts.exprs: return none
+  e=&sm.ctx.exprs[arg.val]
+  if e.kind==EK_IDENT:
+   info=&sm.einfo[arg.val]
+   if e.file!=live.file||info.rk!=RK_LOCAL||info.fallible: return none
+   continue
+  if !_string(sm,arg.val,live.file): return none
   if b=token:
-   e=&sm.ctx.exprs[arg.val]
    if e.line!=b.line||e.col!=b.col: continue
   selected=arg.val
  if selected==NO: return none
