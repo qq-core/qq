@@ -717,11 +717,13 @@ def pe64_text_image(code: bytes, frames=()) -> bytes:
     struct.pack_into("<I", image, 0x3C, pe_off)
     image[pe_off:pe_off + 4] = b"PE\0\0"
     struct.pack_into("<HHIIIHH", image, pe_off + 4, 0x8664, nsect, 0, 0, 0, 240, 0x0022)
-    struct.pack_into("<H", image, opt_off, 0x20B)
+    struct.pack_into("<HBB", image, opt_off, 0x20B, 1, 0)
     struct.pack_into("<II", image, opt_off + 4, raw_size, (nsect - 1) * 0x200)
     struct.pack_into("<IIQII", image, opt_off + 16, 0x1000, 0x1000, 0x140000000, 0x1000, 0x200)
+    struct.pack_into("<HHHHHH", image, opt_off + 40, 6, 0, 0, 0, 6, 0)
     struct.pack_into("<II", image, opt_off + 56, reloc_rva + 0x1000, text_off)
     struct.pack_into("<HH", image, opt_off + 68, 3, 0x0160)
+    struct.pack_into("<QQQQ", image, opt_off + 72, 0x100000, 0x4000, 0x100000, 0x1000)
     struct.pack_into("<I", image, opt_off + 108, 16)
     struct.pack_into("<II", image, opt_off + 152, reloc_rva, 12)
     image[sh_off:sh_off + 8] = b".text\0\0\0"

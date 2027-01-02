@@ -1,11 +1,14 @@
 import bytes: read_u32_le,write_u32_le
 
 _image() Buf uses alloc mem:
+ use im=pe_iat.Plan{}
+ _emit_image(&im)
+
+_emit_image(im *pe_iat.Plan) Buf uses alloc mem:
  use a=x64_asm.asm_new()
  a.ret_()
- use im=pe_iat.Plan{}
- lay=pe.compute_layout(a.pos(),1,1,17,&im) !_: return Buf{}
- pe.emit_pe(&lay,0,a.code.as_str(),"a","b",17,&im) !_: Buf{}
+ lay=pe.compute_layout(a.pos(),1,1,17,im) !_: return Buf{}
+ pe.emit_pe(&lay,0,a.code.as_str(),"a","b",17,im) !_: Buf{}
 
 _opt(b const *Buf) uint: read_u32_le(b[..],60)+24
 
@@ -125,3 +128,68 @@ test "PE signature follows the complete DOS header":
  write_u32_le(b[..],60,52)
  r=verify_mc_x64.verify_pe(b.as_str())
  assert(!r.ok&&r.err=="PE header overlaps DOS header")
+test "PE direct images have no DOS stub or header payload":
+ use b=_image()
+ opt=_opt(&b)
+ end=opt+240+5*40
+ raw=read_u32_le(b[..],opt+60)
+ assert(_reject(&b,2,1))
+ assert(_reject(&b,56,1<<24))
+ assert(_reject(&b,end,1))
+ assert(_reject(&b,raw-4,1<<24))
+ assert(!verify_mc_x64.verify_pe(b.as_str()[..end]).ok)
+ // Move the whole table without changing the first file mapping.
+ for i..end-64: b[end+7-i]=b[end-1-i]
+ for i in 64..72: b[i]=0
+ write_u32_le(b[..],60,72)
+ assert(!verify_mc_x64.verify_pe(b.as_str()).ok)
+
+test "PE executable headers omit COFF symbols and per-section object records":
+ use b=_image()
+ opt=_opt(&b)
+ for i..3: assert(_reject(&b,opt-16+4*i,1))
+ for i..5:
+  sh=opt+240+40*i
+  assert(_reject(&b,sh+24,1))
+  assert(_reject(&b,sh+28,1))
+  assert(_reject(&b,sh+32,1))
+  assert(_reject(&b,sh+32,1<<16))
+
+test "PE direct images use the linker versions and loader defaults":
+ use b=_image()
+ opt=_opt(&b)
+ assert(_reject(&b,opt,read_u32_le(b[..],opt)^0x10000))
+ for i..4:
+  at=opt+40+4*i
+  assert(_reject(&b,at,read_u32_le(b[..],at)^1))
+ assert(_reject(&b,opt+64,1))
+ for i..8:
+  at=opt+72+4*i
+  assert(_reject(&b,at,read_u32_le(b[..],at)^1))
+ assert(_reject(&b,opt+104,1))
+
+// Two descriptors and their terminator occupy 60 bytes. Each library
+// has one named import and one null slot in both 32-byte tables.
+_two_libraries(lookup uint) Buf uses alloc mem:
+ libs=lookup+64
+ hints=libs+12
+ use im=pe_iat.Plan{dir_sz=60 ilt_off=lookup iat_off=lookup+32 iat_sz=32 hn_off=hints tot=hints+8}
+ for i..2:
+  names=vec.new<str>()
+  names.push(if i==0: "f" else: "g")
+  im.dlls.push(pe_iat.Dll{stem=if i==0: "a" else: "b" names=names tab=16*i off=libs+6*i})
+ _emit_image(&im)
+
+test "PE import lookup begins at the first aligned boundary with zero padding":
+ use b=_two_libraries(64)
+ layout=verify_pe_iat.Layout{}
+ opt=_opt(&b)
+ assert(verify_pe_iat.check(b.as_str(),opt,240,6,&layout).ok)
+ pad=layout.iat_off-layout.iat_sz-4
+ for i..4:
+  b[pad+i]=1
+  r=verify_pe_iat.check(b.as_str(),opt,240,6,&layout)
+  assert(!r.ok&&r.err_off==pad+i)
+  b[pad+i]=0
+ use extra=_two_libraries(72)
+ assert(!verify_pe_iat.check(extra.as_str(),_opt(&extra),240,6,&layout).ok)

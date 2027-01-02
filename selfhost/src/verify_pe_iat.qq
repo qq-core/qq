@@ -28,8 +28,19 @@ pkg struct Layout: text_off,text_sz,text_rva,iat_rva,iat_sz,iat_off,pd,xd uint
 pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
  p=data.ptr
  if opt<64+24: return _fail("PE header overlaps DOS header",60)
+ if opt!=64+24: return _fail("unexpected PE DOS stub",60)
+ for pad in 2..60:
+  if data[pad]!=0: return _fail("nonzero PE DOS header padding",pad)
+ if read_u32(p,opt-16)!=0||read_u64(p,opt-12)!=0: return _fail("unexpected PE timestamp or symbol table",opt-16)
  if read_u16(p,opt-2)!=0x0022: return _fail("invalid PE executable flags",opt-2)
  if opt_sz!=240||read_u32(p,opt+108)!=16: return _fail("invalid PE data directory count",opt+108)
+ if read_u16(p,opt+2)!=1: return _fail("invalid PE linker version",opt+2)
+ if read_u32(p,opt+40)!=6||read_u32(p,opt+44)!=0||read_u32(p,opt+48)!=6||read_u32(p,opt+52)!=0:
+  return _fail("invalid PE image versions",opt+40)
+ if read_u32(p,opt+64)!=0: return _fail("unexpected PE checksum",opt+64)
+ if read_u64(p,opt+72)!=0x100000||read_u64(p,opt+80)!=0x4000: return _fail("invalid PE stack sizes",opt+72)
+ if read_u64(p,opt+88)!=0x100000||read_u64(p,opt+96)!=0x1000: return _fail("invalid PE heap sizes",opt+88)
+ if read_u32(p,opt+104)!=0: return _fail("unexpected PE loader flags",opt+104)
  if read_u16(p,opt+68)!=3||read_u16(p,opt+70)!=0x0160: return _fail("invalid PE console image flags",opt+68)
  // Import, exception, base relocation and import address directories only.
  for i..16:
@@ -40,7 +51,9 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
  if read_u32(p,opt+32)!=pe.SECT_ALIGN||read_u32(p,opt+36)!=pe.FILE_ALIGN: return _fail("invalid PE alignment",opt+32)
  table=opt+opt_sz
  off=pe.align32(table+40*nsect,pe.FILE_ALIGN) !_: return _fail("PE header size overflow",opt+60)
- if read_u32(p,opt+60)!=off: return _fail("invalid PE header size",opt+60)
+ if off>data.len||read_u32(p,opt+60)!=off: return _fail("invalid PE header size",opt+60)
+ for pad in table+40*nsect..off:
+  if data[pad]!=0: return _fail("nonzero PE header padding",pad)
  rva=pe.align32(off,pe.SECT_ALIGN) !_: return _fail("PE header mapping overflow",opt+60)
  last=0
  idata=0;pd=0;xd=0
@@ -60,6 +73,7 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
    _: (0,0)
   if kind<=last||(i==0&&kind!=1): return _fail("invalid PE section order or name",sh)
   last=kind
+  if read_u64(p,sh+24)!=0||read_u32(p,sh+32)!=0: return _fail("unexpected PE section relocation or line records",sh+24)
   if read_u32(p,sh+36)!=flags: return _fail("invalid PE section permissions",sh+36)
   vsz=read_u32(p,sh+8);rsz=read_u32(p,sh+16);raw=read_u32(p,sh+20)
   if vsz==0||read_u32(p,sh+12)!=rva: return _fail("invalid PE section mapping",sh+8)
@@ -103,10 +117,14 @@ _imports(data str,opt,sh uint,l *Layout) McVerifyRes:
  vsz=read_u32(p,sh+8);base=read_u32(p,sh+12)
  off=read_u32(p,sh+20)
  if dir!=base||size<40||size%20!=0||size>vsz: return _fail("invalid PE import directory",opt+120)
- if ((iat|sz)&7)!=0||sz==0||iat<dir+size+sz||iat+sz>base+vsz:
+ // The lookup table follows the directory at the first eight-byte boundary.
+ lookup=pe.align32(size,8) !_: return _fail("PE import directory size overflow",opt+124)
+ if (sz&7)!=0||sz==0||iat!=base+lookup+sz||iat+sz>base+vsz:
   return _fail("invalid PE import address table",opt+208)
  // Decode the unbound IAT and ILT as two contiguous copies of the same null-terminated tables.
  first=off+(iat-base);end=off+vsz
+ for pad in off+size..off+lookup:
+  if data[pad]!=0: return _fail("nonzero PE import padding",pad)
  if data[first-sz..first]!=data[first..first+sz]: return _fail("PE import lookup and address tables differ",first)
  last=off+size-20
  for i in last..last+20:
