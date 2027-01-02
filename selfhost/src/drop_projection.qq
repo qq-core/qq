@@ -63,7 +63,7 @@ _peel_src(sm *Sema,id uint) uint:
   else: return id
  id
 
-_temp_place_root(sc *SCtx,id uint,follow_vec bool) uint:
+_temp_place_root(sc *SCtx,id uint,follow_vec bool,closing bool=false) uint:
  sm=sc.sm;cur=id
  while true:
   // A try or identity cast owns the cleanup of its successful result.
@@ -73,6 +73,8 @@ _temp_place_root(sc *SCtx,id uint,follow_vec bool) uint:
   ex=sm.ctx.exprs[cur]
   if ex.kind==EK_FIELD&&sm.einfo[ex.a].ty!=NO&&sm.tys[sm.einfo[ex.a].ty].kind==K_STRUCT: cur=ex.a
   elif ex.kind==EK_INDEX&&sm.einfo[ex.a].ty!=NO&&(sm.tys[sm.einfo[ex.a].ty].kind==K_ARRAY||(follow_vec&&sm.vec_buf_elem(sm.einfo[ex.a].ty)!=NO)): cur=ex.a
+  // A distinct cast can hide a temporary without proving the result fresh.
+  elif closing&&ex.kind==EK_CAST: cur=ex.b
   else: return NO
  NO
 _temp_planned(sc *SCtx,owner uint) bool:
@@ -106,7 +108,7 @@ pkg close_explicit(sc *SCtx,cid,target uint,st *State) uses alloc mem io:
  if _fresh_close_value(sc,inner):
   _=safety_expr.safety_expr(sc,inner,st,DEST_MOVE)
   if !st.diverged: safety_pointee.check_temp(sc,st,inner)
- elif !sc.in_trust&&_temp_place_root(sc,inner,true)!=NO:
+ elif !sc.in_trust&&_temp_place_root(sc,inner,true,closing=true)!=NO:
   emit_e123(sc,cid,ex.file,ex.line,ex.col,"cannot close a temporary owner (bind it first)")
  else: safety.close_target(sc,cid,target,ex.file,ex.line,ex.col,st,"close")
 

@@ -171,6 +171,16 @@ probe(p Pair,c bool):
  p.b=Handle{2}
  p.a.close()
 """, (partial(5, 2, "p", (8, 2, "a")),)),
+    ("cast-temporary-close", HANDLE + """struct Boxed: h Handle
+wrap(h Handle) Boxed: Boxed{h}
+probe(a,b,c Handle) uses mem:
+ (Boxed{a} as Handle).close()
+ drop_val(&(wrap(b) as Handle))
+ drop_val(&(wrap(c) as Boxed))
+ _=c.n
+""", ((6, 2, "E123", "cannot close a temporary owner (bind it first)", None),
+      (7, 2, "E123", "cannot close a temporary owner (bind it first)", None),
+      (9, 4, "E123", "use of moved owning value 'c'", None))),
     ("packed-owning-field", HANDLE + """packed struct Pair: a,b Handle
 probe(p Pair) uses mem:
  p.a.close()
