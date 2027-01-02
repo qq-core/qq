@@ -139,8 +139,14 @@ _uri_host(s str) ?str:
  i++;host=""
  if s.len-i>=2&&s[i..i+2]=="//":
   i+=2;start=i
-  while i<s.len&&!(s[i] in '/','?','#'): i++
-  host=_authority(s[start..i])?
+  // A plain host needs no further scan for user information or a port.
+  while i<s.len&&URL_CLASS[s[i] as uint]<=SUB_DELIM: i++
+  if i==s.len||s[i] in '/','?','#':
+   if i==start: return none
+   host=s[start..i]
+  else:
+   while i<s.len&&!(s[i] in '/','?','#'): i++
+   host=_authority(s[start..i])?
  if !_uri_chars(s[i..],false): return none
  host
 
@@ -163,39 +169,45 @@ _decoded(host str,out bytes) ?uint:
   n++
  n
 
-_escaped_host(host str) bool:
- raw byte[_URI_BYTES]
- n=_decoded(host,raw[..]) else return false
+// Recognize ACE prefixes only at label boundaries (RFC 5890 §2.3.2.1).
+_ace(s str) bool:
+ p=2
+ while p+1<s.len:
+  dash=str.find(s[p..],"--") else return false
+  p+=dash
+  if (p==2||s[p-3]=='.')&&str.eq_ignore_ascii(s[p-2..p],"xn"): return true
+  p+=2
+ false
+
+// Check DNS syntax before dropping the optional root dot. Only international
+// names need a second buffer for the canonical A-labels.
+_converted(host str,raw bytes,out bytes) ?str:
+ n=_decoded(host,raw)?
  name=raw[..n] as str
- if unicode.ascii_end(name,0)==n: return ident.valid_dns(name,false)
- ascii byte[253]
- idna.labels(str.strip_suffix(name,"."),ascii[..],true)!=none
+ if unicode.ascii_end(name,0)==n:
+  if !ident.valid_dns(name,false): return none
+  if !_ace(name): return str.strip_suffix(name,".")
+ k=idna.to_ascii(str.strip_suffix(name,"."),out,true)?
+ out[..k] as str
+
+_encoded(host str) bool:
+ raw byte[_URI_BYTES];ascii byte[253]
+ _converted(host,raw[..],ascii[..])!=none
+
+_plain(host str) bool: ident.valid_dns(host,false)&&!_ace(host)
 
 // RFC 5280 §4.2.1.6. Parse the URI without allocating or resolving it.
 pkg valid_uri(s str) bool:
  host=_uri_host(s) else return false
- if host.len==0||ident.valid_dns(host,false): return true
- if str.index_of_byte(host,'%')==none: return false
- _escaped_host(host)
+ host.len==0||_plain(host)||_encoded(host)
 
-// Only escaped names need storage for decoded bytes and A-labels.
-_escaped_permits(s str,start uint,host str) bool uses alloc:
- if !_has_rules(s,start,_URI): return true
- raw byte[_URI_BYTES];ascii byte[253]
- n=_decoded(host,raw[..]) else return false
- host=str.strip_suffix(raw[..n] as str,".")
- if unicode.ascii_end(host,0)!=host.len:
-  k=idna.to_ascii(host,ascii[..],true) else return false
-  host=ascii[..k] as str
- !_ip_literal(host)&&_permits(s,start,_URI,host)
-
-// RFC 5280 §§4.2.1.10 and 7.4. Every constrained URI must have a DNS
-// host. Check NFC before comparing an escaped IRI with any subtree.
+// RFC 5280 §§4.2.1.10 and 7.4. Every constrained URI must have a DNS host.
 _uri_permits(s str,start uint,name str) bool uses alloc:
  host=_uri_host(name) else return false
  if host.len==0: return !_has_rules(s,start,_URI)
- if str.index_of_byte(host,'%')!=none: return _escaped_permits(s,start,host)
- host=str.strip_suffix(host,".")
+ raw byte[_URI_BYTES];ascii byte[253]
+ if _plain(host): host=str.strip_suffix(host,".")
+ else: host=_converted(host,raw[..],ascii[..]) else return false
  if _ip_literal(host): return !_has_rules(s,start,_URI)
  _permits(s,start,_URI,host)
 
@@ -224,7 +236,7 @@ _permits(s str,start uint,kind byte,name str) bool uses alloc:
   p=group.end
  true
 
-_smtp_host(s str,out bytes) ?uint uses alloc:
+_smtp_host(s str,out bytes) ?uint:
  host=ident.mail_host(s,ident.SMTP_LIMIT,true)?
  idna.to_ascii(host,out)
 
@@ -403,3 +415,11 @@ test "URI constraints compare decoded host labels exactly once":
  iri="\x30\x17\x86\x15x://B%C3%BCcher.TEST."
  assert(valid(permit)&&valid(exclude)&&allows(permit,iri)&&!allows(exclude,iri))
  assert(!allows(denied,"\x30\x17\x86\x15x://bu%CC%88cher.test"))
+ assert(!valid_uri("x://bu%CC%88cher.test"))
+ assert(!allows(denied,"\x30\x0f\x86\x0dx://bad%2Fcom"))
+
+test "URI A-labels round trip and participate in Unicode domain checks":
+ for name in ["x://ab--cd.test","x://XN--9CA.b%C3%BCcher","x://a42.xn--mgbh0fb","x://%78n--bcher-kva.test."]:
+  assert(valid_uri(name))
+ for name in ["x://xn--a.b%C3%BCcher","x://xn--e-xbb.test","x://42.xn--mgbh0fb","x://%78n--a.test"]:
+  assert(!valid_uri(name))

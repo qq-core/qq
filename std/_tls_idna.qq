@@ -1,5 +1,8 @@
 /// IDNA2008 conversion of certificate host names.
 import std/unicode
+import std/str
+import std/_unicode_compose as c
+import std/_unicode_decomp as d
 import std/_tls_idna_data as prop
 
 // RFC 5892 Appendix A. A joiner after a virama is valid in either form.
@@ -38,27 +41,101 @@ _Bidi.accept(points []uint,seen,last uint) bool:
  elif first&prop.LEFT==0||last&(prop.LEFT|prop.EN)==0: self.invalid_ltr=true
  !(self.rtl&&self.invalid_ltr)
 
-// RFC 3492 §6.3. Encode a U-label for comparison with the CA's A-label.
-// Both the number of scalars and the output are bounded by the DNS label limit.
+// RFC 5892 excludes unstable scalars and individual Hangul Jamo. NFC still
+// requires ordered marks and no unblocked composition (UAX #15).
+_nfc(points []uint) bool:
+ starter=0;last=0
+ for cp in points:
+  cls=if cp<0xc0: 0 else: c.value(cp)
+  if cls==0||cls==c.MAPPED {starter=cp;last=0;continue}
+  // A composite with Quick_Check=Maybe can join through its first component.
+  mark=cp
+  while cls==c.EXPAND {mark=d.mapping(mark)>>d.BITS;cls=c.value(mark)}
+  if cls>=c.MAPPED: cls=0
+  if cls!=0&&last>cls: return false
+  if last==0||last<cls:
+   // A mark can sort before the trailing marks of a precomposed starter.
+   base=starter
+   while cls!=0&&c.value(base)==c.MAPPED:
+    row=d.mapping(base)
+    tail=c.value(row&d.MASK)
+    if tail<=cls||tail>=c.MAPPED: break
+    base=row>>d.BITS
+   if c.compose(base,mark)!=0: return false
+  if cls==0: starter=cp
+  last=cls
+ true
+
+// RFC 3492 §§3.4 and 6. The decoder and encoder use the same bias.
 const _DIGITS="abcdefghijklmnopqrstuvwxyz0123456789"
-_alabel(label str,out bytes,bidi *_Bidi,uri bool) ?uint:
- if label.len==0||label[0]=='-'||label[label.len-1]=='-': return none
- points uint[63]
- i=0;count=0;basic=0
- seen=0;last=0
+_threshold(k,bias uint) uint: if k<=bias: 1 elif k>=bias+26: 26 else: k-bias
+
+_adapt(delta,count uint,first bool) uint:
+ v=if first: delta/700 else: delta/2
+ v+=v/count;bias=0
+ while v>455 {v/=35;bias+=36}
+ bias+36*v/(v+38)
+
+// Decode an A-label into at most one scalar per input byte.
+_decode(s str,points []uint) ?uint:
+ if s.len==0||s.len>59||s[s.len-1]=='-': return none
+ p=0;count=0
+ if split=str.last_index_of_byte(s,'-'):
+  if split==0: return none
+  for j..split:
+   if s[j]>=128: return none
+   points[j]=s[j]
+  p=split+1;count=split
+ n=128;bias=72;i=0
+ while p<s.len:
+  old=i;weight=1;k=36
+  while true:
+   if p==s.len: return none
+   ch=s[p];p++
+   digit=0
+   if 'a'<=ch<='z': digit=ch-'a'
+   elif '0'<=ch<='9': digit=ch-'0'+26
+   else: return none
+   // A delta spans at most every scalar at every insertion position.
+   if digit>(0x10ffff*63-i)/weight: return none
+   i+=digit*weight
+   t=_threshold(k,bias)
+   if digit<t: break
+   weight*=36-t;k+=36
+  count++
+  bias=_adapt(i-old,count,old==0)
+  n+=i/count
+  if n>0x10ffff: return none
+  i%=count
+  j=count-1
+  while j>i {points[j]=points[j-1];j--}
+  points[i]=n;i++
+ count
+
+_scalars(label str,points []uint) ?uint:
+ i=0;count=0
  while i<label.len:
-  if count==63: return none
-  cp=(unicode.next(label,&i) !badutf8: return none)?
+  if count==points.len: return none
+  points[count]=(unicode.next(label,&i) !badutf8: return none)?
+  count++
+ count
+
+// Validate Unicode labels and decoded A-labels with one domain-wide bidi state.
+_alabel(label str,out bytes,bidi *_Bidi,uri bool) ?uint:
+ points uint[63]
+ ace=uri&&str.starts_with(label,"xn--")
+ count=if ace: _decode(label[4..],points[..])? else: _scalars(label,points[..])?
+ if count==0||points[0]=='-'||points[count-1]=='-': return none
+ if count>=4&&points[2]=='-'&&points[3]=='-': return none
+ basic=0;seen=0;last=0
+ for j..count:
+  cp=points[j]
   f=prop.get(cp)
-  if f==0||count==0&&unicode.is_mark(cp as u32): return none
+  if f==0||j==0&&unicode.is_mark(cp as u32): return none
   if cp<128: basic++
   seen|=f
   if f&prop.NSM==0: last=f
-  points[count]=cp
-  count++
- // The reserved hyphens occupy the third and fourth scalar positions.
- if count>=4&&points[2]=='-'&&points[3]=='-':
-  if !uri||basic!=count||points[0]!='x'||points[1]!='n': return none
+ if basic<count&&!_nfc(points[..count]): return none
  if !bidi.accept(points[..count],seen,last): return none
  if seen&prop.CONTEXT!=0:
   for j..count:
@@ -84,29 +161,20 @@ _alabel(label str,out bytes,bidi *_Bidi,uri bool) ?uint:
    if points[j]!=n: continue
    q=delta;k=36
    while true:
-    t=if k<=bias: 1 elif k>=bias+26: 26 else: k-bias
+    t=_threshold(k,bias)
     if used>=out.len: return none
     if q<t {out[used]=_DIGITS[q];used++;break}
     out[used]=_DIGITS[t+(q-t)%(36-t)];used++
     q=(q-t)/(36-t);k+=36
-   // Adapt the bias after each emitted scalar.
-   d=if done==basic: delta/700 else: delta/2
-   d+=d/(done+1);bias=0
-   while d>455 {d/=35;bias+=36}
-   bias+=36*d/(d+38)
+   bias=_adapt(delta,done+1,done==basic)
    done++;delta=0
   n++;delta++
+ if ace&&label!=out[..used] as str: return none
  used
 
-// RFC 8398 §§3–4 require NFC U-labels or lowercase NR-LDH labels.
-pkg to_ascii(s str,out bytes,uri bool=false) ?uint uses alloc:
- if unicode.ascii_end(s,0)<s.len:
-  use normalized=unicode.nfc(s) !badutf8: return none
-  if normalized.as_str()!=s: return none
- labels(s,out,uri)
-
-// A URI may mix ASCII A-labels and percent-encoded U-labels.
-pkg labels(s str,out bytes,uri bool) ?uint:
+// RFC 8398 requires U-labels or lowercase NR-LDH labels for mail.
+// URI authorities also admit canonical A-labels.
+pkg to_ascii(s str,out bytes,uri bool=false) ?uint:
  bidi _Bidi
  i=0;size=0
  while i<s.len:
@@ -138,3 +206,10 @@ test "a right to left domain applies the bidi rule to every label":
  assert(to_ascii("a42.مثال",host[..])!=none)
  for s in ["42.مثال","مثال.42","مثال1١","aב","אבa"]:
   assert(to_ascii(s,host[..])==none)
+test "IDNA composition crosses precomposed letters and class zero marks":
+ label byte[63]
+ assert(to_ascii("é\xcc\xb8",label[..])!=none)
+ assert(to_ascii("é\xcc\xa3",label[..])==none)
+ // Kirat Rai U+16D63 followed by U+16D68 composes to U+16D6A.
+ assert(to_ascii("\xf0\x96\xb5\xaa",label[..])!=none)
+ assert(to_ascii("\xf0\x96\xb5\xa3\xf0\x96\xb5\xa8",label[..])==none)
