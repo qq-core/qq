@@ -1,0 +1,106 @@
+import ir.*
+import signatures
+import types: BOOL,U64,I64,I32
+import mir2_opt_test: check,run
+
+enum Use: plain,unit,start,limit,counter,index,step,checked,cast,factor,live
+struct Loop:
+ ty byte
+ first,last,factor uint
+ down,left,reverse,unequal bool
+ observe Use
+
+// The header gets counter, total, input. The latch gets input,
+// counter, total. Only the edge arguments establish their identities.
+_loop(s Loop) Mir uses alloc:
+ ty=s.ty
+ mixed=s.observe in Use.cast,Use.factor
+ sum=if !mixed: ty elif ty==I64: U64 else: I64
+ m=Mir{result=sum}
+ entry=m.start([sum,ty])
+ start=m.add(Inst{op=LIT =ty x=s.first})
+ args=m.edge(1,[start,if s.observe==.start: start else: 0,1])
+ m.finish(entry,Term{kind=JUMP yes=args})
+ i=m.code.len
+ head=m.start([ty,sum,ty])
+ end=m.add(Inst{op=LIT =ty x=s.last})
+ op=if s.unequal: NE elif s.down!=s.reverse: GT else: LT
+ more=m.add(Inst{=op ty=BOOL x=if s.reverse: end else: i y=if s.reverse: i else: end})
+ yes=m.edge(2,[i+2,i,i+1])
+ no=if s.observe==.counter: m.edge(3,[i+1,i]) elif s.observe==.limit: m.edge(3,[i+1,end]) else: m.edge(3,[i+1])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ input=m.code.len
+ body=m.start([ty,ty,sum])
+ n=input+1
+ k=m.add(Inst{op=LIT =ty x=s.factor})
+ p=m.add(Inst{op=MUL =ty x=if s.left: k else: n y=if s.left: n else: k loc=SourceLoc{line=7 col=1}})
+ one=m.add(Inst{op=LIT =ty x=1})
+ if mixed: p=m.add(Inst{op=INT_CAST ty=sum x=p loc=SourceLoc{line=7 col=3}})
+ live=s.observe==.live
+ total=m.add(Inst{op=if live: ADD else: BIT_XOR ty=sum x=if live: input else: input+2 y=p})
+ extra=if s.observe==.unit: one elif s.observe==.index: n else: input
+ if mixed: extra=m.add(Inst{op=INT_CAST ty=sum x=extra})
+ value=m.add(Inst{op=if live: BIT_XOR else: ADD ty=sum x=total y=if live: input+2 else: extra})
+ if s.observe==.checked: _=m.add(Inst{op=DIV =ty x=p y=input loc=SourceLoc{line=8 col=1}})
+ step=m.add(Inst{=ty op=if s.down: SUB else: ADD x=n y=one})
+ back=m.edge(1,[step,value,if s.observe==.step: step elif s.observe==.factor: k else: input])
+ m.finish(body,Term{kind=JUMP yes=back})
+ result=m.code.len
+ exit=if no.count==1: m.start([sum]) else: m.start([sum,ty])
+ if no.count==2: result=m.add(Inst{op=BIT_XOR =ty x=result y=result+1})
+ m.finish(exit,Term{kind=RET value=result})
+ m
+
+_compare(s Loop,scaled bool,execute bool=true) uses alloc panic:
+ use table=signatures.new(1)
+ use m=_loop(s)
+ table.define(0,[m.result,s.ty],m.result)
+ check(&m,&table)
+ product=false
+ for v in m.code:
+  if v.op==MUL&&v.loc.line==7: product=true
+  if scaled: assert(v.op!=INT_CAST||v.loc.line!=7)
+ assert(product!=scaled)
+ if scaled:
+  t=m.blocks[1].term
+  assert(t.kind==BRANCH)
+  cond=m.code[t.value]
+  assert(cond.op==NE&&m.code[cond.x].op==PARAM&&m.code[cond.y].x==s.last*s.factor)
+  assert(m.code[cond.x].ty==m.result)
+ if !execute: return
+ use original=_loop(s)
+ for x in [0,1,7,0x71ba,0xffff_ffff]:
+  args=[x,x*9&0xffff_ffff]
+  before=run(&original,args[..])
+  assert(before==run(&m,args[..]))
+  if s.observe==.checked&&x==0: assert(before.trap==TRAP_DIV_ZERO&&before.line==8)
+
+test "scale a permuted word counter and compare at its first equal product":
+ for ty in [I64,U64]:
+  for down in [false,true]:
+   for left in [false,true]:
+    for reverse in [false,true]:
+     for k in [26,37]:
+      _compare(Loop{=ty =down =left =reverse factor=k first=if down: 157 else: 11 last=if down: 11 else: 157},true)
+ _compare(Loop{ty=I64 first=~9 last=8 factor=26 observe=.unit},true)
+ _compare(Loop{ty=U64 first=~10 last=6 factor=37 unequal=true},true)
+ _compare(Loop{ty=U64 first=7 last=~8 factor=26 down=true unequal=true reverse=true},true)
+
+test "carry a word in the consumer's type only with private literals":
+ for ty in [I64,U64]:
+  _compare(Loop{=ty first=11 last=137 factor=37 observe=.cast},true)
+  _compare(Loop{=ty first=137 last=11 down=true factor=37 observe=.factor},false)
+ _compare(Loop{ty=U64 first=(1<<63)-8 last=(1<<63)+8 factor=6 observe=.cast},true)
+
+test "retain an observed counter, an ordered effect or a shared endpoint":
+ for observe in [Use.start,Use.limit,Use.counter,Use.index,Use.step,Use.checked]:
+  _compare(Loop{ty=U64 first=11 last=137 factor=37 =observe},false)
+ _compare(Loop{ty=I64 first=0 last=18 unequal=true factor=23 observe=.live},false)
+ _compare(Loop{ty=I32 first=1 last=137 factor=37},false)
+ _compare(Loop{ty=U64 first=11 last=26 factor=37},false)
+
+test "an earlier equal product cannot replace a full period or a longer loop":
+ // For a factor of six, the scaled index repeats after half the word range.
+ for extra in [0,7]:
+  _compare(Loop{ty=U64 last=(1<<63)+extra factor=6},false,false)
+  _compare(Loop{ty=U64 first=(1<<63)+extra down=true unequal=true factor=6},false,false)

@@ -5,9 +5,11 @@ import mir2_factor
 import mir2_accumulate: incoming
 import types: I64,U64
 import mir2_affine
+import mir2_stride
 import mir2_flow: Flow,Link
 import mir2_rewrite: Writer,writer
 import std/vec
+import std/mem
 
 struct Recipe: id uint,v Inst
 struct Route: setup Span,count,next,first,form uint
@@ -74,15 +76,33 @@ _worth(m const *Mir,path const []uint,entry,back Edge) bool:
  elif lo>=hi: return false
  hi-lo>stride.x
 
+// Allocate the rewrite tables only for loops with work to do.
+// Copy the initial literals in order before the first expression.
+Motion.literals(m const *Mir,path const []uint,last,stop uint) uses alloc:
+ if routes.len==0:
+  use paths=vec.filled(m.blocks.len,Route{})
+  use slots=vec.zeros<uint>(m.code.len)
+  mem.swap(&routes,&paths)
+  mem.swap(&position,&slots)
+ for k in 0..last+1:
+  b=m.blocks[path[path.len-1-k]]
+  end=if k==last: stop else: b.end
+  for id in b.first+b.params..end:
+   v=m.code[id]
+   if v.op==LIT: recipes.push(Recipe{=id =v})
+
 Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,g const *Flow,
  path const []uint,entry,back Link) uses alloc:
- if m.blocks[entry.source].term.kind!=JUMP||routes[entry.source].count!=0: return
- for node in path:
-  if routes[node].count!=0: return
+ if routes.len!=0:
+  if routes[entry.source].count!=0: return
+  for node in path:
+   if routes[node].count!=0: return
  seed(m,g,path,entry.edge,back.edge)
  start=recipes.len
+ deferred=false
  count=0
  products=0
+ shift=false
  for k in 0..path.len:
   node=path[path.len-1-k]
   b=m.blocks[node]
@@ -90,8 +110,10 @@ Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,
   for id in b.first+b.params..b.end:
    v=m.code[id]
    if v.op==MUL: products++
+   elif v.op==SHL: shift=true
    if v.op==LIT:
-    recipes.push(Recipe{=id =v})
+    if recipes.len==start: deferred=true
+    else: recipes.push(Recipe{=id =v})
     origin[id]=id
     continue
    if !(v.op in ADD,SUB,MUL,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,INT_CAST): continue
@@ -103,6 +125,7 @@ Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,
    // Limit new loop-carried values. The next pass prunes intermediates
    // and any original parameters now needed only by the preheader.
    if count>=4: continue
+   if recipes.len==start: literals(m,path,k,id)
    recipes.push(Recipe{=id =v})
    origin[id]=id
    tags.push(v.ty)
@@ -112,21 +135,26 @@ Motion.plan(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *Mir,
   for id in b.first+b.params..b.end:
    if count>=4: break
    if v=factors.coefficient(id,m.code[id]):
+    if recipes.len==start: literals(m,path,k,b.end)
     recipes.push(Recipe{=id =v})
     if !factors.root(id): continue
     tags.push(v.ty)
     count++
     position[id]=count
  form=0
- if count==0&&recipes.len>start:
+ // An affine chain needs two products, or a product and a shift.
+ // Use the totals from the walk before inspecting individual blocks.
+ if count==0&&(deferred||recipes.len>start)&&(products>=2||products==1&&shift):
   // More live inputs can displace another loop's reduction at selection.
   // Two products for an existing chain and one for a separate shifted
   // chain would also compete for the same preheader.
-  extend=products>0&&products<=2&&g.links.len==m.blocks.len&&_worth(m,path,entry.edge,back.edge)
+  extend=products<=2&&g.links.len==m.blocks.len&&_worth(m,path,entry.edge,back.edge)
   form=affine.scan(m,origin[..],path,extend=extend)
-  if form!=0: count=affine.register(form,&tags)
+  if form!=0:
+   if recipes.len==start: literals(m,path,path.len-1,m.blocks[path[0]].end)
+   count=affine.register(form,&tags)
  if count==0:
-  recipes.truncate(start)
+  if recipes.len>start: recipes.truncate(start)
   return
  header=entry.edge.target
  routes[entry.source]=Route{setup=Span{first=start count=recipes.len-start} =count next=header =form}
@@ -144,7 +172,10 @@ Motion.discover(factors *mir2_factor.Factors,affine *mir2_affine.Plans,m const *
   entry=links[first]
   back=links[1-first]
   if g.rank[entry.source]>=g.rank[header]||g.rank[back.source]<g.rank[header]: continue
-  if !_chain(g,header,back.source,&path): continue
+  if m.blocks[entry.source].term.kind!=JUMP||!_chain(g,header,back.source,&path): continue
+  if origin.len==0:
+   use inputs=vec.filled<uint>(m.code.len,~0)
+   mem.swap(&origin,&inputs)
   plan(factors,affine,m,g,path[..],entry,back)
 
 _edge(m const *Mir,out *Mir,w *Writer,e Edge,route Route,extra const []uint) Edge uses alloc:
@@ -189,8 +220,7 @@ Motion.rebuild(factors const *mir2_factor.Factors,affine const *mir2_affine.Plan
   out.finish(block,t)
 
 pkg lift(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
- use motion=Motion{routes=vec.filled(m.blocks.len,Route{}) origin=vec.filled<uint>(m.code.len,~0)
-  position=vec.zeros<uint>(m.code.len)}
+ use motion=Motion{}
  use factors=mir2_factor.Factors{}
  use affine=mir2_affine.Plans{}
  motion.discover(&factors,&affine,m,g)
@@ -198,21 +228,49 @@ pkg lift(m const *Mir,g const *Flow,out *Mir) bool uses alloc:
  motion.rebuild(&factors,&affine,m,out)
  true
 
-// A loop that survived reduction may still carry an invariant used
-// once per update. Send the combined offset down its existing column.
-pkg struct Offset: column,literal,part,product,param,root uint,shared bool
+// A surviving loop can carry either an invariant offset or the scaled
+// counter itself in an existing column. Both remove a body operation
+// and can leave one of its literals unused.
+struct Offset: column,literal,part,product,param,root uint,shared bool
+pkg struct Carry: offset ?Offset,stride ?mir2_stride.Stride
 
-pkg Offset.rebuild(m const *Mir,out *Mir) uses alloc:
- use w=writer(m,out)
+Offset.setup(m const *Mir,out *Mir,e Edge) uses alloc:
+ at=e.first+column
+ v=m.code[root]
+ v.x=out.args[at]
+ v.y=out.add(m.code[literal])
+ value=out.add(v)
+ out.args[at]=value
+
+pkg Carry.rebuild(m const *Mir,out *Mir,w *Writer) uses alloc:
+ // The same four blocks survive. An offset adds two instructions
+ // and drops one or two. A stride replaces the product and can
+ // subsume the adjacent cast and the old step literal.
+ count=m.code.len
+ if o=offset: count+=o.shared as uint
+ elif s=stride: count-=1+(s.cast!=~0) as uint+(s.unit!=~0) as uint
+ args=0
+ for b in m.blocks:
+  for arm in 0..successor_count(b.term): args+=m.successor(b.term,arm).count
+ use storage=Mir{result=m.result blocks=vec.with_cap<Block>(m.blocks.len) code=vec.with_cap<Inst>(count)
+  args=vec.with_cap<uint>(args)}
+ mem.swap(&storage,out)
  for i,b in m.blocks:
   block=out.start([])
   out.blocks[block].params=b.params
   for id in b.first..b.end:
-   if id==part||id==literal&&!shared: continue
    v=m.code[id]
-   if id==root:
-    v.x=product
-    v.y=param
+   if o=offset:
+    if id==o.part||id==o.literal&&!o.shared: continue
+    if id==o.root:
+     v.x=o.product
+     v.y=o.param
+   elif s=stride:
+    if id==s.unit: continue
+    if id==s.product||id==s.cast:
+     w.ids[id]=w.ids[s.index]
+     continue
+    if id==s.step: v.y=s.factor
    value=w.emit(m,out,v)
    w.ids[id]=value
   t=b.term
@@ -220,15 +278,11 @@ pkg Offset.rebuild(m const *Mir,out *Mir) uses alloc:
   if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,t.yes.target)
   if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,t.no.target)
   if i==0:
-   at=t.yes.first+column
-   v=m.code[root]
-   v.x=out.args[at]
-   v.y=out.add(m.code[literal])
-   value=out.add(v)
-   out.args[at]=value
+   if o=offset: o.setup(m,out,t.yes)
   out.finish(block,t)
+ if s=stride: s.finish(m,out,w.ids[..])
 
-pkg offset(m const *Mir,g const *Flow) ?Offset uses alloc:
+pkg carry(m const *Mir,g const *Flow,w *Writer) ?Carry uses alloc:
  if m.blocks.len!=4||m.calls.len!=0||g.links.len!=4: return none
  t=m.blocks[0].term
  if t.kind!=JUMP: return none
@@ -238,8 +292,13 @@ pkg offset(m const *Mir,g const *Flow) ?Offset uses alloc:
  k=head.term.yes.target
  b=m.blocks[k]
  if g.incoming[k].count!=1||b.term.kind!=JUMP||b.term.yes.target!=header: return none
+ if _worth(m,[k,header],t.yes,b.term.yes):
+  if offset=_offset(m,&head,&b,t.yes,&w.ids): return Carry{=offset}
+ if stride=mir2_stride.find(m,g,header,k,&w.ids): return Carry{=stride}
+ none
+
+_offset(m const *Mir,head,b const *Block,entry Edge,readers *Vec<uint>) ?Offset uses alloc:
  back=b.term.yes
- if !_worth(m,[k,header],t.yes,back): return none
  for i in 0..back.count:
   root=m.args[back.first+i]
   v=m.code[root]
@@ -262,16 +321,14 @@ pkg offset(m const *Mir,g const *Flow) ?Offset uses alloc:
   if scale.op!=LIT||scale.x==1||scale.x&1==0: continue
   // Keep a small scaled address with its original displacement.
   if v.op==ADD&&m.code[c].op==LIT&&(scale.x in 3,5,9): continue
-  if incoming(m,&b,&head,input)!=head.first+i: continue
+  if incoming(m,b,head,input)!=head.first+i: continue
   if m.code[c].op!=LIT: a,c=(c,a)
   if m.code[c].op!=LIT||m.code[c].x==0: continue
-  h=incoming(m,&b,&head,a)
-  if incoming(m,&head,&b,h)!=a: continue
+  h=incoming(m,b,head,a)
+  if incoming(m,head,b,h)!=a: continue
   column=h-head.first
-  if m.code[m.args[t.yes.first+column]].op!=PARAM: continue
-  use readers=vec.zeros<uint>(m.code.len)
-  for block in m.blocks:
-   if !mir2_factor.count(m,block,readers[..]): return none
+  if m.code[m.args[entry.first+column]].op!=PARAM: continue
+  if !mir2_stride.count(m,readers): return none
   if readers[h]!=1||readers[a]!=2: return none
   if readers[part]!=1||readers[product]!=1||readers[root]!=1: return none
   return Offset{=column literal=c =part =product param=a =root shared=readers[c]!=1}

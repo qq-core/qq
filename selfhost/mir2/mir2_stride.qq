@@ -1,0 +1,118 @@
+/// Carry the scaled index when nothing else needs the original counter.
+/// The header sees start * factor and the latch adds or subtracts factor.
+/// Compare for equality because the products can wrap in either order.
+import ir.*
+import types: I64,U64
+import mir2_accumulate: incoming,interval,pure_path,bitwise
+import mir2_factor
+import mir2_flow: Flow
+import std/vec
+import std/mem
+
+pkg struct Stride:
+ entry,start,counter,limit,guard,index,product,factor,unit,step,cast uint
+
+// Both endpoints and the update must still fit a signed immediate.
+// A shift or scaled address already avoids a multiply.
+_wide(x uint) bool: x>0x7fff_ffff&&x<0xffff_ffff_8000_0000
+
+struct Consumer: cast,other uint
+
+// Carrying the index keeps it live through the update. A dying
+// operand gives the consumer a destination without an extra move.
+// A single operation on the accumulator can hide the multiply.
+_consumer(m const *Mir,id,step uint) ?Consumer:
+ cast=~0 as uint
+ input=id
+ for j in id+1..step:
+  v=m.code[j]
+  if v.op==INT_CAST&&v.x==input:
+   if cast!=~0||!(v.ty in I64,U64): return none
+   cast=j
+   input=j
+   continue
+  if !infix(v.op)||(v.x!=input&&v.y!=input): continue
+  if !bitwise(v.op)&&!(v.op in ADD,MUL)&&!(v.op==SUB&&v.y==input): return none
+  other=if v.x==input: v.y else: v.x
+  if m.code[other].op==LIT: return none
+  if infix(m.code[other].op): return Consumer{=cast =other}
+  for k in j+1..step:
+   user=m.code[k]
+   if infix(user.op)&&(user.x==j||user.y==j): return Consumer{=cast =other}
+  return none
+ none
+
+// The writer overwrites every live definition before its first use.
+// Reuse this table for the new IDs once the match succeeds.
+pkg count(m const *Mir,reads *Vec<uint>) bool uses alloc:
+ if reads.cap<m.code.len:
+  use fresh=vec.zeros<uint>(m.code.len)
+  mem.swap(reads,&fresh)
+ else: reads.reset_zeros(m.code.len)
+ for b in m.blocks:
+  if !mir2_factor.count(m,b,reads[..]): return false
+ true
+
+// The caller checked the outside jump, unique latch and direct back edge.
+pkg find(m const *Mir,g const *Flow,h,b uint,reads *Vec<uint>) ?Stride uses alloc:
+ head=m.blocks[h]
+ body=m.blocks[b]
+ guard=head.term.value
+ cond=m.code[guard]
+ if !(cond.op in LT,GT,NE): return none
+ pair=mir2_factor.constant(m,&cond) else: return none
+ counter=pair.base
+ step=incoming(m,&head,&body,counter)
+ if step==~0: return none
+ update=m.code[step]
+ if !(update.ty in I64,U64)||!(update.op in ADD,SUB): return none
+ one=m.code[update.y]
+ if one.op!=LIT||one.x!=1||incoming(m,&body,&head,update.x)!=counter: return none
+ up=update.op==ADD
+ if cond.op!=NE&&((cond.op==LT)==(counter==cond.x))!=up: return none
+ for id in body.first+body.params..step:
+  v=m.code[id]
+  if v.op!=MUL: continue
+  p=mir2_factor.constant(m,&v) else: continue
+  if p.base!=update.x: continue
+  k=m.code[p.literal].x
+  if k>0x7fff_ffff||popcnt(k)<=1||(k in 3,5,9): return none
+  use_site=_consumer(m,id,step) else: return none
+  if !pure_path(m,g,head,b): return none
+  limit=pair.literal
+  span=interval(m,g,h,b,counter,limit,1,up,true)
+  // Two indices give the same product exactly when their distance
+  // is a multiple of 2^(64 - ctz(k)). The exit must be the first hit.
+  // Short runs are sensitive to the position of a wider compare.
+  if !span.entered||span.trips<16||span.trips>(~(0 as uint)>>ctz(k)): return none
+  end=m.code[limit].x
+  start=if up: end-span.trips else: end+span.trips
+  if _wide(start*k)||_wide(end*k): return none
+  arg=m.args[m.blocks[0].term.yes.first+(counter-head.first)]
+  if !count(m,reads): return none
+  // Count every edge argument, including repetitions and the exit.
+  // Never repurpose a shared literal or an observed comparison.
+  if reads[guard]!=1||reads[counter]!=2||reads[update.x]!=2||reads[step]!=1: return none
+  if reads[limit]!=1||reads[arg]!=1: return none
+  if reads[id]!=1||reads[use_site.other]!=1: return none
+  // A word cast changes only the signedness. Retype every private
+  // input of the new column, including the step literal.
+  cast=use_site.cast
+  if cast!=~0&&(reads[cast]!=1||reads[p.literal]!=1): return none
+  return Stride{entry=arg start=start*k =counter =limit =guard index=update.x product=id factor=p.literal =cast
+   =step unit=if reads[update.y]==1: update.y else: ~0}
+ none
+
+// The product and its cast already name the forwarded input. Set
+// the remaining definitions after the writer renumbers them.
+pkg Stride.finish(m const *Mir,out *Mir,ids const []uint):
+ if cast!=~0:
+  for id in [entry,counter,limit,index,factor,step]:
+   out.code[ids[id]].ty=m.code[cast].ty
+ first=ids[entry]
+ out.code[first]=Inst{op=LIT ty=out.code[first].ty x=start loc=m.code[entry].loc}
+ out.code[ids[limit]].x*=m.code[factor].x
+ cmp=ids[guard]
+ out.code[cmp].op=NE
+ out.code[cmp].x=ids[counter]
+ out.code[cmp].y=ids[limit]

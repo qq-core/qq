@@ -5,6 +5,7 @@ import types: I64,U64
 import mir2_accumulate: incoming,pure_path,bitwise
 import mir2_factor
 import mir2_licm
+import mir2_rewrite: Writer
 import std/mem
 import mir2_flow: Flow,analyze
 import signatures: Signatures
@@ -15,7 +16,7 @@ import std/vec
 struct Recurrence: acc,step,update uint
 struct Change:
  first,child,other,acc,input uint
- offset ?mir2_licm.Offset
+ carry ?mir2_licm.Carry
 
 // Follow both parallel transfers. Apart from an immediate counter
 // step, only one parameter may receive a new value each iteration.
@@ -77,7 +78,7 @@ _update(m const *Mir,first uint,state Recurrence) ?Change:
    if c=_match(m,first,arg,state.acc): return c
  none
 
-_plan(m const *Mir,g const *Flow) ?Change uses alloc:
+_plan(m const *Mir,g const *Flow,w *Writer) ?Change uses alloc:
  if m.blocks.len<4||m.calls.len!=0||g.links.len!=m.blocks.len: return none
  for i,head in m.blocks:
   t=head.term
@@ -91,7 +92,7 @@ _plan(m const *Mir,g const *Flow) ?Change uses alloc:
   use readers=vec.zeros<uint>(m.code.len)
   if !mir2_factor.count(m,body,readers[..])||readers[c.acc]!=1: continue
   if readers[c.child]==1&&readers[c.other]==1&&readers[c.first+2]==1: return c
- if offset=mir2_licm.offset(m,g): return Change{=offset}
+ if carry=mir2_licm.carry(m,g,w): return Change{=carry}
  none
 
 // Reuse the original locations of both total, same-width operations.
@@ -111,10 +112,11 @@ Change.apply(m *Mir):
 // blocks or cancel both leaves.
 pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
  layouts ?const *Storage,out *Mir) bool uses alloc:
- change=_plan(m,g) else: return true
+ use w=Writer{}
+ change=_plan(m,g,&w) else: return true
  if out.blocks.len==0:
-  if offset=change.offset:
-   offset.rebuild(m,out)
+  if carry=change.carry:
+   carry.rebuild(m,out,&w)
    return true
   out.result=m.result
   out.code.extend_slice(m.code[..])
@@ -125,10 +127,10 @@ pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
  else:
   if verify.check_body(out,table,fid,layouts)!=none: return false
   use updated=analyze(out)
-  if next=_plan(out,&updated):
-   if offset=next.offset:
+  if next=_plan(out,&updated,&w):
+   if carry=next.carry:
     use lifted=Mir{}
-    offset.rebuild(out,&lifted)
+    carry.rebuild(out,&lifted,&w)
     mem.swap(out,&lifted)
    else: next.apply(out)
  true
