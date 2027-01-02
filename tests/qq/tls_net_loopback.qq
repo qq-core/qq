@@ -96,6 +96,14 @@ test "empty trust file stops before TCP dial or TLS write":
  host="127.0.0.1"
  use ln=net.listen(host,0)?
  port=ln.port()?
+ for ip in ["localhost","[127.0.0.1]","127.0.0.1%lo","[::1]:443","fe80::1%","fe80::1%a/b"]:
+  invalid=false
+  _=dial_webpki_timeout(host,port,path.as_str(),3000,ip) !net: invalid=true
+  assert(invalid&&!ln.poll_read(0))
+ for ip in ["127.0.0.1","[::1]","fe80::1%lo","[fe80::1%7]"]:
+  rejected=false
+  _=dial_webpki_timeout(host,port,path.as_str(),3000,ip) !badcert: rejected=true
+  assert(rejected&&!ln.poll_read(0))
  rejected=false
  _=dial_webpki_timeout(host,port,path.as_str(),3000) !badcert: rejected=true
  assert(rejected&&!ln.poll_read(0))

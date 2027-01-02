@@ -9,7 +9,7 @@ import std/crypto;import std/ed25519;import std/net;import std/rand
 import std/str;import std/time;import std/_tls_stream
 import std/_tls_client;import std/_tls_pinned as pinned;import std/_tls_suite
 import std/_tls_flight_buf;import std/_tls_x509;import std/_tls_cert
-import std/_tls_hello_names: MAX_ALPN_LEN,webpki_host
+import std/_tls_hello_names: MAX_ALPN_LEN,webpki_host,webpki_endpoint
 import std/tls;import std/tls_hs;import std/tls13;import std/x25519
 
 const HS_NEW_SESSION_TICKET byte=0x04
@@ -378,15 +378,15 @@ client_webpki(conn net.TcpStream,host str,bundle_path str="",
 pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
  connect_ip str="",http11 bool=false,required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  if required_alpn.len>MAX_ALPN_LEN||http11&&required_alpn.len!=0: fail badlen
- if connect_ip.len>0&&!_tls_x509.is_ip_host(connect_ip): fail net
+ if connect_ip.len==0: connect_ip=webpki_host(host,dial=true)
+ elif !_tls_x509.is_ip_host(connect_ip): connect_ip=webpki_endpoint(connect_ip,dial=true) else fail net
  bundle,system_store=_tls_client.webpki_bundle(bundle_path)?
  rm=net.deadline_remaining(deadline_ns);rm>0 else fail net
- endpoint=if connect_ip.len>0: connect_ip else: webpki_host(host,dial=true)
- conn=net.connect_timeout(endpoint,port,rm)?
+ conn=net.connect_timeout(connect_ip,port,rm)?
  _webpki_handshake(conn,host,bundle.as_str(),system_store,deadline_ns,if http11: tls_hs.HTTP11 else: required_alpn,http11)?
 
-/// Connects like `client_webpki`. Oversized ALPN names fail before the TCP connection.
-/// Use `connect_ip` for a pre-resolved address. SNI and certificate checks always use `host`.
+/// Connects like `client_webpki`. A numeric `connect_ip` changes only the TCP destination.
+/// IPv6 accepts brackets and a local %zone where TCP supports it. SNI and certificate checks use `host`.
 dial_webpki(host str,port uint,bundle_path str="",
  connect_ip str="",required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_webpki_deadline(host,port,bundle_path,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?,connect_ip,false,required_alpn)?
