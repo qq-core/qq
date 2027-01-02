@@ -161,41 +161,78 @@ pkg why_path(sp *Pool,root,project,name str,pkgs const *Vec<LockedPkg>,out *Vec<
  *err=join2(sp,"unreachable:",name)
  false
 
+pkg struct LinkNode: first,parents u16,seen,extra,live bool
+
 /// Order dependents before the static archives that satisfy their references.
+/// Set live on direct path dependencies. The result marks all pins reachable through paths alone.
 pkg link_order(sp *Pool,pins const *Vec<LockedPkg>,active *Vec<uint>,
- mounted const []pkg_policy.Grant,err *str) bool uses alloc mem:
- parents=vec.zeros<uint>(pins.len)
- seen=vec.zeros<bool>(pins.len)
- for i in *active: seen[i]=true
+ nodes []LinkNode,mounted const []pkg_policy.Grant,err *str) bool uses alloc mem:
+ // Lock validation bounds both the child indices and the edge offsets.
+ assert(MAX_RESOLVE_PACKAGES<=65535&&MAX_RESOLVE_EDGES<=65535)
+ use children=vec.with_cap<u16>(pins.len)
+ for i in *active: nodes[i].seen=true
  cursor=0
  for phase..2:
   if phase==1&&mounted.len>0:
    // Include lock-only imports after the declarations and their dependencies.
-   extra=vec.zeros<bool>(pins.len)
    for i..mounted.len:
     name=mounted[i].name.as_str();pi=find_pkg(pins,name)
     if pi==ast.NO { *err=join2(sp,"not_locked:",name);return false}
-    if !seen[pi]: extra[pi]=true
+    if !nodes[pi].seen: nodes[pi].extra=true
    for i..pins.len:
-    if extra[i] {seen[i]=true;active.push(i)}
+    if nodes[i].extra {nodes[i].seen=true;active.push(i)}
   while cursor<active.len:
    pi=active[cursor];cursor++
+   nodes[pi].first=children.len as u16
    for child in pins[pi].deps:
     ci=find_pkg(pins,child)
     if ci==ast.NO { *err=join2(sp,"not_locked:",child);return false}
-    parents[ci]++
-    if !seen[ci] {seen[ci]=true;active.push(ci)}
+    children.push(ci as u16)
+    nodes[ci].parents++
+    if !nodes[ci].seen {nodes[ci].seen=true;active.push(ci)}
+ // Compact roots in discovery order, then reuse active as the ready queue.
  count=active.len
- ready=vec.new<uint>()
- for i in *active: if parents[i]==0: ready.push(i)
- active.clear()
+ ready=0
+ for i..count:
+  pi=active[i]
+  if nodes[pi].parents==0 {active[ready]=pi;ready++}
+ active.truncate(ready)
  cursor=0
- while cursor<ready.len:
-  pi=ready[cursor];cursor++
-  active.push(pi)
-  for child in pins[pi].deps:
-   ci=find_pkg(pins,child)
-   parents[ci]--
-   if parents[ci]==0: ready.push(ci)
+ while cursor<active.len:
+  pi=active[cursor];cursor++
+  // All parents have run. Only a path pin can continue a live route.
+  live=nodes[pi].live&&str.starts_with(pins[pi].source,"path:")
+  nodes[pi].live=live
+  first=nodes[pi].first as uint
+  for child in children[first..first+pins[pi].deps.len]:
+   ci=child as uint
+   if live: nodes[ci].live=true
+   nodes[ci].parents--
+   if nodes[ci].parents==0: active.push(ci)
  if active.len!=count { *err="link_cycle";return false}
  true
+
+test "mounted packages keep lock order and only path chains reach live checkouts":
+ use pins=vec.new<LockedPkg>()
+ for name in ["api","bridge","core","extra","plugin","tool","unit"]:
+  pins.push(LockedPkg{=name source="path:../local"})
+ pins[0].deps.push("core")
+ pins[1].source="registry:local#bridge@1.0.0"
+ pins[1].deps.push("core")
+ pins[1].deps.push("unit")
+ pins[3].deps.push("bridge")
+ pins[4].deps.push("api")
+ pins[4].deps.push("bridge")
+ pins[5].deps.push("bridge")
+ use mounted=vec.new<pkg_policy.Grant>()
+ for name in ["plugin","extra","plugin","core"]:
+  mounted.push(pkg_policy.Grant{name=str.buf_from(name)})
+ use active=vec.from<uint>([0,5])
+ use scratch=pool_new()
+ err=""
+ use nodes=vec.filled(pins.len,LinkNode{})
+ for i in active: nodes[i].live=true
+ assert(link_order(&scratch,&pins,&active,nodes[..],mounted[..],&err))
+ assert(active.len==7)
+ for i,want in [5,3,4,0,1,2,6]: assert(active[i]==want)
+ for i..pins.len: assert(nodes[i].live==(i==0||i==2||i==5))

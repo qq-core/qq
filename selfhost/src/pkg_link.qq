@@ -341,17 +341,17 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
  pins const *Vec<pkg_lock.LockedPkg>=if lock=shared: lock.pins else: &local
  snapshots ?const *pkg_vendor.Manifests=if lock=verified: lock.snapshots else: none
  active=vec.new<uint>()
+ nodes=vec.filled(pins.len,pkg_graph.LinkNode{})
  for dep in deps:
   i=pkg_lock.find_pkg(pins,dep.name)
   if i==ast.NO { *err=join2(sp,"not_locked:",dep.name);return false}
   if !pkg_resolve.check_direct(sp,root,project,dep,&pins[i],err): return false
+  if dep.kind==pkg_manifest.SPEC_PATH: nodes[i].live=true
   if active.len==0||active[active.len-1]!=i: active.push(i)
- if !pkg_graph.link_order(sp,pins,&active,mounted,err): return false
- routes=vec.new<load.PkgInfo>()
- pkg_resolve.path_routes(pins,&deps,&routes)
+ if !pkg_graph.link_order(sp,pins,&active,nodes[..],mounted,err): return false
  for i in active:
   pin=&pins[i];text="";checkout=false
-  dir=pkg_resolve.selected_dir(sp,root,pins,i,routes[i].via!=ast.NO,err,
+  dir=pkg_resolve.selected_dir(sp,root,pins,i,nodes[i].live,err,
    manifest=&text,snapshots=snapshots,live_checkout=&checkout,allow_vendor=true)
   if dir.len==0: return false
   spec=new_spec()
