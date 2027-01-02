@@ -150,7 +150,7 @@ _match_source(sp *Pool,x,y str,fi uint,result *mod_cache_edit.Literal,
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
  if image.len==0: return ""
  h=crypto.sha256_init()
- disk.field(&h,"qq-check-graph-v5")
+ disk.field(&h,"qq-check-graph-v6")
  disk.field(&h,image)
  disk.field(&h,tgt)
  disk.field(&h,opt)
@@ -217,9 +217,11 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   rows.push(Row{source record blocked=signatures end=hi})
   lo=hi
  unit.out.clear()
+ bytes.push_u32_le(&unit.out,0)
  codec.vector(&unit,sp,&rows) !_: return
  header=Header{hint=mod_cache_x64_ahead.hint(sm) errors=query_cache.error_syntax(sm.ctx)}
  codec.value(&unit,sp,&header) !_: return
+ bytes.write_u32_le(unit.out[..],0,unit.out.len)
  _shared(&unit,sp,sm,base,lo,native) !_: return
  if unit.out.len<=_MAX_GRAPH:
   stamp=disk.Stamp{}
@@ -322,29 +324,22 @@ Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
  use old=mem.replace(&executable,data.take())
  true
 
-_difference(h *crypto.Sha256,i uint,source str):
- disk.num(h,i)
- disk.field(h,source)
-
-_single(i uint,source str) byte[32]:
- single=crypto.sha256_init()
- _difference(&single,i,source)
- single.finish_bytes()
-
 Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecked bool,
- request ?const *Vec<str>,hashes const []str) bool uses io alloc mem sync:
+ request ?const *Vec<str>,hashes const []str,probe ?mod_cache_x64_image.Probe=none) bool uses io alloc mem sync:
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
  stamp=disk.Stamp{}
- use raw=disk.read(sp,key,"graph",_MAX_GRAPH,&dir,if native: &stamp else: none)
+ use raw=if hint=probe: hint.index(sp,key,_MAX_GRAPH,&dir,&stamp)
+ else: disk.read(sp,key,"graph",_MAX_GRAPH,&dir,if native: &stamp else: none)
  if raw.len==0: return false
  use s=codec.reader(raw.as_str())
+ extent=s.input.u32_le() !_: return false
  use rows=vec.new<Row>()
  codec.vector(&s,sp,&rows) !_: return false
- if rows.len!=ctx.files.len: return false
  header=Header{}
  codec.value(&s,sp,&header) !_: return false
+ if rows.len!=ctx.files.len||s.input.pos!=extent: return false
  fi=ast.NO
  mixed=false
  selected=""
@@ -355,7 +350,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   if row.source!=source:
    if ctx.mods[i].is_std: return false
    // Include every difference, even when only one file needs rechecking.
-   _difference(&delta,i,source)
+   disk.difference(&delta,i,source)
    if fi==ast.NO:
     fi=i
     selected=source
@@ -376,6 +371,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   if files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
    live.sm.reach_state.origin=origin
    return true
+ if probe!=none: return false
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
@@ -398,7 +394,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
      prior.overlay=delta
     elif !original&&mixed:
      prior.edited=true
-     prior.overlay=_single(fi,selected)
+     prior.overlay=disk.single(fi,selected)
     if files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
      live.sm.reach_state.origin=origin
      return true
@@ -459,7 +455,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
 pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
  limit uint,lib bool,image str="",native bool=false,roots ?const *Vec<str> =none,direct bool=false,
- hashes const []str=[]) uses io alloc mem sync:
+ hashes const []str=[],overlay ?byte[32]=none) uses io alloc mem sync:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&ctx.files.len==ctx.mods.len
@@ -474,7 +470,11 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
-  if _replay(plan,sp,key,image,native,unchecked,if direct: roots else: none,hashes): return
+  request=if direct: roots else: none
+  if direct&&native&&hashes.len!=0:
+   probe=mod_cache_x64_image.Probe{=unchecked =overlay mir=live.sm.reach_state.parts.mir_image}
+   if _replay(plan,sp,key,image,true,unchecked,request,hashes,probe): return
+  if _replay(plan,sp,key,image,native,unchecked,request,hashes): return
   // The loader restores every file, including the edited one.
   if current.len!=0: parser.file=ast.NO
   mod_cache_load.restore(live.sm.ctx,&current)

@@ -113,3 +113,25 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
   mod_cache_load.write(sp,&sm.reach_state.origin)
  if data.len!=0: return X64Out{ok=true data=data.take()}
  X64Out{ok=out.ok err=out.err data=out.data.take()}
+
+// The saved resolution predicts which image might match. This hint only
+// selects the reader. Replay still checks every digest against the graph.
+pkg struct Probe: unchecked,mir bool,overlay ?byte[32]
+
+Probe._candidate(sp *pool.Pool,dir const *check_cache.Entry,key str,graph *fs.File) bool uses io alloc mem:
+ use f=disk.open_frame(sp,_key(sp,key,mir),_kind(overlay!=none),dir) !_: return false
+ if delta=overlay:
+  origin=mod_cache_reach.Origin{edited=true overlay=delta}
+  _=graph.seek(-32,fs.SEEK_END) !_: return false
+  graph.read_exact(origin.stamp.digest[..]) !_: return false
+  _=graph.seek(0,fs.SEEK_SET) !_: return false
+  tag=image_tag(&origin,unchecked)
+  return disk.edited_tag(&f,_LIMIT+2*_TAG_LEN,tag[..] as str)
+ true
+
+pkg Probe.index(sp *pool.Pool,key str,limit uint,dir const *check_cache.Entry,
+ stamp *disk.Stamp) Buf uses io alloc mem:
+ use f=disk.open_frame(sp,key,"graph",dir) !_: return str.buf_new()
+ n=f.size() !_: return str.buf_new()
+ if n<2<<20||n>limit+32||!_candidate(sp,dir,key,&f): return str.buf_new()
+ disk.graph_index(&f,key,n,stamp)

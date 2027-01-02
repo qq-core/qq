@@ -15,6 +15,15 @@ pkg field(h *crypto.Sha256,s str):
  num(h,s.len)
  h.update_str(s)
 
+pkg difference(h *crypto.Sha256,i uint,source str):
+ num(h,i)
+ field(h,source)
+
+pkg single(i uint,source str) byte[32]:
+ h=crypto.sha256_init()
+ difference(&h,i,source)
+ h.finish_bytes()
+
 pkg hex_buf(h *crypto.Sha256) Buf uses alloc:
  d byte[32]
  h.finish_into(d[..])
@@ -39,10 +48,14 @@ _slot(sp *Pool,key,kind str,batch ?const *check_cache.Entry) check_cache.Entry u
  for b in kind: if !str.is_alnum(b): return check_cache.Entry{}
  check_cache.record(sp,key,join3(sp,key[..8],".",kind),batch)
 
-_tag(key,kind,data str) byte[32]:
+_start(key,kind str) crypto.Sha256:
  h=crypto.sha256_init()
  field(&h,kind)
  h.update_str(key)
+ h
+
+_tag(key,kind,data str) byte[32]:
+ h=_start(key,kind)
  h.update_str(data)
  h.finish_bytes()
 
@@ -54,17 +67,23 @@ pkg struct Stamp: key str,digest byte[32],valid bool
 pkg image_tag(tags,expected str) bool:
  tags.len==64&&expected.len==32&&(tags[32..]==expected||tags[..32]==expected)
 
+pkg open_frame(sp *Pool,key,kind str,batch ?const *check_cache.Entry) fs.File!read uses io alloc mem:
+ use slot=_slot(sp,key,kind,batch)
+ slot.open_read()?
+
+pkg edited_tag(f *fs.File,limit uint,edited str) bool uses io:
+ n=f.seek(-96,fs.SEEK_END) !_: return false
+ if n+64>limit: return false
+ tail byte[64]
+ f.read_exact(tail[..]) !_: return false
+ image_tag(tail[..] as str,edited)
+
 pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
  stamp ?*Stamp=none,edited str="") Buf uses io alloc mem:
- use slot=_slot(sp,key,kind,batch)
- if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
- use f=slot.open_read() !_: return str.buf_new()
+ if limit>0x7fff_ffff: return str.buf_new()
+ use f=open_frame(sp,key,kind,batch) !_: return str.buf_new()
  if edited.len!=0:
-  n=f.seek(-96,fs.SEEK_END) !_: return str.buf_new()
-  if n+64>limit: return str.buf_new()
-  tail byte[64]
-  f.read_exact(tail[..]) !_: return str.buf_new()
-  if !image_tag(tail[..] as str,edited): return str.buf_new()
+  if !edited_tag(&f,limit,edited): return str.buf_new()
   _=f.seek(0,fs.SEEK_SET) !_: return str.buf_new()
  raw=f.read_limit(limit+32) !_: return str.buf_new()
  if raw.len>32:
@@ -76,6 +95,36 @@ pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
    return raw
  raw.close()
  str.buf_new()
+
+// A complete native image needs only the graph index. Check the entire
+// frame, including the unretained tables, before decoding the prefix.
+pkg graph_index(f *fs.File,key str,size uint,stamp *Stamp) Buf uses io alloc mem:
+ left=size-32
+ h=_start(key,"graph")
+ keep=0
+ use prefix=str.buf_new()
+ chunk byte[65536]
+ while left!=0:
+  n=left
+  n min=chunk.len
+  f.read_exact(chunk[..n]) !_: return str.buf_new()
+  h.update_bytes(chunk[..n])
+  if prefix.len==0:
+   keep=bytes.read_u32_le(chunk[..n],0)
+   if keep<4||keep>left: return str.buf_new()
+   prefix.reserve(keep)
+  if prefix.len<keep:
+   take=n
+   take min=keep-prefix.len
+   prefix.push(chunk[..take] as str)
+  left-=n
+ digest=h.finish_bytes()
+ expected byte[32]
+ f.read_exact(expected[..]) !_: return str.buf_new()
+ more=f.read_into(chunk[..1]) !_: return str.buf_new()
+ if more!=0||digest[..] as str!=expected[..] as str: return str.buf_new()
+ *stamp=Stamp{=key digest valid=true}
+ prefix.take()
 
 pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none,stamp ?*Stamp=none) uses io alloc mem:
  if data.len==0||data.len>0x7fff_ffff: return

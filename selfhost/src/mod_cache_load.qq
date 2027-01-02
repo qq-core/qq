@@ -16,6 +16,7 @@ pkg struct Replay:
  hashes Vec<str>
  accepted uint
  changed bool
+ overlay ?byte[32]
  record Buf
  pool Pool
 
@@ -63,6 +64,7 @@ pkg labels(ctx const *ast.Ctx,paths ?*load_overlay.Snapshot,roots const []str) b
 
 // Only read paths that the current loader has resolved again.
 Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan) bool uses alloc mem io:
+ delta=crypto.sha256_init()
  for i..ctx.files.len:
   src=pkg_cache.read_src(ctx.files[i].path) !_: return false
   ctx.files[i].src=src
@@ -72,7 +74,9 @@ Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan) bool uses alloc mem i
    if !_same_edges(ctx,plan,i,src): return false
    fresh=pool.dup(digest.as_str())
    hashes[i]=fresh
+   disk.difference(&delta,i,fresh)
    changed=true
+ if changed: overlay=delta.finish_bytes()
  true
 
 // Keep the resolved modules in place. The parser appends one temporary

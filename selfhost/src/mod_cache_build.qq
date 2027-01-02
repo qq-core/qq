@@ -42,7 +42,7 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  checked.live.sm.reach_state.parts.mir_image=mir_image
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
   fl.freestanding,fl.has_sl,fl.stack_limit,lib,image,native=true,roots=&fl.files,direct=direct,
-  hashes=replay.hashes[..])
+  hashes=replay.hashes[..],overlay=replay.overlay)
  if checked.input_error: return none
  // A graph miss resets both requests before checking from source.
  checked.live.sm.reach_state.parts.requested=x64
