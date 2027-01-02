@@ -1,0 +1,135 @@
+/// IDNA2008 conversion of RFC 8398 mailbox domains. The wire form permits no character mappings.
+import std/unicode
+import std/_tls_idna_data as prop
+
+// RFC 5892 Appendix A. A joiner after a virama is valid in either form.
+// Only a non-joiner also permits a joining pair with intervening transparent characters.
+_join(points []uint,i uint) bool:
+ if i==0: return false
+ if prop.get(points[i-1])&prop.VIRAMA!=0: return true
+ if points[i]!=0x200c: return false
+ a=i;b=i+1
+ while a>0&&prop.get(points[a-1])&prop.TRANSPARENT!=0: a--
+ while b<points.len&&prop.get(points[b])&prop.TRANSPARENT!=0: b++
+ a>0&&b<points.len&&prop.get(points[a-1])&prop.JOIN_LEFT!=0&&prop.get(points[b])&prop.JOIN_RIGHT!=0
+
+_context(points []uint,i,seen uint) bool:
+ cp=points[i]
+ if cp in 0x200c,0x200d: return _join(points,i)
+ if cp==0xb7: return i>0&&i+1<points.len&&points[i-1]=='l'&&points[i+1]=='l'
+ if cp==0x375: return i+1<points.len&&prop.get(points[i+1])&prop.GREEK!=0
+ if cp in 0x5f3,0x5f4: return i>0&&prop.get(points[i-1])&prop.HEBREW!=0
+ if cp==0x30fb: return seen&prop.JAPANESE!=0
+ // Arabic-Indic and extended Arabic-Indic digits have classes AN and EN.
+ // RFC 5893 excludes their co-occurrence in the same label.
+ 0x660<=cp&&cp<=0x669||0x6f0<=cp&&cp<=0x6f9
+
+// One RTL label makes RFC 5893 apply to every label, including earlier ASCII labels.
+struct _Bidi:
+ rtl bool
+ invalid_ltr bool
+
+_Bidi.accept(points []uint,seen,last uint) bool:
+ first=prop.get(points[0])
+ if seen&(prop.RIGHT|prop.AN)!=0:
+  self.rtl=true
+  if first&prop.RIGHT==0||seen&prop.LEFT!=0||last&(prop.RIGHT|prop.AN|prop.EN)==0: return false
+  if seen&prop.AN!=0&&seen&prop.EN!=0: return false
+ elif first&prop.LEFT==0||last&(prop.LEFT|prop.EN)==0: self.invalid_ltr=true
+ !(self.rtl&&self.invalid_ltr)
+
+// RFC 3492 §6.3. Encode a U-label for comparison with the CA's A-label.
+// Both the number of scalars and the output are bounded by the DNS label limit.
+const _DIGITS="abcdefghijklmnopqrstuvwxyz0123456789"
+_alabel(label str,out bytes,bidi *_Bidi) ?uint:
+ if label.len==0||label[0]=='-'||label[label.len-1]=='-': return none
+ points uint[63]
+ i=0;count=0;basic=0
+ seen=0;last=0
+ while i<label.len:
+  if count==63: return none
+  cp=(unicode.next(label,&i) !badutf8: return none)?
+  f=prop.get(cp)
+  if f==0||count==0&&unicode.is_mark(cp as u32): return none
+  if cp<128: basic++
+  seen|=f
+  if f&prop.NSM==0: last=f
+  points[count]=cp
+  count++
+ // The reserved hyphens occupy the third and fourth scalar positions.
+ if count>=4&&points[2]=='-'&&points[3]=='-': return none
+ if !bidi.accept(points[..count],seen,last): return none
+ if seen&prop.CONTEXT!=0:
+  for j..count:
+   if prop.get(points[j])&prop.CONTEXT!=0&&!_context(points[..count],j,seen): return none
+ if basic==count:
+  if count>out.len: return none
+  for j..count: out[j]=label[j]
+  return count
+ if basic+4>=out.len: return none
+ for j..4: out[j]="xn--"[j]
+ used=4
+ for j..count:
+  if points[j]<128 {out[used]=points[j] as byte;used++}
+ if basic>0 {out[used]='-';used++}
+ n=128;delta=0
+ bias=72;done=basic
+ while done<count:
+  next=0x110000
+  for j..count: if points[j]>=n: next min=points[j]
+  delta+=(next-n)*(done+1);n=next
+  for j..count:
+   if points[j]<n: delta++
+   if points[j]!=n: continue
+   q=delta;k=36
+   while true:
+    t=if k<=bias: 1 elif k>=bias+26: 26 else: k-bias
+    if used>=out.len: return none
+    if q<t {out[used]=_DIGITS[q];used++;break}
+    out[used]=_DIGITS[t+(q-t)%(36-t)];used++
+    q=(q-t)/(36-t);k+=36
+   // Adapt the bias after each emitted scalar.
+   d=if done==basic: delta/700 else: delta/2
+   d+=d/(done+1);bias=0
+   while d>455 {d/=35;bias+=36}
+   bias+=36*d/(d+38)
+   done++;delta=0
+  n++;delta++
+ used
+
+// RFC 8398 §§3–4 require NFC U-labels or lowercase NR-LDH labels.
+pkg to_ascii(s str,out bytes) ?uint uses alloc:
+ bidi _Bidi
+ if unicode.ascii_end(s,0)<s.len:
+  use normalized=unicode.nfc(s) !badutf8: return none
+  if normalized.as_str()!=s: return none
+ i=0;size=0
+ while i<s.len:
+  start=i
+  while i<s.len&&s[i]!='.': i++
+  limit=out.len-size;limit min=63
+  size+=_alabel(s[start..i],out[size..size+limit],&bidi)?
+  if i==s.len: return size
+  if size==out.len: return none
+  out[size]='.';size++;i++
+ none
+
+test "mail domain hyphens are counted in Unicode scalars":
+ label byte[63]
+ n=to_ascii("é--a",label[..])?
+ assert(label[..n] as str=="xn----a-9la")
+ assert(to_ascii("éa--b",label[..])==none)
+
+test "context rules depend on adjacent scripts and joining types":
+ label byte[63]
+ for s in ["l·l","͵α","א׳","カ・ナ","مثال١","مثال۱","क्\xe2\x80\x8dष","بَ\xe2\x80\x8cَت"]:
+  assert(to_ascii(s,label[..])!=none)
+ for s in ["a·b","͵a","a׳","a・b","مثال١۱","a\xe2\x80\x8db","ب\xe2\x80\x8cاa","\xcc\x81a"]:
+  assert(to_ascii(s,label[..])==none)
+
+test "a right to left domain applies the bidi rule to every label":
+ host byte[253]
+ assert(to_ascii("42.test",host[..])!=none)
+ assert(to_ascii("a42.مثال",host[..])!=none)
+ for s in ["42.مثال","مثال.42","مثال1١","aב","אבa"]:
+  assert(to_ascii(s,host[..])==none)

@@ -68,13 +68,13 @@ _Paths.link(chain []_tls_x509.Certificate,child,issuer uint) bool uses alloc:
 
 // A self-issued intermediate is exempt under RFC 5280 §6.1.4.
 // The target certificate is always checked.
-_blocked(chain const []_tls_x509.Certificate,issuer _tls_x509.Certificate,ordinary uint) uint:
+_blocked(chain const []_tls_x509.Certificate,issuer _tls_x509.Certificate,ordinary uint) uint uses alloc:
  if issuer.constraints.len==0: return 0
  result=0
  names=ordinary|1
  while names!=0:
   i=ctz(names)
-  if !nc.allows(issuer.constraints,chain[i].san): result|=1<<i
+  if !nc.allows(issuer.constraints,chain[i].san,chain[i].subject): result|=1<<i
   names&=names-1
  result
 

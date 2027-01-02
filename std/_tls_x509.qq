@@ -61,17 +61,14 @@ _algorithm(s str,t _tls_der.Tlv,depth uint,nodes *uint) bool:
 _general_name(s str,n _tls_der.Tlv) bool:
  if n.tag==0x82: return nc.valid_dns(s[n.head..n.end],true)
  if n.tag==0x87: return n.end-n.head==4||n.end-n.head==16
- if n.tag==0x81||n.tag==0x86:
+ if n.tag==0x81: return nc.mail_host(s[n.head..n.end])!=none
+ if n.tag==0x86:
   if n.head==n.end: return false
   for i in n.head..n.end: if s[i]<0x21||s[i]>0x7e: return false
   return true
  if n.tag==0xa0:
-  if o=_tls_der.read_tlv(s,n.head,n.end):
-   if !_tls_der.valid_oid(s,o): return false
-   if v=_tls_der.read_tlv(s,o.end,n.end):
-    if v.tag!=0xa0||v.end!=n.end: return false
-    if any=_tls_der.read_tlv(s,v.head,v.end): return any.end==v.end&&_tls_der.valid_tree(s,any)
-  false
+  other=nc.other_name(s,n) else return false
+  return _tls_der.valid_tree(s,other.1)
  if n.tag==0xa4:
   // The certificate DER walk stops at the extension's OCTET STRING.
   if name=_tls_der.read_tlv(s,n.head,n.end): return name.end==n.end&&_tls_name.valid_name(s,name,true)
@@ -84,7 +81,7 @@ _san(s str,t _tls_der.Tlv) bool:
  if t.tag!=0x30||t.head==t.end: return false
  p=t.head;count=0
  while p<t.end:
-  n=_need_tlv(s,p,t.end) !bad_der: return false
+  n=_tls_der.read_tlv(s,p,t.end) else return false
   if !_general_name(s,n): return false
   count++;if count>128: return false
   p=n.end

@@ -2,23 +2,22 @@
 
 import std/str
 import std/_tls_der
+import std/_tls_constraints as nc
 
 _ci_directory_oid(oid str) bool:
  if oid.len==3&&oid[0]==0x55&&oid[1]==0x04:
   return oid[2] in 3,4,5,6,7,8,9,10,11,12,13,15,17,41,42,43,44,65
  oid=="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x01"
 
-_ci_ia5_oid(oid str) bool:
- oid=="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"||oid=="\x2a\x86\x48\x86\xf7\x0d\x01\x09\x01"
+const _DOMAIN_OID="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"
+_ci_ia5_oid(oid str) bool: oid==_DOMAIN_OID||oid==nc.EMAIL_OID
 
 _ia5_valid(s str,t _tls_der.Tlv,domain bool) bool:
- if t.tag!=0x16||t.head==t.end||t.end-t.head>255: return false
- if domain&&(t.end-t.head>63||s[t.head]=='-'||s[t.end-1]=='-'): return false
+ if t.tag!=0x16||t.head==t.end: return false
+ if !domain: return nc.mail_host(s[t.head..t.end],nc.EMAIL_ATTRIBUTE_LIMIT)!=none
+ if t.end-t.head>63||s[t.head]=='-'||s[t.end-1]=='-': return false
  for i in t.head..t.end:
-  c=s[i]
-  if domain:
-   if !('a'<=c&&c<='z')&&!('A'<=c&&c<='Z')&&!('0'<=c&&c<='9')&&c!='-': return false
-  elif c<0x21||c>0x7e: return false
+  if !nc.ldh(s[i]): return false
  true
 
 // Nonidentical DirectoryStrings compare only in the bounded ASCII subset.
@@ -56,7 +55,7 @@ _attr_equal(a,b str,at,bt _tls_der.Tlv) bool:
  if av.end!=at.end||bv.end!=bt.end: return false
  oid=a[aa.head..aa.end]
  if _ci_ia5_oid(oid):
-  domain=oid=="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"
+  domain=oid==_DOMAIN_OID
   if !_ia5_valid(a,av,domain)||!_ia5_valid(b,bv,domain): return false
   return str.eq_ignore_ascii(a[av.head..av.end],b[bv.head..bv.end])
  if !_ci_directory_oid(oid): return a[aa.end..av.end]==b[ba.end..bv.end]
@@ -84,14 +83,17 @@ _attr_equal(a,b str,at,bt _tls_der.Tlv) bool:
 _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
  if at.tag!=0x30: return false
  oid=_tls_der.read_tlv(s,at.head,at.end) else return false
- if !_tls_der.valid_oid(s,oid): return false
+ if oid.tag!=6: return false
+ raw=s[oid.head..oid.end]
+ // A recognized attribute identifier already has a canonical encoding.
+ directory=_ci_directory_oid(raw)
+ if !directory&&!_tls_der.valid_oid_contents(s,oid.head,oid.end): return false
  value=_tls_der.read_tlv(s,oid.end,at.end) else return false
  if value.end!=at.end: return false
  // Count the attribute sequence and its OID before walking the value.
  if !_tls_der.count_nodes(nodes,2): return false
  if !_tls_der.valid_subtree(s,value,depth+3,nodes): return false
- raw=s[oid.head..oid.end]
- if _ci_directory_oid(raw):
+ if directory:
   n=value.end-value.head
   if n==0: return false
   if raw=="\x55\x04\x06": return value.tag==0x13&&n==2
@@ -115,7 +117,7 @@ _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
    for i in value.head..value.end: if s[i]<0x20||s[i]==0x7f: return false
   true
  if _ci_ia5_oid(raw):
-  domain=raw=="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"
+  domain=raw==_DOMAIN_OID
   return _ia5_valid(s,value,domain)
  true
 
@@ -265,3 +267,19 @@ test "X.501 folding checks every high byte of a wide character":
  plane="\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x1c\x04\x00\x01\x00A"
  assert(equal(letter,letter)&&equal(other,other)&&equal(plane,plane))
  assert(!equal(letter,ascii)&&!equal(ascii,other)&&!equal(plane,ascii))
+
+test "domain components allow a single DNS label and mail local parts allow underscores":
+ for value in ["a_b","a.b","a-b","a_b@x.io"]:
+  t=_tls_der.Tlv{tag=0x16 head=0 end=value.len}
+  assert(_ia5_valid(value,t,true)==(value=="a-b"))
+  assert(_ia5_valid(value,t,false)==(value=="a_b@x.io"))
+
+test "legacy emailAddress permits 255 bytes":
+ use addr=str.repeat("a",64)
+ for i..3:
+  addr.push_byte(if i==0: '@' else: '.')
+  for _..63: addr.push_byte('b')
+ for n in 254..257:
+  t=_tls_der.Tlv{tag=0x16 head=0 end=n}
+  assert(_ia5_valid(addr.as_str(),t,false)==(n<=255))
+  assert((nc.mail_host(addr.as_str()[..n])!=none)==(n<=254))

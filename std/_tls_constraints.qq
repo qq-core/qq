@@ -1,28 +1,37 @@
-/// RFC 5280 DNS, IP address and URI constraints for WebPKI certificate paths.
+/// RFC 5280 DNS, IP address, email and URI constraints for WebPKI certificate paths.
 import std/_tls_der as der
 import std/str
+import std/unicode
+import std/_tls_idna as idna
 import std/_ip
 import std/_url_host: URL_CLASS,SUB_DELIM
 
+// Class 2 is a DNS letter, digit or hyphen. Class 1 adds the remaining RFC 5322 atext bytes.
+const _MAIL_CHAR byte[256]=[
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,1,0,1,1,1,1,1,0,0,1,1,0,2,0,1,2,2,2,2,2,2,2,2,2,2,0,0,0,1,0,1,
+ 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,1,1,
+ 1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+]
+pkg ldh(c byte) bool: _MAIL_CHAR[c as uint]==2
+
 pkg valid_dns(s str,wild bool) bool:
  if s.len>0&&s[s.len-1]=='.': s=s[..s.len-1]
- if s.len==0: return false
- start=0
- if wild&&s.len>2&&s[0]=='*'&&s[1]=='.': start=2
- if start==0&&s[0]=='*'||start==2&&str.index_of_byte(s[2..],'.')==none: return false
- if s.len<=start||s.len>253: return false
- label=start;i=start
- while i<=s.len:
-  if i==s.len||s[i]=='.':
-   n=i-label
-   if n==0||n>63||s[label]=='-'||s[i-1]=='-': return false
-   label=i+1
-  else:
-   c=s[i]
-   if !('a'<=c&&c<='z')&&!('A'<=c&&c<='Z')&&!('0'<=c&&c<='9')&&c!='-': return false
-  i++
- true
+ if s.len==0||s.len>253: return false
+ start=if wild&&s.len>2&&s[0]=='*'&&s[1]=='.': 2 else: 0
+ label=start
+ for i in start..s.len:
+  c=s[i]
+  if ldh(c): continue
+  if c!='.'||i==label||i-label>63||s[label]=='-'||s[i-1]=='-': return false
+  label=i+1
+ (start==0||label>start)&&label<s.len&&s.len-label<=63&&s[label]!='-'&&s[s.len-1]!='-'
 
+const _MAIL byte=0x81
 const _DNS byte=0x82
 const _URI byte=0x86
 const _IP byte=0x87
@@ -69,7 +78,8 @@ pkg valid(s str) bool:
    if count>=128: return false
    base=_base(s,p,group.end) else return false
    name=s[base.head..base.end]
-   if base.tag==_DNS||base.tag==_URI:
+   // RFC 8399 §2.2 permits host and domain constraints only.
+   if base.tag in _DNS,_URI,_MAIL:
     if name.len>0&&name[0]=='.': name=name[1..]
     if !valid_dns(name,false)||name[name.len-1]=='.': return false
     if base.tag==_URI&&_ip_literal(name): return false
@@ -134,8 +144,58 @@ _uri_host(s str) ?str:
  if _ip_literal(host): return none
  host
 
+// Address literals are valid mail hosts but never match DNS subtrees.
+_mail_domain(host str) bool:
+ if host[0]!='[': return host[host.len-1]!='.'&&valid_dns(host,false)
+ if host[host.len-1]!=']': return false
+ ip byte[16]
+ if host.len>7&&str.eq_ignore_ascii(host[1..6],"IPv6:"):
+  return _ip.parse(host[6..host.len-1],&ip)==16
+ _ip.parse(host[1..host.len-1],&ip)==4
+
+pkg const EMAIL_OID="\x2a\x86\x48\x86\xf7\x0d\x01\x09\x01"
+// RFC 5280 Appendix A allows an extra byte for the legacy emailAddress attribute.
+pkg const EMAIL_ATTRIBUTE_LIMIT=255
+const _SMTP_LIMIT=254
+
+// RFC 5321 §4.1.2. A quoted local part may contain spaces and @.
+// RFC 8398 reserves the UTF-8 form for non-ASCII local parts.
+pkg mail_host(s str,limit uint=_SMTP_LIMIT,utf8 bool=false) ?str:
+ if s.len<3||s.len>limit: return none
+ nonascii=false
+ i=0
+ if s[0]=='"':
+  i=1
+  while i<s.len:
+   c=s[i];i++
+   if c=='"': break
+   if c=='\\':
+    if i==s.len||s[i]<0x20||s[i]>0x7e: return none
+    i++
+   elif c>=128: nonascii=true
+   elif c<0x20||c==0x7f: return none
+ else:
+  while i<s.len:
+   c=s[i]
+   if _MAIL_CHAR[c as uint]==0:
+    if c=='@': break
+    if c>=128: nonascii=true
+    elif c!='.'||i==0||s[i-1]=='.': return none
+   i++
+  if i==0||s[i-1]=='.': return none
+ if i>64||i+1>=s.len||s[i]!='@'||nonascii!=utf8: return none
+ // Validate both quoted and unquoted local parts without normalizing or case folding.
+ if utf8:
+  j=0
+  while j<i:
+   cp=(unicode.next(s,&j) !badutf8: return none)?
+   if 0x80<=cp&&cp<=0x9f||cp==0xfeff: return none
+ host=s[i+1..]
+ if !utf8&&!_mail_domain(host): return none
+ host
+
 _permits(s str,start uint,kind byte,name str) bool:
- p=start;host=""
+ p=start;host=if kind==_MAIL: name else: ""
  while p<s.len:
   group=der.read_tlv(s,p,s.len) else return false
   exclude=group.tag==0xa1
@@ -151,25 +211,84 @@ _permits(s str,start uint,kind byte,name str) bool:
    if kind==_IP: hit=_in_network(name,value)
    elif kind==_DNS: hit=_in_domain(name,value,exclude)
    else:
-    // A bare URI constraint names one host. A leading dot covers descendants.
-    if host.len==0:
-     host=_uri_host(name) else return false
+    if host.len==0: host=_uri_host(name) else return false
+    // A bare URI or mail host is exact. A leading dot requires a descendant.
     hit=if value[0]=='.': _in_domain(host,value,false) else: str.eq_ignore_ascii(host,value)
    if hit: break
   if applies&&hit==exclude: return false
   p=group.end
  true
 
-// Both inputs have been validated. Check all names of each constrained type,
+_smtp_host(s str,out bytes) ?uint uses alloc:
+ host=mail_host(s,_SMTP_LIMIT,true)?
+ idna.to_ascii(host,out)
+
+_mail_rules(s str,p uint) bool:
+ while p<s.len:
+  group=der.read_tlv(s,p,s.len) else return true
+  p=group.head
+  while p<group.end:
+   base=_base(s,p,group.end) else return true
+   if base.tag==_MAIL: return true
+   p=base.end
+ false
+
+// RFC 5280 OtherName is an OID followed by one explicitly tagged value.
+pkg other_name(s str,n der.Tlv) ?(der.Tlv,der.Tlv):
+ oid=der.read_tlv(s,n.head,n.end)?
+ if !der.valid_oid(s,oid): return none
+ v=der.read_tlv(s,oid.end,n.end)?
+ if v.tag!=0xa0||v.end!=n.end: return none
+ a=der.read_tlv(s,v.head,v.end)?
+ if a.end!=v.end: return none
+ (oid,a)
+
+// RFC 8398 §6 extends email constraints to id-on-SmtpUTF8Mailbox.
+// Other GeneralName choices do not share this namespace.
+_other(s str,start uint,san str,n der.Tlv) bool uses alloc:
+ pair=other_name(san,n) else return false
+ oid=pair.0;a=pair.1
+ if san[oid.head..oid.end]!="\x2b\x06\x01\x05\x05\x07\x08\x09"||!_mail_rules(s,start): return true
+ if a.tag!=0x0c: return false
+ host byte[253]
+ size=_smtp_host(san[a.head..a.end],host[..]) else return false
+ _permits(s,start,_MAIL,host[..size] as str)
+
+// RFC 5280 §4.2.1.10 applies the legacy emailAddress fallback only without a SAN.
+_subject(s str,start uint,dn str) bool:
+ if dn.len==0||!_mail_rules(s,start): return true
+ seq=der.read_tlv(dn,0,dn.len) else return false
+ p=seq.head;count=0
+ while p<seq.end:
+  rdn=der.read_tlv(dn,p,seq.end) else return false
+  p=rdn.head
+  while p<rdn.end:
+   attr=der.read_tlv(dn,p,rdn.end) else return false
+   oid=der.read_tlv(dn,attr.head,attr.end) else return false
+   if dn[oid.head..oid.end]==EMAIL_OID:
+    email=der.read_tlv(dn,oid.end,attr.end) else return false
+    host=mail_host(dn[email.head..email.end],EMAIL_ATTRIBUTE_LIMIT) else return false
+    if count>=128||!_permits(s,start,_MAIL,host): return false
+    count++
+   p=attr.end
+ true
+
+// The inputs have been validated. Check all names of each constrained type,
 // even if a different SAN matched the connection's reference identity.
-pkg allows(s,san str) bool:
- if s.len==0||san.len==0: return true
+pkg allows(s,san str,subject str="") bool uses alloc:
+ if s.len==0: return true
  seq=der.read_tlv(s,0,s.len) else return false
+ if san.len==0: return _subject(s,seq.head,subject)
  names=der.read_tlv(san,0,san.len) else return false
  p=names.head
  while p<names.end:
   n=der.read_tlv(san,p,names.end) else return false
-  if n.tag in _DNS,_IP,_URI:
+  if n.tag==0xa0:
+   if !_other(s,seq.head,san,n): return false
+  elif n.tag==_MAIL:
+   host=mail_host(san[n.head..n.end]) else return false
+   if !_permits(s,seq.head,_MAIL,host): return false
+  elif n.tag in _DNS,_IP,_URI:
    if !_permits(s,seq.head,n.tag,san[n.head..n.end]): return false
   p=n.end
  true
@@ -206,3 +325,43 @@ test "URI constraints check each authority independently of DNS names":
  assert(!allows(denied,"\x30\x0f\x86\x0dx://127.0.0.1"))
  assert(!allows(denied,"\x30\x0d\x86\x0burn:ca:test"))
  assert(!allows(denied,"\x30\x15\x86\x13x://id:p@ca.test:80"))
+
+test "mail host constraints do not include descendants or individual mailboxes":
+ assert(!valid("0\x0f\xa0\x0d0\x0b\x81\x09A@ca.test"))
+ host="0\x0d\xa0\x0b0\x09\x81\x07ca.test"
+ assert(valid(host))
+ assert(mail_host("a@[192.0.2.1]")!=none&&mail_host("a@[IPv6:2001:db8::1]")!=none)
+ assert(mail_host("a@[IPv6:192.0.2.1]")==none&&mail_host("a..b@ca.test")==none)
+ assert(allows(host,"0\x0f\x81\x0d\"a b\"@CA.test"))
+ assert(!allows(host,"0\x18\x81\x09A@ca.test\x81\x0bA@x.ca.test"))
+ sub="0\x0e\xa0\x0c0\x0a\x81\x08.ca.test"
+ assert(valid(sub))
+ assert(allows(sub,"0\x0d\x81\x0ba@x.ca.test"))
+ assert(!allows(sub,"0\x0b\x81\x09a@ca.test"))
+ assert(!valid("0\x12\xa0\x100\x0e\x81\x0ca..b@ca.test"))
+
+test "email constraints cover legacy subjects and international mailboxes":
+ deny="0\x0d\xa1\x0b0\x09\x81\x07CA.test"
+ assert(valid(deny))
+ assert(!allows(deny,"","0\x1a1\x180\x16\x06\x09*\x86H\x86\xf7\x0d\x01\x09\x01\x16\x09x@ca.test"))
+ assert(allows(deny,"0\x0d\x81\x0ba@x.ca.test","0\x1a1\x180\x16\x06\x09*\x86H\x86\xf7\x0d\x01\x09\x01\x16\x09x@ca.test"))
+ assert(!allows(deny,"0\x1b\xa0\x19\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0\x0d\x0c\x0b\xe5\x90\x8d@ca.test"))
+ ace="0\x18\xa0\x160\x14\x81\x12xn--bcher-kva.test"
+ assert(valid(ace))
+ assert(allows(ace,"0 \xa0\x1e\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0\x12\x0c\x10\xe5\x90\x8d@b\xc3\xbccher.test"))
+ assert(!allows(ace,"0\x1f\xa0\x1d\x06\x08+\x06\x01\x05\x05\x07\x08\x09\xa0\x11\x0c\x0f\xe5\x90\x8d@b\xc3\xbccher.com"))
+
+test "international mail checks NFC in the domain only":
+ host byte[253]
+ n=_smtp_host("e\xcc\x81@bücher.test",host[..])?
+ assert(host[..n] as str=="xn--bcher-kva.test")
+ assert(_smtp_host("名@bu\xcc\x88cher.test",host[..])==none)
+
+test "internationalized mail rejects mapped hostnames and local controls":
+ host byte[253]
+ for addr in ["名@bÜcher.test","名@ca。test","名@ｃａ.test","名@ca\xc2\xa0.test","a\xc2\x85@ca.test","\"名\xc2\x9f\"@ca.test"]:
+  assert(_smtp_host(addr,host[..])==none)
+
+test "otherName has one explicit value after its identifier":
+ for raw in ["\x04\x01*\xa0\x02\x05\x00","\x06\x01*\xa1\x02\x05\x00","\x06\x01*\xa0\x02\x05\x00\x05\x00","\x06\x01*\xa0\x04\x05\x00\x05\x00"]:
+  assert(other_name(raw,der.Tlv{tag=0xa0 head=0 end=raw.len})==none)
