@@ -171,9 +171,11 @@ NOTES = {
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "net": ("In a POSIX executable, if signal.install() succeeds, p.wait(-1)? waits without a timer. "
             "Stop if p.interrupted() is true, even when sockets are ready. "
-            "For worker notifications, use p,w=net.poller_with_waker()? and "
-            "keep p on its thread. Send w.clone() to a worker. Have it call wake() after publishing state. "
-            "Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots."),
+            "Use p,w=net.poller_with_waker()? and keep p on its thread. "
+            "Send w.clone() to a worker. Publish state before wake(). "
+            "Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots. "
+            "For HTTP, pass an empty p to read_req_wakeable. "
+            "Set the stop flag before w.wake(). Check it between requests. Buffered input skips the wait."),
     "signal": ("In a POSIX executable, check that signal.install() succeeds before p.wait(-1)? on a net.Poller. "
                "Stop on p.interrupted() even when sockets are ready. "
                "signal.take() clears the pending signal number. The poller stays interrupted. "
@@ -189,7 +191,7 @@ NOTES = {
     "gzip_enc": ("Use for compression levels or incremental writes. "
                  "For bounded decompression or verification, use std/gzip."),
     "http": ("On wouldblock wait for events() or deadline(). "
-             "p,w=net.poller_with_waker()? w.wake() cancels idle c.read_req_wakeable(&p,max_body)."),
+             "Idle c.read_req_wakeable(&p,n) returns canceled on w.wake(). See qq guide std net."),
     "mem": ("Use mem.swap(&s.cur, &s.next) to exchange two distinct live fields. "
             "Use old = mem.replace(&s.cur, fresh) to store the new value and keep the old one."),
 }

@@ -283,9 +283,11 @@ run(n uint) int uses io alloc mem:
    poller_with_waker PollWaker.clone PollWaker.wake Poller.woken"
    r"In a POSIX executable, if signal.install() succeeds, p.wait(-1)? waits without a timer.
    Stop if p.interrupted() is true, even when sockets are ready.
-   For worker notifications, use p,w=net.poller_with_waker()? and
-   keep p on its thread. Send w.clone() to a worker. Have it call wake() after publishing state.
-   Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots."
+   Use p,w=net.poller_with_waker()? and keep p on its thread.
+   Send w.clone() to a worker. Publish state before wake().
+   Check p.woken() even with ready sockets. Wakes can coalesce and take no ready slots.
+   For HTTP, pass an empty p to read_req_wakeable.
+   Set the stop flag before w.wake(). Check it between requests. Buffered input skips the wait."
   }
   _Group{
    "http"
@@ -293,7 +295,7 @@ run(n uint) int uses io alloc mem:
    Req.method Req.path Req.body Req.header Req.should_keep_alive
    req_reader ReqReader.try_read ReqReader.events ReqReader.deadline ReqReader.conn"
    r"On wouldblock wait for events() or deadline().
-   p,w=net.poller_with_waker()? w.wake() cancels idle c.read_req_wakeable(&p,max_body)."
+   Idle c.read_req_wakeable(&p,n) returns canceled on w.wake(). See qq guide std net."
   }
  ]
  if n<3: return _topics(rows[..])
