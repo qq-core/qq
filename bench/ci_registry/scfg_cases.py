@@ -12,7 +12,8 @@ def suites(c):
     return [
         (script, (*pair, "--callers-only")),
         ("test_scfg_apps_cutover", pair),
-        ("test_scfg_cutover_imports", job("--imports-only", "compiler")),
+        ("test_scfg_cutover_imports", job("--imports-only", "main")),
+        ("test_scfg_cutover_c11", job("--imports-only", "c11")),
         ("test_scfg_cutover_mir", job("--imports-only", "mir")),
         *((f"{script}_{i}", job("--sdk-part", str(i), str(groups))) for i in range(1, groups + 1)),
         *((name, pair) for name in (

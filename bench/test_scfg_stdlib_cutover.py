@@ -164,7 +164,13 @@ def check_linux_sync(binaries, sdk, module):
 
 
 def check_imports(binaries, sdk, part="all"):
-    if part in ("all", "compiler"):
+    # The standalone C11 emitter and the main compiler each need a full graph check.
+    if part in ("all", "compiler", "c11"):
+        mir_dir = ROOT / "selfhost/mir"
+        c11 = tuple(mir_dir / f"mir_{name}.qq" for name in ("c11", "c11_scan", "scan"))
+        check_pair(binaries, c11[0], sdk, {}, imports_only=True, clean_bodies=c11)
+        print(f"Standalone C11 cutover passed for {len(c11)} sources")
+    if part in ("all", "compiler", "main"):
         check_compiler_imports(binaries, sdk)
     if part in ("all", "mir"):
         check_mir_sources(binaries, sdk)
@@ -286,12 +292,7 @@ def check_compiler_imports(binaries, sdk):
         "lower_unsigned", "membership", "native", "opt", "option", "owner", "replay", "rotate",
         "sequence", "source", "wasm", "wasm_cost", "wasm_pack", "wasm_pack_final", "x64",
     )
-    mir_dir = source.parent / "mir"
-    clean += tuple(mir_dir / f"mir_{name}.qq" for name in mir)
-    # The standalone C11 emitter and its scanners are outside the compiler import graph.
-    c11 = tuple(mir_dir / f"mir_{name}.qq" for name in ("c11", "c11_scan", "scan"))
-    check_pair(binaries, c11[0], sdk, {}, imports_only=True, clean_bodies=c11)
-    print(f"Standalone C11 cutover passed for {len(c11)} sources")
+    clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
         "lsp",
         "autofix", "cli_refactor", "cov_emit", "dap_dwarf", "dap_entry", "dap_io", "dap_launch",
@@ -393,7 +394,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--sdk-part", nargs=2, type=int, metavar=("PART", "TOTAL"))
-    group.add_argument("--imports-only", nargs="?", const="all", choices=("all", "compiler", "mir"))
+    group.add_argument("--imports-only", nargs="?", const="all", choices=("all", "compiler", "main", "c11", "mir"))
     group.add_argument("--callers-only", action="store_true")
     binaries, sdk, args = arguments(parser)
     if args.sdk_part:
