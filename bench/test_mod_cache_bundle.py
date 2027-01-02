@@ -262,6 +262,15 @@ def exercise(qq, base):
     require(test(52) == test(52, "--no-cache") and rows() == prior,
             "a predefined macro inside a linkage guard entered the cache")
 
+    # Clang ends the macro at a bare carriage return. Only the CRLF form can reuse its object.
+    header.write_bytes(b"#define BASE 40\r\nenum { ANSWER = BASE + 1 };\n")
+    check_edit(52)
+    check_edit(52, count=0)
+    same_stamp_edit(header, b"\r\n", b"\r ")
+    prior = rows()
+    require(test(52) == test(52, "--no-cache") and rows() == prior,
+            "a bare carriage return joined two C lines in the object cache")
+
     # Literal include fragments use the same cache rules as .h files.
     left.write_text(LEFT.replace('"answer.h"', '"values.inc"'))
     write("values.inc", '#include "value.def"\n')

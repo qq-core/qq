@@ -137,6 +137,8 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  for line in str.lines(data):
   marked=reserved&&str.contains(line,"__")
   if !marked&&!str.contains(line,"#"): continue
+  // str.lines consumes CRLF. A remaining carriage return can end a directive before trim sees it.
+  if str.contains(line,"\r"): return none
   s=str.trim(line)
   if s.len==0||s[0]!='#': return none
   s=str.trim(s[1..])
@@ -148,12 +150,12 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
    if end=str.find(rest,"//"):
     // A block started on an earlier line can end inside the apparent comment.
     tail=rest[end..]
-    if str.contains(tail,"#")||str.contains(tail,"*/")||str.contains(rest,"\r"): return none
+    if str.contains(tail,"#")||str.contains(tail,"*/"): return none
     rest=str.trim(rest[..end])
    elif str.ends_with(rest,"*/"):
     // Require one complete trailing comment and keep hashing the entire line.
     opening=str.find(rest,"/*") else return none
-    if opening+4>rest.len||str.contains(rest,"\r"): return none
+    if opening+4>rest.len: return none
     // Include the opening star so an overlapping close also forces a fresh compile.
     body=rest[opening+1..rest.len-1]
     if str.contains(body,"#")||str.contains(body,"*/"): return none
