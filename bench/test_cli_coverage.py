@@ -159,9 +159,11 @@ def check_input_exit(invoke, root):
 read(a,b ?int) bool:
  y=(
   int(
-   a ?? return false) {op}
+   a
+   ?? return false) {op}
   int(
-   b ?? return false){tail}
+   b
+   ?? return false){tail}
   2
  )
  y
@@ -173,7 +175,10 @@ test "right": assert(!read(2,none))
                 result = invoke('--coverage', '-t', target, '-k', case, '--lcov', LCOV, source=source.name)
                 report = coverage_report(result, selected=1, target=target)
                 rows = (root / LCOV).read_text(encoding='utf-8').splitlines()
-                expected = {'DA:3,1', f'DA:5,{second}', 'DA:7,0', 'BRDA:7,2,0,-', 'BRDA:7,2,1,-', 'BRF:6'}
+                expected = {
+                    'DA:3,1', 'DA:4,1', f'DA:6,{second}', f'DA:7,{second}', 'DA:9,0',
+                    'BRDA:9,2,0,-', 'BRDA:9,2,1,-', 'BRF:6',
+                }
                 if not expected.issubset(rows) or (report['hit'], report['total']) != (4 + second, 11):
                     raise AssertionError((op, target, case, report, rows))
 

@@ -257,6 +257,8 @@ Plan.if_sites(ctx const *Ctx,id uint,covered uint=0) uses alloc mem:
  // An optional exit keeps the source token. An iterator borrowing a fallback
  // instead jumps to that operand with an implicit break.
  if d.bind=="$v":
+  marker=ctx.stmts[ctx.ids[d.th_s]]
+  input(ctx,d.cond,marker.file)
   value=NO
   if d.eb_n==1:
    exit=ctx.stmts[ctx.ids[d.eb_s]]
@@ -264,7 +266,6 @@ Plan.if_sites(ctx const *Ctx,id uint,covered uint=0) uses alloc mem:
     decision(d.cond,exit.line,exit.col,"some","none",skip_if=true)
     return
    if exit.kind==SK_RETURN: value=exit.a
-  marker=ctx.stmts[ctx.ids[d.th_s]]
   decision(d.cond,marker.line,marker.col,"some","none")
   fallback(ctx,d.cond,value)
   return
