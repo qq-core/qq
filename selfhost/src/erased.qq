@@ -341,7 +341,7 @@ _fn_as_closure(fc *chk.FnCtx, id, fid, ein uint) uint uses alloc mem:
  sm.einfo[id].r3=0; sm.einfo[id].r4=0; sm.einfo[id].ord_s=NO
  ein
 
-_fits(sm const *Sema, target FnInfo, c Contract) bool:
+pkg fits_contract(sm const *Sema,target const *FnInfo,c Contract) bool:
  // Resolution sorts both sets. Check the subset once after inference settles.
  j=0
  for i..target.err_n:
@@ -355,7 +355,7 @@ _fits(sm const *Sema, target FnInfo, c Contract) bool:
 pkg fits_callback_errors(sm const *Sema, ty uint, f const *FnInfo) bool:
  if !f.fallible && f.err_n==0: return true
  c=borrowed_call.contract(sm,ty) else return false
- _fits(sm,*f,c)
+ fits_contract(sm,f,c)
 
 // Both invocation and cleanup can acquire effects during late specialization.
 pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
@@ -370,7 +370,7 @@ pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
   sig=sm.tys[signature(sm,a.dst)]
   target=sm.fns[a.target]
   if ec=contract(sm,a.dst):
-   if !_fits(sm,target,ec):
+   if !fits_contract(sm,&target,ec):
     err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"move closure errors are outside the OwnedFn error set")
     continue
   elif target.fallible || target.err_n>0:
@@ -389,6 +389,6 @@ pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
  for i..sm.erased.borrowed.packs.len:
   p=sm.erased.borrowed.packs[i]
   if c=borrowed_call.contract(sm,p.ty):
-   if !_fits(sm,sm.fns[p.target],c):
+   if !fits_contract(sm,&sm.fns[p.target],c):
     f=sm.fns[p.thunk]
     err_code(sm.ctx,"E116",f.file,f.line,f.col,"callback errors are outside the declared error set")

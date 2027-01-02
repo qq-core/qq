@@ -1,4 +1,4 @@
-/// Integer literal hints shared by inferred arms and array elements.
+/// Type hints shared by inferred branches and array elements.
 import ast.*;import chk.*;import tys.*
 
 ARRAY=0
@@ -14,39 +14,30 @@ _single_expr(ctx *Ctx,bs,bn uint) uint:
  st=ctx.stmts[ctx.ids[bs]]
  if st.kind==SK_EXPR: st.a else: NO
 
+_arm_expr(ctx *Ctx,start,i uint,cond ?IfData) uint:
+ if d=cond:
+  if i==0: return if d.has_bind: NO else: _single_expr(ctx,d.th_s,d.th_n)
+  if i==d.el_n+1: return _single_expr(ctx,d.eb_s,d.eb_n)
+  el=ctx.elifs[d.el_s+i-1]
+  if el.has_bind: return NO
+  return _single_expr(ctx,el.b_s,el.b_n)
+ ar=ctx.arms[start+i]
+ if numeric.arm_binds(ctx,ar): return NO
+ _single_expr(ctx,ar.b_s,ar.b_n)
+
 // Only exact leaves carry a width through branches. An arithmetic
 // expression can change value when evaluated at a different width.
 _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
  if depth>32: return none
  ctx=fc.sm.ctx
  e=ctx.exprs[id]
- if e.kind==EK_IF:
-  d=ctx.ifs[e.a]
-  if d.has_bind: return none
+ if e.kind==EK_IF||e.kind==EK_MATCH:
+  cond ?IfData=if e.kind==EK_IF: ctx.ifs[e.a] else: none
+  count=if d=cond: d.el_n+2 else: e.c
+  if count==0: return none
   fits=FIT_SEED|FIT_INT|FIT_UINT
-  for i..d.el_n + 2:
-   bs=d.th_s
-   bn=d.th_n
-   if i==d.el_n + 1:
-    bs=d.eb_s
-    bn=d.eb_n
-   elif i>0:
-    el=ctx.elifs[d.el_s + i - 1]
-    if el.has_bind: return none
-    bs=el.b_s
-    bn=el.b_n
-   value=_single_expr(ctx,bs,bn)
-   if value==NO: return none
-   mask=_nested_int_fits(fc,value,t,depth + 1) else return none
-   fits &= mask
-  return fits
- if e.kind==EK_MATCH:
-  if e.c==0: return none
-  fits=FIT_SEED|FIT_INT|FIT_UINT
-  for i..e.c:
-   ar=ctx.arms[e.b+i]
-   if numeric.arm_binds(ctx,ar): return none
-   value=_single_expr(ctx,ar.b_s,ar.b_n)
+  for i..count:
+   value=_arm_expr(ctx,e.b,i,cond)
    if value==NO: return none
    mask=_nested_int_fits(fc,value,t,depth + 1) else return none
    fits &= mask
@@ -102,3 +93,38 @@ pkg ranked_arm(fc *FnCtx,bs,bn uint,has_bind bool,seed uint) uint uses alloc mem
 pkg inferred_arm(fc *FnCtx,bs,bn,seed uint,fallback uint=NO,has_peer bool=true) uint uses alloc mem io:
  if seed==NO: return fallback
  if has_peer: _block_hint(fc,bs,bn,seed,ARM) else: seed
+
+_arm_function(fc const *FnCtx,id uint) uint uses alloc mem io:
+ if id==NO: return NO
+ ex=fc.sm.ctx.exprs[id]
+ mi=NO
+ if ex.kind==EK_IDENT:
+  if fc.lookup(ex.s)!=NO||cexpr.shadows_type(fc,ex.s): return NO
+  mi=if imports.has_sym(fc.sm,fc.module,ex.s,imports.PK_VALUE): fc.module else: imports.imported(fc.sm,fc.module,ex.s,imports.PK_VALUE)
+ elif ex.kind==EK_FIELD: mi=reexport.prefix(fc,ex.a,ex.s)
+ if mi==NO||mi==imports.IMP_AMBIG: return NO
+ imports.lookup_fn(fc.sm,mi,"",ex.s) ??NO
+
+// A wider error set can seed the branch only if it covers every alternative.
+pkg callback_branch(fc *FnCtx,start,n uint,cond ?IfData=none) uint uses alloc mem io:
+ sm=fc.sm
+ best=0
+ seed=NO
+ for i..n:
+  id=_arm_function(fc,_arm_expr(sm.ctx,start,i,cond))
+  if id==NO: return 0
+  if seed==NO||sm.fns[id].err_n>sm.fns[seed].err_n:
+   seed=id
+   best=i
+ if best==0: return 0
+ for i..n:
+  if i==best: continue
+  id=_arm_function(fc,_arm_expr(sm.ctx,start,i,cond))
+  if id==NO: return 0
+  f=&sm.fns[id]
+  target=&sm.fns[seed]
+  if f.ret!=target.ret||f.par_n!=target.par_n: return 0
+  for j..f.par_n: if sm.fparams[f.par_s+j].ty!=sm.fparams[target.par_s+j].ty: return 0
+  errors=erased.Contract{target.err_s target.err_n true}
+  if !erased.fits_contract(sm,f,errors): return 0
+ best

@@ -1,4 +1,4 @@
-use super::{Arena, Checker, Expr, ExprId, FnCtx, Rank, Stmt, StmtId, Ty, TyId, pat_binds};
+use super::{Arena, Checker, Expr, ExprId, FnCtx, FnSig, Rank, Stmt, StmtId, Ty, TyId, pat_binds};
 
 const FIT_SEED: u8 = 1;
 const FIT_INT: u8 = 2;
@@ -18,6 +18,45 @@ fn single_expr(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
 }
 
 impl Checker<'_> {
+    fn arm_function(&self, arena: &Arena, ctx: &FnCtx, body: &[StmtId]) -> Option<&FnSig> {
+        let (mi, name) = match arena.get_expr(single_expr(arena, body)?).0 {
+            Expr::Ident(name) if !self.is_value_ident(ctx, name) => {
+                let mi = if self.has_value(ctx.module, name) { ctx.module }
+                    else { self.find_imported_mod_ro(ctx.module, name, Self::has_value).ok()?? };
+                (mi, name)
+            }
+            Expr::Field { base, name } => (self.as_mod_prefix(arena, ctx, *base, name)?.0, name),
+            _ => return None,
+        };
+        let fid = self.fn_map[mi].get(name)?;
+        Some(&self.fns[fid.0 as usize])
+    }
+
+    // Check the widest declared callback first so narrower functions get the right adapter.
+    pub(super) fn callback_branch<'a>(
+        &self, arena: &Arena, ctx: &FnCtx, bodies: impl Iterator<Item = (bool, &'a [StmtId])> + Clone,
+    ) -> usize {
+        let functions = bodies.map(|(bound, body)| {
+            if bound { None } else { self.arm_function(arena, ctx, body) }
+        });
+        let mut candidates = functions.clone().enumerate();
+        let Some((_, Some(mut seed))) = candidates.next() else { return 0 };
+        let mut best = 0;
+        for (i, f) in candidates {
+            let Some(f) = f else { return 0 };
+            if f.errs.iter().len() > seed.errs.iter().len() { best = i; seed = f; }
+        }
+        if best == 0 { return 0; }
+        for (i, f) in functions.enumerate() {
+            if i == best { continue; }
+            let Some(f) = f else { return 0 };
+            if f.ret != seed.ret || f.params.len() != seed.params.len()
+                || f.params.iter().zip(&seed.params).any(|(a, b)| a.1 != b.1)
+                || !f.errs.fits(&seed.errs) { return 0; }
+        }
+        best
+    }
+
     // Only exact leaves carry a width through branches. An arithmetic
     // expression can change value when evaluated at a different width.
     fn nested_int_fits(

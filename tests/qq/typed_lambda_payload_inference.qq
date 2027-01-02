@@ -40,3 +40,19 @@ exercise() uses alloc state panic:
 
 test "lambdas infer owning error payloads through generic callbacks":
  exercise()
+
+measured() uint!short(uint): fail short(17)
+reported() uint!short(uint)|long(uint): fail long(23)
+available() uint: 31
+
+read_amount(flag bool) uint:
+ read=if flag: measured else: reported
+ read() catch {short(n)|long(n): n}
+
+read_choice(i uint) uint:
+ read=match i {0: available 1: measured _: reported}
+ read() catch {short(n)|long(n): n}
+
+test "callback branches keep the covering error set":
+ assert(read_amount(true)==17&&read_amount(false)==23)
+ assert(read_choice(0)==31&&read_choice(1)==17&&read_choice(2)==23)

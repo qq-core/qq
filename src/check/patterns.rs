@@ -50,7 +50,11 @@ impl Checker<'_> {
 
     fn best_if_branch(&self, arena: &Arena, ctx: &FnCtx, p: &IfParts<'_>) -> usize {
         let Some(mut br) = self.block_rank(arena, ctx, p.then_body, p.cond_bind.is_some()) else { return 0 };
-        if br == Rank::Fixed { return 0; }
+        if br == Rank::Fixed {
+            let head = std::iter::once((p.cond_bind.is_some(), p.then_body));
+            let middle = p.elifs.iter().map(|(bind, _, body)| (bind.is_some(), body.as_slice()));
+            return self.callback_branch(arena, ctx, head.chain(middle).chain([(false, p.else_body)]));
+        }
         let mut best = 0;
         for (i, (eb, _, ebody)) in p.elifs.iter().enumerate() {
             if let Some(r) = self.block_rank(arena, ctx, ebody, eb.is_some()) && r > br {
@@ -230,12 +234,16 @@ impl Checker<'_> {
         let mut best = 0;
         if tail_exp.is_none() && req_c && arms.len() > 1
             && let Some(mut br) = self.block_rank(arena, ctx, &arms[0].body, pat_binds(&arms[0].pat))
-            && br < Rank::Fixed
         {
-            for (i, arm) in arms.iter().enumerate().skip(1) {
-                if let Some(r) = self.block_rank(arena, ctx, &arm.body, pat_binds(&arm.pat)) && r > br {
-                    br = r; best = i;
-                    if br == Rank::Fixed { break; }
+            if br == Rank::Fixed {
+                let bodies = arms.iter().map(|arm| (pat_binds(&arm.pat), arm.body.as_slice()));
+                best = self.callback_branch(arena, ctx, bodies);
+            } else {
+                for (i, arm) in arms.iter().enumerate().skip(1) {
+                    if let Some(r) = self.block_rank(arena, ctx, &arm.body, pat_binds(&arm.pat)) && r > br {
+                        br = r; best = i;
+                        if br == Rank::Fixed { break; }
+                    }
                 }
             }
         }
