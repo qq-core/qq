@@ -200,6 +200,11 @@ _reader_close(sm const *Sema,cf uint) bool:
  if close.recv==NO||close.body_n==0||close.par_n!=0||close.cap_n!=0: return false
  _exclusive(sm,cf,Watch{lid=NO sole_read=NO local_expr=NO exclusive=true cleanup=true})
 
+// Check the supplied literal and its helpers without constraining unrelated getters.
+pkg projected_result(sm const *Sema,fid,lid,caller,target uint) bool:
+ if target>=sm.fns.len||!exclusive_callback(sm,fid,lid,caller): return false
+ _exclusive(sm,target,Watch{lid=NO sole_read=NO local_expr=NO exclusive=true})
+
 // Discards and temporary values can have cleanup outside the local close list.
 pkg has_cleanup(sm const *Sema,fid uint) bool:
  fid<sm.drops.fn_has_drop.len&&sm.drops.fn_has_drop[fid]!=0

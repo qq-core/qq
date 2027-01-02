@@ -2,6 +2,7 @@
 import ast.*;import tys.*;import scfg_sum_util.*
 import safety_flags;import safety_util;import std/str
 import scfg_sum_stability: local_ident
+import scfg_typed_summary
 
 // A value removed from a Vec slot does not depend on the slot when its payload is Send.
 _taken_vec_slot(sm *Sema,fid uint) bool:
@@ -16,6 +17,8 @@ _mutable_slot(sm *Sema,t,ty uint) bool:
 pkg call_summary_in(sm *Sema,sum const *ScfgSum,eid,caller uint,trusted bool=false,
  resolved ?uint=none) ScfgFnSum uses alloc:
  result=call_summary(sm,sum,eid,resolved,caller)
+ if result.global_callback!=0&&sm.drops.cutover&&!trusted:
+  result.glob_p&=~scfg_typed_summary.projected_inputs(sm,&result,eid,caller)
  if result.ret_b!=2||caller>=sm.fns.len||eid>=sm.einfo.len: return result
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CALL||ex.ival!=1: return result

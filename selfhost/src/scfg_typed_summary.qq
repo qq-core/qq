@@ -1,6 +1,7 @@
 /// Project a returned view through formal slots, independently of argument order.
 import ast.*;import tys.*;import scfg_typed_path.*;import safety_util;import drop_plan;import return_flow
 import scfg_sum_close: simple_value,proof_step
+import scfg_sum_stability
 import scfg_sum_util: ScfgFnSum,is_scalar_ty
 
 _direct(sm *Sema,call uint) uint:
@@ -61,10 +62,37 @@ _target(w *Scan,id,level uint) uint:
   expr=_actual(w,level,p.slot)
   if level==0: break
   level--
+ _eligible(sm,id,_literal(sm,expr,ce.ty),1)
+
+_literal(sm const *Sema,expr,ty uint) uint:
  if expr>=sm.einfo.len||sm.ctx.exprs[expr].kind!=EK_LAMBDA: return NO
  target=sm.einfo[expr]
- if target.rk!=RK_CLOSURE||target.ty!=ce.ty||target.r4!=0: return NO
- _eligible(sm,id,target.r1,1)
+ if target.rk!=RK_CLOSURE||target.ty!=ty||target.r4!=0: return NO
+ target.r1
+
+// An open callback may return a field without publishing its input.
+// A successful scan with no paths keeps the entire record as backing.
+pkg projected_inputs(sm *Sema,cs const *ScfgFnSum,call,caller uint) uint uses alloc:
+ cb=cs.global_callback as uint
+ bits=cs.ret_b & cs.glob_p & ~1
+ if bits==0||cb==0||cb>=63||(cs.invoke_p & (1<<cb))==0: return 0
+ if cs.wide!=0||cs.has_defer||cs.ret_all||cs.glob_all||cs.ret_a!=0: return 0
+ fid=_direct(sm,call)
+ if fid==NO: return 0
+ f=sm.fns[fid]
+ if cb>f.par_n||f.par_n>=63||sm.ctx.explicit_args(&sm.ctx.exprs[call])!=f.par_n: return 0
+ ty=sm.fparams[f.par_s+cb-1].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_CLOSURE: return 0
+ literal=_literal(sm,sm.call_arg(call,cb-1),ty)
+ if !scfg_sum_stability.projected_result(sm,fid,cb-1,caller,literal): return 0
+ result=0
+ while bits!=0:
+  slot=ctz(bits)
+  bits&=bits-1
+  if slot>f.par_n: return 0
+  out=ReturnedPaths{}
+  if returned_paths(sm,cs,call,slot,sm.call_arg(call,slot-1),&out)&&out.len!=0: result|=1<<slot
+ result
 
 // Resolve an exit against the caller's actual argument at each level.
 // Keep the load positions until the complete path names one inline field.

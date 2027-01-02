@@ -127,7 +127,42 @@ visit(name str) Index uses alloc:
 """, []
 
 
+def projected_inputs():
+    # A mutable global keeps the wrapper's callback summary open.
+    head = """mut cursor uint=0
+struct Label: front,back const []byte
+struct Entry: data Label
+"""
+    wrapper = "choose(item const *Entry,read Fn(const *Entry) const []byte) const []byte: read(item)\n"
+    setup = """ first byte[4]=[1,2,3,4]
+ second byte[4]=[5,6,7,8]
+ sample=Entry{data=Label{front=first[..] back=second[..]}}
+"""
+
+    def source(body, end, result="uint", functions=wrapper):
+        call = f"choose(read=|s|{body},item=&sample)"
+        return f"{head}{functions}scan() {result}:\n{setup} chosen={call}\n {end}\nmain() int: 0\n"
+
+    sibling = "second[0]=0\n return chosen.len"
+    front = "s.data.front"
+    either = "if s.data.front.len>0: s.data.front else: s.data.back"
+    back = ("E130", 11, 9, 8, 47, 10, 2)
+    yield "open_sibling", source(front, sibling), []
+    yield "open_selected", source(front, "first[0]=0\n return chosen.len"), [("E130", 11, 9, 8, 32, 10, 2)]
+    yield "open_return", source(front, "return chosen", "const []byte"), [("E122", 10, 2, 8, 32, 10, 2)]
+    yield "open_either", source(either, sibling), [back]
+    yield "open_partial", source(either + "[..]", sibling), [("E122", 9, 9, 9, 87, 9, 9), back]
+
+    leaf = "leaf(item const *Entry,pick bool=true) const []byte: if pick: item.data.front else: item.data.front\n"
+    read = "read(item const *Entry) const []byte: leaf(item)\n"
+    plain = f"{head}{leaf}{read}scan() uint:\n{setup} chosen=read(&sample)\n {sibling}\nmain() int: 0\n"
+    yield "getter_default", plain, []
+    yield "open_default", source("leaf(s)", "return chosen.len", functions=leaf + wrapper), [("E122", 10, 9, 10, 37, 10, 9)]
+    yield "open_explicit", source("leaf(s,true)", "return chosen.len", functions=leaf + wrapper), []
+
+
 def cases():
+    yield from projected_inputs()
     yield from indexed_receivers()
     yield from exits()
     for name, helper, call, owners in getters():
