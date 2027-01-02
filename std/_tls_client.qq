@@ -8,6 +8,7 @@ import std/_tls_trust;import std/_tls_x509
 import std/crypto;import std/net;import std/_tls_cert;import std/_tls_suite
 import std/_tls_p256_kx as p256;import std/_tls_retry;import std/_tls_stream
 import std/x25519
+import std/_tls_hello_names: webpki_host
 
 pkg webpki_bundle(bundle_path str) (str.Buf,bool)!badcert uses io alloc:
  if bundle_path.len>0:
@@ -22,7 +23,8 @@ pkg webpki_bundle(bundle_path str) (str.Buf,bool)!badcert uses io alloc:
 pkg struct PemRoots: host,bundle str,now int
 pkg struct SystemRoots: pem PemRoots,keychain bool
 
-pkg pem_roots(host,bundle str,now int) PemRoots: PemRoots{=host =bundle =now}
+pkg pem_roots(host,bundle str,now int) PemRoots:
+ PemRoots{host=webpki_host(host) =bundle =now}
 pkg system_roots(pem PemRoots,keychain bool) SystemRoots: SystemRoots{=pem =keychain}
 
 pkg PemRoots.valid() bool: host.len>0&&bundle.len>0
@@ -478,3 +480,16 @@ test "WebPKI distinguishes a required ALPN selection from optional HTTPS":
   msg[pos]=msg[pos]+1
   assert(tls_hs.client_ee_alert(msg[..] as str,false,http,true)==if pos==20: 47 else: 50)
   msg[pos]=msg[pos]-1
+
+test "WebPKI compares only the IPv6 address in a local zone":
+ san="\x30\x12\x87\x10\xfe\x80\0\0\0\0\0\0\0\0\0\0\0\0\0\x01"
+ cert=_tls_x509.Certificate{has_san=true =san}
+ for host in ["[fe80::1]","fe80::1%eth0","[fe80::1%7]"]:
+  roots=pem_roots(host,"",0)
+  assert(cert.matches(roots.host))
+ for host in ["[fe80::2%7]","fe80::1%","fe80::1%a/b","[fe80::1","[fe80::1]:443"]:
+  roots=pem_roots(host,"",0)
+  assert(!cert.matches(roots.host))
+ for host in ["[127.0.0.1]","127.0.0.1.","127.0.0.1%1","a.test%1","[a.test]"]:
+  roots=pem_roots(host,"",0)
+  assert(roots.host==host)

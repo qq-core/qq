@@ -45,23 +45,34 @@ pkg first_alpn(buf str,off uint) str:
  protocols=list[1..]
  if n<=protocols.len: protocols[..n] else: ""
 
-// Only the native client takes host syntax. Leave the verification identity untouched.
-pkg client_name(host str) str:
- if host.len==0: return ""
- name=if host.len>1: str.strip_suffix(host,".") else: host
+// Only the native client accepts brackets and local zone identifiers.
+_literal(name str) ?str:
+ if name.len==0: return none
  // IPv4 starts with a digit. IPv6 starts with a hex digit, colon or bracket.
  c=name[0]
- if !str.is_hex(c)&&c!=':'&&c!='[': return name
+ if !str.is_hex(c)&&c!=':'&&c!='[': return none
  ip byte[16]
  addr=name
  if name[0]=='['&&name[name.len-1]==']': addr=name[1..name.len-1]
  if i=str.index_of_byte(addr,'%'):
-  if i+1==addr.len: return name
+  if i+1==addr.len: return none
   for z in addr[i+1..]:
-   if !_tls_name.ldh(z)&&!(z in '_','.','~'): return name
+   if !_tls_name.ldh(z)&&!(z in '_','.','~'): return none
   addr=addr[..i]
  n=_ip.parse(addr,&ip)
- if n==16||n==4&&addr.len==name.len: "" else: name
+ if n==16||n==4&&addr.len==name.len: addr else: none
+
+pkg client_name(host str) str:
+ name=if host.len>1: str.strip_suffix(host,".") else: host
+ if _literal(name)!=none: "" else: name
+
+// A zone selects a local scope (RFC 4007 §11). Only the address bytes
+// identify the peer (RFC 9525). Leave DNS names and IPv4 untouched.
+pkg webpki_host(host str,dial bool=false) str:
+ if host.len==0: return host
+ if host[0]!='['&&(dial||str.index_of_byte(host,'%')==none): return host
+ addr=_literal(host) else return host
+ if dial: host[1..host.len-1] else: addr
 
 // RFC 6066 §3 excludes IP literals and the final root dot from the wire name.
 sni_ok(s str) bool:

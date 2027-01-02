@@ -9,7 +9,7 @@ import std/crypto;import std/ed25519;import std/net;import std/rand
 import std/str;import std/time;import std/_tls_stream
 import std/_tls_client;import std/_tls_pinned as pinned;import std/_tls_suite
 import std/_tls_flight_buf;import std/_tls_x509;import std/_tls_cert
-import std/_tls_hello_names: MAX_ALPN_LEN
+import std/_tls_hello_names: MAX_ALPN_LEN,webpki_host
 import std/tls;import std/tls_hs;import std/tls13;import std/x25519
 
 const HS_NEW_SESSION_TICKET byte=0x04
@@ -362,6 +362,7 @@ _webpki_handshake(conn net.TcpStream,host,bundle str,system_store bool,deadline_
  _client_finish_deadline(conn,&hs,auth,deadline_ns,true)?
 
 /// Takes ownership of a connected TCP stream and authenticates `host` with TLS 1.3.
+/// A literal IPv6 host may have brackets and a local %zone. Its address must match an IP SAN.
 /// Supply a PEM file or OpenSSL hash directory, or leave `bundle_path` empty for system trust.
 /// Set `required_alpn` to require one exact protocol. Offers over 255 bytes fail with `badlen` before trust lookup.
 /// One deadline covers retries. Local trust lookups can take longer. Success keeps the blocking mode and failure closes the socket.
@@ -380,7 +381,8 @@ pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
  if connect_ip.len>0&&!_tls_x509.is_ip_host(connect_ip): fail net
  bundle,system_store=_tls_client.webpki_bundle(bundle_path)?
  rm=net.deadline_remaining(deadline_ns);rm>0 else fail net
- conn=net.connect_timeout(if connect_ip.len>0: connect_ip else: host,port,rm)?
+ endpoint=if connect_ip.len>0: connect_ip else: webpki_host(host,dial=true)
+ conn=net.connect_timeout(endpoint,port,rm)?
  _webpki_handshake(conn,host,bundle.as_str(),system_store,deadline_ns,if http11: tls_hs.HTTP11 else: required_alpn,http11)?
 
 /// Connects like `client_webpki`. Oversized ALPN names fail before the TCP connection.
