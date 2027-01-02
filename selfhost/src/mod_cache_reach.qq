@@ -7,6 +7,9 @@ _KIND="xreach"
 _MIN_CALL_EDGES=768
 _MIN_ENTRY_STMTS=512
 
+pkg large(edges,statements uint) bool:
+ edges>=_MIN_CALL_EDGES||statements>=_MIN_ENTRY_STMTS
+
 // Transient state from the checked record. Keep it out of the graph codec.
 pkg struct Origin:
  compiler,request,resolution str
@@ -93,7 +96,7 @@ _pack(r const *reach.Reach,entry,size uint) Buf uses alloc:
 pkg eligible(sm const *tys.Sema,entry uint) bool:
  origin=sm.reach_state.origin
  if !origin.stamp.valid||origin.functions>sm.fns.len||entry>=sm.fns.len: return false
- origin.call_edges>=_MIN_CALL_EDGES||sm.fns[entry].body_n>=_MIN_ENTRY_STMTS
+ large(origin.call_edges,sm.fns[entry].body_n)
 
 // Run after error and drop lowering. The edited body admission compared
 // typed dependency sites and rejected structural changes to cleanup.

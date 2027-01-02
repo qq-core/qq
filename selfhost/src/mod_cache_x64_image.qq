@@ -4,8 +4,6 @@ import x64_gen: X64Out
 
 _LIMIT=32<<20
 _TAG_LEN=32
-_MIN_CALL_EDGES=768
-_MIN_ENTRY_STMTS=512
 
 // Native argv must identify the running command. A compiler being interpreted
 // can see the same executable through /proc/self/exe as its host.
@@ -30,10 +28,14 @@ pkg image_tag(origin const *mod_cache_reach.Origin,unchecked bool) byte[32]:
  if origin.edited: h.update_bytes(origin.overlay[..])
  h.finish_bytes()
 
+// The graph records the same static image conditions that emission checks again after lowering.
+pkg possible(sm const *tys.Sema,edges uint) bool:
+ i=sm.main_fn
+ sm.externs.len==0&&i<sm.fns.len&&mod_cache_reach.large(edges,sm.fns[i].body_n)
+
 _graph(sm const *tys.Sema,entry uint,names const []str) str uses io:
  origin=&sm.reach_state.origin
- if !origin.stamp.valid||names.len!=0||sm.externs.len!=0||entry!=sm.main_fn||entry>=sm.fns.len: return ""
- if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return ""
+ if !origin.stamp.valid||names.len!=0||entry!=sm.main_fn||!possible(sm,origin.call_edges): return ""
  if running_build(): origin.stamp.key else: ""
 
 // The checked graph is shared, but the two emitters can select different instructions.

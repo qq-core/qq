@@ -509,9 +509,12 @@ def escaped_comparison(trial, *flags):
 
 
 def mir_images(trial):
-    change(trial.main, "import core\nmain() uint uses io:\n v=0\n" + " v+=1\n" * 512
-           + " f fn(uint,uint,uint) uint=core.compound\n"
-           + " n=os.argc()\n f(n,n+1,n+2)+core.offset()+v%256\n")
+    def entry(steps):
+        return ("import core\nmain() uint uses io:\n v=0\n" + " v+=1\n" * steps
+                + " f fn(uint,uint,uint) uint=core.compound\n"
+                + " n=os.argc()\n f(n,n+1,n+2)+core.offset()+v%256\n")
+
+    change(trial.main, entry(512))
     source = "compound(a,b,c uint) uint:\n x=120\n x/=a\n x%=b\n x+(35%c)\noffset() uint: 1\n"
     change(trial.core, source)
     manifest = trial.root / 'qq.toml'
@@ -546,14 +549,16 @@ def mir_images(trial):
     change(trial.core, source)
     require(trial.build(True, "--mir") == mir and trial.records() == graph, "MIR revert changed the graph")
 
-    # The new graph cannot use either executable from the earlier static build.
+    # An external declaration or a shorter entry leaves the old images in the directory.
     other, = images(trial) - {record}
-    change(trial.core, "extern getpid() i32 uses mem\n" + source)
-    for image, flags in ((record, ("--mir",)), (other, ())):
-        fresh = trial.build(False, "--verify-output", *flags)
-        require(fresh[0][0] == 0 and fresh[2] == (3, b"", b""), fresh[0::2])
-        require(trial.build(True, *flags) == fresh, "external declaration changed cached output")
-        require(watched(trial, image, False, *flags) == fresh, "external graph read an old static image")
+    # Four other statements put 507 and 508 increments on either side of the 512 statement limit.
+    external = "extern getpid() i32 uses mem\n" + source
+    for core, steps, hit in ((external, 512, False), (source, 507, False), (source, 508, True)):
+        change(trial.core, core)
+        change(trial.main, entry(steps))
+        for image, flags in ((record, ("--mir",)), (other, ())):
+            fresh = same(trial, 3 + steps % 256, *flags)
+            require(watched(trial, image, hit, *flags) == fresh, "wrong image at the entry size limit")
 
 
 def foreign_membership(trial, *flags):
