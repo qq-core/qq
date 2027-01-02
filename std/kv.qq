@@ -71,7 +71,7 @@ Db._close_wal() uses io:
 _validate_key(k str)!KvErr {if k.len==0: fail badkey;if k.len > MAX_KEY_LEN: fail toolarge}
 _validate_kv(k,v str)!KvErr {_validate_key(k)?;if v.len > MAX_VAL_LEN: fail toolarge}
 
-Db._find_slot(k str,h uint) ?uint:
+Db._find_bucket(k str,h uint) ?uint:
  n=buckets.len
  if n==0||live_count==0: return none
  mask=n - 1;i=h & mask
@@ -83,7 +83,7 @@ Db._find_slot(k str,h uint) ?uint:
    si=ent - 2
    if si < slots.len:
     p=&slots[si]
-    if p.alive&&p.hash==h&&p.key.as_str()==k: return si
+    if p.hash==h&&p.alive&&p.key.as_str()==k: return i
   i=(i+1) & mask
  none
 
@@ -117,28 +117,11 @@ Db._insert_bucket(h,si uint) uses alloc:
   if ent==_TOMB {buckets[i]=si+2;return}
   i=(i+1) & mask
 
-Db._remove_bucket(k str,h uint) ?uint:
- n=buckets.len
- if n==0||live_count==0: return none
- mask=n - 1;i=h & mask
- for _..n:
-  if i>=buckets.len: break
-  ent=buckets[i]
-  if ent==_EMPTY: return none
-  if ent>=2:
-   si=ent - 2
-   if si < slots.len:
-    p=&slots[si]
-    if p.alive&&p.hash==h&&p.key.as_str()==k:
-     if i < buckets.len: buckets[i]=_TOMB
-     return si
-  i=(i+1) & mask
- none
-
 Db._apply_put(k,v str,frame_sz uint,remaining uint=1) uses alloc:
  h=_hash_key(k)
  wal_bytes+=frame_sz;_records++
- if si=_find_slot(k,h):
+ if i=_find_bucket(k,h):
+  si=buckets[i] - 2
   if si < slots.len:
    p=&slots[si];old_sz=p.wal_size
    p.wal_size=frame_sz
@@ -160,17 +143,12 @@ Db._apply_put(k,v str,frame_sz uint,remaining uint=1) uses alloc:
  slots.push(_Slot{key=str.buf_from(k),val=str.buf_from(v),hash=h,wal_size=frame_sz,alive=true})
  _insert_bucket(h,si);live_count++
 
-Db._apply_del(k str,frame_sz uint) bool uses alloc:
- h=_hash_key(k)
+Db._apply_del(bucket ?uint,frame_sz uint) uses alloc:
  wal_bytes+=frame_sz;_records++
- si=_remove_bucket(k,h) else {dead_bytes+=frame_sz;return false}
- if si < slots.len:
-  old_sz=slots[si].wal_size
-  slots.set(si,_Slot{})
-  dead_bytes+=old_sz+frame_sz
-  free_slots.push(si)
-  if live_count > 0: live_count--
- true
+ i=bucket else {dead_bytes+=frame_sz;return}
+ si=buckets[i] - 2;buckets[i]=_TOMB
+ dead_bytes+=slots[si].wal_size+frame_sz
+ slots.set(si,_Slot{});free_slots.push(si);live_count--
 
 _new_db(path str,fd,pfd int,has_dir bool,name str,max_bytes,max_records uint) Db uses alloc io:
  rb byte[16];h0 uint=0;h1 uint=0
@@ -204,7 +182,9 @@ _replay_wal(db *Db,data const []byte,strict bool) uint!KvErr uses alloc:
   if ke <=data.len&&ve <=data.len:
    k=data[ks..ke] as str
    if op==OP_PUT: db._apply_put(k,data[ke..ve] as str,need)
-   else: _=db._apply_del(k,need)
+   else:
+    bucket=db._find_bucket(k,db._hash_key(k))
+    db._apply_del(bucket,need)
   db.recovered_frames++;pos+=need
  if strict&&pos!=data.len: fail corrupt
  db.truncated_tail_bytes=data.len - pos
@@ -294,11 +274,11 @@ Db._append()!KvErr uses io:
 
 /// Returns the borrowed value for `k`, or `none` if absent (O(1), zero allocation).
 Db.get(k str) ?str:
- si=_find_slot(k,_hash_key(k))?
+ i=_find_bucket(k,_hash_key(k))?;si=buckets[i] - 2
  if si < slots.len: slots[si].val.as_str() else: none
 
 /// Returns `true` iff `k` is present in the database (O(1), zero allocation).
-Db.has(k str) bool: _find_slot(k,_hash_key(k))!=none
+Db.has(k str) bool: _find_bucket(k,_hash_key(k))!=none
 
 /// Returns the number of live entries in the database.
 Db.len() uint: live_count
@@ -319,11 +299,12 @@ Db.put(k,v str)!KvErr uses alloc io:
 /// Returns `true` if the key existed and was removed, `false` otherwise.
 Db.del(k str) bool!KvErr uses alloc io:
  _validate_key(k)?
- if !has(k): return false
+ // Appending leaves the buckets in place. Change the index only after the write succeeds.
+ bucket=_find_bucket(k,_hash_key(k)) else: return false
  _check_append(_FRAME_OVERHEAD+k.len,1)?
  wbuf.clear();wal.encode_frame(&wbuf,OP_DEL,k,"")
  _append()?
- _apply_del(k,wbuf.len)
+ _apply_del(bucket,wbuf.len);true
 
 /// Validates all pairs before appending. I/O errors attempt rollback and close the WAL if rollback fails.
 /// Process crashes may recover a complete frame prefix.

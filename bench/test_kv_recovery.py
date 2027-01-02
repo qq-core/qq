@@ -121,9 +121,15 @@ main() int uses io alloc:
   d.compact() !io {failed=true} !_: return 20
   if !failed: return 21
   return 0
+ d.put("x","ok") !_: return 22
+ before=d.stats()
+ failed=false
+ _=d.del("old") !io {failed=true;false} !_ {return 23}
+ if !failed||d.get("old")!="one"||d.len()!=2: return 24
+ if d.stats().wal_bytes!=before.wal_bytes||d.stats().dead_bytes!=before.dead_bytes: return 25
  d.close()
- reopened=kv.open(p) !_: return 15
- if reopened.has("a")||reopened.has("b")||!reopened.has("old"): return 16
+ reopened=kv.open_strict(p) !_: return 15
+ if reopened.has("a")||reopened.has("b")||reopened.get("old")!="one"||reopened.get("x")!="ok": return 16
  return 0
 '''
 FAIL_TRUNCATE = '''#include <errno.h>
@@ -309,8 +315,9 @@ def check_partial_writes(qq: Path, tmp: Path, env: dict) -> None:
                                 timeout=30, preexec_fn=limited_file_size)
         if result.returncode:
             raise ValueError(f"{target}: partial write failed: {result!r}")
-        check_bytes(path, original)
-        print(f"PASS partial batch rollback {target}")
+        # The second put leaves seven bytes for the 16-byte delete frame.
+        check_bytes(path, original + put_frame(b"x", b"ok"))
+        print(f"PASS partial batch and delete rollback {target}")
     cc = shutil.which("clang") or shutil.which("cc")
     if not cc:
         raise RuntimeError("clang or cc required for failed-truncate injection")
