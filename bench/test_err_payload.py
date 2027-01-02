@@ -347,11 +347,30 @@ main() uses alloc state:
         run(compiler, "run", "-t", "interp", "--warn-leaks", case)
 
 
+def empty_errors(case, compilers):
+    case.write_text("""type Read = missing | bad(byte)
+plain(x uint) uint: x
+open(x uint) uint!: x
+closed(x uint) uint!Read-Read: x
+generic<T>(x T) T!bad(T)-bad: x
+""")
+    want = {"plain": None, "open": ["*"], "closed": [], "generic": []}
+    for compiler in compilers:
+        for flags in ((), ("--no-deps",)):
+            raw = run(compiler, "sigs", "--json", *flags, case)
+            mod, = json.loads(raw, object_pairs_hook=unique_keys)["modules"]
+            fns = mod["fns"]
+            if ({f["name"]: f.get("errs") for f in fns} != want
+                    or any("err_payloads" in f for f in fns)):
+                raise AssertionError((compiler, flags, fns))
+
+
 def check(*compilers):
     if not __debug__:
         raise SystemExit("test_err_payload.py requires Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
+        empty_errors(case, compilers)
         bare_aliases(case, compilers)
         alias_recovery(case, compilers)
         payload_binding_names(case, compilers)

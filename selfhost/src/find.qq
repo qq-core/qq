@@ -151,12 +151,9 @@ pkg push_ast_errs_json(ctx const *Ctx,ea ?const *ErrAliases,fd FnDecl,sb *Buf,
    return
   use ev=vec.new<str>()
   _resolve_err_set(ctx,ea,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,&ev)
-  if ev.len > 0 {
-   sb.push(",\"errs\":[");
-   for i..ev.len {if i > 0: sb.push_byte(',');push_jstr(sb,ev[i])};
-   sb.push_byte(']')
-  }
-  elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
+  sb.push(",\"errs\":[")
+  for i..ev.len {if i>0: sb.push_byte(',');push_jstr(sb,ev[i])}
+  sb.push_byte(']')
   if ctx.err_tys.len>0:
    // Concrete JSON payloads always expand aliases, even when the signature keeps a public name.
    opened=false

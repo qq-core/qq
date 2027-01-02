@@ -17,7 +17,7 @@ def payloads(module, functions):
     options = {}
     for fn, result in functions:
         key = fn["name"]
-        if key in options or fn.get("errs") or fn.get("type_params"):
+        if key in options or "errs" in fn or fn.get("type_params"):
             options[key] = None
             continue
         ret = fn.get("ret", "")

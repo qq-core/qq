@@ -16,7 +16,6 @@ fn generic_errors(fd: &FnDecl) -> BTreeMap<&str, Option<&TypeExpr>> {
         }
         for tag in &es.sub { tags.remove(tag.as_str()); }
     }
-    if fd.fallible && tags.is_empty() { tags.insert("*", None); }
     tags
 }
 
@@ -112,7 +111,7 @@ impl Checked {
                             let ms: Vec<_> = ii.methods.iter().zip(methods).map(|(im, method)| {
                                 let ps: Vec<_> = im.params.iter().map(|(n, t)| json_param(n, &self.types.display(*t), false, None)).collect();
                                 let mut mp = vec![json_kv("name", &im.name)];
-                                push_fn_tail(&mut mp, &ps, &self.types.display(im.ret), [], im.effects.names(), (false, false));
+                                push_fn_tail(&mut mp, &ps, &self.types.display(im.ret), None, im.effects.names(), (false, false));
                                 if let Some(line) = super::source_line(opts, sm, method.span) {
                                     mp.push(format!("\"line\":{line}"));
                                 }
@@ -126,7 +125,7 @@ impl Checked {
                         if let Some(ex) = self.externs.iter().find(|e| e.module == mi && e.name == *name) {
                             let ps: Vec<_> = ex.params.iter().map(|(n, t)| json_param(n, &self.types.display(*t), false, None)).collect();
                             let mut ep = vec![json_kv("link_name", &ex.link_name)];
-                            push_fn_tail(&mut ep, &ps, &self.types.display(ex.ret), [], ex.effects.names(), (false, false));
+                            push_fn_tail(&mut ep, &ps, &self.types.display(ex.ret), None, ex.effects.names(), (false, false));
                             push_contracts(&mut ep, &self.program.arena, &ex.reqs, &ex.ens, sm);
                             externs.push(item(span, name, &ep.join(",")));
                         }
@@ -139,7 +138,8 @@ impl Checked {
                         let mut fp = vec![format!("\"type_params\":{}", json_str_arr(tps))];
                         let ret = fd.ret.as_ref().map_or_else(|| "void".into(), |t| fmt_type_expr(&self.program.arena, t));
                         let errs = generic_errors(fd);
-                        push_fn_tail(&mut fp, &ps, &ret, errs.keys().copied(), fd.effects.iter().map(String::as_str), trust.decl(fd));
+                        let tags = fn_errors(errs.keys().copied(), fd.fallible, fd.err_set.is_some());
+                        push_fn_tail(&mut fp, &ps, &ret, tags, fd.effects.iter().map(String::as_str), trust.decl(fd));
                         payloads(&mut fp, errs.into_iter().filter_map(|(tag, ty)| Some((tag, fmt_type_expr(&self.program.arena, ty?)))));
                         push_contracts(&mut fp, &self.program.arena, &fd.reqs, &fd.ens, sm);
                         let name = fd.recv.as_ref().map_or_else(|| fd.name.clone(), |r| format!("{r}.{}", fd.name));
@@ -158,7 +158,8 @@ impl Checked {
                 let decl = decls.get(f.span);
                 let effects = self.effect_names(f, f.effective_effects());
                 push_fn_tail(
-                    &mut fp, &ps, &self.result_label(f.ret), f.errs.iter().map(String::as_str),
+                    &mut fp, &ps, &self.result_label(f.ret),
+                    fn_errors(f.errs.iter().map(String::as_str), f.fallible, f.errs_explicit.is_some()),
                     effects, trust.signature(f, decl),
                 );
                 self.error_types(&mut fp, &f.errs);
@@ -290,13 +291,23 @@ fn push_tail_list(p: &mut Vec<String>, key: &str, items: impl IntoIterator<Item 
     if items.peek().is_some() { p.push(format!("\"{key}\":{}", json_str_arr(items))); }
 }
 
-fn push_fn_tail<'a>(
-    p: &mut Vec<String>, ps: &[String], ret: &str, errs: impl IntoIterator<Item = &'a str>,
+// A closed set can lose its last tag through subtraction. Calls still require handling.
+fn fn_errors<'a>(tags: impl Iterator<Item = &'a str>, fallible: bool, explicit: bool) -> Option<String> {
+    let mut tags = tags.peekable();
+    if explicit || tags.peek().is_some() {
+        Some(format!("\"errs\":{}", json_str_arr(tags)))
+    } else {
+        fallible.then(|| "\"errs\":[\"*\"]".into())
+    }
+}
+
+fn push_fn_tail(
+    p: &mut Vec<String>, ps: &[String], ret: &str, errs: Option<String>,
     effs: impl IntoIterator<Item = impl AsRef<str>>, trust: (bool, bool),
 ) {
     if !ps.is_empty() { p.push(format!("\"params\":[{}]", ps.join(","))); }
     p.push(json_kv("ret", ret));
-    push_tail_list(p, "errs", errs);
+    p.extend(errs);
     push_tail_list(p, "effects", effs);
     if trust.0 { p.push(if trust.1 { "\"trust\":true,\"arena\":true" } else { "\"trust\":true" }.into()); }
 }

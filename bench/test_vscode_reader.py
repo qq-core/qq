@@ -68,7 +68,7 @@ def iterator_shapes(modules):
             records.setdefault(record["name"], set()).add(mod)
         for fn in module.get("fns", []):
             owner, _, name = fn["name"].rpartition(".")
-            if not owner or fn.get("params") or fn.get("errs"):
+            if not owner or fn.get("params") or "errs" in fn:
                 continue
             if name == "next" and fn.get("ret", "").startswith("?"):
                 item = fn["ret"][1:]
@@ -318,7 +318,7 @@ def sdk_source(modules, declarations):
                     text_parts.setdefault((mod, owner, mask), set()).add(name)
                     if owner:
                         known.add(owner)
-            n = result_width(fn) if fn.get("errs") else None
+            n = result_width(fn) if "errs" in fn else None
             if n is not None:
                 calls.setdefault((mod, owner, n), []).append(name)
                 if owner:

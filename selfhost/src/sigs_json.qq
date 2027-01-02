@@ -164,7 +164,7 @@ _j_fns(sm *Sema, mi uint, opts SigsOpts, sb, tmp *Buf):
   push_json_esc(sb, f.name); sb.push_byte('"')
   doc.j_fparams(sm,f.par_s,f.par_n,f.ret,sb,tmp,opts)
   doc.j_contracts(sm.ctx, fd.req_s, fd.req_n, fd.ens_s, fd.ens_n, sb, tmp)
-  if f.err_n>0: _members(sm,f.err_s,f.err_n,"errs",sb,opts)
+  if f.err_n>0||f.has_err_exp: _members(sm,f.err_s,f.err_n,"errs",sb,opts)
   elif f.fallible: sb.push(",\"errs\":[\"*\"]")
   if f.has_trust: sb.push(if f.has_arena_trust: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
   sigs_effects.push_fn(sm,f,f.decl_eff,sb,true);jline(sb,f.line,opts.lines);sb.push_byte('}')
