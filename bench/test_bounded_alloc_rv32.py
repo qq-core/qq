@@ -9,10 +9,11 @@ import shutil
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
+from direct_host import unique_fields
+from direct_linux import build_host_probe
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 from test_thumbv7em import VIRT
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from verify_receipts import check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT = """import std/alloc
@@ -234,8 +235,7 @@ def main() -> int:
     os.environ["QQ_STD"] = str(ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq_bounded_alloc_rv32_") as name:
         tmp = Path(name).resolve()
-        direct = direct_runner("x86_64-linux", ROOT) == ()
-        probe = build_probe(compiler, ROOT, tmp, os.environ, direct=direct)
+        probe = build_host_probe(compiler, tmp, os.environ)
         for profile in ("debug", "release"):
             work = tmp / profile
             check_case(compiler, probe, qemu, work / "direct", profile, "direct", DIRECT, b"E+O\n", indirect=False)

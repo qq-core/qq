@@ -18,7 +18,7 @@ from apps.hash.fixtures import reference as hash_manifest
 from apps.http.check import connection, send, totals, usage
 from apps.http.load import port_line
 from direct_host import SOURCE_FACTS, direct_runner, matches_target, source_facts, unique_fields
-from direct_linux import TARGETS
+from direct_linux import TARGETS, build_host_probe
 from qq_profile import build as profile_build
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
 from stdlib_cases.fs_path_time import cases_fs_path_time
@@ -30,7 +30,7 @@ from stdlib_cases.text_formats_w2 import cases_text_formats_w2
 from stdlib_cases.wave3 import cases_wave3
 from test_x64_mixed_params import EXPECTED as MIXED_OUTPUT, SOURCE as MIXED_SOURCE
 from verify_output import parse_elf64_text
-from verify_receipts import KEYS, build_probe, check_receipt_schema, replay_counts
+from verify_receipts import KEYS, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
@@ -403,9 +403,8 @@ def main():
     dev_sources = set()
     exercised = set()
     with tempfile.TemporaryDirectory() as td:
-        direct = direct_runner("x86_64-linux", ROOT) == ()
         work = Path(td).resolve()
-        probe = build_probe(qq, ROOT, work, os.environ, direct=direct)
+        probe = build_host_probe(qq, work, os.environ)
         if args.run_linux:
             check_profile_builds(qq, probe, work)
         for kind, source, targets, fixture in programs(work):

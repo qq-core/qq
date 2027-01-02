@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from verify_receipts import build_probe, build_receipt, replay_receipt
+from direct_linux import build_host_probe
+from verify_receipts import build_receipt, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
@@ -100,8 +101,7 @@ def expect(runner, exe, argc, stderr, stdout=""):
 def suite(qq, old, root, runner):
     wide = root / "wide.qq"
     wide.write_text(WIDE, encoding="utf-8")
-    native_x64 = direct_runner("x86_64-linux", ROOT) == ()
-    probe = build_probe(qq, ROOT, root, compiler_env(), direct=native_x64)
+    probe = build_host_probe(qq, root, compiler_env())
     plain = root / "plain"
     replay_receipt(qq, probe, TARGET, wide, plain, compiler_env(), cwd=ROOT)
     verified_count = 1

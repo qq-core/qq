@@ -8,12 +8,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
+from direct_host import unique_fields
+from direct_linux import build_host_probe
 from test_rv32_raw_entry import (
     CHECKED_ADD, EBREAK, INPUT, LOAD, MAX, OVERFLOW, ROOT, STARTUP, WFI, observe, raw_emulator,
 )
 from verify_output import run_probe, rv32_words
-from verify_receipts import COUNTERS, KEYS, build_probe, check_receipt_schema, replay_counts
+from verify_receipts import COUNTERS, KEYS, check_receipt_schema, replay_counts
 
 TARGET = "riscv32-raw"
 
@@ -186,8 +187,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-rv32-startup-receipts-") as name:
         tmp = Path(name).resolve()
         qq = args.qq.resolve()
-        direct = direct_runner("x86_64-linux", ROOT) == ()
-        probe = build_probe(qq, ROOT, tmp, os.environ, direct=direct)
+        probe = build_host_probe(qq, tmp, os.environ)
         check_join(probe, tmp)
         for profile in ("debug", "release"):
             # Success, outer catch and propagation from an argument evaluated before the call.

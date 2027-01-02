@@ -318,13 +318,10 @@ def write_wide(directory: Path) -> Path:
 
 
 def check_wide(qq: Path, source: Path, wasmtime: Path | None = None) -> None:
-    from direct_host import direct_runner
-    from direct_linux import TARGETS
+    from direct_linux import TARGETS, build_host_probe
     from test_verify_programs import WASI, Sample, verify
-    from verify_receipts import build_probe
 
-    probe = build_probe(qq, ROOT, source.parent, os.environ,
-                        direct=direct_runner("x86_64-linux", ROOT) == ())
+    probe = build_host_probe(qq, source.parent, os.environ)
     for target in (WASI,) if wasmtime is not None else TARGETS:
         proof, _ = verify(qq, source, target, samples=(Sample(()),), wasmtime=wasmtime, probe=probe)
         print(f"PASS {target} wide closure with {proof['verified_instructions']} verified instructions")
