@@ -65,6 +65,8 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
  use raw=ir.Mir{}
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none
+ if !positions&&!literal&&view==0&&raw.result==BOOL&&raw.places.len==1&&fixes.len<=1:
+  if b=mirv2_x64_byte_guard.select(&raw,&c.table,fid,text): return b
  if literal||view==0&&fixes.len==0&&(raw.result in BOOL,U8):
   if fid>=c.pos.len: return none
   return mirv2_x64_text.emit(&raw,&c.table,fid,c.pos[fid],text,fixes,ro)

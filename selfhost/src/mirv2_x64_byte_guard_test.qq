@@ -1,0 +1,51 @@
+import ast
+import mir2/ir
+import x64_asm: Fix,FX_TRAP
+
+test "MirV2 keeps the short result and proves both ends before reading a byte":
+ src=r"first(s str) bool: s.len>0&&s[0]=='/'
+last(s str) bool: s.len==0||s[s.len-1]!=233
+second(s const []byte) bool:
+ if s.len<3: return true
+ s[s.len-2]>=128
+past(s str) bool: s.len>=2&&s[2]=='/'
+before(s str) bool: s.len!=0&&s[s.len-2]=='/'
+end(s str) bool: s.len>0&&s[s.len]=='/'
+extra(s str) bool:
+ if s.len<3: return true
+ _=s[3]
+ s[1]==0
+main() uses io:
+ f fn(str) bool=first
+ g fn(str) bool=last
+ h fn(const []byte) bool=second
+ s=arg(1)
+ print_u(f(s) as uint)
+ print_u(g(s) as uint)
+ print_u(h(s) as uint)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="guard.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use pos=vec.zeros<uint>(sm.fns.len)
+ use ends=vec.filled<uint>(sm.fns.len,64)
+ use c=mirv2_x64.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ check=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=6}
+ count=0
+ for i..sm.fns.len:
+  name=sm.fns[i].name
+  ok=name in "first","last","second"
+  if !ok&&!(name in "past","before","end","extra"): continue
+  count++
+  use body=mirv2_x64.select(&sm,&c,i,text,[check]) else:
+   assert(!ok)
+   continue
+  assert(ok&&body.fixes.len==0)
+  assert(mirv2_x64.select(&sm,&c,i,text[..body.code.len],[check])==none)
+ assert(count==7)
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==3)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)

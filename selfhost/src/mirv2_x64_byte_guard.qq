@@ -1,0 +1,111 @@
+/// Compare one byte after a verified length test. The short edge
+/// returns a constant without touching the data pointer.
+import mir2/ir
+import mir2/types: BOOL,U8,U64
+import mir2/signatures: Signatures
+import mir2/verify
+import mir_bridge: Body
+import x64_asm.*
+
+struct Test:
+ minimum,miss,key,cc uint
+ disp int
+
+// A short-circuit expression passes the branch condition to its join.
+// A separate early return has its own literal instead.
+_join(m const *ir.Mir,e ir.Edge,value uint) bool:
+ if e.count!=1||m.args[e.first]!=value: return false
+ b=m.blocks[e.target]
+ b.params==1&&b.end==b.first+1&&b.term.kind==ir.RET&&b.term.value==b.first
+
+_short(m const *ir.Mir,e ir.Edge,cond bool) ?uint:
+ if _join(m,e,3): return cond as uint
+ b=m.blocks[e.target]
+ if b.params!=0||b.end!=b.first+1||b.term.kind!=ir.RET||b.term.value!=b.first: return none
+ v=m.code[b.first]
+ if v.op!=ir.LIT||v.ty!=BOOL||v.x>1: return none
+ v.x
+
+// Match a fixed index or a positive distance from the end. In either
+// case the lower bound must cover the byte on every path to the load.
+_index(m const *ir.Mir,first,item,minimum uint) ?int:
+ v=&m.code[item]
+ if item==first+1:
+  if v.op!=ir.LIT||v.ty!=U64||v.x>=minimum: return none
+  return v.x as int
+ if item!=first+4||m.code[first+1].op!=ir.VIEW_ARG: return none
+ len=&m.code[first+2]
+ d=&m.code[first+3]
+ if len.op!=ir.VIEW_LEN||len.x!=first+1||d.op!=ir.LIT||d.ty!=U64: return none
+ if v.op!=ir.SUB||v.x!=first+2||v.y!=first+3||d.x==0||d.x>minimum: return none
+ -(d.x as int)
+
+_read(m const *ir.Mir,e ir.Edge,minimum,miss uint) ?Test:
+ if e.count!=0: return none
+ b=m.blocks[e.target]
+ if b.first==b.end&&b.term.kind==ir.JUMP:
+  if b.term.yes.count!=0: return none
+  b=m.blocks[b.term.yes.target]
+ if b.params!=0||b.end-b.first<6||m.code[b.first].op!=ir.VIEW_ARG: return none
+ at=b.end-1
+ if b.term.kind==ir.RET:
+  if b.term.value!=at: return none
+ elif b.term.kind!=ir.JUMP||!_join(m,b.term.yes,at): return none
+ cmp=&m.code[at]
+ cc=mirv2_x64_emit.condition(cmp.op,false) else: return none
+ if cmp.x!=at-2||cmp.y!=at-1: return none
+ key=&m.code[at-1]
+ load=&m.code[at-2]
+ place=&m.code[at-3]
+ if key.op!=ir.LIT||key.ty!=U8||key.x>255||load.op!=ir.LOAD||load.ty!=U8||load.x!=at-3: return none
+ if place.op!=ir.PLACE_INDEX: return none
+ p=m.places[place.x]
+ if !p.formal||!p.read_only||p.root!=0||p.base!=b.first||p.item!=at-4: return none
+ disp=_index(m,b.first,p.item,minimum) else: return none
+ Test{=minimum =miss =disp key=key.x =cc}
+
+_plan(m const *ir.Mir) ?Test:
+ for v in m.views:
+  if !v.formal||!v.read_only||v.root!=0||v.element!=U8: return none
+ b=m.blocks[0]
+ t=b.term
+ if b.params!=0||b.end!=4||t.kind!=ir.BRANCH||t.value!=3: return none
+ if m.code[0].op!=ir.VIEW_ARG||m.code[1].op!=ir.VIEW_LEN||m.code[1].x!=0: return none
+ limit=m.code[2]
+ cmp=m.code[3]
+ if limit.op!=ir.LIT||limit.ty!=U64||limit.x>0x7fffffff||cmp.x!=1||cmp.y!=2: return none
+ n=limit.x
+ match cmp.op:
+  ir.NE,ir.EQ:
+   if n!=0: return none
+   n=1
+  ir.GT,ir.LE: n++
+  ir.GE,ir.LT: {}
+  _: return none
+ if n==0||n>0x7fffffff: return none
+ short=cmp.op in ir.LT,ir.LE,ir.EQ
+ miss=_short(m,if short: t.yes else: t.no,short) else: return none
+ _read(m,if short: t.no else: t.yes,n,miss)
+
+pkg select(m const *ir.Mir,t const *Signatures,fid uint,text str) ?Body uses alloc:
+ if m.blocks.len<2||m.blocks.len>4||m.places.len!=1||m.calls.len!=0||m.slots.len!=0: return none
+ if m.result!=BOOL||m.fallible||verify.check_body(m,t,fid)!=none||t.entries[fid].params.count!=1: return none
+ p=_plan(m) else: return none
+ use a=Asm{}
+ if p.miss==0: a.xor32(RAX,RAX)
+ else: a.mov_ri64(RAX,1)
+ a.load(RCX,RDI,8,8)
+ a.cmp_i(RCX,p.minimum as int)
+ a.jcc_rel8(CC_B,0)
+ skip=a.pos()
+ a.load(RDX,RDI,0,8)
+ // CMP byte [data + displacement], key. A negative displacement
+ // uses the length as index. RSP in the SIB index field means no index.
+ a.u8(0x80)
+ a.sib_rm(7,RDX,if p.disp<0: RCX else: RSP,0,p.disp)
+ a.u8(p.key)
+ a.setcc(p.cc,RAX)
+ a.code[skip-1]=(a.pos()-skip) as byte
+ a.ret_()
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take()}
