@@ -1,0 +1,93 @@
+import ir.*
+import types: U64,I64,BOOL
+import signatures
+import mir2_opt_test: check,run
+
+struct Loop:
+ ty,op byte
+ limit uint
+ shared,scaled,checked,reverse bool
+
+// Swap the counter and accumulator on both edges. The exit can
+// read the accumulator twice, or the first guard can trap.
+_loop(s Loop,fixed bool) Mir uses alloc:
+ ty=s.ty
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ initial=if fixed: m.add(Inst{op=LIT =ty}) else: 1
+ start=m.edge(1,[0,initial])
+ m.finish(entry,Term{kind=JUMP yes=start})
+ h=m.code.len
+ head=m.start([ty,ty])
+ stop=m.add(Inst{op=LIT =ty x=s.limit})
+ if s.checked: _=m.add(Inst{op=DIV =ty x=stop y=h+1 loc=SourceLoc{line=4 col=1}})
+ more=m.add(Inst{op=LT ty=BOOL x=h+1 y=stop})
+ yes=m.edge(2,[h+1,h])
+ no=if s.shared: m.edge(3,[h,h]) else: m.edge(3,[h])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ i=m.code.len
+ body=m.start([ty,ty])
+ x=i
+ if s.scaled:
+  scale=m.add(Inst{op=LIT =ty x=37})
+  x=m.add(Inst{op=MUL =ty x=i y=scale})
+ acc=i+1
+ left=if s.reverse: x else: acc
+ right=if s.reverse: acc else: x
+ first=m.add(Inst{op=s.op =ty x=left y=right})
+ k=m.add(Inst{op=LIT =ty x=0x1234_5678_9abc})
+ p=m.add(Inst{op=MUL =ty x=k y=first})
+ n=m.add(Inst{op=LIT =ty x=19})
+ q=m.add(Inst{op=SHR =ty x=p y=n})
+ last=m.add(Inst{op=s.op =ty x=if s.reverse: q else: p y=if s.reverse: p else: q})
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=ADD =ty x=i y=one})
+ back=m.edge(1,[last,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ value=m.code.len
+ exit=if s.shared: m.start([ty,ty]) else: m.start([ty])
+ if s.shared: value=m.add(Inst{op=ADD =ty x=value y=value+1})
+ m.finish(exit,Term{kind=RET =value})
+ m
+
+_compare(s Loop,entered bool,fixed bool=true) uses alloc panic:
+ use table=signatures.new(1)
+ table.define(0,[s.ty,s.ty],s.ty)
+ use old=_loop(s,fixed)
+ use after=_loop(s,fixed)
+ check(&after,&table)
+ target=after.blocks[0].term.yes.target
+ t=after.blocks[target].term
+ assert((t.kind==BRANCH&&t.yes.target==target)==entered)
+ if s.scaled:
+  products=0
+  for v in after.code:
+   if v.op==MUL: products++
+  assert(products==1)
+ for x in [1,0x9241_8271,1<<63,~0]:
+  for i in [0,s.limit-1,s.limit]:
+   args=[x,i]
+   before=run(&old,args[..])
+   assert(run(&after,args[..])==before)
+   if s.checked: assert(before.trap==TRAP_DIV_ZERO&&before.line==4)
+   if fixed: break
+
+test "feed a shifted product across permuted loop parameters":
+ for op in [BIT_AND,BIT_OR,BIT_XOR,ADD]:
+  for ty in [I64,U64]:
+   _compare(Loop{=ty =op limit=16 reverse=ty==I64},true)
+
+test "keep the entry test for unknown or short intervals and prefer a scaled counter":
+ s=Loop{ty=U64 op=BIT_XOR limit=17}
+ _compare(s,false,fixed=false)
+ s.limit=15
+ _compare(s,false)
+ s.limit=17
+ s.shared=true
+ _compare(s,false)
+ s.shared=false
+ s.checked=true
+ _compare(s,false)
+ s.checked=false
+ s.scaled=true
+ _compare(s,false)

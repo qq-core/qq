@@ -4,6 +4,7 @@ import ir.*
 import types: I64,U64
 import mir2_accumulate: incoming,pure_path,bitwise
 import mir2_factor
+import mir2_feedback
 import mir2_licm
 import mir2_rewrite: Writer
 import std/mem
@@ -17,6 +18,7 @@ struct Recurrence: acc,step,update uint
 struct Change:
  first,child,other,acc,input uint
  carry ?mir2_licm.Carry
+ split ?mir2_feedback.Split
 
 // Follow both parallel transfers. Apart from an immediate counter
 // step, only one parameter may receive a new value each iteration.
@@ -80,6 +82,7 @@ _update(m const *Mir,first uint,state Recurrence) ?Change:
 
 _plan(m const *Mir,g const *Flow,w *Writer) ?Change uses alloc:
  if m.blocks.len<4||m.calls.len!=0||g.links.len!=m.blocks.len: return none
+ fallback ?mir2_feedback.Split=none
  for i,head in m.blocks:
   t=head.term
   if t.kind!=BRANCH||g.incoming[i].count!=2: continue
@@ -87,12 +90,16 @@ _plan(m const *Mir,g const *Flow,w *Writer) ?Change uses alloc:
   body=m.blocks[k]
   if body.term.kind!=JUMP||body.term.yes.target!=i||body.end-body.first-body.params<3: continue
   state=_accumulator(m,&head,&body) else: continue
-  c=_update(m,body.first+body.params,state) else: continue
+  c=_update(m,body.first+body.params,state) else:
+   if m.blocks.len==4: fallback=mir2_feedback.find(m,g,i,state.acc,state.step,state.update,w)
+   continue
   if !pure_path(m,g,head,k): continue
   use readers=vec.zeros<uint>(m.code.len)
   if !mir2_factor.count(m,body,readers[..])||readers[c.acc]!=1: continue
   if readers[c.child]==1&&readers[c.other]==1&&readers[c.first+2]==1: return c
+ // Removing an entire product takes precedence over moving its inputs.
  if carry=mir2_licm.carry(m,g,w): return Change{=carry}
+ if split=fallback: return Change{=split}
  none
 
 // Reuse the original locations of both total, same-width operations.
@@ -107,6 +114,12 @@ Change.apply(m *Mir):
  m.code[first+2].x=acc
  m.code[first+2].y=first+1
 
+Change.rebuild(m const *Mir,out *Mir,w *Writer) bool uses alloc:
+ if c=carry: c.rebuild(m,out,w)
+ elif s=split: s.rebuild(m,out,w)
+ else: return false
+ true
+
 // Only revisit a pruned body if the verified input had a match.
 // Recompute the plan because cleanup can renumber operands, merge
 // blocks or cancel both leaves.
@@ -115,9 +128,7 @@ pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
  use w=Writer{}
  change=_plan(m,g,&w) else: return true
  if out.blocks.len==0:
-  if carry=change.carry:
-   carry.rebuild(m,out,&w)
-   return true
+  if change.rebuild(m,out,&w): return true
   out.result=m.result
   out.code.extend_slice(m.code[..])
   out.blocks.extend_slice(m.blocks[..])
@@ -128,9 +139,7 @@ pkg schedule(m const *Mir,g const *Flow,table const *Signatures,fid uint,
   if verify.check_body(out,table,fid,layouts)!=none: return false
   use updated=analyze(out)
   if next=_plan(out,&updated,&w):
-   if carry=next.carry:
-    use lifted=Mir{}
-    carry.rebuild(out,&lifted,&w)
-    mem.swap(out,&lifted)
+   use lifted=Mir{}
+   if next.rebuild(out,&lifted,&w): mem.swap(out,&lifted)
    else: next.apply(out)
  true

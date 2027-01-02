@@ -1,0 +1,134 @@
+/// Reassociate a word operation across the loop back edge. Carry the
+/// early and late operands separately so the next iteration can combine
+/// the early one with its independent input while the other is computed.
+import ir.*
+import mir2_accumulate: bitwise,incoming,pure_path,interval,fixed
+import mir2_flow: Flow
+import mir2_rewrite: Writer
+import mir2_factor
+import mir2_stride
+import types: I64,U64
+import std/mem
+import std/vec
+
+pkg struct Split: first,root,early,late,result,factor uint
+
+// The header and latch are already a counted loop with a single
+// accumulator. Its only other destination must be the return block.
+pkg find(m const *Mir,g const *Flow,h,acc,step,root uint,w *Writer) ?Split uses alloc:
+ entry=m.blocks[0].term
+ if entry.kind!=JUMP||entry.yes.target!=h: return none
+ head=m.blocks[h]
+ t=head.term
+ body=m.blocks[t.yes.target]
+ exit=m.blocks[t.no.target]
+ // Leave room for two extra live words and two temporaries.
+ if exit.term.kind!=RET||head.params>4: return none
+ v=m.code[root]
+ if !(v.ty in I64,U64)||v.op!=ADD&&!bitwise(v.op): return none
+ early=v.x
+ late=v.y
+ if early>late: early,late=(late,early)
+ last=m.code[late]
+ if !(last.op in SHL,SHR)||last.x!=early||m.code[last.y].op!=LIT: return none
+ // A short left shift and an addition can already share an instruction.
+ distance=m.code[last.y].x&63
+ if distance==0||last.op==SHL&&v.op==ADD&&distance<=3: return none
+ // Lifting a multiplier only pays when it needs its own register.
+ product=m.code[early]
+ if product.op!=MUL: return none
+ p=mir2_factor.constant(m,&product) else: return none
+ factor=p.literal
+ k=m.code[factor].x
+ if k<=0x7fff_ffff||k>=0xffff_ffff_8000_0000||popcnt(k)==1: return none
+ first=p.base
+ a=m.code[first]
+ if a.op!=v.op||a.x!=acc&&a.y!=acc: return none
+ // The caller proved a single counter update by a constant. The
+ // first test can be removed only if the interval is known to run.
+ // Keep short loops free of setup and extra loop parameters.
+ guard=m.code[t.value]
+ next=m.code[step]
+ if !(next.ty in I64,U64)||m.code[next.y].x!=1: return none
+ up=next.op==ADD
+ if guard.op!=NE&&guard.op!=(if up: LT else: GT): return none
+ if fixed(m,&head,&body,guard.y)==~0: return none
+ span=interval(m,g,h,t.yes.target,guard.x,guard.y,1,up,true)
+ if !span.entered||span.trips<16: return none
+ for j in 0..t.yes.count:
+  if m.code[m.args[t.yes.first+j]].op!=PARAM: return none
+ source=incoming(m,&body,&head,acc)
+ if source==~0: return none
+ result=~0 as uint
+ for j in 0..t.no.count:
+  if m.args[t.no.first+j]==source: result=exit.first+j
+ if result==~0||!pure_path(m,g,head,t.yes.target): return none
+ // Count the two outgoing edges separately, including repeated
+ // arguments. No other read may observe a partial result.
+ if !mir2_stride.count(m,&w.ids): return none
+ if w.ids[source]!=2||w.ids[acc]!=1||w.ids[root]!=1: return none
+ if w.ids[first]!=1||w.ids[factor]!=1||w.ids[early]!=2||w.ids[late]!=1: return none
+ Split{=first =root =early =late =result =factor}
+
+pkg Split.rebuild(m const *Mir,out *Mir,w *Writer) uses alloc:
+ head=m.blocks[m.blocks[0].term.yes.target]
+ branch=head.term
+ // Fold the header into the latch. One invariant and the delayed
+ // operand reach the loop. Only the delayed operand reaches the exit.
+ // Three new parameters, one identity and one final combine replace
+ // the header parameters. Count edge arguments even for shared spans.
+ use storage=Mir{result=m.result blocks=vec.with_cap<Block>(3) code=vec.with_cap<Inst>(m.code.len+5-head.params)
+  args=vec.with_cap<uint>(2*head.params+branch.no.count+5)}
+ mem.swap(out,&storage)
+ combine=m.code[root]
+ ty=combine.ty
+ for i in [0,branch.yes.target,branch.no.target]:
+  b=m.blocks[i]
+  block=out.start([])
+  for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
+  out.blocks[block].params=b.params
+  t=b.term
+  delayed=0 as uint
+  scale=0 as uint
+  if i!=0:
+   delayed=out.add(Inst{op=PARAM =ty})
+   out.blocks[block].params++
+   if t.kind!=RET:
+    scale=out.add(Inst{op=PARAM =ty})
+    out.blocks[block].params++
+  if t.kind==RET:
+   combine.x=w.ids[result]
+   combine.y=delayed
+   w.ids[result]=out.add(combine)
+  for id in b.first+b.params..b.end:
+   if id==factor:
+    w.ids[id]=scale
+    continue
+   if id==root:
+    w.ids[id]=w.ids[early]
+    continue
+   value=w.emit(m,out,m.code[id])
+   if id==first:
+    // (early op late) op input == (early op input) op late.
+    combine.x=value
+    combine.y=delayed
+    value=out.add(combine)
+   w.ids[id]=value
+  if t.kind==RET: t.value=w.ids[t.value]
+  else:
+   // Apply the header permutation to both parallel transfers.
+   for j in 0..head.params: w.ids[head.first+j]=w.ids[m.args[t.yes.first+j]]
+   if i==0:
+    identity=if combine.op==BIT_AND: ~0 else: 0
+    delayed=out.add(Inst{op=LIT =ty x=identity loc=combine.loc})
+    scale=out.add(m.code[factor])
+   else:
+    delayed=w.ids[late]
+    for id in head.first+head.params..head.end:
+     value=w.emit(m,out,m.code[id])
+     w.ids[id]=value
+    t=branch
+    t.value=w.ids[t.value]
+    t.no=w.transfer(m,out,branch.no,2,extra=[delayed])
+   t.yes=w.transfer(m,out,branch.yes,1,extra=[delayed,scale])
+  out.finish(block,t)
