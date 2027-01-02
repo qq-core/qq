@@ -71,13 +71,17 @@ pkg param_source(origins *Vec<SlotSource>, slot uint) SlotRange uses alloc:
  SlotRange{=start end=start+1}
 
 pkg join_sources(origins *Vec<SlotSource>, x,y SlotRange) SlotRange uses alloc:
- if x.end==0 || (x.start==y.start && x.end==y.end): return y
- if y.end==0: return x
- // A forwarded argument list often visits adjacent parameters in order.
- if x.start>y.start { tmp=x; x=y; y=tmp }
+ if x.start==x.end: return y
+ if y.start==y.end: return x
+ if x.start>y.start {tmp=x;x=y;y=tmp}
  if y.end<=x.end: return x
- if x.end==y.start && (*origins)[x.end-1].slot<(*origins)[y.start].slot:
+ // Overlapping ranges share the same sorted rows. Adjacent ranges need an ordered boundary.
+ if x.end>y.start||x.end==y.start&&(*origins)[x.end-1].slot<(*origins)[y.start].slot:
   return SlotRange{start=x.start end=y.end}
+ // An accumulated prefix at the end of the table can grow without copying earlier slots.
+ if y.end==origins.len&&(*origins)[y.end-1].slot<(*origins)[x.start].slot:
+  origins.extend_from_within(x.start,x.end)
+  return SlotRange{start=y.start end=origins.len}
  start=origins.len
  while x.start<x.end || y.start<y.end:
   lhs=if x.start<x.end: (*origins)[x.start] else: SlotSource{slot=~0}
