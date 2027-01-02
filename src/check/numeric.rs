@@ -280,7 +280,10 @@ impl Checker<'_> {
 
     fn check_operand_types(&mut self, ctx: &FnCtx, operands: &[TyId], span: Span, before: usize,
                            logical: bool, join: Option<(&Arena, ExprId, ExprId)>) -> bool {
-        if !ctx.report || self.diags.items.len() != before || operands.contains(&self.types.error) { return true; }
+        // A call whose return type is still unknown starts as void. Let a concrete
+        // branch seed the return type before checking the operands again.
+        if !ctx.report { return !operands.contains(&self.types.void); }
+        if self.diags.items.len() != before || operands.contains(&self.types.error) { return true; }
         let valid = |&t: &TyId| match self.types.get(t) {
             Ty::Void => false,
             Ty::Bool | Ty::FnPtr { .. } => logical,

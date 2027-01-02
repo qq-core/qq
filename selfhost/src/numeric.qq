@@ -358,7 +358,10 @@ _valid_operand(sm *Sema, ty uint, logical bool) bool:
  bk_util.is_scalar(sm, ty)
 
 pkg invalid_operands(fc *FnCtx,before,fi,ln,col,a uint,b uint=NO,logical bool=false,lhs uint=NO,rhs uint=NO) bool uses io alloc mem:
- if !fc.report||fc.sm.ctx.errs!=before||a==T_ERR||b==T_ERR: return false
+ if !fc.report||fc.sm.ctx.errs!=before||a==T_ERR||b==T_ERR:
+  // A pending call must still defer inference when an earlier diagnostic
+  // such as a float mismatch already accounts for the operands.
+  return (!fc.report||fc.in_fp)&&(a==T_VOID||b==T_VOID)
  if _valid_operand(fc.sm,a,logical)&&_valid_operand(fc.sm,b,logical): return false
  msg=if (a!=NO&&fc.sm.is_opt(a))||(b!=NO&&fc.sm.is_opt(b)): agg_eq.UNWRAP_OPTIONAL
  elif lhs!=NO&&view_coerce.is_byte_cmp_ty(fc.sm,a)&&view_coerce.is_byte_cmp_ty(fc.sm,b):
