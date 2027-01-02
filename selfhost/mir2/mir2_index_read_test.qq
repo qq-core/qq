@@ -1,0 +1,74 @@
+import ir.*
+import types.*
+import signatures: BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
+import verify
+import mir2_index_leaf
+
+_read(tag byte,root uint,shared bool=true,extra bool=false) Mir uses alloc:
+ m=Mir{result=tag}
+ d=View{=root element=tag formal=true read_only=shared}
+ entry=m.start([U64])
+ view=m.view(VIEW_ARG,d)
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ ok=m.add(Inst{op=LT ty=BOOL x=0 y=n})
+ yes=m.edge(2,[0])
+ no=m.edge(1,[])
+ m.finish(entry,Term{kind=BRANCH value=ok =yes =no})
+ miss=m.start([])
+ m.finish(miss,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{file=1 line=21 col=2}})
+ hit=m.start([U64])
+ base=m.view(VIEW_ARG,d)
+ p=Place{=root ty=tag =base item=m.blocks[hit].first formal=true read_only=shared}
+ at=m.place(PLACE_INDEX,p,SourceLoc{file=1 line=22 col=6})
+ value=m.add(Inst{op=LOAD ty=tag x=at})
+ if extra:
+  _=m.add(Inst{op=DIV ty=U64 x=p.item y=p.item loc=SourceLoc{line=23 col=3}})
+ m.finish(hit,Term{kind=RET =value})
+ m
+
+test "a shared scalar read keeps the assertion site and argument order":
+ for tag in [I8,U8,I16,U16,I32,U32,I64,U64,BOOL,F32,F64]:
+  for root in 0..2:
+   use table=signatures.new(2)
+   assert(table.define_borrows(0,[U8],[VIEW_SHARED],VOID))
+   args=[U64 as uint,U64]
+   modes=[BY_VALUE,BY_VALUE]
+   args[root]=tag
+   modes[root]=VIEW_SHARED
+   assert(table.define_borrows(1,args[..],modes[..],tag))
+   use m=_read(tag,root)
+   assert(verify.check_body(&m,&table,1)==none)
+   if floating(tag):
+    assert(mir2_index_leaf.read(&m,&table,1)==none)
+    continue
+   plan=mir2_index_leaf.read(&m,&table,1) else: trap()
+   assert(plan.view==root&&plan.index==1-root&&plan.element==tag)
+   assert(plan.loc==m.blocks[1].term.loc&&plan.loc!=m.code[6].loc)
+   assert(mir2_index_leaf.select(&m,&table,1)==none)
+
+test "the guard, carried index, returned value and first trap must all agree":
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[U64,U64],[VIEW_SHARED,BY_VALUE],U64))
+ use m=_read(U64,0)
+ for cmp in [LT,LE,GE,GT,EQ,NE]:
+  for arg in [0,2]:
+   m.code[3].op=cmp
+   m.args[0]=arg
+   assert(verify.check_body(&m,&t,0)==none)
+   assert((mir2_index_leaf.read(&m,&t,0)!=none)==(cmp==LT&&arg==0))
+ m.args[0]=0
+ m.code[3]=Inst{op=GT ty=BOOL x=2 y=0}
+ assert(mir2_index_leaf.read(&m,&t,0)!=none)
+ m.blocks[2].term.value=m.blocks[2].first
+ assert(verify.check_body(&m,&t,0)==none&&mir2_index_leaf.read(&m,&t,0)==none)
+ m.blocks[2].term.value=7
+ m.blocks[1].term.value=TRAP_EXPLICIT
+ assert(verify.check_body(&m,&t,0)==none&&mir2_index_leaf.read(&m,&t,0)==none)
+ m.blocks[1].term.value=TRAP_ASSERT
+ m.code[6].loc=SourceLoc{}
+ assert(verify.check_body(&m,&t,0)!=none&&mir2_index_leaf.read(&m,&t,0)==none)
+ use extra=_read(U64,0,extra=true)
+ assert(verify.check_body(&extra,&t,0)==none&&mir2_index_leaf.read(&extra,&t,0)==none)
+ use mutable=_read(U64,0,shared=false)
+ assert(t.define_borrows(0,[U64,U64],[VIEW_MUTABLE,BY_VALUE],U64))
+ assert(verify.check_body(&mutable,&t,0)==none&&mir2_index_leaf.read(&mutable,&t,0)==none)

@@ -1,26 +1,30 @@
-/// A shared element address needs the original unsigned bounds check
-/// at the index site. The selected body has no call or local storage.
+/// Checked element addresses and scalar reads of an input view.
+/// Keep the first possible trap at its original site.
 import ir.*
-import types: U64
+import types: U64,integer_or_bool
 import signatures: Signatures,BY_VALUE
 import storage: Storage
 import verify
+import mir2_bounds
 
 struct Plan:
  view,index,element uint
  loc SourceLoc
 
-/// Accept either order of the two ABI arguments. The view has no scalar
-/// parameter in the entry block. Its ordinal stays with the declaration.
+// The verifier ties the place to its view. The other argument must be
+// the single scalar input, regardless of their order in the declaration.
+_plan(table const *Signatures,fid uint,p Place,loc SourceLoc) ?Plan:
+ sig=table.entries[fid]
+ if sig.params.count!=2||!p.formal||!p.read_only: return none
+ index=1-p.root
+ formal=sig.params.first+index
+ if table.param_modes[formal]!=BY_VALUE||table.param_types[formal]!=U64: return none
+ Plan{view=p.root =index element=p.ty =loc}
+
+/// Return a checked address without a preceding assertion.
 select(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none) ?Plan uses alloc:
  if m.blocks.len!=1||m.code.len!=3||m.slots.len!=0||m.calls.len!=0: return none
  if verify.check_body(m,table,fid,layouts)!=none: return none
- sig=table.entries[fid]
- if sig.params.count!=2: return none
- view=sig.element_from else: return none
- index=1-view
- formal=sig.params.first+index
- if table.param_modes[formal]!=BY_VALUE||table.param_types[formal]!=U64: return none
  term=m.blocks[0].term
  if term.kind!=RET_ELEMENT||term.value!=2: return none
  v=m.code[term.value]
@@ -28,7 +32,26 @@ select(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=non
  // Keep the first possible trap. A computed index or a range needs
  // its own instructions before selecting a checked element.
  if v.loc.line==0||p.item!=0||p.base!=1: return none
- Plan{=view =index element=p.ty loc=v.loc}
+ _plan(table,fid,p,v.loc)
+
+/// Select an assertion followed by a scalar read. The caller evaluates
+/// both arguments before testing the index and loads only on success.
+read(m const *Mir,table const *Signatures,fid uint) ?Plan uses alloc:
+ if m.blocks.len!=3||m.code.len!=8||m.slots.len!=0||m.calls.len!=0||m.fallible: return none
+ use safe=mir2_bounds.proven(m,table,fid) else: return none
+ guard=m.blocks[0].term
+ if guard.kind!=BRANCH||guard.yes.count!=1||m.args[guard.yes.first]!=0: return none
+ miss=m.blocks[guard.no.target]
+ if miss.first!=miss.end||miss.term.kind!=TRAP||miss.term.value!=TRAP_ASSERT: return none
+ hit=m.blocks[guard.yes.target]
+ if hit.term.kind!=RET: return none
+ // The argument, view, length and comparison leave exactly four
+ // instructions for the carried argument, view, checked place and load.
+ value=m.code[hit.term.value]
+ if value.op!=LOAD||!integer_or_bool(value.ty)||!safe[value.x]: return none
+ p=m.places[m.code[value.x].x]
+ if p.item!=hit.first||m.code[p.base].op!=VIEW_ARG: return none
+ _plan(table,fid,p,miss.term.loc)
 
 /// Inline at the current evaluation point, after both actuals are ready.
 /// The result remains a read-only place in this block. The caller must
