@@ -37,3 +37,15 @@ test "named integer formats pad without truncating digits or changing base":
  b.push_fmt(0xffff_ffff_ffff_ffff,str.IntFormat.Hex,256)
  assert(b.len==256&&b.as_str()[240..]=="ffffffffffffffff")
  for c in b.as_str()[..240]: assert(c=='0')
+
+test "odd widths keep the leading digit and leave earlier appends intact":
+ for cap in [1,17]:
+  use b=str.buf_with_cap(cap)
+  b.push_byte('!')
+  b.push_fmt(10,.UpperHex)
+  b.push_fmt(1,.Binary)
+  b.push_hex(0xabc)
+  b.push_uint_fmt(0xde,(2<<8)|3)
+  b.push_fmt(0b10110,.Binary,3)
+  b.push_uint_fmt(3,(3<<8)|5)
+  assert(b.as_str()=="!A1abc0DE1011000011")

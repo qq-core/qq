@@ -320,11 +320,11 @@ Buf._push_octal(v,spec uint) uses alloc:
 Buf.push_uint_fmt(v,spec uint) uses alloc: _push_fmt(v,spec>>8,spec&255)
 Buf._push_fmt(v,kind,n uint) uses alloc:
  if kind==0 {_push_dec_pad(v,n);return}
- dig=if kind==2: str_hex.UPPER else: str_hex.LOWER
- step=if kind==3: 1 else: 4;mask=(1<<step)-1
  n max=if kind==3: 64-clz(v|1) else: (67-clz(v|1))>>2
- reserve(n);len+=n
- for i..n {self[len-1-i]=dig[v&mask];v>>=step}
+ if len>cap||n>cap-len: reserve(n)
+ len+=n;digits=if kind==2: str_hex.UPPER else: str_hex.LOWER
+ if n==1 {self[len-1]=digits[v];return}
+ str_hex.format_uint(v,self[len-n..],digits,kind==3)
 /// Formats signed integer `v` zero-padded to minimum total width `w` (including leading `-`).
 Buf.push_int_fmt(v int,w uint) uses alloc:
  if v<0 {push_byte('-');_push_dec_pad(0-(v as uint),if w>1: w-1 else: 0)}

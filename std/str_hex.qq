@@ -85,3 +85,20 @@ pkg const UPPER_WORDS u16[256]=[
  12357,12613,12869,13125,13381,13637,13893,14149,14405,14661,16709,16965,17221,17477,17733,17989,
  12358,12614,12870,13126,13382,13638,13894,14150,14406,14662,16710,16966,17222,17478,17734,17990,
 ]
+
+// Fill each pair from the low bits, leaving a leading digit for odd widths.
+pkg format_uint(v uint,out []byte,digits str,binary bool):
+ i=out.len
+ if binary:
+  bits="00011011" // 00, 01, 10, 11
+  while i>=2:
+   i-=2;at=(v&3)*2
+   out[i]=bits[at];out[i+1]=bits[at+1]
+   v>>=2
+  if i!=0: out[0]='0'+((v&1) as byte)
+  return
+ while i>=2:
+  i-=2
+  out[i]=digits[v>>4&15];out[i+1]=digits[v&15]
+  v>>=8
+ if i!=0: out[0]=digits[v&15]
