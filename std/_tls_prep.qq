@@ -11,19 +11,21 @@ pkg const MAX_CHARS=1024
 // spaces collapse. The padding is the same for empty and all-space values.
 _spaces(s str,out *str.Buf) bool uses alloc:
  out.push_byte(' ')
- i=0;pending=false
+ start_key=out.len
+ i=0
  while i<s.len:
   start=i
-  cp=(unicode.next(s,&i) !badutf8: return false) else return false
-  if cp==' ':
-   next=i
-   c=(unicode.next(s,&next) !badutf8: return false) else break
-   if !data.mark(c):
-    pending=true
-    continue
-  if pending&&out.len>1: out.push("  ")
-  pending=false
-  out.push(s[start..i])
+  while i<s.len:
+   if s[i]==' ':
+    if i+1==s.len||s[i+1]<128: break
+    next=i+1
+    c=(unicode.next(s,&next) !badutf8: return false) else return false
+    if !data.mark(c): break
+   i++
+  if i>start:
+   if out.len>start_key: out.push("  ")
+   out.push(s[start..i])
+  if i<s.len: i++
  out.push_byte(' ')
  true
 
@@ -38,6 +40,11 @@ _map(s str,tag byte,out *str.Buf,check_only bool) bool uses alloc:
  while i<s.len:
   if count==MAX_CHARS: return false
   count++
+  // Printable ASCII only needs letter folding in the stored-value profile.
+  if width==1&&' '<=s[i]&&s[i]<127:
+   c=s[i];i++
+   if !check_only: out.push_byte(if 'A'<=c&&c<='Z': c|32 else: c)
+   continue
   cp=0
   if tag==0x0c:
    cp=(unicode.next(s,&i) !badutf8: return false) else return false
@@ -59,16 +66,17 @@ pkg key(s str,tag byte,out *str.Buf) bool uses alloc:
  _spaces(norm.as_str(),out)
 
 pkg equal(a,b str,ta,tb byte) ?bool uses alloc:
- use left=str.buf_new()
+ use both=str.buf_new()
  // Identical values still have to pass stored-value checks. The mapping table
  // already excludes every scalar with a prohibited normalized replacement.
  if ta==tb&&a==b:
-  if !_map(a,ta,&left,true): return none
+  if !_map(a,ta,&both,true): return none
   return true
- if !key(a,ta,&left): return none
- use right=str.buf_new()
- if !key(b,tb,&right): return none
- left.as_str()==right.as_str()
+ if !key(a,ta,&both): return none
+ split=both.len
+ if !key(b,tb,&both): return none
+ s=both.as_str()
+ s[..split]==s[split..]
 
 test "directory values use stored Unicode 3.2 mappings and compose across scalar boundaries":
  for pair in [(" E\xcc\x81 ","é"),("Straße","STRASSE"),("a\xc2\xadb","ab"),("a\xc2\xa0 b","a b"),("ﬃ","ffi"),("Ａ","a")]:

@@ -117,29 +117,76 @@ _attribute_oid(s str,at _tls_der.Tlv) ?_tls_der.Tlv:
  if oid.tag!=6: return none
  oid
 
-// Printable ASCII has no combining marks. Compare one space-delimited word at a time.
+// A single value fills the enclosing byte range. Short-form lengths
+// can be checked against the enclosing boundary without another DER walk.
+_whole(s str,pos,end uint) ?_tls_der.Tlv:
+ n=end-pos
+ if n<2: return none
+ if s[pos+1]<128:
+  if s[pos+1]!=n-2||s[pos]&31==31: return none
+  return _tls_der.Tlv{tag=s[pos] head=pos+2 end=end}
+ t=_tls_der.read_tlv(s,pos,end)?
+ if t.end!=end: return none
+ t
+
+// Printable ASCII has no combining marks. Spaces separate adjacent words.
 _words(a,b str) bool:
+ if a.len==b.len&&str.eq_ignore_ascii(a,b): return true
  i=0;j=0
  while true:
   while i<a.len&&a[i]==' ': i++
   while j<b.len&&b[j]==' ': j++
   if i==a.len||j==b.len: return i==a.len&&j==b.len
-  start=i
-  while i<a.len&&a[i]!=' ': i++
-  n=i-start
-  if n>b.len-j||j+n<b.len&&b[j+n]!=' '||!str.eq_ignore_ascii(a[start..i],b[j..j+n]): return false
-  j+=n
+  while i<a.len&&a[i]!=' ':
+   if j==b.len: return false
+   x=a[i];y=b[j]
+   if x!=y:
+    c=x|32
+    if c<'a'||c>'z'||c!=(y|32): return false
+   i++;j++
+  if j<b.len&&b[j]!=' ': return false
+
+const _RDN_LIMIT=64
+
+// Each row compares one left attribute with up to 64 candidates. The final
+// slot holds the current left key. Keep offsets across buffer reallocations.
+struct _Keys: data str.Buf,lo,hi uint[_RDN_LIMIT+1],right uint,ascii uint,left_ascii bool
+_Keys.close() uses alloc: data.close()
+
+_Keys._ready(i uint,s str,tag byte) bool uses alloc:
+ // A prepared key includes two spaces. Ends 0 and 1 mean new and invalid.
+ if hi[i]==0:
+  lo[i]=data.len
+  ok=prep.key(s,tag,&data)
+  hi[i]=if ok: data.len else: 1
+ hi[i]>1
+
+_Keys._same(a,b str,ta,tb byte) ?bool uses alloc:
+ if !_ready(_RDN_LIMIT,a,ta)||!_ready(right,b,tb): return none
+ s=data.as_str()
+ s[lo[_RDN_LIMIT]..hi[_RDN_LIMIT]]==s[lo[right]..hi[right]]
+
+_ascii(s str,t byte) bool: t==0x13||unicode.ascii_end(s,0)==s.len
+
+_Keys._plain(x,y str,tx,ty byte) bool:
+ if !left_ascii:
+  if !_ascii(x,tx): return false
+  left_ascii=true
+ mask=1<<right
+ if ascii&mask==0:
+  if !_ascii(y,ty): return false
+  ascii|=mask
+ true
 
 // A nonidentical value outside the supported matching rules is indeterminate.
-_attr_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
+_attr_equal(a,b str,at,bt _tls_der.Tlv,keys ?*_Keys=none) ?bool uses alloc:
  aa=_attribute_oid(a,at) else return false
  n=aa.end-at.head
  if n>bt.end-bt.head: return false
  end=bt.head+n
  if a[at.head..aa.end]!=b[bt.head..end]: return false
- av=_tls_der.read_tlv(a,aa.end,at.end) else return false
- bv=_tls_der.read_tlv(b,end,bt.end) else return false
- if av.end!=at.end||bv.end!=bt.end: return false
+ av=_whole(a,aa.end,at.end) else return false
+ bv=_whole(b,end,bt.end) else return false
  oid=a[aa.head..aa.end]
  if _ci_ia5_oid(oid):
   domain=oid==_DOMAIN_OID
@@ -150,10 +197,11 @@ _attr_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
   return none
  if !_directory_value(oid,av)||!_directory_value(oid,bv): return false
  x=a[av.head..av.end];y=b[bv.head..bv.end]
- if av.tag in 0x1c,0x1e||bv.tag in 0x1c,0x1e: return prep.equal(x,y,av.tag,bv.tag)
  if av.tag==0x14&&bv.tag==0x14&&x==y: return true
- if av.tag!=0x13&&unicode.ascii_end(x,0)<x.len||bv.tag!=0x13&&unicode.ascii_end(y,0)<y.len:
-  return prep.equal(x,y,av.tag,bv.tag)
+ wide=av.tag in 0x1c,0x1e||bv.tag in 0x1c,0x1e
+ if k=keys:
+  if wide||!k._plain(x,y,av.tag,bv.tag): return k._same(x,y,av.tag,bv.tag)
+ elif wide||!_ascii(x,av.tag)||!_ascii(y,bv.tag): return prep.equal(x,y,av.tag,bv.tag)
  if x.len>prep.MAX_CHARS||y.len>prep.MAX_CHARS: return none
  _words(x,y)
 
@@ -163,13 +211,16 @@ _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
  raw=s[oid.head..oid.end]
  directory=_ci_directory_oid(raw)
  if !directory&&!_tls_der.valid_oid_contents(raw,0,raw.len): return false
- value=_tls_der.read_tlv(s,oid.end,at.end) else return false
- if value.end!=at.end: return false
+ value=_whole(s,oid.end,at.end) else return false
  // Count the attribute sequence and its OID before walking the value.
  if !_tls_der.count_nodes(nodes,2): return false
- if !_tls_der.valid_subtree(s,value,depth+3,nodes): return false
  if directory:
   if !_directory_value(raw,value): return false
+  if value.tag in 0x0c,0x13:
+   if !_tls_der.enter_node(depth+3,nodes): return false
+   return _tls_der.directory_text(s[value.head..value.end],value.tag==0x13)
+ if !_tls_der.valid_subtree(s,value,depth+3,nodes): return false
+ if directory:
   if value.tag==0x14:
    for i in value.head..value.end: if s[i]<0x20||s[i]==0x7f: return false
   elif value.tag==0x1e:
@@ -184,8 +235,6 @@ _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
     c=((s[i] as uint)<<24)|((s[i+1] as uint)<<16)|((s[i+2] as uint)<<8)|(s[i+3] as uint)
     if c<0x20||c==0x7f: return false
     i+=4
-  elif value.tag==0x0c:
-   for i in value.head..value.end: if s[i]<0x20||s[i]==0x7f: return false
   return true
  if _ci_ia5_oid(raw):
   domain=raw==_DOMAIN_OID
@@ -226,17 +275,17 @@ pkg directory(s str,n _tls_der.Tlv) bool:
 // Most RDNs contain just one attribute. Keep the set matching scratch off that path.
 _rdn_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
  if at.tag!=0x31||bt.tag!=0x31: return false
- x=_tls_der.read_tlv(a,at.head,at.end) else return false
- y=_tls_der.read_tlv(b,bt.head,bt.end) else return false
- if x.tag!=0x30||y.tag!=0x30: return false
- if x.end==at.end||y.end==bt.end:
-  if x.end!=at.end||y.end!=bt.end: return false
+ if at.head==at.end||bt.head==bt.end: return false
+ if x=_whole(a,at.head,at.end):
+  if x.tag!=0x30: return false
+  y=_whole(b,bt.head,bt.end) else return false
+  if y.tag!=0x30: return false
   return _attr_equal(a,b,x,y)
- _multi_equal(a,b,x,y,at.end,bt.end)
+ if _whole(b,bt.head,bt.end)!=none: return false
+ _multi_equal(a,b,at,bt)
 
-_attributes(s str,first _tls_der.Tlv,end uint,out []_tls_der.Tlv) ?uint:
- out[0]=first
- n=1;p=first.end
+_attributes(s str,rdn _tls_der.Tlv,out []_tls_der.Tlv) ?uint:
+ n=0;p=rdn.head;end=rdn.end
  while p<end:
   if n==out.len: return none
   t=_tls_der.read_tlv(s,p,end)?
@@ -245,17 +294,20 @@ _attributes(s str,first _tls_der.Tlv,end uint,out []_tls_der.Tlv) ?uint:
  n
 
 // Nonidentical encodings can sort differently. Match each attribute exactly once.
-_multi_equal(a,b str,x,y _tls_der.Tlv,a_end,b_end uint) ?bool uses alloc:
- av _tls_der.Tlv[64];bv _tls_der.Tlv[64];used bool[64]
- na=_attributes(a,x,a_end,av[..])?
- nb=_attributes(b,y,b_end,bv[..])?
+_multi_equal(a,b str,x,y _tls_der.Tlv) ?bool uses alloc:
+ av _tls_der.Tlv[_RDN_LIMIT];bv _tls_der.Tlv[_RDN_LIMIT];used bool[_RDN_LIMIT]
+ na=_attributes(a,x,av[..])?
+ nb=_attributes(b,y,bv[..])?
  if na!=nb: return false
+ use keys=_Keys{}
  unresolved=false
  for i..na:
+  keys.hi[_RDN_LIMIT]=0;keys.left_ascii=false
   found=false;unknown=false
   for j..nb:
    if used[j]: continue
-   if same=_attr_equal(a,b,av[i],bv[j]):
+   keys.right=j
+   if same=_attr_equal(a,b,av[i],bv[j],&keys):
     if same {used[j]=true;found=true;break}
    else: unknown=true
   if !found:
@@ -283,9 +335,9 @@ _identical(s str,rdn _tls_der.Tlv) bool uses alloc:
 
 _equal(a,b str,deep bool,prefix bool=false,exclude bool=false) bool uses alloc:
  if !deep&&a==b&&(exclude||_plain(a)): return true
- ar=_tls_der.read_tlv(a,0,a.len) else return false
- br=_tls_der.read_tlv(b,0,b.len) else return false
- if ar.tag!=0x30||br.tag!=0x30||ar.end!=a.len||br.end!=b.len: return false
+ ar=_whole(a,0,a.len) else return false
+ br=_whole(b,0,b.len) else return false
+ if ar.tag!=0x30||br.tag!=0x30: return false
  if deep:
   if !valid_name(a,ar,true)||!valid_name(b,br,true): return false
   if a==b&&_plain(a): return true
@@ -428,3 +480,12 @@ test "identical multi-valued RDNs need no permutation scratch":
   name.push("\x30\x09\x06\x03\x55\x04\x03\x0c\x02")
   unicode.push(&name,0xc0+i)?
  assert(equal(name.as_str(),name.as_str()))
+
+test "permuted values with the same OID use distinct prepared keys":
+ a="\x30\x1b\x31\x19\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xc3\x89a\x30\x0b\x06\x03\x55\x04\x03\x0c\x04\xc3\x89b "
+ b="\x30\x1b\x31\x19\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xc3\xa9b\x30\x0b\x06\x03\x55\x04\x03\x0c\x04 \xc3\xa9a"
+ duplicate="\x30\x1b\x31\x19\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xc3\xa9b\x30\x0b\x06\x03\x55\x04\x03\x0c\x04 \xc3\xa9b"
+ unknown="\x30\x1b\x31\x19\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xc8\xa1b\x30\x0b\x06\x03\x55\x04\x03\x0c\x04 \xc3\xa9a"
+ assert(equal(a,b)&&equal(b,a))
+ assert(!equal(a,duplicate)&&!equal(duplicate,a))
+ assert(!within(a,unknown,false)&&within(a,unknown,true))

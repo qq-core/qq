@@ -59,16 +59,11 @@ valid_oid(s str,t Tlv) bool:
 /// Checks minimally encoded, terminated base-128 OID arcs in an implicit value.
 valid_oid_contents(s str,head,end uint) bool:
  if head>=end||end>s.len: return false
- i=head;arcs=0
- while i<end:
-  first=s[i];if first==0x80: return false
-  bytes=0
-  while true:
-   if i>=end: return false
-   b=s[i];i++;bytes++
-   if (b&128)==0: break
-  arcs++
- arcs>=1
+ // Each arc ends in a low byte and has no redundant leading zero.
+ if s[head]==0x80||s[end-1]>=128: return false
+ for i in head+1..end:
+  if s[i]==0x80&&s[i-1]<128: return false
+ true
 
 /// Checks a DER BIT STRING header and zero-valued unused tail bits.
 valid_bits(s str,t Tlv) bool:
@@ -117,9 +112,31 @@ pkg count_nodes(nodes *uint,n uint) bool:
  *nodes+=n
  true
 
+// Apply the same depth and node limits to schema-specific primitive values.
+pkg enter_node(depth uint,nodes *uint) bool: depth<=24&&count_nodes(nodes,1)
+
+// X.680 PrintableString uses class 0. Other ASCII sets bit 0,
+// non-ASCII sets bit 1 and C0 or DEL sets bit 2.
+const _STRING_CLASS byte[256]=[
+ 4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,4,
+ 0,1,1,1,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,1,0,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,
+ 1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,4,
+ 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+ 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+ 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+ 2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+]
+
+pkg directory_text(s str,printable bool) bool:
+ flags byte=0
+ for c in s: flags|=_STRING_CLASS[c as uint]
+ if printable: return flags==0
+ flags&4==0&&(flags&2==0||str.is_utf8(s))
+
 // Continue a DER walk with the depth and node count of the enclosing value.
 pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
- if depth>24||!count_nodes(nodes,1): return false
+ if !enter_node(depth,nodes): return false
  if (t.tag>>6)==0:
   kind=t.tag&31;constructed=(t.tag&32)!=0
   if kind==0||kind==15: return false
@@ -146,11 +163,7 @@ pkg valid_subtree(s str,t Tlv,depth uint,nodes *uint) bool:
  if t.tag==0x0c: return str.is_utf8(s[t.head..t.end])
  if t.tag==0x12:
   for i in t.head..t.end: if s[i]!=' '&&(s[i]<'0'||s[i]>'9'): return false
- if t.tag==0x13:
-  for i in t.head..t.end:
-   c=s[i]
-   if ('a'<=c&&c<='z')||('A'<=c&&c<='Z')||('0'<=c&&c<='9'): continue
-   if !(c in ' ','\'','(',')','+',',','-','.','/',':','=','?'): return false
+ if t.tag==0x13: return directory_text(s[t.head..t.end],true)
  if t.tag==0x16:
   for i in t.head..t.end: if s[i]>127: return false
  if t.tag==23||t.tag==24:

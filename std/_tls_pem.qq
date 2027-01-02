@@ -97,7 +97,7 @@ _encoded_size(s str) uint:
 
 // Pack whole lines while they have the same width. The Base64 decoder
 // rejects interior whitespace. Resume at the first uncommitted window.
-_lines(s str,width,next uint,text bytes,dst *str.Buf) uint uses alloc:
+_lines(s str,width,next uint,text bytes,dst *str.Buf,prefix bool=false) uint uses alloc:
  if width<8||width>text.len/2||((text.len/width)*width)&3!=0: return 0
  if !str.is_space(s[width]): return 0
  pos=0;i=next;n=_append(text,0,s[..width])
@@ -113,6 +113,8 @@ _lines(s str,width,next uint,text bytes,dst *str.Buf) uint uses alloc:
    if text[n-1]=='=': break
   // Irregular lines can contain more whitespace than expected.
   if s.len>text.len&&(n>>2)*3>dst.cap-dst.len: break
+  // Prefix reads fit in one window. Ignore the final incomplete quartet.
+  if prefix: n-=n&3
   encoding.b64_decode_into(text[..n] as str,dst) !bad_base64: break
   pos=i;n=0
  pos
@@ -150,7 +152,7 @@ _decode(body str,first uint,dst *str.Buf,prefix bool) bool uses alloc:
    if _wrapped(s,first,dst): return true
    dst.truncate(mark)
    return false
-  if !prefix&&_lines(s,first,_skip_space(s,first),small[..],dst)==s.len: return true
+  if _lines(s,first,_skip_space(s,first),small[..],dst,prefix)==s.len: return true
   n=_append(small[..],0,s[..first])
   n+=_compact(s[n..],small[n..])
   s=small[..n] as str
@@ -293,12 +295,24 @@ test "PEM read-ahead keeps whole Base64 groups after whitespace removal":
  body.push("Q")
  assert(decode(body.as_str())==none)
 
-test "PEM read-ahead counts leading whitespace before rounding an unwrapped line":
+test "PEM read-ahead rounds complete groups after trimming and packing lines":
  body=str.buf_from("\n")
  for _..132: body.push("AQID")
  prefix=str.buf_from("x")
  assert(decode_prefix(body.as_str(),&prefix))
  assert(prefix.len==1+131*3&&str.starts_with(prefix.as_str(),"x\x01\x02\x03"))
+ // Eight wrapped lines leave seven bytes in the read-ahead window.
+ // A space inside the final line must retry without duplicating output.
+ body.truncate(1)
+ for _..8:
+  for _..16: body.push("AQID")
+  body.push_byte('\n')
+ mark=body.len
+ for tail in ["AQIDBAUG","AQ IDBAUG"]:
+  body.truncate(mark);body.push(tail)
+  prefix.truncate(1)
+  assert(decode_prefix(body.as_str(),&prefix))
+  assert(prefix.len==388&&prefix.as_str()[385..]=="\x01\x02\x03")
 
 test "PEM padding is terminal across wrapped Base64 windows":
  body=str.buf_new()
