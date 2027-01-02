@@ -38,22 +38,12 @@ impl Checker<'_> {
         let esc = match e {
             Expr::Ident(n) => {
                 if self.is_local_expr(id) && let Some(v) = sc.lookup(n) {
-                    if st.closed.contains(&v) { self.report_closed_read(sc, id, span, n); }
-                    else if st.moved.contains(&v) { self.emit_e123(sc, id, span, format!("use of moved owning value '{n}'")); }
-                    else if let Some(&Invalidation { reported, mutation, .. }) = st.invalidated.get(&v) {
-                        let msg = self.stale_use_msg(sc, reported, n);
-                        self.emit_e130(sc, id.0, span, msg, mutation, Some((arena, v)));
-                    }
+                    self.check_named_read(arena, sc, st, v, id, n);
                     if consume && sum.is_move_expr(&self.types, &self.expr_ty, id) && !self.ret_owner_view(id, ret_pos, sc) { self.consume_place(arena, id, sum, sc, st); }
                     st.alias.contains(&v) || self.is_ty(id, |t| matches!(t, Ty::Array { .. })) && !(ret_pos && self.returns_array(id, sc))
                 } else if let Some(ExprRes::Capture(ci, _)) = self.expr_res.get(&id) {
                     if let Some(&v) = sc.cap_vids.get(*ci) {
-                        if st.closed.contains(&v) { self.report_closed_read(sc, id, span, n); }
-                        else if st.moved.contains(&v) { self.emit_e123(sc, id, span, format!("use of moved owning value '{n}'")); }
-                        else if let Some(&Invalidation { reported, mutation, .. }) = st.invalidated.get(&v) {
-                            let msg = self.stale_use_msg(sc, reported, n);
-                            self.emit_e130(sc, id.0, span, msg, mutation, Some((arena, v)));
-                        }
+                        self.check_named_read(arena, sc, st, v, id, n);
                     }
                     if consume && sum.is_move_expr(&self.types, &self.expr_ty, id) && !self.ret_owner_view(id, ret_pos, sc) { self.consume_place(arena, id, sum, sc, st); }
                     false
@@ -153,12 +143,10 @@ impl Checker<'_> {
                     && self.is_local_expr(ptr) && self.local_root_vid(arena, ptr, sc).is_some_and(|v|
                         st.invalidated.get(&v).is_some_and(|inv| inv.view_only));
                 let be = if !carries_ref && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
-                    && let Some(indices) = (if scalar { Some(Vec::new()) } else { self.scalar_indices(arena, *base) })
+                    && let Some((root, indices)) = (if scalar { Some((ptr, Vec::new())) } else { self.scalar_indices(arena, *base) })
                     && let Some((v, _)) = self.extract_var_path(arena, if scalar { ptr } else { *base }, sc)
                     && !sc.match_owners.contains(&(v, true)) {
-                    let nm = sc.name_of(v).to_string();
-                    if st.closed.contains(&v) { self.report_closed_read(sc, *base, span, &nm); }
-                    else if st.moved.contains(&v) { self.emit_e123(sc, *base, span, format!("use of moved owning value '{nm}'")); }
+                    self.report_unavailable_read(arena, sc, st, v, root, None);
                     let alias = st.alias.contains(&v);
                     for (base, idx) in indices.into_iter().rev() {
                         self.check_index_arg(arena, base, idx, sum, sc, st);

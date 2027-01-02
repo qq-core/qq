@@ -26,6 +26,22 @@ def partial(line, col, owner, site=None):
 
 
 CASES = (
+    # An unrelated invalidated view selects the scalar shortcut in both compilers.
+    ("scalar-owner", """struct Item: n uint
+struct Record { item Item; rows [1]Item }
+Record.close(): _=item
+probe(h,g Record) uses alloc mem:
+ b=str.buf_with_cap(8)
+ view=b.as_str()
+ b.push("x")
+ k=h
+ g.close()
+ _=(h.item).n
+ _=(g.rows[0]).n
+ k.close()
+ b.close()
+""", ((10, 5, "E123", "use of moved owning value 'h'", None),
+      (11, 5, "E123", "use of closed/freed variable 'g'", None))),
     ("closed-receiver", PAIR + """Handle.get() uint: n
 probe(p *Pair) uint:
  p.a.close()

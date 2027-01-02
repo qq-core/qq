@@ -2,13 +2,35 @@
 use super::*;
 
 impl Checker<'_> {
-    pub(in crate::check) fn report_closed_read(&mut self, sc: &mut SCtx, id: ExprId, span: Span, name: &str) {
+    pub(in crate::check) fn check_named_read(
+        &mut self, arena: &Arena, sc: &mut SCtx, st: &State, v: VarId, id: ExprId, name: &str,
+    ) {
+        if self.report_unavailable_read(arena, sc, st, v, id, Some(name)) { return; }
+        if let Some(stale) = st.invalidated.get(&v) {
+            let msg = self.stale_use_msg(sc, stale.reported, name);
+            self.emit_e130(sc, id.0, arena.get_expr(id).1, msg, stale.mutation, Some((arena, v)));
+        }
+    }
+
+    pub(in crate::check) fn report_unavailable_read(
+        &mut self, arena: &Arena, sc: &mut SCtx, st: &State, v: VarId, id: ExprId, name: Option<&str>,
+    ) -> bool {
+        let closed = st.closed.contains(&v);
+        if !closed && !st.moved.contains(&v) { return false; }
+        let span = arena.get_expr(id).1;
+        let name = name.unwrap_or_else(|| sc.name_of(v));
+        if !closed {
+            let msg = format!("use of moved owning value '{name}'");
+            self.emit_e123(sc, id, span, msg);
+            return true;
+        }
         let msg = format!("use of closed/freed variable '{name}'");
         if let Some(i) = self.emit_traced(sc, id, span, msg)
             && let Some(t) = self.diags.items[i].timeline.as_mut()
         {
             t.closed_read = true;
         }
+        true
     }
 
     pub(in crate::check) fn report_element_close(

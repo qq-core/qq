@@ -466,7 +466,7 @@ impl Checker<'_> {
     }
 
     // Defer indices until the whole path qualifies, then check them from the root.
-    pub(super) fn scalar_indices(&self, arena: &Arena, mut id: ExprId) -> Option<Vec<(ExprId, ExprId)>> {
+    pub(super) fn scalar_indices(&self, arena: &Arena, mut id: ExprId) -> Option<(ExprId, Vec<(ExprId, ExprId)>)> {
         let mut indices = Vec::new();
         loop {
             let t = self.expr_ty[id.0 as usize];
@@ -474,7 +474,7 @@ impl Checker<'_> {
                 return None;
             }
             match arena.get_expr(id).0 {
-                Expr::Ident(_) => return matches!(self.types.get(t), Ty::Struct(_)).then_some(indices),
+                Expr::Ident(_) => return matches!(self.types.get(t), Ty::Struct(_)).then_some((id, indices)),
                 Expr::Field { base, .. } | Expr::Cast { inner: base, .. } => id = *base,
                 Expr::Index { base, idx, .. } => { indices.push((*base, *idx)); id = *base; }
                 _ => return None,
