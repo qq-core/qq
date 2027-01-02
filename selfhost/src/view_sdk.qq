@@ -421,10 +421,12 @@ pkg text_fields(mod,owner,name str) uint:
  if mod=="yaml"&&owner=="Entries"&&name=="next": return 1
  0
 
-pkg vector_inputs(name str) uint:
- if name in "all","any","find_by","retain","sort_by_key": return 1
- if name=="sort_by": return 2
- 0
+pkg vector_callback(name str) (uint,str):
+ if name=="sort_by_key": return (1,"")
+ if name in "all","any","find_by","retain": return (1,"bool")
+ if name=="dedup_by": return (2,"bool")
+ if name=="sort_by": return (2,"int")
+ (0,"")
 
 pkg const VALUE=1
 pkg const REF=2

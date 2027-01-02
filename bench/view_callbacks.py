@@ -117,3 +117,19 @@ total(box Box<uint>,p Pair) uint:
     for name in ("take", "via"):
         if f"{name} := func() uint {{" not in output:
             failures.append(f"callback result for {name}\n{output}")
+
+    # Borrowed inputs alone cannot distinguish a predicate from a comparator.
+    path.write_text("""import std/vec
+group(xs *vec.Vec<(uint,uint)>):
+ xs.dedup_by(|earlier,later| earlier.0==later.1)
+ xs.sort_by(|first,second| (first.0 as int)-(second.1 as int))
+""", encoding="utf-8")
+    run("check", "--no-cache", path.name)
+    for selected in (None, sdk):
+        output = run("view", "--style", "go", path.name, sdk=selected)
+        flat = " ".join(output.split())
+        names = ("earlier", "later", "first", "second")
+        borrowed = all(f"{name} /* readonly */ *Tuple[uint, uint]" in flat for name in names)
+        if (not borrowed or ") bool { return earlier.First == later.Second" not in flat
+                or ") int { return int(first.First) - int(second.Second)" not in flat):
+            failures.append(f"vector callback signatures with SDK {selected}\n{output}")

@@ -210,13 +210,17 @@ def vector_inputs(module):
         params = fn.get("params", [])
         if owner != "Vec" or len(params) != 1:
             continue
-        inputs, _, _ = params[0]["ty"].partition(")")
+        inputs, _, tail = params[0]["ty"].partition(")")
         if not inputs.startswith("Fn("):
             continue
         types = inputs[3:].split(", ")
         if all(t == f"const *{args[0]}" for t in types):
-            methods.setdefault(len(types), []).append(name)
-    return [line for n, names in sorted(methods.items()) for line in cases("", names, n)]
+            result = tail.strip().partition(" uses ")[0]
+            # Leave generic results such as the key of sort_by_key to expression inference.
+            scalar = result if result in ("bool", "int") else ""
+            methods.setdefault((len(types), scalar), []).append(name)
+    return [line for (n, result), names in sorted(methods.items())
+            for line in cases("", names, f'({n},"{result}")')]
 
 
 def qualified_results(modules, declarations):
@@ -398,7 +402,7 @@ def sdk_source(modules, declarations):
              "pkg const TEXT=1", "pkg const SEQUENCE=NO-1",
              "pkg iterable_method(name str) bool:", *cases("", methods, "true"), " false",
              "", "pkg text_fields(mod,owner,name str) uint:", *fields, " 0",
-             "", "pkg vector_inputs(name str) uint:", *vector_inputs(modules.get("vec", {})), " 0",
+             "", "pkg vector_callback(name str) (uint,str):", *vector_inputs(modules.get("vec", {})), ' (0,"")',
              "", "pkg const VALUE=1", "pkg const REF=2", "pkg const SLICE=3", "",
              "pkg slice_item(mod,name str) (byte,str):", *sorted(slices), ' (0,"")', "",
              "pkg map_role(mod,name str,container,cursor,drain uint) ?uint:", *map_roles, " none", "",

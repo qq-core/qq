@@ -15,7 +15,7 @@ struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint,direct bool
 struct Argument: call,index uint
 struct PyTask: id uint,name str,site ?Argument
-struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Args,borrowed bool
+struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Args,borrowed bool,vector_result str
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
 pkg struct Facts:

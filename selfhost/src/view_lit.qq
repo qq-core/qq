@@ -248,14 +248,13 @@ pkg inline_if(use v *View,b IfData,expected uint=NO) uses alloc:
 _callback(use v *View,e Expr,c Callback,task uint=NO) uses alloc:
  with tree
  types=c.types;sig=c.sig
- comparator=lang==GO&&e.b==2&&(c.elem!=NO||c.pair!=none)
  last=if e.d>0: stmts[ids[e.c+e.d-1]] else: Stmt{}
  result_ty=NO;result=!infer.void_tail(tree,e.c,e.d)||(last.kind==SK_RETURN&&last.a!=NO)
- scalar=""
+ scalar=c.vector_result
  branched=false
  // A parsed call alone does not tell us whether a Go result type is required.
  saved=v.tuple_scope;v.tuple_scope=view_tuple_local.Scope{body=e.c};defer {v.tuple_scope=saved}
- if comparator: result=true
+ if scalar.len!=0: result=true
  elif lang==GO&&sig!=NO:
   result_ty=tys[sig].c
   actual=view_specialize.resolve(tree,types,result_ty)
@@ -283,8 +282,7 @@ _callback(use v *View,e Expr,c Callback,task uint=NO) uses alloc:
  _params(v,e,c)
  v.hint(view_layout.END);v.put(")")
  if lang==GO&&result:
-  if comparator: v.put(" int")
-  elif scalar.len!=0:
+  if scalar.len!=0:
    v.put(" ")
    v.put(scalar)
   elif result_ty!=NO:
@@ -409,8 +407,7 @@ selector(use v *View,id uint,e Expr,outer uint,c Callback) uses alloc:
  elif named: _callback(v,e,c)
  else:
   body=tree.exprs[tree.stmts[tree.ids[e.c]].a].kind
-  compare=e.b==2&&(c.elem!=NO||c.pair!=none)
-  if lang==JS&&body==EK_IF||lang==GO&&(c.sig!=NO||compare||body==EK_CALL): _callback(v,e,c)
+  if lang==JS&&body==EK_IF||lang==GO&&(c.sig!=NO||c.vector_result.len!=0||body==EK_CALL): _callback(v,e,c)
   else: _inline(v,e,outer,c)
  if e.flag&&lang!=GO: v.put(")")
 
