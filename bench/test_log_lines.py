@@ -2,6 +2,7 @@
 """Check concurrent log records and progress on independent Linux pipes."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import tempfile
 
 from direct_host import build_verified, direct_runner, require_output
 from direct_linux import TARGETS
+from verify_receipts import unique_fields
 
 ROOT = Path(__file__).resolve().parents[1]
 LENGTH = 1024 * 1024
@@ -59,7 +61,7 @@ main() int uses alloc io mem sync:
 
 def record(line, expected):
     try:
-        obj = json.loads(line)
+        obj = json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields)
     except ValueError as exc:
         raise AssertionError(f"Invalid log record of {len(line)} bytes") from exc
     if (type(obj) is not dict or type(obj.get("ts")) is not int or
@@ -80,26 +82,40 @@ def short_line(stream, expected):
         if not part:
             break
         data.extend(part)
-        if data.endswith(b"\n"):
-            record(data, expected)
+        line, end, extra = data.partition(b"\n")
+        if end:
+            if extra:
+                raise AssertionError("Extra data after a short log line")
+            record(line, expected)
             return
     raise AssertionError("Missing or incomplete short log line")
 
 
-def check(exe, warm, independent):
+@contextmanager
+def pipe():
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb", buffering=0) as data, os.fdopen(writer, "wb") as sink:
+        yield data, sink
+
+
+def check(command, warm, independent):
     import fcntl
 
     custom = warm > 0
-    reader, writer = os.pipe()
-    with os.fdopen(reader, "rb", buffering=0) as data, os.fdopen(writer, "wb") as sink:
-        if fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096) >= LENGTH:
+    with pipe() as (data, sink), pipe() as (reply, progress):
+        if fcntl.fcntl(sink, fcntl.F_SETPIPE_SZ, 4096) >= LENGTH:
             raise RuntimeError("The long write must exceed the pipe capacity")
-        fd = writer if custom else 2
-        args = [exe, str(fd), str(1 if independent else fd), str(warm)]
+        fd = sink.fileno() if custom else 2
+        # With stderr and stdout both cached, use a fourth descriptor so the
+        # short writer must pass a blocked writer on another uncached descriptor.
+        short_fd = progress.fileno() if warm == 2 else 1
+        other = short_fd if independent else fd
+        args = [*command, str(fd), str(other), str(warm)]
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0,
-                              pass_fds=(fd,) if custom else (),
+                              pass_fds=tuple(n for n in {fd, other} if n > 2),
                               stderr=subprocess.PIPE if custom else sink) as child:
             sink.close()
+            progress.close()
             try:
                 # Keep the large write blocked while the other writer starts.
                 first = chunk(data, 1)
@@ -109,7 +125,7 @@ def check(exe, warm, independent):
                     short_line(stream, "warm")
                 child.stdin.write(b"!")
                 if independent:
-                    short_line(child.stdout, "short")
+                    short_line(child.stdout if other == 1 else reply, "short")
                 elif chunk(child.stdout, 1) != b"!":
                     raise AssertionError("Missing second writer")
                 payload = bytearray(first)
@@ -118,6 +134,8 @@ def check(exe, warm, independent):
                     if len(payload) > LENGTH + 512:
                         raise AssertionError("Excess log data")
                 out, err = child.communicate(timeout=10)
+                if chunk(reply, 1):
+                    raise AssertionError("Extra output on the independent pipe")
             except BaseException:
                 child.kill()
                 child.wait()
@@ -138,13 +156,16 @@ def main():
     if sys.platform != "linux":
         print("SKIP log pipes require Linux")
         return
-    targets = ["native", *(t for t in TARGETS if direct_runner(t, ROOT) == ())]
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq_log_") as tmp:
         src = Path(tmp) / "writer.qq"
         src.write_text(PROGRAM, encoding="utf-8")
-        for arch in targets:
+        for arch in ("native", *TARGETS):
+            runner = () if arch == "native" else direct_runner(arch, ROOT)
+            if runner is None:
+                print(f"SKIP {arch} needs a Linux runner")
+                continue
             exe = Path(tmp) / arch
             flags = ["--release", "--no-installed-sdk"]
             if arch == "native":
@@ -154,9 +175,8 @@ def main():
                 build_verified(qq, arch, src, exe, *flags, cwd=tmp, env=settings)
             # Use stderr, then a custom descriptor after writing to one or both standard streams.
             for warm in range(3):
-                check(exe, warm, False)
-                if warm < 2:
-                    check(exe, warm, True)
+                for independent in (False, True):
+                    check([*runner, exe], warm, independent)
             print(f"PASS {arch} concurrent log records and independent descriptors")
 
 
