@@ -90,7 +90,7 @@ sort_by<T>(s []T,cmp fn(T,T) int):
 
 /// Sorts in place without allocating. The comparator borrows both elements.
 /// Return a negative value for a before b, zero for a tie and a positive value for a after b.
-sort_by_ref<T>(s []T,cmp Fn(const *T,const *T) int):
+sort_by_ref<T>(s []T,cmp Fn(const *T,const *T) int uses io net) uses ..cmp:
  if s.len>1&&T.size!=0: sort_core.sort_refs<T,const *T>(s,|p|p,cmp)
 /// Compares bytes lexicographically, returning -1, 0 or 1.
 cmp_str(a,b str) int: sort_core.cmp_str(a,b)

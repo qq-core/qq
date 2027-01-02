@@ -1,9 +1,12 @@
+import std/sort
 import std/vec
 
 descending(a,b const *uint) int uses io:
  if *a>*b: -1 elif *a<*b: 1 else: 0
 
 half(n const *uint) f64 uses net: (*n as f64)/2.0
+
+sort_descending(items []uint) uses io: sort.sort_by_ref(items,descending)
 
 check_callback_sorts() uses alloc io net panic:
  by_compare=vec.new<uint>()
@@ -17,6 +20,8 @@ check_callback_sorts() uses alloc io net panic:
  for i in 0..257:
   assert(by_compare[i]==256-i)
   assert(by_key[i]==i)
+ sort_descending(by_key[..])
+ for i..by_key.len: assert(by_key[i]==by_compare[i])
 
 test "Vec sorts with named callbacks that declare effects":
  check_callback_sorts()

@@ -22,7 +22,7 @@ SIGNATURES = {
     "sort": (
         "slice_u64(s []uint)",
         "sort_by<T>(s []T, cmp fn(T, T) int)",
-        "sort_by_ref<T>(s []T, cmp Fn(const *T, const *T) int)",
+        "sort_by_ref<T>(s []T, cmp Fn(const *T, const *T) int uses io net) uses ..cmp",
         "bsearch<T>(s const []T, key T) ?uint",
     ),
     "http": (
