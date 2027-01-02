@@ -237,10 +237,10 @@ main() int:
  join=body.blocks[hit.term.yes.target]
  assert(join.params==0&&join.init.count==2)
  slot=body.init_slots[join.init.first+1]
- copy=body.code[hit.end-1]
+ write=body.code[hit.end-1]
  zero=body.code[miss.end-1]
- assert(copy.op==ir.COPY&&zero.op==ir.ZERO)
- assert(body.places[body.code[copy.x].x].root==slot&&body.places[body.code[zero.x].x].root==slot)
+ assert(write.op==ir.STORE&&zero.op==ir.ZERO)
+ assert(body.places[body.code[write.x].x].root==slot&&body.places[body.code[zero.x].x].root==slot)
 
 test "a catch initializes the optional slot only when the result is used":
  src=r"read(n int) ?int!bad:

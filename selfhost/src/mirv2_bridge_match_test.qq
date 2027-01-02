@@ -420,6 +420,35 @@ test "a conditional result excludes returning arms and branch locals from the jo
  assert(join.init.count==1&&join.params==1&&body.code[join.first].ty==types.I64)
  assert(body.code[body.args[left.yes.first]].op==ir.SUB&&body.code[body.args[right.yes.first]].op==ir.ADD)
 
+test "array arms build in the join slot across a fallible element":
+ src=r"value(n int) int!missing:
+ if n<0: fail missing
+ n
+main() int!missing:
+ k int=0
+ a int[2]=if k==0: [18,value(24)?] else: [1,2]
+ a[0]+a[1]
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="arms.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use layouts=storage.Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table,&layouts)
+ slot=ast.NO
+ for i,ty in body.slots:
+  if ty<storage.AGGREGATE_BASE: continue
+  assert(slot==ast.NO)
+  slot=i
+ assert(slot!=ast.NO)
+ split=body.blocks[0].term
+ assert(split.kind==ir.BRANCH)
+ call=body.blocks[split.yes.target].term
+ assert(call.kind==ir.INVOKE)
+ resume=body.blocks[call.yes.target]
+ assert(body.init_slots[resume.init.first+resume.init.count-1]==slot)
+ for inst in body.code: assert(inst.op!=ir.COPY)
+
 test "a forwarded error initializes its record in the caller before the catch reads it":
  src=r"struct Detail: row,col uint
 get(n uint) uint!missing(Detail):

@@ -110,7 +110,16 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc,slot uint=NO) ?uin
   if !handled||b.block!=NO: return none
   return NO
  elif slot==NO: return mirv2_bridge_calls.coerce(b,st.a,ty,loc)
- else: value=mirv2_bridge_record.source(b,st.a,ty) else: return none
+ else:
+  if st.a==NO: return none
+  ex=b.sm.ctx.exprs[st.a]
+  // The result precedes arm locals. A split needs initialized slots in order.
+  n=b.initialized.len
+  if (n==0||b.initialized[n-1]<slot)&&b.sm.einfo[st.a].ty==ty&&ex.kind in ast.EK_STRUCT,ast.EK_ARRAY:
+   at=mirv2_bridge_expr.location(ex.file,ex.line,ex.col)
+   _=mirv2_bridge_record.literal_into(b,slot,st.a,ty,at) else: return none
+   return NO
+  value=mirv2_bridge_record.source(b,st.a,ty) else: return none
  if slot==NO: return value
  // Copy before leaving the arm. Cleanup may change the original place.
  dst=b.m.root(slot)

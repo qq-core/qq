@@ -226,6 +226,9 @@ pkg source(b *Builder,eid,source_ty uint) ?uint uses alloc mem:
 
 _literal(b *Builder,eid,source_ty,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  slot=b.m.slot(ty)
+ literal_into(b,slot,eid,source_ty,loc)
+
+pkg literal_into(b *Builder,slot,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  root=b.m.root(slot)
  _=b.m.add(ir.Inst{op=ir.ZERO x=root =loc})
  b.initialize(slot)
