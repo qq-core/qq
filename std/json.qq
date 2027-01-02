@@ -441,8 +441,8 @@ ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
  if _done: return none
  number=_next_span<?uint>()
  if !_err: (_ks,_ke,_vs,_ve,number) else: none
-/// Streams each `(key, val)` pair of a top-level JSON object without allocating
-/// (`key` is unquoted raw interior, `val` is raw JSON slice). Use `obj_iter` for allocating loops.
+/// Calls `visit` with each raw key (without quotes) and raw JSON value in an object. Only `visit` can allocate.
+/// Returns `false` on a parse error. If `visit` returns `false`, `obj_each` returns `true` without checking the rest.
 obj_each(json str,visit Fn(str,str) bool uses alloc io net sync) bool uses ..visit:
  it=obj_iter(json)
  while it.next() as kv: if !visit(kv.0,kv.1): return true
