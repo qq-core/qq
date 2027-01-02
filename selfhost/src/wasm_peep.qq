@@ -28,19 +28,6 @@ compact_insns(ins *Vec<WInsn>) uses mem:
  trust {for r..n {if ip[r].op!=DEL {if w!=r {ip[w]=ip[r]};w++}}}
  ins.len=w
 
-_swap_if_else(ip []WInsn,if_i uint,tmp *Vec<WInsn>) bool uses alloc:
- d=1;el=0;en=0;k=if_i+1
- while k < ip.len&&d > 0:
-  ok=ip[k].op as uint
-  if ok==BLOCK||ok==LOOP||ok==IF: d++
-  elif ok==ELSE&&d==1: el=k
-  elif ok==END {d--;if d==0: en=k}
-  k++
- if el==0||en==0: return false
- tmp.clear();tmp.extend_slice(ip[el+1..en]);tmp.push(ip[el]);tmp.extend_slice(ip[if_i+1..el])
- for q..tmp.len: ip[if_i+1+q]=tmp[q]
- true
-
 pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
  ip=ins[..];n=ip.len;ch=false;i=0
  while i<n:
@@ -58,7 +45,7 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
    elif I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2 {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
    elif (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;step=2}
    elif (op2 in I32_ST,I64_ST)&&op==I32_REINT_F32+(op2-I32_ST) {ip[i].op=DEL;ip[i+1].op=(op2+2) as byte;step=2}
-   elif op==I32_EQZ&&op2==IF&&_swap_if_else(ip,i+1,tmp) {ip[i].op=DEL;step=1}
+   elif op==IF: step=mirv2_wasm_local.fold_if(ip,i,tmp)
    elif op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;step=2}
    elif op==LTEE&&op2==DROP {ip[i].op=LSET as byte;ip[i+1].op=DEL;step=2}
    if step!=0 {ch=true;i+=step;continue}

@@ -12,9 +12,40 @@ pkg dead_depth(ins *Vec<WInsn>,op,depth uint) uint:
  if depth==0:
   n=ins.len
   return ((op in RET,BR,BR_TABLE,UNREACHABLE)||op==BR_IF&&n>1&&ins[n-2].op==I32_CONST&&(ins[n-2].a as i32)!=0) as uint
+ depth=_arm_depth(op,depth)
+ if depth!=0: ins.truncate(ins.len-1)
+ depth
+
+// Only the matching else or end terminates this arm.
+_arm_depth(op,depth uint) uint:
  if depth==1&&(op in ELSE,END): return 0
- ins.truncate(ins.len-1)
  if op in BLOCK,LOOP,IF: depth+1 elif op==END: depth-1 else: depth
+
+pkg fold_if(ip []WInsn,i uint,tmp *Vec<WInsn>) uint uses alloc:
+ // A lone branch to an outer label loses one level when the if disappears.
+ if i+2>=ip.len: return 0
+ if ip[i+1].op==BR&&ip[i].a==VOID&&ip[i+2].op==END&&ip[i+1].a!=0:
+  ip[i]=WInsn{op=BR_IF as byte a=ip[i+1].a-1}
+  ip[i+1].op=DEL;ip[i+2].op=DEL
+  return 3
+ if i==0: return 0
+ guard=i-1
+ if ip[guard].op!=I32_EQZ: return 0
+ depth=1;split=0
+ for k in i+1..ip.len:
+  op=ip[k].op as uint
+  depth=_arm_depth(op,depth)
+  if depth!=0: continue
+  if op==ELSE {split=k;depth=1;continue}
+  if split==0: return 0
+  tmp.clear()
+  tmp.extend_slice(ip[split+1..k])
+  tmp.push(WInsn{op=ELSE as byte})
+  tmp.extend_slice(ip[i+1..split])
+  for j in 0..tmp.len: ip[i+1+j]=tmp[j]
+  ip[guard].op=DEL
+  return 1
+ 0
 
 pkg simplify(ins,tmp *Vec<WInsn>,np,nloc uint,dirty *Vec<byte>) uses alloc mem:
  if pass_peep(ins,tmp): _=pass_peep(ins,tmp)

@@ -46,3 +46,21 @@ test "Wasm forwards a saved integer across copysign only with two independent in
   assert(mirv2_wasm_local.prune(&ins,3,&reads,&last)==(older==0))
   if older==0: assert(ins.len==10&&ins[2].op==0x20&&ins[6].op==0x98)
   else: assert(ins.len==12&&ins[4].op==LSET)
+
+test "A Wasm conditional branch counts the remaining labels after removing its if":
+ use ins=vec.new<WInsn>()
+ use tmp=vec.new<WInsn>()
+ use bt=vec.new<uint>()
+ // The true arm leaves the outer block. Branch zero would only leave the if.
+ body="\x02\x40\x03\x40\x20\x00\x04\x40\x0c\x02\x0b\x0c\x01\x0b\x0b\x0b"
+ assert(decode_body(body.ptr,0,body.len,&ins,&bt))
+ assert(pass_peep(&ins,&tmp)&&ins.len==8)
+ assert(ins[3].op==BR_IF&&ins[3].a==1&&ins[4].op==BR&&ins[4].a==1)
+ for raw in ["\x20\x00\x04\x40\x0c\x00\x0b\x0b","\x20\x00\x04\x40\x0c\x01\x05\x00\x0b\x0b"]:
+  assert(decode_body(raw.ptr,0,raw.len,&ins,&bt))
+  assert(!pass_peep(&ins,&tmp))
+ // Swap only the outer arms. The inner else still belongs to the inner if.
+ nested="\x20\x00\x45\x04\x40\x20\x00\x04\x40\x0c\x02\x05\x00\x0b\x05\x0f\x0b\x0b"
+ assert(decode_body(nested.ptr,0,nested.len,&ins,&bt))
+ assert(pass_peep(&ins,&tmp)&&ins.len==12)
+ assert(ins[2].op==0x0f&&ins[3].op==ELSE&&ins[6].op==BR&&ins[6].a==2&&ins[7].op==ELSE)
