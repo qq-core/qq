@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
-from test_direct_trap_lines import SITES, direct_line_records, fixture
+from test_direct_trap_lines import SITES, check_line_table, fixture, trap_prefix
 from test_release_traps import ROOT, TARGETS, direct_rodata, run
 
 WRITES = re.compile(r'^(writev?)\(2,', re.M)
@@ -36,15 +36,12 @@ def check(strace, qq, source, sites, target, runner):
                 '--receipt', '-', '-o', exe, source)
     verified_artifact(build.stdout, exe, target, release=True)
     name, line = sites[-1]
-    prefix = f'qq trap 0x05 (bounds) at {name}.qq:'.encode()
+    prefix = trap_prefix(name)
     expected = prefix + f'{line}\n'.encode()
     args = ('x',) * len(sites)
-    ro = direct_rodata(exe.read_bytes())
-    header = ro.find(prefix) - 4
-    require(header >= 0 and ro.count(prefix) == 1, (exe, prefix))
-    lines = direct_line_records(ro, header, prefix)
-    records = [shared for line_data, shared in lines if line_data == expected[len(prefix):]]
-    require(records == [len(sites) > 1], (exe, prefix, records))
+    sharing = len(sites) > 1
+    shared = check_line_table(direct_rodata(exe.read_bytes()), sites, sharing)
+    require((name in shared) == sharing, (exe, prefix, shared))
 
     calls = trace(strace, runner, exe, args, expected)
     require(calls == ['writev'], (exe, 'a complete diagnostic needs one write', calls))

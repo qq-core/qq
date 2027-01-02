@@ -2,7 +2,6 @@
 """Check shared release trap line text on the three direct ELF targets."""
 
 import argparse
-from collections import Counter
 import os
 from pathlib import Path
 import struct
@@ -19,28 +18,44 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def direct_line_records(ro, header, prefix):
-    after_header = (header + 4 + len(prefix) + 3) & ~3
-    key = struct.pack("<I", header)
-    ref = struct.pack("<I", header | 1)
-    for off in range(after_header, len(ro) - 4, 4):
-        shared = ro.startswith(ref, off)
-        if not shared and not ro.startswith(key, off):
-            continue
-        field = off + 4
-        if shared:
-            if field + 4 > len(ro):
-                continue
-            delta = struct.unpack_from("<I", ro, field)[0]
-            if not 0 < delta <= off or delta % 4:
-                continue
-            field -= delta
-            if ro[field - 4] & 1:
-                continue
-        length = ro[field]
-        line = ro[field + 1:field + 1 + length]
-        if len(line) == length and line.endswith(b"\n") and line[:-1].isdigit():
-            yield line, shared
+def trap_prefix(name):
+    return f"qq trap 0x05 (bounds) at {name}.qq:".encode()
+
+
+def aligned(ro, end):
+    offset = (end + 3) & ~3
+    require(offset <= len(ro) and not any(ro[end:offset]), ("invalid line table padding", end))
+    return offset
+
+
+def check_line_table(ro, sites, sharing):
+    # These fixtures end .rodata with one bounds check per file, in backend order.
+    pending = {trap_prefix(name): (name, line) for name, line in sites}
+    cursor = ro.find(b"qq trap ") - 4
+    require(cursor >= 0 and cursor % 4 == 0, ("missing or unaligned line table", cursor))
+    inline = {}
+    shared = set()
+    while pending:
+        header = aligned(ro, cursor)
+        require(header + 4 <= len(ro), ("missing trap header", header))
+        size = struct.unpack_from("<I", ro, header)[0]
+        end = header + 4 + size
+        prefix = ro[header + 4:end]
+        require(prefix in pending, ("unexpected trap header", header, size))
+        name, line = pending.pop(prefix)
+        record = aligned(ro, end)
+        # Only a previous inline record for this exact line can supply its text.
+        if sharing and line >= 100 and line in inline:
+            row = struct.pack("<II", header | 1, record - inline[line])
+            shared.add(name)
+        else:
+            suffix = f"{line}\n".encode()
+            row = struct.pack("<IB", header, len(suffix)) + suffix
+            inline[line] = record
+        require(ro.startswith(row, record), ("invalid line record", prefix, line, record))
+        cursor = record + len(row)
+    require(cursor == len(ro), ("trailing line data", cursor, len(ro)))
+    return shared
 
 
 def fixture(folder, sites):
@@ -64,28 +79,19 @@ def check(qq, source, target, sites, sharing):
                     "--receipt", "-", "-o", exe, source)
         verified_artifact(built.stdout, exe, target, True)
         ro = direct_rodata(exe.read_bytes())
-        counts = Counter()
+        if not stripped:
+            check_line_table(ro, sites, sharing)
         if runner is not None:
             ok = run(*runner, exe)
             require((ok.stdout, ok.stderr) == (b"111\n", b""), (target, flags, ok))
         for i, (name, line) in enumerate(sites, 1):
-            prefix = f"qq trap 0x05 (bounds) at {name}.qq:".encode()
-            suffix = f"{line}\n".encode()
+            prefix = trap_prefix(name)
             if stripped:
                 require(prefix not in ro, (target, "stripped header", prefix))
-            else:
-                header = ro.find(prefix) - 4
-                require(header >= 0 and ro.count(prefix) == 1, (target, "trap header", prefix))
-                records = [shared for text, shared in direct_line_records(ro, header, prefix) if text == suffix]
-                require(len(records) == 1, (target, prefix, suffix, records))
-                counts[line] += records[0]
             if runner is not None:
                 failure = run(*runner, exe, *(["x"] * i), check=False)
-                expected = b"qq trap 0x05\n" if stripped else prefix + suffix
+                expected = b"qq trap 0x05\n" if stripped else prefix + f"{line}\n".encode()
                 require((failure.returncode, failure.stdout, failure.stderr) == (1, b"", expected), (target, failure))
-        if not stripped:
-            expected = {99: 0, 100: len(sites) - 5 if sharing else 0, 65536: int(sharing)}
-            require(counts == expected, (target, "shared line counts", dict(counts), expected))
     mode = "live" if runner is not None else "ELF only"
     layout = "shared" if sharing else "inline"
     print(f"PASS {target} {layout} line records and stripping ({mode})")
