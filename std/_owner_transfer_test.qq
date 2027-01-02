@@ -186,3 +186,21 @@ test "swap moves optional owners between empty and occupied slots":
   second.close()
   assert(_drops==2)
  assert(_drops==21)
+
+test "vector searches stop borrowing owners early and retain visits each one in order":
+ _drops=0
+ v=vec.new<_Owner>()
+ for tag in [3,4,1,2]: v.push(_Owner{tag})
+ seen=0
+ assert((v.find_by(|p| {seen=seen*10+p.tag;p.tag<3})??v.len)==2&&seen==341&&_drops==0)
+ seen=0
+ assert(v.any(|p| {seen=seen*10+p.tag;p.tag==3})&&seen==3&&_drops==0)
+ seen=0
+ assert(!v.all(|p| {seen=seen*10+p.tag;p.tag<=3})&&seen==34&&_drops==0)
+ seen=0
+ v.retain(|p| {seen=seen*10+p.tag;p.tag%2==0})
+ assert(seen==3412&&v.len==2&&v[0].tag==4&&v[1].tag==2)
+ assert(_drops==31||_drops==13)
+ _drops=0
+ v.close()
+ assert(_drops==42||_drops==24)
