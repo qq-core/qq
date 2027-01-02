@@ -65,8 +65,9 @@ _starts_line(src str,head Tok) bool:
   if c!=' '&&c!='\t': return false
  true
 
-_gap(src str,colon,first Tok) uint:
- a=colon.start+1;b=first.start
+_gap(src str,last,first Tok) uint:
+ a=last.start+last.len
+ b=first.start
  if b>src.len: return NO
  while a<b&&(src[a]==' '||src[a]=='\t'): a++
  if a<b&&src[a]=='\r': a++
@@ -108,6 +109,13 @@ _literal_pair(p const *Parser,src str,header,start uint) bool:
   if first.line!=p.toks[at].line&&(_indent(src,first)<=anchor||_gap(src,p.toks[at],first)==NO): return false
  true
 
+_same_line(src str,left,right Tok) bool:
+ at=left.start+left.len
+ if right.start<at||right.start>src.len: return false
+ for c in src[at..right.start]:
+  if c!=' '&&c!='\t': return false
+ true
+
 _call_end(p const *Parser,src str,start uint) uint:
  if start>=p.toks.len: return NO
  first=p.toks[start]
@@ -117,28 +125,42 @@ _call_end(p const *Parser,src str,start uint) uint:
  for i in start+1..p.toks.len:
   t=p.toks[i]
   k=t.kind
-  at=prev.start+prev.len
-  if t.line!=first.line||t.start<at||t.start>src.len: return NO
-  for c in src[at..t.start]:
-   if c!=' '&&c!='\t': return NO
+  if !_same_line(src,prev,t): return NO
   can_end=prev.kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE,TK_RPAREN
   if k==TK_RPAREN&&depth>0&&(prev.kind==TK_LPAREN||can_end):
    depth--
    if depth==0: return i
-  elif k==TK_LPAREN&&prev.kind==TK_IDENT&&at==t.start: depth++
+  elif k==TK_LPAREN&&prev.kind==TK_IDENT&&prev.start+prev.len==t.start: depth++
   elif !(prev.kind==TK_IDENT&&k==TK_DOT||prev.kind==TK_DOT&&k==TK_IDENT||
    (prev.kind in TK_LPAREN,TK_COMMA)&&(k in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE)||
    can_end&&k==TK_COMMA&&depth>0): return NO
   prev=t
  NO
 
-// Only flatten a single standalone call with a clear statement boundary.
-_loop_call(p const *Parser,src str,head,colon Tok) bool:
+_loop_body_end(p const *Parser,src str) uint:
+ deref=p.toks[p.pos].kind==TK_STAR
+ name=if deref: p.pos+1 else: p.pos
+ if name+1>=p.toks.len||p.toks[name].kind!=TK_IDENT: return NO
+ op=p.toks[name+1].kind
+ if !(op in TK_PLUSEQ,TK_MINUSEQ)&&!(deref&&op==TK_EQ):
+  if deref: return NO
+  return _call_end(p,src,p.pos)
+ value=name+2
+ if value>=p.toks.len: return NO
+ for i in p.pos..value:
+  if !_same_line(src,p.toks[i],p.toks[i+1]): return NO
+ call=_call_end(p,src,value)
+ if call!=NO: return call
+ if p.toks[value].kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE: return value
+ NO
+
+// Require a clear statement boundary before flattening a loop body.
+_inline_loop(p const *Parser,src str,head,colon Tok) bool:
  if !_starts_line(src,head)||head.line!=colon.line: return false
  first=p.toks[p.pos]
  anchor=_indent(src,head)
  if first.line!=colon.line+1||_indent(src,first)<=anchor: return false
- i=_call_end(p,src,p.pos)
+ i=_loop_body_end(p,src)
  if i==NO: return false
  j=i+1
  while j<p.toks.len&&p.toks[j].kind==TK_NL: j++
@@ -155,7 +177,7 @@ _inline_branch(p const *Parser,header,at,start uint,hard bool) uint:
  colon=p.toks[at]
  if p.toks[header].kind in TK_FOR,TK_WHILE:
   until=_gap(src,colon,p.toks[start])
-  if until==NO||!_loop_call(p,src,p.toks[header],colon): return NO
+  if until==NO||!_inline_loop(p,src,p.toks[header],colon): return NO
   return until
  if start>=p.pos: return NO
  if p.toks[start].kind!=TK_RETURN:

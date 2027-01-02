@@ -26,6 +26,11 @@ fn gap<'a>(source: &'a SourceFile, colon: Span, first: &Token) -> Option<&'a str
     matches!(old.trim_matches([' ', '\t']), "\n" | "\r\n").then_some(old)
 }
 
+fn same_line(source: &SourceFile, left: Span, right: Span) -> bool {
+    source.src.get(left.end as usize..right.start as usize)
+        .is_some_and(|s| s.trim_matches([' ', '\t']).is_empty())
+}
+
 fn closing(kind: &TokKind) -> Option<TokKind> {
     Some(match kind {
         TokKind::LParen => TokKind::RParen,
@@ -154,16 +159,13 @@ impl Parser<'_> {
         use TokKind::*;
         let first = self.tokens.get(start)?;
         if !matches!(first.kind, Ident(_)) { return Option::None; }
-        let row = source.line_number(first.span.start);
         let mut depth = 0;
         let mut prev = first;
         for (i, token) in self.tokens.iter().enumerate().skip(start + 1) {
-            if source.line_number(token.span.start) != row { return Option::None; }
-            let space = source.src.get(prev.span.end as usize..token.span.start as usize)?;
-            if !space.trim_matches([' ', '\t']).is_empty() { return Option::None; }
+            if !same_line(source, prev.span, token.span) { return Option::None; }
             match (&prev.kind, &token.kind) {
                 (Ident(_), Dot) | (Dot, Ident(_)) => {}
-                (Ident(_), LParen) if space.is_empty() => depth += 1,
+                (Ident(_), LParen) if prev.span.end == token.span.start => depth += 1,
                 (LParen | Comma, Ident(_) | Int(_) | True | False | None) => {}
                 (Ident(_) | Int(_) | True | False | None | RParen, Comma) if depth > 0 => {}
                 (LParen | Ident(_) | Int(_) | True | False | None | RParen, RParen) if depth > 0 => {
@@ -177,9 +179,28 @@ impl Parser<'_> {
         Option::None
     }
 
-    // Only flatten a single standalone call. A following operator or
-    // delimiter can bind to that call across the suppressed newline.
-    fn loop_call(&self, source: &SourceFile, header: usize, colon: Span) -> bool {
+    // Accept one call or one update, then check for a continuation on the next line.
+    fn loop_body_end(&self, source: &SourceFile) -> Option<usize> {
+        use TokKind::*;
+        let start = self.pos;
+        let t = &self.tokens;
+        let deref = t.get(start)?.kind == Star;
+        let name = start + usize::from(deref);
+        if !matches!(t.get(name)?.kind, Ident(_)) { return Option::None; }
+        match t.get(name + 1)?.kind {
+            PlusEq | MinusEq => {}
+            Eq if deref => {}
+            _ if !deref => return self.call_end(source, start),
+            _ => return Option::None,
+        }
+        let value = name + 2;
+        let rhs = t.get(value)?;
+        if !t[start..=value].windows(2).all(|p| same_line(source, p[0].span, p[1].span)) { return Option::None; }
+        self.call_end(source, value).or_else(|| matches!(rhs.kind, Ident(_) | Int(_) | True | False).then_some(value))
+    }
+
+    // A following operator or delimiter can continue the body across the suppressed newline.
+    fn inline_loop(&self, source: &SourceFile, header: usize, colon: Span) -> bool {
         use TokKind::*;
         let head = &self.tokens[header];
         let row = source.line_number(colon.start);
@@ -187,7 +208,7 @@ impl Parser<'_> {
         let Some(first) = self.tokens.get(self.pos) else { return false };
         let anchor = indent(source, head);
         if source.line_number(first.span.start) != row + 1 || indent(source, first) <= anchor { return false; }
-        let Some(i) = self.call_end(source, self.pos) else { return false };
+        let Some(i) = self.loop_body_end(source) else { return false };
         let Some(next) = self.tokens[i + 1..].iter().find(|t| t.kind != Newline) else { return false };
         gap(source, self.tokens[i].span, next).is_some() && match next.kind {
             RBrace => indent(source, next) <= anchor,
@@ -252,7 +273,7 @@ impl Parser<'_> {
         if self.tokens.last()?.span.start as usize != source.src.len() { return None; }
         if matches!(self.tokens[header].kind, TokKind::For | TokKind::While) {
             let old = gap(source, colon, self.tokens.get(start)?)?;
-            return self.loop_call(source, header, colon)
+            return self.inline_loop(source, header, colon)
                 .then(|| Fix { line: 0, at: colon.end as usize, old: old.into(), new: " ".into() });
         }
         let body = &self.tokens[start..self.pos];

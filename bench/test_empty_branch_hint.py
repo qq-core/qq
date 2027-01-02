@@ -111,21 +111,26 @@ def check_braced_loop(compiler: Path, source: Path):
     head = "call(f Fn(int) int) int: f(1)\nuse_value(n int): _=n\nstep(n int) int: n\n"
     for opening, closing, loop, code in (
         ("probe() int: call(|n| {", "})", "for i in 0..3", "E010"),
-        ("probe(n int) int {", "}", "while n > 1", "E016"),
+        ("probe(n int, dst *int, flag *bool, amount int) int {", "}", "while n > 1", "E016"),
     ):
         prefix = head + opening + "\n " + loop + ":"
         tail = "\n n\n" + closing + "\n"
-        raw = (prefix + "\n  use_value(step(n))" + tail).replace("\n", "\r\n").encode()
-        source.write_bytes(raw)
-        rc, row = run(compiler, source, "--fix", "--dry-run")
-        at = raw.index(b":\r\n  ") + 1
-        fix = {"line": 5, "p": [at, at + 4], "old": "\r\n  ", "new": " "}
-        if rc != 1 or [(e["code"], e.get("fix")) for e in row["errors"]] != [(code, fix)]:
-            raise AssertionError((compiler, loop, row))
-        rc, row = run(compiler, source, "--fix", "--atomic")
-        if rc or row.get("fixed") != 1 or source.read_bytes() != raw.replace(b":\r\n  ", b": "):
-            raise AssertionError((compiler, loop, row))
-        for body in (" // keep\n  step(n)", "\n  step(n)\n  step(n)", "\n  step(n", "\n  step(n) + 2"):
+        actions = ["use_value(step(n))", "n += step(n)", "n -= 1", "n += 10", "n -= 0x10"]
+        if "dst" in opening:
+            actions.extend(["*dst += step(n)", "*dst = amount", "*flag = true", "*flag = false"])
+        for action in actions:
+            raw = (prefix + "\n  " + action + tail).replace("\n", "\r\n").encode()
+            source.write_bytes(raw)
+            rc, row = run(compiler, source, "--fix", "--dry-run")
+            at = raw.index(b":\r\n  ") + 1
+            fix = {"line": 5, "p": [at, at + 4], "old": "\r\n  ", "new": " "}
+            if rc != 1 or [(e["code"], e.get("fix")) for e in row["errors"]] != [(code, fix)]:
+                raise AssertionError((compiler, loop, row))
+            rc, row = run(compiler, source, "--fix", "--atomic")
+            if rc or row.get("fixed") != 1 or source.read_bytes() != raw.replace(b":\r\n  ", b": "):
+                raise AssertionError((compiler, loop, row))
+        for body in (" // keep\n  step(n)", "\n  step(n)\n  step(n)", "\n  step(n", "\n  step(n) + 2",
+                     "\n  n += step(n)\n  step(n)", "\n  n -= step(n) + 2", "\n  n +=\n   1"):
             source.write_text(prefix + body + tail, encoding="utf-8")
             rc, row = run(compiler, source, "--fix", "--dry-run")
             if rc != 1 or row.get("edits") or any("fix" in e for e in row["errors"]):
