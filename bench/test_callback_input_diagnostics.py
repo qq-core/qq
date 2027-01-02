@@ -21,6 +21,21 @@ def arity(col, want, got):
 
 
 def cases():
+    callback = """next(x uint) uint: x+1
+apply(f Fn(uint) uint) uint: f(7)
+main():
+ step=next
+"""
+    mismatch = "argument 1 of 'apply' expects 'Fn(uint) uint', got "
+    hint = " (pass the function directly or call the pointer inside a closure)"
+    yield "stored_pointer", callback + " _=apply(step)\n", [
+        ("E116", 5, 10, mismatch + "'fn(uint) uint'" + hint)
+    ]
+    yield "pointer_repairs", callback + " _=apply(next)\n _=apply(|x|step(x))\n", []
+    yield "different_result", callback.replace("uint: x+1", "bool: x!=0") + " _=apply(step)\n", [
+        ("E116", 5, 10, mismatch + "'fn(uint) bool'")
+    ]
+
     # A local can have exactly the same interned type as both results.
     yield "branches", """take(cb fn(Missing) uint) uint: 0
 probe<T>(t bool) uint: take(if t { f fn(T) uint=|z| 8; |x| 7 } else { |y| 3 })

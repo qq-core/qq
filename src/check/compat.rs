@@ -293,7 +293,12 @@ impl Checker<'_> {
         let to = self.types.unwrap_opts(to);
         // Only name a local. Repeating a call or field access may read a different value.
         let local = eid.filter(|id| self.expr_ty.get(id.0 as usize) == Some(&from)).and_then(|id| self.expr_res.get(&id));
-        if from == self.types.f64_ && to == self.types.f32_ {
+        if let (Some(ExprRes::Local(_)), Ty::FnPtr { params, ret, errors }) = (local, self.types.get(from))
+            && let Ty::Closure { params: args, ret: result, errors: tags, .. } = self.types.get(to)
+            && params == args && ret == result && errors == tags
+        {
+            msg.push_str(" (pass the function directly or call the pointer inside a closure)");
+        } else if from == self.types.f64_ && to == self.types.f32_ {
             let cast = if let Some(ExprRes::Local(x)) = local { format!("{x} as f32") } else { "as f32".into() };
             msg.push_str(&format!(" (check range and precision before '{cast}')"));
         } else if let (Some(src), Some(max)) = (self.integer_max(from), self.integer_max(to)) {

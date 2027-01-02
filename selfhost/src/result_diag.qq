@@ -278,6 +278,10 @@ pkg mismatch_hint(sm *Sema,id,fr,to uint) ?str uses alloc mem:
  if src.kind==K_ARRAY&&id<sm.einfo.len&&sm.einfo[id].ty==fr:
   return _array_element_hint(sm,id,to,false)
  dst=sm.tys[to]
+ if src.kind==K_FNPTR&&id<sm.einfo.len&&sm.einfo[id].ty==fr&&sm.einfo[id].rk==RK_LOCAL:
+  target=sm.unwrap_opts(to)
+  if sm.tys[target].kind==K_CLOSURE&&borrowed_call.same_signature(sm,fr,target):
+   return " (pass the function directly or call the pointer inside a closure)"
  if src.kind==K_OPT&&dst.kind!=K_OPT&&sm.can_widen(src.a,to):
   return " (use '??' for a fallback or bind the value with 'if value = opt:')"
  if sm.freestanding||src.kind!=K_PTR||dst.kind!=K_PTR: return none
