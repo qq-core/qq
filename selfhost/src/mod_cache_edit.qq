@@ -53,6 +53,11 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
   while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind==tok.TK_STR: i-=2
   if i==0: return
   prev=pair.before[i-1].kind
+  // Keep the opening token for a single argument. Both source and decoded widths must match.
+  if prev==tok.TK_LPAREN&&i==first&&i>=2&&pair.before[i-2].kind==tok.TK_IDENT:
+   if i+1<pair.before.len&&pair.before[i+1].kind==tok.TK_RPAREN:
+    if t.len==next.len&&t.text.len==next.text.len&&t.text!=next.text: kind=prev
+   return
   if prev==tok.TK_IN||first==i&&prev in tok.TK_COLON,tok.TK_RETURN,tok.TK_EQEQ,tok.TK_BANGEQ: kind=t.kind
   return
  if t.kind!=tok.TK_INT||t.ival==next.ival: return
@@ -73,12 +78,14 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
 
 pkg Literal.accept(edits const *mod_cache_scalar_edit.Edits) bool:
  if !required: return true
- if kind==tok.TK_STR: return edits.text_row!=0&&edits.text.kind==ast.EK_STR
+ if kind in tok.TK_STR,tok.TK_LPAREN: return edits.text_row!=0&&edits.text.kind==ast.EK_STR
  if kind!=tok.TK_INT||edits.sites.len!=1||edits.sites[0].kind!=ast.EK_INT: return false
  if resized: edits.line_end&&!edits.fixed_int&&edits.changed_line!=0 else: edits.fixed_int
 
 pkg Literal.checked(live *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  if !required: return true
+ // Match the exact token against a checked call to a void function.
+ if kind==tok.TK_LPAREN: return live.fn_undo.len==1&&!edits.resized()&&mod_cache_x64_proof.equivalent(live)
  if kind==tok.TK_STR: return mod_cache_x64_proof.comparison(live)
  returned=false
  // Keep both checked bodies for the verifier to compare, even when the integer changed width.

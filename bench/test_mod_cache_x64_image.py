@@ -653,6 +653,36 @@ handled(n uint) uint uses state: forward(n) catch lost(t): t.id
     require(not record.exists(), 'an edit published visits under the original graph')
 
 
+def call_argument(trial, *flags):
+    # A typed error in the caller keeps the registry shared across both modules.
+    change(trial.main, """import core
+read(n uint) uint!bad(uint): fail bad(n)
+main() uint uses io:
+ i=read(core.dispatch()) catch bad(n): n
+ i
+""")
+    source = r"""emit(s str) uses io:
+ a uint[6]=[2,3,5,7,11,13]
+ if a[s.len]>3: io.print(s)
+dispatch() uint uses io:
+ emit("read\n")
+ return 1
+"""
+    for word, output in ((r'read\n', b'read\n'), (r'load\n', b'load\n'), ('reader', b'')):
+        change(trial.core, source.replace(r'read\n', word))
+        fresh = trial.build(False, '--verify-output', *flags)
+        require(fresh[0][0] == 0 and fresh[2][:2] == (1, output), fresh[0::2])
+        require(trial.build(True, *flags) == fresh, 'cached argument differs from verified output')
+        if word == r'read\n':
+            seed = trial.records(pin=True)
+        elif output:
+            require(seed and trial.records() == seed, 'fixed-width argument lost its graph')
+        else:
+            # The source width is unchanged but the decoded text now crosses the bound.
+            require(b'(bounds) at core.qq:3' in fresh[2][2], fresh[2])
+            require(trial.records() != seed, 'different argument length kept the checked graph')
+
+
 def foreign_integer(trial, *flags):
     entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255', ' pick(v|2)')
     entry += '''struct Issue: id uint
@@ -706,6 +736,8 @@ def main():
             escaped_comparison(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_payloads_') as directory:
             foreign_payloads(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
+        with tempfile.TemporaryDirectory(prefix='qq_call_argument_') as directory:
+            call_argument(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_foreign_integer_') as directory:
             foreign_integer(Build(Path(directory).resolve(), args.qq.resolve()), *flags)
         with tempfile.TemporaryDirectory(prefix='qq_unused_leaf_') as directory:

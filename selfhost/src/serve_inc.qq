@@ -235,13 +235,16 @@ pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none,checked ?const 
    if !_integer(ctx,s.c,&site,&seen,64): return false
  seen
 
-// The disk reader can recheck one closed body outside modules with typed
+// The disk reader can recheck one ordinary body outside modules with typed
 // errors. The parser and typed walk must agree on every site.
 _plain_leaf(ctx const *Ctx,fd FnDecl,f const *FnInfo,kind byte) bool:
  if f.fallible||f.err_n!=0: return false
  if kind==tok.TK_INT:
   if f.sub_n!=0||(f.decl_eff|f.type_eff|(f.inf_eff&~EFF_DIV))!=0: return false
   return integer_body(ctx,fd)
+ if kind==tok.TK_LPAREN:
+  if f.sub_n!=0||f.recv!=NO||f.ret_inf||f.cap_n!=0||f.req_n!=0||f.ens_n!=0: return false
+  return (f.ret in T_VOID,T_I64,T_U64)&&((f.decl_eff|f.type_eff)&~EFF_IO)==0
  if kind!=tok.TK_STR||fd.body_n!=1: return false
  s=ctx.stmts[ctx.ids[fd.body_s]]
  if s.a==NO: return false
