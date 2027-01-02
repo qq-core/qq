@@ -2,14 +2,13 @@
 """Check direct Linux AArch64 trap frames under native execution or QEMU."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from direct_host import direct_runner
+from verify_receipts import build_probe, build_receipt, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
@@ -83,48 +82,39 @@ def compiler_env():
     return dict(os.environ, QQ_STD=str(ROOT / "std"))
 
 
-def run(*args):
-    return subprocess.run(args, cwd=ROOT, env=compiler_env(), capture_output=True, text=True, timeout=60)
-
-
 def build(qq, src, exe, *flags):
-    result = run(qq, "build", "-t", TARGET, *flags, "-o", exe, src)
-    assert result.returncode == 0, (result.args, result.stderr)
-    return exe
-
-
-def verified_debug_build(qq, src, exe, probe, release):
-    flags = ("--release",) if release else ()
-    result = run(qq, "build", "-t", TARGET, "--debug", *flags, "--verify-output", "--receipt", "-", "-o", exe, src)
-    assert result.returncode == 0, (result.args, result.stderr)
-    receipt = json.loads(result.stdout, object_pairs_hook=unique_fields)
-    check_receipt_schema(receipt, exe, TARGET, True)
-    assert receipt["release"] is release, (src, receipt)
-    replay_counts(probe, TARGET, exe, receipt)
+    subprocess.run([qq, "build", "-t", TARGET, *flags, "-o", exe, src],
+                   cwd=ROOT, env=compiler_env(), check=True, timeout=60)
     return exe
 
 
 def expect(runner, exe, argc, stderr, stdout=""):
-    result = run(*runner, exe, *(["x"] * (argc - 1)))
-    assert (result.returncode, result.stderr, result.stdout) == (int(bool(stderr)), stderr, stdout), result
+    # Compare the actual line endings emitted by the Linux runtime.
+    result = subprocess.run([*runner, exe, *(["x"] * (argc - 1))], cwd=ROOT, env=compiler_env(),
+                            capture_output=True, timeout=60)
+    expected = int(bool(stderr)), stdout.encode(), stderr.encode()
+    if (result.returncode, result.stdout, result.stderr) != expected:
+        raise ValueError(f"expected {expected!r}, got {result!r}")
 
 
 def suite(qq, old, root, runner):
     wide = root / "wide.qq"
     wide.write_text(WIDE, encoding="utf-8")
-    plain = build(qq, wide, root / "plain", "--release")
+    native_x64 = direct_runner("x86_64-linux", ROOT) == ()
+    probe = build_probe(qq, ROOT, root, compiler_env(), direct=native_x64)
+    plain = root / "plain"
+    replay_receipt(qq, probe, TARGET, wide, plain, compiler_env(), cwd=ROOT)
+    verified_count = 1
     for n in range(1, 6):
         reason = "0x10 (div0)" if n == 5 else "0x05 (bounds)"
         expect(runner, plain, n, f"qq trap {reason} at wide.qq:{n+1}\n")
     if old:
         baseline = build(old, wide, root / "before", "--release")
         stripped = build(qq, wide, root / "stripped", "--release", "--strip-traps")
-        assert baseline.read_bytes() == stripped.read_bytes()
+        if baseline.read_bytes() != stripped.read_bytes():
+            raise ValueError("stripped release image differs from the old compiler")
         expect(runner, build(old, wide, root / "before", "-g"), 1, "qq trap 0x05\n")
 
-    native_x64 = direct_runner("x86_64-linux", ROOT) == ()
-    probe = build_probe(qq, ROOT, root, compiler_env(), direct=native_x64)
-    verified_count = 0
     for name, source in (("wide", WIDE), ("lanes", LANES), ("cleanup", CLEANUP), ("worker", WORKER),
                          ("frame", FRAME), ("post", POST), ("init", INIT)):
         src = root / f"{name}.qq"
@@ -133,10 +123,13 @@ def suite(qq, old, root, runner):
         for release in (False, True):
             flags = ("--release",) if release else ()
             ordinary = build(qq, src, root / name, "-g", *flags)
-            exe = verified_debug_build(qq, src, root / "verified", probe, release)
+            exe = root / "verified"
+            build_receipt(qq, probe, TARGET, src, exe, compiler_env(), release=release, debug=True, cwd=ROOT)
             image = exe.read_bytes()
-            assert image == ordinary.read_bytes(), (name, flags)
-            assert bytes(root) not in image, (name, flags)
+            if image != ordinary.read_bytes():
+                raise ValueError(f"{name} {flags} verification changed the debug image")
+            if bytes(root) in image:
+                raise ValueError(f"{name} {flags} debug image contains the build directory")
             verified_count += 1
             if name == "wide":
                 for n, reason in enumerate((
@@ -171,7 +164,7 @@ def suite(qq, old, root, runner):
                 expect(runner, exe, 2, "", "body\ncleanup\n")
             else:
                 expect(runner, exe, 1, "qq trap 0x02 (req)\n  in init (init.qq:1)\n  in <init> (init.qq:2)\n")
-    print(f"PASS {TARGET} debug traps with {' '.join(runner) or 'native execution'} "
+    print(f"PASS {TARGET} release and debug traps with {' '.join(runner) or 'native execution'} "
           f"and {verified_count} replayed verification receipts")
 
 
@@ -180,10 +173,9 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--old-qq", type=Path)
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("receipt checks require Python assertions")
     runner = direct_runner(TARGET, ROOT)
-    assert runner is not None, "requires AArch64 Linux or qemu-aarch64"
+    if runner is None:
+        parser.error("requires AArch64 Linux or qemu-aarch64")
     with tempfile.TemporaryDirectory(prefix="qq_a64_traps_") as temp:
         suite(args.qq.resolve(), args.old_qq.resolve() if args.old_qq else None, Path(temp), runner)
 
