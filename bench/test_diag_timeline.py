@@ -353,6 +353,21 @@ def projected(binary, wd):
     require(implicit["timeline"] == events((MOVE, 10, 2), (CONFLICT, 10, 2)), implicit)
 
 
+def moved_arguments(binary, wd):
+    # Named arguments reverse the owners. Each use needs the history of its own value.
+    (wd / NAME).write_text("""struct H: n uint
+H.close(): _=n
+pair(a,b H) { a.close(); b.close() }
+f(h,g H) { k=h; m=g; pair(b=g,a=h) }
+""", encoding="utf-8")
+    expected = [events((OWNER, 4, 5), (MOVE, 4, 19), (CONFLICT, 4, 29)),
+                events((OWNER, 4, 3), (MOVE, 4, 14), (CONFLICT, 4, 33))]
+    for flags in ((), (CUTOVER,)):
+        rows = json.loads(run(binary, wd, NAME, "--json", *flags).stdout)["errors"]
+        require([r["timeline"] for r in rows] == expected, rows)
+        require(all(r["code"] == "E123" and r.get("help") for r in rows), rows)
+
+
 def arguments(binary, wd):
     (wd / NAME).write_text(ARGUMENTS)
     rows = errors(binary, wd)
@@ -531,6 +546,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-timeline-", dir=Path.cwd()) as folder:
         for binary in (args.qqc.resolve(), args.qq.resolve()):
+            moved_arguments(binary, Path(folder))
             causal_sites(binary, Path(folder))
             projected(binary, Path(folder))
             arguments(binary, Path(folder))
