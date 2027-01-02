@@ -443,31 +443,10 @@ pkg refine_empty_vector(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp):
   n++
  st.deps.truncate(n)
 
-// A pointer can mutate through its owner only while both hold the same live backing.
-pkg active_owner(st const *ScfgState,key uint) uint:
- if st.saturated||key==NO||key!=key_root_only(key): return NO
- owner=NO
- for d in st.deps:
-  if d.place!=key||d.kind!=3: continue
-  if owner!=NO||d.gen!=0||d.flags!=0||d.storage_place!=0: return NO
-  owner=d.target
- if key_root_kind(owner)!=SC_ROOT_LOCAL||key_root_only(owner)!=owner: return NO
- shared=false
- for d in st.deps:
-  if d.place!=owner&&(d.place!=key||d.kind==3): continue
-  if d.kind!=0||d.gen!=0||d.flags!=0||d.storage_place!=0||(d.target & (1<<52))!=0: return NO
-  other=if d.place==key: owner else: key
-  found=false
-  for pair in st.deps:
-   if pair.place==other&&pair.kind==0&&pair.target==d.target:
-    found=true
-    break
-  if !found: return NO
-  shared=true
- if shared: owner else: NO
+import scfg_owner_path
 
 // Resolve the pointer used directly as a receiver or as the base of a field.
-pkg projected_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,recv uint,prefix uint=NO) uint uses alloc:
+pkg projected_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,recv uint,prefix uint=NO,epoch ?*ScfgDep=none) uint uses alloc:
  if st.saturated||st.deps.len==0||recv>=sm.einfo.len: return NO
  kind=sm.ctx.exprs[recv].kind
  base=recv
@@ -493,6 +472,26 @@ pkg projected_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,recv uint,prefi
    if source==NO: return NO
    break
  if prefix!=NO&&key!=prefix: return NO
- owner=active_owner(st,key)
+ owner=scfg_owner_path.active_owner(st,key,epoch)
  if source!=NO&&source!=owner: return NO
  if owner!=NO&&scfg_ptr_index.owner_pointer(sm,scfg_partial.local_owner_type(cfg,owner),ptr): owner else: NO
+
+_projected_backing(sm *Sema,cfg const *Scfg,st *ScfgState,id,key uint,sp ScfgSpan) bool uses alloc:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||id>=sm.einfo.len||sm.einfo[id].rk!=RK_FIELD: return false
+ epoch=ScfgDep{target=NO}
+ owner=projected_owner(sm,cfg,st,id,key,&epoch)
+ if owner==NO: return false
+ ptr=sm.einfo[sm.ctx.exprs[id].a].ty
+ scfg_owner_path.write(sm,cfg,st,key,owner,sm.tys[ptr].a,epoch,sp)
+
+pkg projected_store(sm *Sema,cfg const *Scfg,st *ScfgState,prefixes const *Vec<scfg_ptr_index.ScfgPointerPrefix>,field ScfgProjection,sp ScfgSpan) bool uses alloc:
+ if prefixes.len!=1||field.kind!=SC_PROJ_FIELD: return false
+ p=prefixes[0]
+ p.exact&&!p.direct&&!p.conditional&&_projected_backing(sm,cfg,st,field.origin_expr,p.key,sp)
+
+// A method on an inline field can change its backing. A pointer field may
+// reach a different allocation and needs all the usual receiver keys.
+pkg projected_receiver(sm *Sema,cfg const *Scfg,st *ScfgState,id,key uint,keys const *Vec<uint>,sp ScfgSpan) bool uses alloc:
+ if keys.len<2||key!=keys[0]||key==NO||key_field_tag(key)==0||(key & (1<<52))!=0||id>=sm.einfo.len: return false
+ ty=sm.einfo[id].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&_projected_backing(sm,cfg,st,id,key_root_only(key),sp)

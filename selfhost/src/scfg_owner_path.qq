@@ -1,0 +1,104 @@
+/// Resolve a pointer's live owner and the enclosing address retained by a projected owner.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
+import scfg_ptr_index;import scfg_typed_path;import scfg_call_util;import scfg_partial
+
+// A pointer can mutate through its owner only while both hold the same live backing.
+pkg active_owner(st const *ScfgState,key uint,epoch ?*ScfgDep=none) uint:
+ if st.saturated||key==NO||key!=key_root_only(key): return NO
+ owner=NO
+ for d in st.deps:
+  if d.place!=key||d.kind!=3: continue
+  if owner!=NO||d.gen!=0||d.flags!=0||d.storage_place!=0||d.storage_tail!=0: return NO
+  owner=d.target
+ if owner==key||key_root_kind(owner)!=SC_ROOT_LOCAL||key_root_only(owner)!=owner: return NO
+ shared=false
+ for d in st.deps:
+  if d.place!=owner&&(d.place!=key||d.kind==3): continue
+  if d.kind!=0||d.gen!=0||d.storage_place!=0||d.storage_tail!=0||saturated_path(d.target)||(d.target & (1<<52))!=0: return NO
+  if d.flags!=0:
+   if d.flags!=4: return NO
+   if e=epoch:
+    if d.place==owner:
+     if e.target!=NO: return NO
+     *e=d
+   else: return NO
+  other=if d.place==key: owner else: key
+  found=false
+  for pair in st.deps:
+   if pair.place==other&&pair.kind==0&&pair.flags==d.flags&&pair.target==d.target:
+    if epoch!=none&&pair.origin!=d.origin: return NO
+    found=true
+    break
+  if !found: return NO
+  if dep_physical(d): shared=true
+ if e=epoch: if e.target==NO: return NO
+ if shared: owner else: NO
+
+// The epoch names a pointer field in the receiver that supplied the owner.
+// Match the entire receiver path, including its single load from a const pointer.
+_enclosing(sm *Sema,cfg const *Scfg,st const *ScfgState,epoch ScfgDep,outer uint) uint:
+ tag=key_field_tag(epoch.target)
+ if tag==0: return NO
+ path=parent_tag(tag)<<24
+ if path==0: return NO
+ receiver=outer|path
+ i=st.current_op
+ if i>cfg.ops.len: return NO
+ while i>0:
+  i--
+  op=cfg.ops[i]
+  if op.kind!=SC_CALL||op.span!=epoch.origin||place_key(cfg,op.place)!=receiver: continue
+  id=scfg_call_util.call_receiver_expr(sm,op)
+  p=scfg_typed_path.typed_expr_place(sm,cfg.fn_id,id)
+  if p.path.unknown||p.address||p.local==NO||p.path.loads!=1||p.path.key!=path: return NO
+  if local_root_key(sm,cfg.fn_id,p.local)!=outer: return NO
+  t=sm.einfo[id].ty
+  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT: return NO
+  s=sm.structs[sm.tys[t].a]
+  last=last_field(tag)
+  if last>=s.f_n: return NO
+  ft=sm.sfields[s.f_s+last].ty
+  if ft>=sm.tys.len||!sm.is_ptr(ft): return NO
+  while id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_FIELD: id=sm.ctx.exprs[id].a
+  if id>=sm.einfo.len: return NO
+  ptr=sm.einfo[id].ty
+  if ptr>=sm.tys.len||!sm.is_const_ptr(ptr): return NO
+  return sm.tys[ptr].a
+ NO
+
+// An inherited root records the lifetime of the enclosing allocation. Its
+// field numbers are unrelated to those of the payload behind the pointer.
+pkg write(sm *Sema,cfg const *Scfg,st *ScfgState,key,owner,payload uint,epoch ScfgDep,sp ScfgSpan) bool uses alloc:
+ outer=key_root_only(epoch.target)
+ if key_root_kind(outer)!=SC_ROOT_LOCAL||outer==owner||outer==key: return false
+ if st.is_addressed(outer)||st.is_addressed(key)||st.is_addressed(owner): return false
+ backing=ScfgDep{target=NO}
+ for d in st.deps:
+  if d.place!=outer: continue
+  if backing.target!=NO||d.kind!=0||d.gen!=0||d.flags!=0||d.storage_place!=0||d.storage_tail!=0: return false
+  backing=d
+ storage=backing.target
+ if key_root_kind(storage)!=SC_ROOT_LOCAL||storage!=key_root_only(storage)||storage==outer||storage==owner||storage==key: return false
+ if st.is_addressed(storage)||scfg_partial.local_owner_type(cfg,storage)==NO: return false
+ target=copy_dep_place(epoch.target,storage,outer)
+ if target==NO||saturated_path(target)||(target & (1<<52))!=0: return false
+ parent=false;field=false
+ for d in st.deps:
+  root=key_root_only(d.place)
+  if root==storage||((root==key||root==owner||root==outer)&&root!=d.place): return false
+  if d.place!=owner||d.flags==4: continue
+  if d.target==storage&&d.origin==backing.origin: parent=true
+  elif d.target==target&&d.origin==epoch.origin: field=true
+  else: return false
+ if !parent||!field: return false
+ ty=_enclosing(sm,cfg,st,epoch,outer)
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ fuel=512
+ use seen=vec.new<uint>()
+ if scfg_ptr_index.contains_record(sm,payload,ty,&fuel,&seen): return false
+ use saved=vec.new<uint>()
+ saved.push(owner);saved.push(outer)
+ // A payload projection can also appear under the inherited root. Keep
+ // all its observers subject to the write, including intermediate copies.
+ st.invalidate_deps_on_except(storage,key,sp,false,NO,&saved)
+ true

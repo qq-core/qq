@@ -12,6 +12,53 @@ from test_scfg_cutover_gate import ROOT, check
 from test_scfg_named_local_view import REPAIR
 
 
+def projected_owner_cases():
+    # The payload and its enclosing record use separate field numbers.
+    prefix = """import std/par
+import std/vec
+struct Batch: rows vec.Vec<uint>,serial uint
+struct Frame: gate par.SharedLock<Batch>,revision uint
+sample(input par.Shared<Frame>) uint uses alloc sync:
+ handle=input.clone()
+ frame=handle.as_ref()
+ guard=frame.gate.lock()
+ writer=guard.as_mut()
+"""
+    assign = " writer.serial=7\n"
+    grow = " writer.rows.reserve(16)\n"
+    end = " guard.close()\n frame.revision\n"
+    yield "projected_assign", prefix + assign + end, None
+    yield "projected_grow", prefix + grow + end, None
+    yield "projected_slice", prefix + " view=writer.rows.as_slice()\n" + grow + """ size=view.len
+ guard.close()
+ size+frame.revision
+""", ("E130", 12, 7)
+    yield "projected_guard_closed", prefix + assign + """ guard.close()
+ writer.serial
+""", ("E130", 12, 2)
+    yield "projected_handle_closed", prefix + grow + """ guard.close()
+ handle.close()
+ frame.revision
+""", ("E130", 13, 2)
+    yield "projected_nested", """import std/par
+import std/vec
+struct Store<T>: items vec.Vec<T>
+Store<T>.grow() uses alloc: items.reserve(16)
+struct Batch: serial uint,rows Store<uint>
+struct Layer: gate par.SharedLock<Batch>
+struct Frame: revision uint,layer Layer
+sample(input par.Shared<Frame>) uint uses alloc sync:
+ handle=input.clone()
+ frame=handle.as_ref()
+ guard=frame.layer.gate.lock()
+ writer=guard.as_mut()
+ prev=frame.revision
+ writer.rows.grow()
+ guard.close()
+ prev+frame.revision
+""", None
+
+
 def cases():
     prefix = """mut tally=0 as uint
 struct View: field *uint
@@ -282,6 +329,8 @@ sample() uint uses alloc state:
  guard.close()
  batch.len
 """, ("E130", 18, 2)
+
+    yield from projected_owner_cases()
 
     fields = ",".join(f"n{i}" for i in range(64))
     values = ",".join(map(str, range(64)))

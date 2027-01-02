@@ -386,6 +386,7 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
   use candidate=scfg_ptr_index.pointer_prefixes(sm,cfg,old,oe,dst_root,ps_s,offset)
   if candidate.len!=0: mem.swap(&prefixes,&candidate)
  if prefixes.len==0: return
+ if is_sc&&!compound&&offset+1==ps_n&&scfg_assign.projected_store(sm,cfg,st,&prefixes,cfg.projections[ps_s+offset],op.span): return
  use aliases=vec.new<WriteAlias>()
  for prefix in prefixes:
   if prefix.direct:
