@@ -1,6 +1,6 @@
 /// Parse package commands and resolve the current project.
 
-import pkg_graph;import pkg_link;import pkg_lock.*;import pkg_manifest.*;import pkg_manifest_edit;
+import pkg_graph;import pkg_link;import pkg_lock.*;import pkg_manifest.*;import std/toml
 import pkg_semver;import pkg_vendor;import pkg_workspace;import pool.*
 
 _print_err(msg str,as_json bool) int uses io alloc: pkg_cache.print_err(msg,as_json,1)
@@ -102,18 +102,82 @@ _prune_pins(sp *Pool,root,project str,deps const *Vec<Dep>,pins *Vec<LockedPkg>,
   i--
   if !keep.has(pins[i].name) {rm=pins.swap_remove(i);_=rm.name}
 
+_dep_value(sp *Pool,d Dep) str uses alloc:
+ sb=str.buf_new()
+ if d.kind!=SPEC_VER: sb.push(if d.kind==SPEC_PATH: "{ path = " elif d.kind==SPEC_GIT: "{ git = " else: "{ url = ")
+ json.push_str(&sb,d.val)
+ if d.kind==SPEC_GIT {sb.push(", rev = ");json.push_str(&sb,d.rev)}
+ if d.kind!=SPEC_VER: sb.push(" }")
+ take_toml(sp,&sb)
+
+// Replacements use the input index in added. Insert new names in merged dependency order.
+_render_deps(sp *Pool,text str,deps,added const *Vec<Dep>,dev bool,changed *map.StrMap,err *str) str uses alloc mem:
+ section=if dev: "dev-deps" else: "deps"
+ lines=str.split_byte(text,'\n')
+ cr=if str.contains(text,"\r\n"): "\r" else: ""
+ final_eol=lines[lines.len-1].len==0
+ if final_eol: lines.truncate(lines.len - 1)
+ elif cr.len>0: lines[lines.len-1]=join2(sp,lines[lines.len-1],cr)
+ keys=vec.new<str>()
+ ds=ast.NO;de=lines.len;skip=ast.NO
+ doc=toml.parse(text) !_ { *err="bad_manifest";return ""}
+ for item..doc.len():
+  i=doc.line(item) - 1
+  if doc.kind(item)!=toml.TK_KV:
+   if ds!=ast.NO {de=i;break}
+   if doc.section(item)==section: ds=i
+  elif ds!=ast.NO:
+   k=doc.key(item)
+   while keys.len < i - ds - 1: keys.push("")
+   keys.push(k)
+   if j=changed.get(k):
+    if j==ast.NO: skip=i
+    else:
+     raw=lines[i];bare=str.trim_right(strip_comment(raw))
+     eq=find_eq(bare) else { *err="bad_dep_line";return ""}
+     start=bare.len - str.trim_left(bare[eq+1..]).len
+     lines[i]=join3(sp,raw[..start],_dep_value(sp,added[j]),raw[bare.len..])
+    _=changed.remove(k)
+ while ds!=ast.NO&&keys.len < de - ds - 1: keys.push("")
+ if ds==ast.NO:
+  if changed.len==0: return text
+  ds=lines.len;lines.push(join3(sp,"[",section,if cr.len>0: "]\r" else: "]"));de=lines.len
+ end=de
+ while end > ds+1&&(end - 1==skip||str.trim(lines[end - 1]).len==0): end--
+ sb=str.buf_with_cap(text.len)
+ for i..ds: sb.push_line(lines[i])
+ // Keep the header when it is the only table and there are no other keys.
+ if end > ds+1||changed.len > 0||(de==lines.len&&doc.len() > 0&&doc.line(0)==ds+1):
+  sb.push_line(lines[ds])
+  j=ds+1
+  if changed.len>0:
+   for d in deps:
+    if !changed.has(d.name): continue
+    while j < end:
+     key=keys[j-ds-1]
+     if key.len > 0&&str.cmp(d.name,key) < 0: break
+     sb.push_line(lines[j]);j++
+    sb.push(d.name);sb.push(" = ")
+    sb.push(_dep_value(sp,d));sb.push_line(cr)
+  for i in j..de: if i!=skip: sb.push_line(lines[i])
+ for i in de..lines.len: sb.push_line(lines[i])
+ if !final_eol&&sb.len>0:
+  sb.truncate(sb.len-1)
+  if str.ends_with(sb.as_str(),"\r"): sb.truncate(sb.len-1)
+ sp.take(&sb)
+
 // Resolve the exact bytes that would be published, including during a dry run.
-_save_deps(sp *Pool,root,lock str,has_lock bool,project *pkg_workspace.Project,add,dev bool,changed *map.StrMap,
- refresh const *map.StrMap,pins *Vec<LockedPkg>,dry,has_allow bool,
+_save_deps(sp *Pool,root,lock str,has_lock bool,project *pkg_workspace.Project,added const *Vec<Dep>,
+ dev bool,changed *map.StrMap,refresh const *map.StrMap,pins *Vec<LockedPkg>,dry,has_allow bool,
  allow_mask uint) pkg_resolve.ResOut uses io alloc mem state:
  err=""
  resolved=vec.new<Dep>();policy=pkg_policy.Policy{}
  if !project.collect(sp,root,&resolved,&err,&policy): return pkg_resolve.ResOut{err=err}
  deps=if dev: &project.dev else: &project.deps
- if add&&has_lock:
+ if added.len>0&&has_lock:
   start=project.first+(if dev: project.deps.len else: 0)
   _prune_pins(sp,root,project.dir,&resolved,pins,start,start+deps.len,refresh)
- after=pkg_manifest_edit.render_deps(sp,project.text,deps,dev,changed,&err)
+ after=_render_deps(sp,project.text,deps,added,dev,changed,&err)
  if err.len>0: return pkg_resolve.ResOut{err=err}
  manifest=pkg_publish.Edit{path=pkg_cache.join_raw(sp,project.dir,"qq.toml") before=project.text after present=true}
  ro=pkg_resolve.resolve_all(sp,root,&policy,&resolved,pins,has_lock,true,true,edit=&manifest)
@@ -160,7 +224,7 @@ _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,
     d.val=pkg_workspace.rebase(sp,dir,from,d.val,&err)
     if d.val.len==0: return _print_err(err,as_json)
    if changed.has(d.name): return _print_err(join2(sp,"dup_dep:",d.name),as_json)
-   changed.set(d.name,ast.NO)
+   changed.set(d.name,added.len)
    if has_l&&!_repeats_exact_pin(sp,deps,&pins,d): refresh.set(d.name,1)
    added.push(d)
   i=deps.len
@@ -168,7 +232,7 @@ _edit(sp *Pool,root,dir str,pos *Vec<str>,add,dev bool,alias str,
    i--
    if changed.has(deps[i].name): _=deps.swap_remove(i)
   merge_deps(sp,deps,&added)
- ro=_save_deps(sp,root,lock,has_l,&project,add,dev,&changed,&refresh,&pins,dry,has_allow,allow_mask)
+ ro=_save_deps(sp,root,lock,has_l,&project,&added,dev,&changed,&refresh,&pins,dry,has_allow,allow_mask)
  if !ro.ok: return _print_err(ro.err,as_json)
  if !add:
   if as_json:
