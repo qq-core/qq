@@ -15,7 +15,7 @@
 
  rows=total.into_entries()
  rows.sort_by_key(|a|a.0)
- out=Buf{}
+ out=bufio.writer_stdout()
  for path,samples in rows.into_iter():
-  out.push(f"{path}\t{samples}\t{own.get(path) ?? 0}\n")
- io.write_stdout(out.as_str())?
+  out.write_str(f"{path}\t{samples}\t{own.get(path) ?? 0}\n")?
+ out.flush()?
