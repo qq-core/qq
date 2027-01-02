@@ -3,9 +3,8 @@ import prs.*;import tok.*
 pkg unexpected_token_hint(p const *Parser,in_statement bool) ?str:
  // After an inline handler the dot can still belong to the successful result.
  if (p.at(TK_DOT)&&p.pos>=2&&p.toks[p.pos-2].kind==TK_FAIL&&p.toks[p.pos-1].kind==TK_IDENT
-  &&p.peek_kind(1)==TK_IDENT&&p.peek_kind(2)==TK_LPAREN&&!p.toks[p.pos+2].ws
-  &&p.toks[p.pos-2].line==p.toks[p.pos+2].line):
-  return " (use an error tag after 'fail', as in 'fail tag(helper.value())')"
+  &&p.peek_kind(1)==TK_IDENT&&p.toks[p.pos-2].line==p.toks[p.pos+1].line):
+  return " (use a tag without a module prefix, as in 'fail bad' or 'fail bad(helper.value())')"
  if in_statement&&_catch_all_after_group(p):
   return " (put the catch-all last inside 'catch { tag: ..., _: ... }')"
  if (in_statement&&p.at(TK_BANG)&&p.peek_kind(5)==TK_LBRACE&&_bound_tag(p,p.pos+1)

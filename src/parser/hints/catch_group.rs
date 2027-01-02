@@ -5,10 +5,9 @@ pub(super) fn unexpected_token_hint(p: &Parser<'_>, in_statement: bool) -> Optio
     // After an inline handler the dot can still belong to the successful result.
     if p.at(&Dot) && p.pos >= 2 && p.tokens[p.pos - 2].kind == Fail
         && matches!(p.tokens[p.pos - 1].kind, Ident(_)) && matches!(p.peek(1).kind, Ident(_))
-        && p.peek(2).kind == LParen && !p.peek(2).ws_before
-        && !p.tokens[p.pos - 1..=p.pos + 2].iter().any(|t| t.nl_before)
+        && !p.tokens[p.pos - 1..=p.pos + 1].iter().any(|t| t.nl_before)
     {
-        return Some(" (use an error tag after 'fail', as in 'fail tag(helper.value())')");
+        return Some(" (use a tag without a module prefix, as in 'fail bad' or 'fail bad(helper.value())')");
     }
     if in_statement && catch_all_after_group(p) {
         return Some(" (put the catch-all last inside 'catch { tag: ..., _: ... }')");

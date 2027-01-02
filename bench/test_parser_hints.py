@@ -221,13 +221,16 @@ EMPTY_HANDLER = ("empty parentheses do not yield a value. "
                  "Use '{}' if discarding the call result, or provide a fallback value")
 
 
+QUALIFIED_TAG = "unexpected '.' in statement (use a tag without a module prefix, as in 'fail bad' or 'fail bad(helper.value())')"
+
+
 def empty_failure_payload(compilers, source):
     guard = "guard(ok bool) uint!bad(uint):\n"
     message = "expected a payload inside '()'. Omit '()' for an error without a payload"
     implicit = "omit '()' for an error without a payload, or write 'else fail tag(value)'"
-    qualified = "unexpected '.' in statement (use an error tag after 'fail', as in 'fail tag(helper.value())')"
     cases = (
-        ("read() uint!bad:\n fail api.value(1)\nmain(): _=()\n", [(2, 10, qualified), (3, 11, EMPTY_EXPRESSION)]),
+        ("read() uint!bad:\n fail api.bad\n", [(2, 10, QUALIFIED_TAG)]),
+        ("read() uint!bad:\n fail api.value(1)\nmain(): _=()\n", [(2, 10, QUALIFIED_TAG), (3, 11, EMPTY_EXPRESSION)]),
         ("read() uint!bad(uint): fail bad()\nmain() uint:\n _=()\n 0\n",
          [(1, 32, message), (3, 4, EMPTY_EXPRESSION)]),
         (guard + " ok else fail bad( )\n 7\n", [(2, 18, message)]),
@@ -249,7 +252,8 @@ def empty_failure_payload(compilers, source):
     controls = (
         ("read() uint!bad: fail bad\nguard(ok bool) uint!bad:\n ok else bad\n 7\n", 0, []),
         ("struct Item: n uint\nItem.value() uint: n\nread() Item!lost: Item{1}\n"
-         "f() uint!bad: read() !lost: fail bad.value()\n", 0, []),
+         "f() uint!bad: read() !lost: fail bad.value()\n"
+         "g() uint!bad: read() !lost: fail bad.n\n", 0, []),
         ("read() uint!bad(uint): fail bad(1)\n" + guard + " ok else fail bad(0)\n 7\n", 0, []),
         (guard + " ok else bad(1)\n 7\n", 1,
          [("E018", 2, 10, "a guard with a payload requires 'else fail tag(value)'")]),
@@ -321,7 +325,7 @@ def optional_value_else(compilers, source):
         (default + "f(x bool, d Default) uint: if x: 1 else d.value\n", 1,
          [("E010", 2, 36, "write 'else: ...' or 'else { ... }' for the other branch")]),
         (default + "f(x ?uint, d Default) uint!bad:\n out = x else fail d.bad\n out\n", 1,
-         [("E010", 3, 21, "unexpected '.' in statement")]),
+         [("E010", 3, 21, QUALIFIED_TAG)]),
     )
     for flags in ((), ("--safety-cfg-cutover",)):
         for text, line, col in invalid:
