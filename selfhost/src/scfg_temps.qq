@@ -5,13 +5,13 @@ import scfg_liveness;import scfg_table_value;import safety_util;import std/vec
 _SC_MULTI=NO - 1
 
 // Lowering numbers generated values consecutively above the AST expression IDs.
-_mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint,pin bool=false):
+_mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint,on_split uint=_SC_MULTI):
  if pid>=cfg.places.len: return
  p=cfg.places[pid]
  if p.root_kind!=SC_ROOT_TEMP||p.root<base||p.root-base>=blocks.len: return
  i=p.root-base
- if pin||block==NO||blocks[i]==NO: blocks[i]=NO
- elif blocks[i]!=0&&blocks[i]!=block: blocks[i]=_SC_MULTI
+ if block==NO||blocks[i]==NO: blocks[i]=NO
+ elif blocks[i]!=0&&blocks[i]!=block: blocks[i]=on_split
  else: blocks[i]=block
 
 pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
@@ -22,7 +22,7 @@ pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
   op=cfg.ops[i];block=op.block+1
   // Alias checks can query a computed pointer by its root result key. A field
   // initializer carries the operand type on a different place.
-  ptr=op.dst!=NO&&op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].ty<sm.tys.len&&sm.tys[sm.einfo[op.origin_expr].ty].kind==K_PTR
+  ptr=op.dst!=NO&&pointer_expr(sm,op.origin_expr)
   if ptr:
    key=place_key(cfg,op.dst)
    ptr=key==key_root_only(key)
@@ -41,11 +41,8 @@ pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
    if ex.kind==EK_ADDROF:
     scratch.clear()
     src=indexed_source(sm,cfg,i,ex.a,&scratch)
-    if src<cfg.places.len:
-     p=cfg.places[src]
-     if p.root_kind==SC_ROOT_TEMP&&p.root>=base&&p.root-base<blocks.len:
-      j=p.root-base
-      blocks[j]=if blocks[j]!=0&&blocks[j]!=block: NO else: block
+    // An indexed source used across blocks must stay live.
+    _mark_temp(cfg,&blocks,base,src,block,NO)
   if op.kind==SC_CALL&&op.subkind==5: _mark_temp(cfg,&blocks,base,op.aux,block)
   if op.kind in SC_CALL,SC_UNINIT&&op.aux<cfg.values.len:
    for j..op.target:
