@@ -33,7 +33,7 @@ struct XGen:
  hc_v uint[4]
  hc_r byte[4]
  has_trap,need_chkstk,need_hs,need_cap,need_fs_at,need_crc_str,release,unchecked,debug,compact,bare_trap bool
- is_win,is_raw,frameless,is_lf,uses_r89,has_frame_temp,counters bool
+ is_win,is_raw,calls_extern,frameless,is_lf,uses_r89,has_frame_temp,counters bool
  err str
  loc_off, loc_ty, loc_reg, loc_wt, sc_s, sc_e, sc_cpts, sc_r89, sp_ptr, sp_len, iter_idx, ro_f_bits, ro_f_off Vec<uint>
  loc_nopin, sc_spb, loc_xreg, ro_f_nb Vec<byte>
@@ -87,6 +87,8 @@ _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
   if imp.fids_n > 0 && !r.fn_live[g.sm.tids[imp.fids_s]] { g.vtbl_off.push(ast.NO); continue }
   goff=pool.align_u(goff,8);g.vtbl_off.push(goff);goff+=imp.fids_n*8
  g.a.need_signal=!g.is_win&&!g.is_raw&&r.installs_signal
+ g.calls_extern=!g.is_raw&&r.calls_extern
+ if g.is_win&&g.calls_extern: g.extern_types.seen.grow_zeros(g.sm.tys.len)
  g.glob_sz = goff
  consts.intern_const_arrs(g.sm, &r.ca_live, &g.ro, &g.ca_off)
  raw_hdr = g.a.code.len; raw_fx = g.a.fixes.len; nf = g.sm.fns.len
@@ -150,7 +152,6 @@ pkg patch_windows(g *XGen,rpos *Vec<uint>,chk uint,lay const *pe.PeLayout) bool:
 emit_windows_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  link ?const *pkg_link.Direct) X64Out uses io alloc mem:
  use g=_init_gen(sm,release,true,false,unchecked)
- if sm.externs.len>0: g.extern_types=ffi_ty.types(sm,false)
  _emit_reach_fns(&g,entry,is_test)
  if g.err.len>0: return _err_out(g.err)
  main_pos=x64_entry.emit_main(&g,entry,is_test)

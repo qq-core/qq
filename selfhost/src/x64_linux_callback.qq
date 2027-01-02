@@ -11,7 +11,7 @@ pkg const FX_CALLBACK_FRAME=18
 pkg const TRACE_SKIP=0xffffffff
 
 pkg needs_adapter(g *XGen,t Ty,entry bool=false) bool uses alloc mem:
- if g.is_raw||g.sm.externs.len==0: return false
+ if !g.calls_extern: return false
  if !ffi_ty.scalar_callback(g.sm,t): return !g.is_win&&ffi_ty.linux_record(g.sm,t)
  if g.sm.is_float(t.c): return true
  for i..t.b:
@@ -157,7 +157,7 @@ _entry(g *XGen,fid uint) uint uses alloc mem:
 // Resolve after code folding. A function has one callback address even
 // when its ordinary body shares bytes with another function.
 pkg resolve(g *XGen) bool uses alloc mem:
- if g.sm.externs.len==0: return true
+ if !g.calls_extern: return true
  use entries=vec.new<uint>()
  for i..g.a.fixes.len:
   fx=g.a.fixes[i]
@@ -170,7 +170,7 @@ pkg resolve(g *XGen) bool uses alloc mem:
 
 pkg symbols(g const *XGen,sp *pool.Pool) Vec<elf64.Sym> uses alloc mem:
  out=vec.new<elf64.Sym>()
- if g.sm.externs.len!=0:
+ if g.calls_extern:
   for fx in g.a.fixes:
    if fx.kind==FX_CALLBACK_RANGE:
     out.push(elf64.Sym{name=pool.join_u(sp,"__qq_callback$",fx.off) off=fx.off size=fx.a})

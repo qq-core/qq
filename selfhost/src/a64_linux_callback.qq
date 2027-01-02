@@ -9,7 +9,7 @@ pkg const FX_TEXTADDR=15
 
 // Run after compaction and before the linker replaces extern IDs with import IDs.
 pkg prepare(g *AGen,trace bool) bool uses alloc mem:
- if g.sm.externs.len==0: return true
+ if !g.c_callbacks: return true
  use types=ffi_ty.Types{}
  use seen=vec.zeros<bool>(g.sm.externs.len)
  has_extern=false

@@ -96,7 +96,7 @@ pkg norm_scalar(g *AGen,rd,ty uint):
 // Darwin can resolve C function pointers at runtime even without an extern declaration.
 // Only the declared result width is defined on return from a C call.
 pkg norm_indirect_result(g *AGen,callee_kind,ty uint):
- if !g.is_raw&&callee_kind==K_FNPTR&&(!g.is_linux||g.sm.externs.len!=0): norm_scalar(g,0,ty)
+ if !g.is_raw&&callee_kind==K_FNPTR&&(!g.is_linux||g.c_callbacks): norm_scalar(g,0,ty)
 
 _finish(g *AGen,ty,dst,slot uint,v Value):
  if v.scalar:

@@ -4,7 +4,7 @@ import x64_asm.*
 import x64_ext_call: FX_ELF_EXT
 
 pkg x64_imports(g *x64_gen.XGen,libs const []str,threads *linux_pthread.Plan) uint uses alloc:
- if g.sm.externs.len==0&&libs.len==0: return NO
+ if !g.calls_extern&&libs.len==0: return NO
  use seen=map.str_new()
  for i..g.a.fixes.len:
   fx=g.a.fixes[i]

@@ -17,7 +17,7 @@ pkg callback(g *AGen,start uint,tail bool,frame uint=16) uses alloc:
 
 pkg callback_symbols(g const *AGen,sp *pool.Pool) Vec<elf64.Sym> uses alloc mem:
  out=vec.new<elf64.Sym>()
- if g.sm.externs.len!=0:
+ if g.c_callbacks:
   for fx in g.a.fixups:
    if fx.kind==_CALLBACK:
     off=fx.a*4

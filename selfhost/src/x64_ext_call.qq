@@ -94,7 +94,7 @@ pkg move_scalar(g *XGen,rd,src,ty uint) uses alloc:
 // A C callee may leave the bits above a narrow result unspecified.
 pkg finish_indirect(g *XGen,kind,ty uint,hidden bool,dst uint) uses alloc:
  if hidden: fp_addr(g,RAX,dst)
- elif !g.is_raw&&kind==K_FNPTR&&g.sm.externs.len!=0: move_scalar(g,RAX,RAX,ty)
+ elif g.calls_extern&&kind==K_FNPTR: move_scalar(g,RAX,RAX,ty)
 
 _result(g *XGen,ty,dst,tmp uint,shape Shape):
  if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)

@@ -4,7 +4,7 @@ import a64_linux.*;import a64_asm.*;import ast: NO
 _error(err str) LinkOut: LinkOut{ok=false =err buf=str.buf_new()}
 
 _imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
- if g.sm.externs.len==0&&libs.len==0: return NO
+ if !g.c_callbacks&&libs.len==0: return NO
  use seen=map.str_new()
  for i..g.a.fixups.len:
   fx=g.a.fixups[i]

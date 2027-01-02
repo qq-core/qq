@@ -9,7 +9,7 @@ _arg_bridge(sm const *Sema,ty,pos uint,linux bool) bool:
  sm.is_float(ty)||(!linux&&pos>=8&&sm.ty_size(ty)<8)
 
 pkg uses_c_abi(g *AGen,t Ty) bool:
- if g.is_raw||g.sm.externs.len==0: return false
+ if !g.c_callbacks: return false
  if !ffi_ty.scalar_callback(g.sm,t): return g.is_linux&&ffi_ty.linux_record(g.sm,t)
  if g.sm.is_float(t.c): return true
  for i..t.b:

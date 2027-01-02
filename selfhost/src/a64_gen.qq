@@ -11,7 +11,7 @@ struct AGen:
  sm *tys.Sema
  a Asm
  dyn elf_dyn.Image
- counters bool
+ counters,c_callbacks bool
  ro Buf; ro_map map.StrMap
  glob_off, fn_pos, fn_end, ca_off Vec<uint>
  glob_sz, init_pos, init_end, rt_used, cur_fn, sret_off, self_off, arg_sp_off, sret_reg, self_reg, tcur, tmax, tpin, tmp_base, fresh_lo, fresh_hi, n_saved, tco_pos, tco_acc_reg, esp, esp_lim, hc_n, leaf_mask, hwc_off, hwc_reg uint
@@ -60,6 +60,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
   loc_nopin=vec.new<byte>() sc_spb=vec.with_cap<byte>(8) ty_sc=tsc peep_b=pb fn_inl=vec.zeros<byte>(sm.fns.len)
   clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() sroa=vec.with_cap<SroaLoc>(8)
   brks=vec.new<uint>() cnts=vec.new<uint>() scr=vec.with_cap<uint>(64) brs=vec.with_cap<uint>(32) crc_stubs=vec.new<uint>() ep_patches=vec.with_cap<uint>(8) ep_brs=vec.with_cap<uint>(8) trap_brs=vec.with_cap<uint>(wcap >> 4)
+  c_callbacks=!is_raw&&(if is_linux: r.calls_extern else: sm.externs.len!=0)
   elid=vec.new<bool>() con=verify_contract.con_elid_new() need_signal=is_linux&&r.installs_signal
  }
  g.ro.push_byte(0)

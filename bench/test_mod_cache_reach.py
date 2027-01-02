@@ -183,6 +183,42 @@ def repair_calls(trial):
     require(record.read_bytes() == data, "repair changed native call dependencies")
 
 
+def extern_callbacks(trial):
+    # A declaration alone must not switch local function pointers to C adapters.
+    program = """plus(x f32) f32: x+1.0
+minus(x f32) f32: x-1.0
+apply(f fn(f32) f32) f32: f(2.5)
+main() int uses io mem sync state:
+ n=args_len()
+""" + " n+=1\n" * 512 + """ f=if n==513: plus else: minus
+ if apply(f)!=3.5: return 91
+ 0
+"""
+    change(trial.main, program)
+    plain = reference(trial, 0)
+    declared = "extern dlsym(handle *byte,name const *byte) *byte uses io mem\n" + program
+    live = declared.replace(" n=args_len()", r""" ptr=dlsym(0 as *byte,"atof\0".ptr)
+ if ptr==0 as *byte: return 92
+ parse=ptr as fn(const *byte) f64
+ if parse("3.5\0".ptr)!=3.5: return 93
+ n=args_len()""")
+    # Only the initializer calls C. Replay must retain both the call and signal flags.
+    both = program.replace(" n=args_len()", " if pid<=0||signal_install()==0: return 94\n n=args_len()")
+    both += "extern getpid() i32 uses mem\nmut pid i32=trust {getpid()}\n"
+    for source in (declared, live, both):
+        change(trial.main, source)
+        fresh = reference(trial, 0)
+        if source == declared:
+            require(fresh == plain, "unused extern changed local callback code")
+        before = set(trial.cache.rglob("*.xreach"))
+        require(trial.build(True) == fresh, "cold callback code differs from verified output")
+        sidecar, = set(trial.cache.rglob("*.xreach")) - before
+        # Force code generation to use the saved mask even for an unchanged entry.
+        for record in trial.cache.rglob("*.xparts"):
+            record.unlink()
+        require(watched(trial, sidecar, True) == fresh, "cached callback code differs from verified output")
+
+
 def long_entry(trial):
     from test_signal_linux import interrupt
 
@@ -220,7 +256,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq_reach_cache_") as directory:
         root = Path(directory).resolve()
-        for case in (replay, walk_without_sidecar, repair_calls, long_entry):
+        for case in (replay, walk_without_sidecar, repair_calls, extern_callbacks, long_entry):
             folder = root / case.__name__
             folder.mkdir()
             case(ReachBuild(folder, args.qq.resolve()))
