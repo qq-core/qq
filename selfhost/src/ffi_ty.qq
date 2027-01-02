@@ -58,7 +58,7 @@ Types._add(sm *Sema,tid uint,allow_void,field bool) bool uses alloc mem:
    K_SLICE:
     if t.a>=sm.tys.len||!(sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT,K_STR,K_STRUCT): return false
     id=t.a
-   K_ENUM: return !header&&!sm.enums[t.a].is_tagged&&!drop_plan.explicit_close(sm,id)
+   K_ENUM: return !header&&enum_tag(sm,id)&&!drop_plan.explicit_close(sm,id)
    K_STRUCT|K_FNPTR:
     if (t.kind==K_FNPTR&&(header||t.flag))||is_opaque(sm,id): return false
     if seen[id]==0 {seen[id]=1;todo.push(id)}
@@ -98,7 +98,13 @@ pkg Types.ok(sm *Sema,tid uint,result bool) bool uses alloc mem:
   i++
  true
 
-pkg callback_slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_BOOL,K_INT,K_PTR,K_FLOAT
+// A fieldless enum crosses the C ABI as an unsigned 32-bit tag.
+pkg enum_tag(sm const *Sema,ty uint) bool:
+ t=sm.tys[ty]
+ t.kind==K_ENUM&&!sm.enums[t.a].is_tagged
+
+pkg callback_slot(sm const *Sema,ty uint) bool:
+ sm.tys[ty].kind in K_BOOL,K_INT,K_PTR,K_FLOAT||enum_tag(sm,ty)
 
 // Keep signature support independent of register placement on each target.
 pkg scalar_callback(sm const *Sema,t Ty) bool:

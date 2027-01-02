@@ -89,6 +89,7 @@ _load_arg(g *AGen,arg Arg):
 
 // Only the low byte of an incoming C bool contributes to its truth value.
 pkg norm_scalar(g *AGen,rd,ty uint):
+ if ffi_ty.enum_tag(g.sm,ty) {g.a.mov32(rd,rd);return}
  if ty==T_BOOL: g.a.uxtb(rd,rd)
  norm_reg(g,rd,ty)
 

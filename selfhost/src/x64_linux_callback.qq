@@ -16,6 +16,7 @@ pkg needs_adapter(g const *XGen,t Ty,entry bool=false) bool:
  for i..t.b:
   ty=g.sm.tids[t.a+i]
   if ty==T_BOOL&&(!g.is_win||entry): return true
+  if entry&&ffi_ty.enum_tag(g.sm,ty): return true
   if (!g.is_win||i<4)&&g.sm.is_float(ty): return true
  false
 

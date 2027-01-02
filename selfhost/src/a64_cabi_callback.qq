@@ -73,7 +73,7 @@ _int_entry(g *AGen,fid uint) uint:
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
   t=g.sm.tys[ty]
-  if ty!=T_BOOL&&(t.kind!=K_INT||t.a>=64): continue
+  if !(t.kind in K_BOOL,K_ENUM)&&(t.kind!=K_INT||t.a>=64): continue
   if i<8: a64_ext_call.norm_scalar(g,i,ty)
   else:
    off=(i-8)*8

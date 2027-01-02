@@ -73,6 +73,51 @@ main() int uses mem:
 """
 
 
+# Two spilled tags occupy consecutive four-byte slots on Darwin.
+ENUM_MIXED = (
+    """enum Color: Red, Blue
+extern probe(cb fn(f32,uint,uint,uint,uint,uint,uint,uint,uint,Color,Color,uint) Color) fn(
+ f32,uint,uint,uint,uint,uint,uint,uint,uint,Color,Color,uint) Color
+
+choose(x f32,a,b,c,d,e,f,g,h uint,u,v Color,last uint) Color:
+ if x==1.25&&a+b+c+d+e+f+g+h==36&&last==9&&u==Color.Red: v else: Color.Red
+
+main() int uses mem:
+ cb=probe(choose)
+ if (cb as *byte)!=(choose as *byte): return 1
+ if cb(1.25,1,2,3,4,5,6,7,8,Color.Red,Color.Blue,9)!=Color.Blue: return 2
+ 0
+""",
+    """typedef unsigned long long tag_word;
+typedef unsigned int tag;
+typedef tag (*color_cb)(float, tag_word, tag_word, tag_word, tag_word, tag_word, tag_word, tag_word, tag_word, tag, tag, tag_word);
+color_cb probe(color_cb f) {
+    return f(1.25f, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 9) == 1 ? f : 0;
+}
+""",
+)
+
+# The C tag is four bytes even when the caller supplies an eight-byte slot.
+TAGS = """enum Color: Red, Blue
+extern probe(cb *byte,bits uint) uint uses mem
+
+score(first Color,a,b,c,d,e,f,g uint,last Color) uint:
+ if first!=Color.Blue: return 1
+ if last!=Color.Blue: return 2
+ 0
+
+main() int uses mem: probe(score as *byte,0x8000000000000001) as int
+"""
+
+TAG_RETURN = """enum Color: Red, Blue
+extern probe() fn(f32,uint) Color
+
+main() int uses mem:
+ cb=probe()
+ if cb(1.25,0x8000000000000001)==Color.Blue: 0 else: 3
+"""
+
+
 def cases(*, x64=False, darwin=False, win64=False):
     def provider(code):
         name = "_probe" if darwin else "probe"
@@ -86,7 +131,20 @@ def cases(*, x64=False, darwin=False, win64=False):
     else:
         argument = ("mov x9,x0", "mov x0,#0x100000000", "br x9")
         result = ("adr x0,1f", "ret", "1:", "mov x0,#0x100000000", "ret")
-    return {"bool_mixed": MIXED, "bool_fp_erased": ERASED,
+    if win64:
+        tags = ("mov %rcx,%rax", "mov %rdx,%rcx", "sub $72,%rsp", "mov %rdx,64(%rsp)",
+                "call *%rax", "add $72,%rsp", "ret")
+        tag_return = ("lea 1f(%rip),%rax", "ret", "1:", "mov %rdx,%rax", "ret")
+    elif x64:
+        tags = ("mov %rdi,%rax", "mov %rsi,%rdi", "push %rsi", "push %rsi", "push %rsi",
+                "call *%rax", "add $24,%rsp", "ret")
+        tag_return = ("lea 1f(%rip),%rax", "ret", "1:", "mov %rdi,%rax", "ret")
+    else:
+        tags = ("stp x29,x30,[sp,#-16]!", "mov x29,sp", "mov x9,x0", "str x1,[sp,#-16]!",
+                "mov x0,x1", "blr x9", "add sp,sp,#16", "ldp x29,x30,[sp],#16", "ret")
+        tag_return = ("adr x0,1f", "ret", "1:", "ret")
+    return {"enum_arguments": (TAGS, provider(tags)), "enum_return": (TAG_RETURN, provider(tag_return)),
+            "enum_mixed": ENUM_MIXED, "bool_mixed": MIXED, "bool_fp_erased": ERASED,
             "bool_erased": (ARGUMENT, provider(argument)),
             "bool_result": (RESULT, provider(result))}
 

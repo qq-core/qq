@@ -34,7 +34,7 @@ _shape(g *XGen,types *ffi_ty.Types,id uint,result bool=false) Shape:
  size=g.sm.ty_size(id)
  if id==T_VOID: return Shape{}
  if !types.direct(g.sm,id,result):
-  set_err(g,"x86_64-linux direct externs require plain C values or scalar bool, integer, pointer or float callbacks")
+  set_err(g,"x86_64-linux direct externs require plain C values or bool, integer, fieldless enum, pointer or float callbacks")
  if size==0||size>0x7fff0000: set_err(g,"x86_64 extern value size out of range")
  if size>16: return Shape{=size}
  bits=_integer(g.sm,id,0)
@@ -85,6 +85,7 @@ pkg move_scalar(g *XGen,rd,src,ty uint) uses alloc:
  if ty==T_BOOL:
   g.a.movzx8(rd,src)
   norm_reg(g,rd,ty)
+ elif ffi_ty.enum_tag(g.sm,ty): g.a.mov_rr32(rd,src)
  else: mov_norm(g,rd,src,ty)
 
 // A C callee may leave the bits above a narrow result unspecified.
@@ -94,7 +95,6 @@ pkg finish_indirect(g *XGen,kind,ty uint,hidden bool,dst uint) uses alloc:
 
 _result(g *XGen,ty,dst,tmp uint,shape Shape):
  if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)
- elif g.sm.tys[ty].kind==K_ENUM: g.a.mov_rr32(RAX,RAX)
  elif is_scalar(g.sm,ty): move_scalar(g,RAX,RAX,ty)
  else:
   gp=RAX;fp=0

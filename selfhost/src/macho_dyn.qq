@@ -193,7 +193,7 @@ pkg fixups(l const *a64_macho.MachoLayout,imps const []str,tail uint,copy_names 
  pad_to(&out,16)
  out
 
-pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar bool, integer, pointer or floating-point slots"
+pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar bool, integer, fieldless enum, pointer or floating-point slots"
 
 pkg callbacks(g *AGen,adapters *Vec<uint>,names []str) ?uint uses alloc mem:
  sm=g.sm

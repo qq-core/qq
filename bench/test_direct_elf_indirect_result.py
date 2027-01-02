@@ -49,9 +49,13 @@ qq_ffi_false:
 
 .global qq_ffi_byte
 .type qq_ffi_byte,%function
+.global qq_ffi_tag
+.type qq_ffi_tag,%function
+qq_ffi_tag:
 qq_ffi_byte:
     ret
 .size qq_ffi_byte, .-qq_ffi_byte
+.size qq_ffi_tag, .-qq_ffi_tag
 
 .global qq_ffi_apply
 .type qq_ffi_apply,%function
@@ -83,10 +87,14 @@ RESULT qq_ffi_false, 0x8000000000000000
 
 .global qq_ffi_byte
 .type qq_ffi_byte,@function
+.global qq_ffi_tag
+.type qq_ffi_tag,@function
+qq_ffi_tag:
 qq_ffi_byte:
     mov %rdi, %rax
     ret
 .size qq_ffi_byte, .-qq_ffi_byte
+.size qq_ffi_tag, .-qq_ffi_tag
 
 .global qq_ffi_apply
 .type qq_ffi_apply,@function
@@ -107,6 +115,16 @@ extern qq_ffi_small() i8
 extern qq_ffi_false() bool
 extern qq_ffi_byte(bits uint) bool
 extern qq_ffi_apply(cb fn(bool) uint,bits uint) uint uses mem
+
+enum Tag: Zero, One
+extern qq_ffi_tag(bits uint) Tag
+
+check_tags(addr *byte) int uses mem:
+ bits=0x8000000000000001
+ if qq_ffi_tag(bits)!=Tag.One: return 71
+ tag=addr as fn(uint) Tag
+ if tag(bits)!=Tag.One: return 72
+ 0
 
 bit(value bool) uint: value as uint
 
@@ -159,6 +177,10 @@ main() int uses io mem:
  if sp==0 as *byte||up==0 as *byte||np==0 as *byte||bp==0 as *byte: return 69
  addr=dlsym(0 as *byte,"qq_ffi_byte\0".ptr)
  if addr==0 as *byte: return 70
+ tags=dlsym(0 as *byte,"qq_ffi_tag\0".ptr)
+ if tags==0 as *byte: return 76
+ result=check_tags(tags)
+ if result!=0: return result
  errors=check_bytes(addr)
  if errors!=0: return 80+errors
  fast_calls(sp,up,np,bp)|general_calls(sp,up,np,bp)
