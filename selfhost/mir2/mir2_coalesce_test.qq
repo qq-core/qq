@@ -372,3 +372,55 @@ test "guard exits keep the common seed while the counter advances":
   for arm in 0..successor_count(b.term):
    edge=t.edge(&m,&p,i,arm) else: trap()
    assert(edge.count==((i==2&&arm==0) as uint))
+
+_sparse_inputs(a,b uint,owner uint=VOID) Mir uses alloc:
+ m=Mir{result=U64}
+ enter=m.start([U64,U64,U64,U64,U64,U64])
+ if owner!=VOID:
+  slot=m.slot(owner)
+  place=m.root(slot)
+  loc=SourceLoc{line=1 col=1}
+  m.owner_init(place,[a],loc)
+  _=m.add(Inst{op=OWNER_DROP x=place y=1 =loc})
+ smaller=m.add(Inst{op=LT ty=BOOL x=a y=b})
+ yes=m.edge(1,[a,b])
+ no=m.edge(2,[b,a])
+ m.finish(enter,Term{kind=BRANCH value=smaller =yes =no})
+ for i in 0..2:
+  k=m.code.len
+  arm=m.start([U64,U64])
+  diff=m.add(Inst{op=SUB ty=U64 x=k+1 y=k})
+  m.finish(arm,Term{kind=RET value=diff})
+ m
+
+test "sparse word arguments keep their registers across both branch arms":
+ file=RegisterFile{gp=Bank{regs=0xff} word_immediates=true}
+ result=Home{kind=.gp index=7}
+ for a in 0..5:
+  for b in a+1..6:
+   use m=_sparse_inputs(a,b)
+   assert(verify.check(&m)==none)
+   use plan=scalar_homes(&m,file,result=result) else: trap()
+   assert(plan.valid(&m,file))
+   for i in [a,b]:
+    home=plan.home_at(i,i)
+    assert(home.kind==.gp&&home.index==i)
+   use transfers=prepare(&plan)
+   for arm in 0..2:
+    copied=transfers.edge(&m,&plan,0,arm) else: trap()
+    assert(copied.count==0)
+
+test "argument coalescing keeps the sources of saves across an implicit drop":
+ use layout=storage.Storage{}
+ owner=layout.owner([U64],1) else: trap()
+ use table=signatures.new(2)
+ table.define(0,[U64,U64,U64,U64,U64,U64],U64)
+ assert(table.define_borrows(1,[owner],[signatures.MUTABLE],VOID))
+ use m=_sparse_inputs(2,5,owner)
+ assert(m.calls.len==0&&verify.check_body(&m,&table,0,&layout)==none)
+ file=RegisterFile{gp=Bank{regs=0xff} word_immediates=true}
+ result=Home{kind=.gp index=7}
+ use plan=scalar_homes(&m,file,&layout,result=result) else: trap()
+ assert(plan.valid(&m,file,&layout)&&plan.saves.len==2)
+ for save in plan.saves:
+  assert(m.code[save.at].op==OWNER_DROP&&save.from==plan.assignments[save.value].initial)

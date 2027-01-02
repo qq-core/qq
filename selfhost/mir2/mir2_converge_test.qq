@@ -1,0 +1,82 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// Permute the counter through a jump and carry an independent sum.
+// Only the product can stop changing before the loop finishes.
+_guarded(ty byte,cutoff,factor uint,reverse bool,other bool=false,both bool=false) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty,ty])
+ cut=m.add(Inst{op=LIT =ty x=cutoff})
+ test_id=if reverse: m.add(Inst{op=LE ty=BOOL x=cut y=0}) else: m.add(Inst{op=LT ty=BOOL x=0 y=cut})
+ enter=m.edge(1,[1,0,2])
+ leave=if both: m.edge(1,[1,0,2]) else: m.edge(5,[2])
+ take=if reverse: enter else: leave
+ skip=if reverse: leave else: enter
+ m.finish(entry,Term{kind=BRANCH value=test_id yes=take no=skip})
+ a=m.code.len
+ forward=m.start([ty,ty,ty])
+ go=m.edge(2,[a+2,a,if other: a+2 else: a+1])
+ m.finish(forward,Term{kind=JUMP yes=go})
+ h=m.code.len
+ header=m.start([ty,ty,ty])
+ low=m.add(Inst{op=LIT =ty x=3})
+ more=m.add(Inst{op=GT ty=BOOL x=h+2 y=low})
+ yes=m.edge(3,[h+2,h,h+1])
+ no=m.edge(4,[h+1,h])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=SUB =ty x=p y=one})
+ k=m.add(Inst{op=LIT =ty x=factor})
+ scaled=m.add(Inst{op=MUL =ty x=p+2 y=k})
+ offset=m.add(Inst{op=LIT =ty x=factor-1})
+ v=m.add(Inst{op=ADD =ty x=scaled y=offset})
+ sum=m.add(Inst{op=ADD =ty x=p+1 y=one})
+ back=m.edge(2,[sum,v,next])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ exit=m.start([ty,ty])
+ value=m.add(Inst{op=BIT_XOR =ty x=q y=q+1})
+ m.finish(exit,Term{kind=RET =value})
+ if !both:
+  early=m.start([ty])
+  m.finish(early,Term{kind=RET value=m.blocks[early].first})
+ m
+
+_back(m const *Mir) bool:
+ for i,b in m.blocks:
+  if b.term.kind==JUMP&&b.term.yes.target<=i: return true
+ false
+
+test "a proven minimum finishes only a product that lost every seed bit":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty,ty],ty)
+  for reverse in [false,true]:
+   for k in [26 as uint,12,40,16]:
+    boundary=3+(63/ctz(k)+1)
+    for cut in [boundary-1,boundary]:
+     use m=_guarded(ty,cut,k,reverse)
+     use old=_guarded(ty,cut,k,reverse)
+     check(&m,&table)
+     assert(_back(&m)==(cut<boundary))
+     for n in [0,3,cut-1,cut,cut+1,103]:
+      for seed in [0 as uint,1,~0,1<<63]:
+       args=[n,seed,7]
+       assert(run(&m,args)==run(&old,args))
+
+test "a parallel entry, another counter or an odd multiplier keeps the recurrence":
+ use table=signatures.new(1)
+ table.define(0,[I64,I64,I64],I64)
+ for i in 0..3:
+  k=if i==0: 25 else: 26
+  use m=_guarded(I64,67,k,false,other=i==1,both=i==2)
+  use old=_guarded(I64,67,k,false,other=i==1,both=i==2)
+  check(&m,&table)
+  assert(_back(&m))
+  for n in [~0,4,66,67,102]:
+   args=[n,0,9]
+   assert(run(&m,args)==run(&old,args))

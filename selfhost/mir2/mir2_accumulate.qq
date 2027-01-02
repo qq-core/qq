@@ -3,6 +3,7 @@ import ir.*
 import types: I64,U64,width,integer_or_bool
 import mir2_flow: Flow
 import mir2_equiv
+import mir2_bce
 
 pkg struct Linear: factor,offset uint
 pkg struct Step: op,trim byte,base,scale,weight uint,series,after,complete,pair,displaced bool,loc SourceLoc,linear Linear
@@ -205,6 +206,30 @@ Linear.extend(op byte,k uint,left bool):
  else:
   offset+=factor*k
   if op==SUB: factor=0-factor
+
+// A lower bound can finish one recurrence without giving the exact
+// count needed by other results. An even multiplier loses at least
+// one input bit per step. Once its power is zero the offset is fixed.
+pkg converged(m const *Mir,g const *Flow,header,latch,id,next uint,up bool) ?Step:
+ head=&m.blocks[header]
+ condition=m.code[head.term.value]
+ if condition.op==NE: return none
+ step=linear_step(m,g,header,latch,next) else: return none
+ if (step.linear.factor&1)!=0||incoming(m,&m.blocks[latch],head,step.base)!=id: return none
+ n=0
+ converted=false
+ if limit=mir2_equiv.bound(m,g,header,latch,condition.y,true,&converted):
+  n=mir2_bce.entry_distance(m,g,header,latch,condition.x,limit,!up)
+ elif start=mir2_equiv.bound(m,g,header,latch,condition.x,true,&converted):
+  n=mir2_bce.entry_distance(m,g,header,latch,condition.y,start,up)
+ if n==0: return none
+ n min=64
+ form=step.linear.repeat(n)
+ // A long literal sequence can cost more words than the old loop.
+ if form.factor!=0||form.offset+0x8000_0000>0xffff_ffff: return none
+ step.linear=form
+ step.complete=true
+ step
 
 // A fixed product can lose the entire input even when its multiplier
 // is unknown. Check the scale in the block that supplied the column.

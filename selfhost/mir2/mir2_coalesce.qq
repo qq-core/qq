@@ -298,6 +298,44 @@ _operand(m const *Mir,p *Plan,b const *Block,life const []Lifetime,result Home):
  left=p.home_at(v.x,id)
  if left.kind==.gp: p.assignments[id].initial=left
 
+// A dead input can leave the remaining arguments packed into earlier
+// registers. Give every live argument its incoming name and rename every
+// later use of the register, so both ends of every transfer still agree.
+_arguments(m const *Mir,p *Plan,file const *RegisterFile,result Home):
+ // A split records its original register in the save as well as the
+ // assignment. Even a body without explicit calls can run a destructor.
+ if p.saves.len!=0||m.blocks[0].term.kind!=ir.BRANCH: return
+ n=m.blocks[0].params
+ if n<2||n>=BANK_SIZE||n>result.index||m.calls.len!=0||file.fp.regs!=0: return
+ mask=((1 as uint)<<n)-1
+ if (file.gp.regs&~file.gp.preserved&mask)!=mask: return
+ names byte[STACK_BASE]
+ live=0
+ changed=false
+ for i..n:
+  h=p.assignments[i].initial
+  if h.kind==.absent: continue
+  if h.kind!=.gp||h.index>i: return
+  live++
+  if h.index==i: continue
+  // The old name may already close the chain of a previous argument.
+  end=names[h.index]
+  if end==0: end=(h.index+1) as byte
+  names[i]=end
+  names[h.index]=(i+1) as byte
+  changed=true
+ // With a lone input there is no pair to align. A wider encoding
+ // of its repeated uses can cost as much as the entry move.
+ if !changed||live<2: return
+ // A copy saved at entry cannot pay for a more expensive loop or
+ // a new save around a shift count or a double-width product.
+ for i,b in m.blocks:
+  if b.term.kind==RET: continue
+  if b.term.kind!=ir.BRANCH||b.term.yes.target<=i||b.term.no.target<=i: return
+ for v in m.code:
+  if v.op==ir.UMULH||(v.op in SHL,SHR)&&m.code[v.y].op!=ir.LIT: return
+ for b in m.blocks: _rename(p,b,names[..])
+
 /// Rename whole blocks before the allocator replays the final plan. Pin
 /// ABI arguments, implicit results and live call crossings.
 /// Then adjust smaller groups of interfering values, including self-edges.
@@ -306,6 +344,7 @@ pkg align(m const *Mir,p *Plan,life const []Lifetime,groups []uint,file const *R
  // The edge permutation can put a right input in the result register.
  // Decide whether to reuse the left input only on these final homes.
  if result.kind==.gp:
+  _arguments(m,p,file,result)
   for i..m.blocks.len:
    if m.blocks[i].term.kind==RET: _operand(m,p,&m.blocks[i],life,result)
 
