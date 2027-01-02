@@ -36,10 +36,10 @@ _gate_actor(a uint) uses mem sync alloc:
   gate_done()
  elif raw.enter(&g.ops._v):
   gate_live()
-  if who==1: gate.leave(&g.ops,&g.mu,&g.cv)
+  if who==1: gate.leave(&g.ops._v,&g.mu,&g.cv)
   else:
    g.mu.lock()
-   gate.leave_locked(&g.ops,&g.cv)
+   gate.leave_locked(&g.ops._v,&g.cv)
    g.mu.unlock()
 
 // The two-worker scan never fills the counter. Check the last admissible
@@ -216,7 +216,7 @@ static void explore(State *s) {
    t.holder=0; t.parked=bit; waits++;
    break;
   case SIGNAL:
-   assert(s->holder==bit);
+   assert(s->holder==bit && s->count==CLOSED);
    if (t.parked) wakes++;
    t.parked=0;
    break;
@@ -300,7 +300,7 @@ static word gate_load(word p) {
 #define qq_cnew() (assert(!active && pool_actor!=POOL_WAITER),close_running ? close_new(false) : qq_cnew())
 #define qq_mfree(m) (assert(!active),close_running ? close_free(m,true) : pool_mfree(m))
 #define qq_cfree(c) (assert(!active),close_running ? close_free(c,false) : pool_cfree(c))
-#define qq_at_add(p,v) (assert(!active),qq_at_add(p,v))
+#define qq_at_add(p,v) (active ? atomic_event(SUB,p,0,0-(word)(v)) : qq_at_add(p,v))
 #define qq_at_ld(p) gate_load(p)
 #define qq_cas(p,a,b) (active ? atomic_event(CAS,p,a,b) : close_running ? close_cas(p,a,b) : qq_cas(p,a,b))
 #define qq_at_sub(p,v) (active ? atomic_event(SUB,p,0,v) : qq_at_sub(p,v))

@@ -1,6 +1,7 @@
 import std/sync: Atomic,Mutex,Cond,atomic,mutex,cond
 import std/_core_unsafe as raw
 import std/mem
+import std/cell
 
 const _CLOSING=1
 const _DONE=2
@@ -57,18 +58,19 @@ pkg finish(state const *Atomic) uses alloc sync:
   _release(&w)
   addr=next
 
-pkg leave_locked(g const *Atomic,cv *Cond) uses sync:
- prev=g.sub(1)
- if prev==raw.CLOSED+1: cv.broadcast()
-pkg leave(g const *Atomic,mu *Mutex,cv *Cond) uses sync:
+// Release one admission on the word passed to enter. Wake the closer only on the last sealed exit.
+// Adding ~0 decrements the unsigned count and returns its previous value, as in Atomic.dec.
+pkg leave_locked(g const *cell.SyncCell<uint>,cv *Cond) uses sync:
+ if raw.word_add(g,~0)==raw.CLOSED+1: cv.broadcast()
+pkg leave(g const *cell.SyncCell<uint>,mu *Mutex,cv *Cond) uses sync:
  while true:
-  cur=g.load()
+  cur=raw.word_load(g)
   if (cur&raw.CLOSED)!=0:
    mu.acquire()
    leave_locked(g,cv)
    mu.release()
    return
-  if g.cas(cur,cur-1)==cur: return
+  if raw.word_cas(g,cur,cur-1)==cur: return
 
 // Once sealed, no new caller can increment the count. The final
 // participant signals under the same lock used by the waiter.
