@@ -38,6 +38,35 @@ read() uses mem:
  _=p.left.len
 """, True
 
+    yield "loaded_string", """exchange(first, second *str):
+ saved=*first
+ *first=*second
+ *second=saved
+main():
+ left="east"
+ right="west"
+ exchange(&left,&right)
+ _=right.len
+""", False
+    yield "repeat_string", """import std/mem
+main():
+ a="low"
+ b="high"
+ for _..2: mem.swap(&a,&b)
+ _=a.len
+""", False
+    for clear in (False, True):
+        change = " owner.clear()\n" if clear else ""
+        yield f"stored_view_{clear}", f"""import std/mem
+import std/str
+main() uses alloc:
+ use owner=str.buf_from("leaf")
+ src=owner.as_str()
+ dst="stem"
+ mem.swap(&src,&dst)
+{change} _=dst.len
+""", clear
+
 
 def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))

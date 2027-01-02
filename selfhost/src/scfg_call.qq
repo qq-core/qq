@@ -94,6 +94,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
  dk=place_key(cfg,dst_pid);sk=place_key(cfg,src_pid)
  if edge.fid==efid&&!edge.arena_src&&!edge.borrow_src:
   if edge.dst_slot!=0:
+   if scfg_descriptor_store.transfer(sm,cfg,st,edge,dst_e,dk,src_e,sk): return
    if scfg_byte_sink.isolated(sm,cfg,st,edge,dst_e,dk,src_e,sk): return
   elif edge.src_slot==1&&scfg_byte_sink.local_receiver(sm,cfg,st,efid,dst_e,dk): return
  loc_st=edge.dst_slot==0&&local_vector_storage(sm,cfg,st,op,dst_e)
@@ -152,8 +153,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,edge
  use keys=scfg_reach.store_targets(sm,cfg,&old,dk,dst_e)
  for i..keys.len: content_propagate(&cont,st,keys[i],op.span)
 
-import scfg_slot_store
-import scfg_call_lock
+import scfg_slot_store;import scfg_descriptor_store;import scfg_call_lock
 import scfg_temporary_view_diag: check_forwarded_view
 
 _argument_effects(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,cs ScfgFnSum,

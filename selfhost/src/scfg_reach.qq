@@ -70,12 +70,16 @@ pkg follow(deps const *Vec<ScfgDep>, keys *Vec<uint>, key, edges uint) uses allo
   target=d.target
   if !safety_util.has_u(keys,target): keys.push(target)
 
-// A direct array address can overwrite descriptors but cannot write through their strings.
+// A direct address can overwrite one string descriptor or an array of them.
+// Neither operation writes through the retained strings.
 string_array(sm *Sema, key,e uint) bool:
  if key_root_kind(key)!=SC_ROOT_LOCAL || key_root_only(key)!=key || e>=sm.einfo.len || sm.ctx.exprs[e].kind!=EK_ADDROF: return false
  v=sm.ctx.exprs[e].a
  if v>=sm.einfo.len || sm.ctx.exprs[v].kind!=EK_IDENT: return false
  ty=sm.einfo[v].ty
+ if ty==T_STR:
+  ptr=sm.einfo[e].ty
+  return ptr<sm.tys.len&&sm.tys[ptr].kind==K_PTR&&sm.tys[ptr].a==T_STR
  ty<sm.tys.len && sm.tys[ty].kind==K_ARRAY && sm.tys[ty].a==T_STR
 
 // A returned aggregate may carry loans only on an enclosing record. The

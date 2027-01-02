@@ -1,0 +1,55 @@
+/// An address used for a store and the descriptor stored there have different lifetimes.
+import ast: NO
+import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_call_store
+import scfg_sum_util: ScfgStoreEdge
+
+// Both arguments must still identify the exact locals addressed by this call.
+// A store is only a possible write. Keep the old loans and add each incoming
+// backing, including its original generation and source location.
+pkg transfer(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,dst,dk,src,sk uint) bool uses alloc:
+ if edge.src_slot==0||dst>=sm.einfo.len||src>=sm.einfo.len: return false
+ ty=sm.einfo[dst].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag||sm.tys[ty].a!=T_STR||sm.einfo[src].ty!=ty: return false
+ if !(edge.dst_path in 0,NO)||!(edge.src_path in 0,NO): return false
+ // A scalar store leaves its address live. A wider write invalidates it at the call.
+ from=scfg_call_store.current_address(sm,cfg,st,&st.deps,src,sk,allow_live=true)
+ if from==NO: return false
+ to=scfg_call_store.current_address(sm,cfg,st,&st.deps,dst,dk,allow_live=true)
+ if to==NO||from==to: return false
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.place==from: _=st.add_dep(to,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ true
+
+import scfg_alias_slot: unchanged_parameter
+import scfg_typed_path: typed_expr_place
+import std/vec
+
+// A value loaded from an incoming string slot keeps its bytes when the slot is replaced.
+// Require the original typed load. An address or any other loan remains subject to the write.
+_loaded(sm *Sema,cfg const *Scfg,slot,before uint,d ScfgDep) bool:
+ while before>0:
+  before--;op=&cfg.ops[before]
+  if op.kind!=SC_COPY||op.span!=d.origin||op.origin_expr>=sm.einfo.len: continue
+  if sm.einfo[op.origin_expr].ty!=T_STR: continue
+  p=typed_expr_place(sm,cfg.fn_id,op.origin_expr)
+  if p.slot==slot&&!p.address&&!p.path.unknown&&p.path.len==1&&p.path.loads==1: return true
+ false
+
+pkg copies(sm *Sema,cfg const *Scfg,st const *ScfgState,slot,target uint) Vec<uint> uses alloc:
+ out=vec.new<uint>()
+ if slot==0||cfg.fn_id>=sm.fns.len||slot>sm.fns[cfg.fn_id].par_n: return out
+ ty=sm.fparams[sm.fns[cfg.fn_id].par_s+slot-1].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].a!=T_STR||sm.tys[ty].flag: return out
+ if st.saturated||st.trust_depth!=0||st.is_addressed(target)||st.current_op==0||st.current_op>cfg.ops.len: return out
+ for d in st.deps:
+  if d.target!=target||d.kind!=0||d.flags!=0||d.gen!=0||d.storage_place!=0: continue
+  if key_root_kind(d.place)!=SC_ROOT_LOCAL||key_root_only(d.place)!=d.place||st.is_addressed(d.place): continue
+  if !_loaded(sm,cfg,slot,st.current_op-1,d): continue
+  unique=true
+  for other in st.deps:
+   if other.place==d.place&&other!=d {unique=false;break}
+  if !unique: continue
+  if out.len==0&&!unchanged_parameter(cfg,slot,none): return out
+  out.push(d.place)
+ out
