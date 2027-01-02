@@ -155,28 +155,26 @@ def test_trap_backtraces(qq: str, td: Path):
         require(trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr)
 
 
-def test_interp_division_sites(qq: str, td: Path):
-    p = td / "division_sites.qq"
+def test_interp_expression_sites(qq: str, td: Path):
+    p = td / "expression_sites.qq"
     p.write_text(
-        "read(n,d uint,rem bool) uint:\n"
-        " if rem: return (\n"
-        "  (n%d)*2\n"
-        " )\n"
-        " return (\n"
-        "  1+n/d\n"
-        " )\n"
+        "read(n,d uint) uint:\n"
+        " a uint[1]=[12]\n"
+        " if n==2: return (\n  (11%d)*2\n )\n"
+        " if n==3:\n  t=(0,\n   a[n])\n  _,v=t\n  return v\n"
+        " if n==4: return (\n  a[..n].len\n )\n"
+        " return (\n  1+11/d\n )\n"
         "main() uses io:\n"
         " n=args_len()\n"
-        " print_u(read(11,n>>2,n==2))\n"
+        " print_u(read(n,n>>2))\n"
     )
-    for args, line in (([], 6), (["remainder"], 3)):
-        r = run([qq, "run", "-t", "interp", str(p), "--", *args])
-        require((r.returncode, r.stdout, r.stderr) == (
-            1,
-            "",
-            f"qq trap 16 (div0) at {p}:{line}\n  in read ({p}:{line})\n  in main ({p}:10)\n",
-        ), r)
-    ok = run([qq, "run", "-t", "interp", str(p), "--", "one", "two", "three"])
+    cmd = [qq, "run", "-t", "interp", str(p), "--"]
+    cases = (("16 (div0)", 15), ("16 (div0)", 4), ("5 (bounds)", 8), ("5 (bounds)", 12))
+    for i, (reason, line) in enumerate(cases):
+        r = run(cmd + ["x"] * i)
+        expected = f"qq trap {reason} at {p}:{line}\n  in read ({p}:{line})\n  in main ({p}:19)\n"
+        require((r.returncode, r.stdout, r.stderr) == (1, "", expected), r)
+    ok = run(cmd + ["x"] * len(cases))
     require((ok.returncode, ok.stdout, ok.stderr) == (0, "12\n", ""), ok)
 
 
@@ -476,7 +474,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_dbg_") as d:
         td = Path(d)
         test_trap_backtraces(args.qq, td)
-        test_interp_division_sites(args.qq, td)
+        test_interp_expression_sites(args.qq, td)
         print("PASS: trap backtraces (nested frames, bounds operands, division and truncation)")
         for target in ("x86_64-linux", "aarch64-linux"):
             runner = direct_runner(target, ROOT)

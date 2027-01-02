@@ -216,7 +216,7 @@ pkg eval_slice(vm *Vm, ex const *Expr, ty, dst uint) uint uses alloc mem io sync
  if vm.flow != FL_NONE: return 0
  lo = if ex.b != NO: eval_coerce(vm, ex.b, T_U64, NO) else: 0; if vm.flow != FL_NONE: return 0
  hi = if ex.c != NO: eval_coerce(vm, ex.c, T_U64, NO) else: ln; if vm.flow != FL_NONE: return 0
- if lo > hi || (has_ln && hi > ln) { interp_rt.trap(vm, TRAP_BOUNDS); return 0 }
+ if lo > hi||(has_ln&&hi > ln): return trap_expr(vm,TRAP_BOUNDS,ex)
  esz = vm.sm.ty_size(vm.sm.elem_ty(ty))
  if esz > 0 && lo > (0xffffffffffffffff / esz) { interp_rt.trap(vm, TRAP_MEM); return 0 }
  sp = base + lo * esz; pv = interp_borrows.retag_slice(vm, sp, hi - lo, esz, ty, bp)

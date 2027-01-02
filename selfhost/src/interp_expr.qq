@@ -35,6 +35,15 @@ pkg capture_addr(vm *Vm,index uint) uint uses alloc mem:
  if vm.flow!=FL_NONE: return 0
  rd_u64(vm,ea+index*8,vm.last_prov)
 
+// Record the failing expression in the trap and its first frame.
+// Keep the enclosing statement as the caller site.
+pkg trap_expr(vm *Vm,code uint,source ?const *Expr) uint:
+ line=vm.cur_line
+ if ex=source: if ex.line!=0: vm.cur_line=ex.line
+ interp_rt.trap(vm,code)
+ vm.cur_line=line
+ 0
+
 eval_addr(vm *Vm, eid uint) uint uses alloc mem io sync net:
  sm = vm.sm
  if sm.ctx.exprs[eid].kind == EK_CAST:
@@ -62,7 +71,7 @@ eval_addr(vm *Vm, eid uint) uint uses alloc mem io sync net:
   else { sa = if bty.kind==K_PTR: eval_val(vm,ex.a,NO) elif _is_addr(vm,ex.a): eval_addr(vm,ex.a) else: _eval_rval_addr(vm,ex.a); sap = vm.last_prov; if vm.flow != FL_NONE: return 0; base = rd_u64(vm, sa, sap); bp = vm.last_prov; ln = rd_u64(vm, sa + 8, sap); has_ln = true }
   if vm.flow != FL_NONE: return 0
   idx = eval_val(vm, ex.b, NO); if vm.flow != FL_NONE: return 0
-  if has_ln && idx >= ln { interp_rt.trap(vm, TRAP_BOUNDS); return 0 }
+  if has_ln&&idx>=ln: return trap_expr(vm,TRAP_BOUNDS,ex)
   esz = vm.sm.ty_size(ei.ty)
   if esz > 0 && idx > (0xffffffffffffffff / esz) { interp_rt.trap(vm, TRAP_MEM); return 0 }
   vm.last_prov = bp; return base + idx * esz
@@ -189,11 +198,7 @@ float_op(op,lv,rv,ty uint) uint:
 eval_bin_op(vm *Vm,op,lv,rv,ty uint,source ?const *Expr=none) uint uses mem:
  if vm.sm.is_float(ty): return float_op(op,lv,rv,ty)
  if (op==BO_DIV||op==BO_REM)&&rv==0:
-  caller_line=vm.cur_line
-  if ex=source: vm.cur_line=ex.line
-  interp_rt.trap(vm,TRAP_DIV0)
-  vm.cur_line=caller_line
-  return 0
+  return trap_expr(vm,TRAP_DIV0,source)
  consts.eval_int_op(vm.sm,op,lv,rv,ty)
 
 _eval_bin(vm *Vm, ex const *Expr, ty uint) uint uses alloc mem io sync net:
