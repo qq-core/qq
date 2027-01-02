@@ -43,22 +43,23 @@ _rename(p *Plan,b Block,names const []byte):
 
 struct Node: head,group uint
 struct Graph:
- nodes Vec<Node>
- arcs Vec<Arc>
- members,cuts Vec<uint>
- pairs Vec<Move>
- rows Vec<uint>
+ nodes []Node
+ arcs []Arc
+ members,cuts,rows []uint
+ pairs []Move
+ links,size,boundary uint
  retry,second,buffered bool
 
 // Each arc belongs to both adjacency lists. Keep self-edges for live
 // ranges only, as renaming an entire block cannot change their cost.
-Graph.link(m const *Mir,source uint,e Edge) uses alloc:
+Graph.link(m const *Mir,source uint,e Edge):
  target=e.target
  repeated=source!=0&&successor_count(m.blocks[target].term)!=0
- arcs.push(Arc{=source edge=e out=nodes[source].head into=nodes[target].head =repeated})
+ arcs[links]=Arc{=source edge=e out=nodes[source].head into=nodes[target].head =repeated}
+ links++
  if source==target: return
- if source!=0: nodes[source].head=arcs.len
- nodes[target].head=arcs.len
+ if source!=0: nodes[source].head=links
+ nodes[target].head=links
 
 _same(m const *Mir,p const *Plan,source uint,e Edge) bool:
  first=m.blocks[e.target].first
@@ -70,13 +71,13 @@ _same(m const *Mir,p const *Plan,source uint,e Edge) bool:
 
 // Move both ends of an already aligned edge together. Changing one at
 // a time would charge an extra copy for every loop-carried argument.
-Graph.collect(m const *Mir,p const *Plan,seed uint) uses alloc:
- members.clear()
- cuts.clear()
+Graph.collect(m const *Mir,p const *Plan,seed uint):
+ size=1
+ boundary=0
  nodes[seed].group=seed
- members.push(seed)
+ members[0]=seed
  i=0
- while i<members.len:
+ while i<size:
   id=members[i]
   i++
   link=nodes[id].head
@@ -88,11 +89,15 @@ Graph.collect(m const *Mir,p const *Plan,seed uint) uses alloc:
    if nodes[other].group==seed: continue
    if nodes[other].group==0&&_same(m,p,a.source,a.edge):
     nodes[other].group=seed
-    members.push(other)
-   else: cuts.push(k)
+    members[size]=other
+    size++
+   else:
+    // The other end will see this group if it joins later.
+    cuts[boundary]=k
+    boundary++
 
 Graph.rename(m const *Mir,p *Plan,names const []byte):
- for id in members: _rename(p,m.blocks[id],names)
+ for id in members[..size]: _rename(p,m.blocks[id],names)
 
 // Entry and terminal edges can execute only once per call. Every other
 // edge might lie on a loop, even when blocks are out of layout order.
@@ -171,8 +176,7 @@ Cost.add(n uint,loop,branch bool):
 Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice,offer bool) ?Cost:
  sum=Cost{}
  start=0
- for i..cuts.len:
-  k=cuts[i]
+ for k in cuts[..boundary]:
   e=&arcs[k]
   if nodes[e.source].group==nodes[e.edge.target].group: continue
   repeated=e.repeated
@@ -183,7 +187,7 @@ Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice,offer bool) ?Cos
    stop=capture(m,p,m.blocks[e.source].end,e.edge,start) else: return none
    arcs[k].stop=stop
   if offer:
-   n=_price(rows[..],pairs[start..stop],[])
+   n=_price(rows,pairs[start..stop],[])
    arcs[k].cost=n
    sum.add(n,repeated,conditional)
    // A duplicated loop input can already cost the minimum one copy
@@ -198,15 +202,15 @@ Graph.score(m const *Mir,p const *Plan,id uint,choices []Choice,offer bool) ?Cos
     // Applying a permutation to a destination has the same cost as
     // applying its inverse to every source. Keep destinations fixed.
     names=if outgoing: c.names.to[..] else: c.names.from[..]
-    n=_price(rows[..],pairs[start..stop],names)
+    n=_price(rows,pairs[start..stop],names)
     if (repeated||second)&&n>arcs[k].cost: c.count=0
     else: c.cost.add(n,repeated,conditional)
   if buffered: start=stop
  sum
 
-Graph.improve(m const *Mir,p *Plan,id uint) bool uses alloc:
+Graph.improve(m const *Mir,p *Plan,id uint) bool:
  collect(m,p,id)
- if cuts.len==0: return false
+ if boundary==0: return false
  choices Choice[4]
  count=if second: 4 else: 2
  best=score(m,p,id,choices[..count],true) else: return false
@@ -362,29 +366,57 @@ _edges(m const *Mir,p *Plan,life const []Lifetime,groups []uint,file const *Regi
   mir2_affinity.results(m,p,result,bank.regs&~bank.preserved,life,groups)
 
 _align_edges(m const *Mir,p *Plan,life const []Lifetime,groups []uint,edges uint) uses alloc:
- edges min=m.blocks.len*2+m.switch_cases.len
- use g=Graph{nodes=vec.filled(m.blocks.len,Node{}) arcs=vec.with_cap<Arc>(edges)
-  cuts=vec.with_cap<uint>(edges) members=vec.with_cap<uint>(m.blocks.len)
-  rows=vec.zeros<uint>(STACK_BASE+p.words)}
- g.nodes[0].group=~0
+ // Several switches can share empty cases. Count only the cases
+ // carrying arguments so a large table cannot inflate the graph.
+ n=m.blocks.len
+ if m.switch_cases.len!=0:
+  for i..n:
+   span=m.blocks[i].term.cases
+   for j in span.first..span.first+span.count:
+    if m.switch_cases[j].edge.count==0: edges--
+ if n<=8&&edges<=12&&p.words==0&&m.args.len<=16:
+  nodes Node[8]
+  arcs Arc[12]
+  members uint[8]
+  cuts uint[12]
+  rows uint[STACK_BASE]
+  pairs Move[16]
+  g=Graph{nodes=nodes[..] arcs=arcs[..] members=members[..] cuts=cuts[..] rows=rows[..] pairs=pairs[..]}
+  _=g.build(m,life)
+  _run(&g,m,p,life,groups)
+  return
+ use nodes=vec.filled(n,Node{})
+ use arcs=vec.filled(edges,Arc{})
+ use members=vec.zeros<uint>(n)
+ use cuts=vec.zeros<uint>(edges)
+ use rows=vec.zeros<uint>(STACK_BASE+p.words)
+ g=Graph{nodes=nodes[..] arcs=arcs[..] members=members[..] cuts=cuts[..] rows=rows[..]}
+ use pairs=vec.filled(g.build(m,life),Move{})
+ g.pairs=pairs[..]
+ _run(&g,m,p,life,groups)
+
+// The cache holds at most the argument list. Several switch arms
+// can share the same arguments, so stream one edge at a time if needed.
+Graph.build(m const *Mir,life const []Lifetime) uint:
+ nodes[0].group=~0
  width=0
  total=0
  for source,b in m.blocks:
   for v in life[b.first..b.end]:
    if v.first_call!=0:
-    g.nodes[source].group=~0
+    nodes[source].group=~0
     break
   for arm in 0..successor_count(b.term):
    e=m.successor(b.term,arm)
    if e.count==0: continue
-   g.link(m,source,e)
+   link(m,source,e)
    if e.target==source: continue
    width max=e.count
    if total<=m.args.len: total+=e.count
- // Several switch arms can share one argument span. Stream one edge at
- // a time when buffering the cuts would exceed the input argument list.
- g.buffered=total<=m.args.len
- g.pairs=vec.filled(if g.buffered: total else: width,Move{})
+ buffered=total<=m.args.len
+ if buffered: total else: width
+
+_run(g *Graph,m const *Mir,p *Plan,life const []Lifetime,groups []uint) uses alloc:
  changed=false
  // A partial improvement can join neighbours that were separate
  // during collection. Reconsider the joined group once, with dying
@@ -401,5 +433,5 @@ _align_edges(m const *Mir,p *Plan,life const []Lifetime,groups []uint,edges uint
   for id in 1..m.blocks.len:
    if g.nodes[id].group!=~0: g.nodes[id].group=0
  if !changed||_mismatch(m,p):
-  if improve(m,p,life,groups,g.arcs[..]): changed=true
+  if improve(m,p,life,groups,g.arcs[..g.links]): changed=true
  if changed&&(p.saved_gp!=0||p.saved_fp!=0): _saved(p)

@@ -424,3 +424,54 @@ test "argument coalescing keeps the sources of saves across an implicit drop":
  assert(plan.valid(&m,file,&layout)&&plan.saves.len==2)
  for save in plan.saves:
   assert(m.code[save.at].op==OWNER_DROP&&save.from==plan.assignments[save.value].initial)
+
+// Several switch arms can share a swap. At either side of the local
+// storage limit the default alone should need a temporary.
+test "the same edge on many switch arms counts once per arm":
+ for n in [2,11,12,31]:
+  use m=Mir{result=U64}
+  entry=m.start([U64,U64,U64])
+  swapped=m.edge(1,[1,0])
+  direct=m.edge(1,[0,1])
+  for i..n: m.switch_cases.push(SwitchCase{bits=i edge=swapped})
+  m.finish(entry,Term{kind=SWITCH value=2 cases=Span{count=n} yes=direct})
+  target=m.start([U64,U64])
+  a=m.blocks[target].first
+  r=m.add(Inst{op=SUB ty=U64 x=a y=a+1})
+  m.finish(target,Term{kind=RET value=r})
+  assert(verify.check(&m)==none)
+  file=RegisterFile{gp=Bank{regs=0x8000_0000_0000_0022}}
+  use p=scalar_homes(&m,file) else: trap()
+  assert(p.valid(&m,file))
+  use t=prepare(&p)
+  for i..=n:
+   span=t.edge(&m,&p,entry,i) else: trap()
+   if i==n: assert(span.count==3&&t.needs_temp)
+   else: assert(span.count==0)
+
+// Both switches read the same case table. Only their defaults carry
+// arguments. The two swaps cancel without any edge copies.
+test "shared empty switch cases leave room for both defaults":
+ use m=Mir{result=U64}
+ for i..32: m.switch_cases.push(SwitchCase{bits=i edge=Edge{target=3}})
+ for i..2:
+  b=m.start([U64,U64])
+  x=m.blocks[b].first
+  swap=m.edge(i+1,[x+1,x])
+  m.finish(b,Term{kind=SWITCH value=x cases=Span{count=32} yes=swap})
+ exit=m.start([U64,U64])
+ a=m.blocks[exit].first
+ r=m.add(Inst{op=SUB ty=U64 x=a y=a+1})
+ m.finish(exit,Term{kind=RET value=r})
+ empty=m.start([])
+ zero=m.add(Inst{op=LIT ty=U64})
+ m.finish(empty,Term{kind=RET value=zero})
+ assert(verify.check(&m)==none)
+ file=RegisterFile{gp=Bank{regs=0x81}}
+ use p=scalar_homes(&m,file) else: trap()
+ assert(p.valid(&m,file))
+ use t=prepare(&p)
+ for i..2:
+  for arm..33:
+   span=t.edge(&m,&p,i,arm) else: trap()
+   assert(span.count==0)
