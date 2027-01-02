@@ -413,6 +413,9 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   f.calls_extern=false
   f.has_ind_call=false
   f.nlocals=0
+  // The old mask belongs to the saved body. Allocate any new bits
+  // after the rollback point, even when the local count stays the same.
+  f.frame_masks=0
   f.ret_lid=NO
   f.rf_done=true
  live.sm.sync_tables()

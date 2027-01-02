@@ -207,6 +207,24 @@ main() uint: value(true) !reported: 11
             Trial(Path(tmp).resolve(), self.qq).inferred_body_preflight()
         with tempfile.TemporaryDirectory(prefix="qq_check_defaults_") as tmp:
             Trial(Path(tmp).resolve(), self.qq).parameter_defaults()
+        with tempfile.TemporaryDirectory(prefix="qq_check_defer_") as tmp:
+            Trial(Path(tmp).resolve(), self.qq).deferred_locals()
+
+    def deferred_locals(self):
+        from query_client import session
+
+        # A deferred address keeps the last local alive across a 64-bit mask boundary.
+        graph = None
+        with session(self.qq, self.root, self.main.name, raw=True) as query:
+            for count in (1, 66, 64, 129, 1):
+                locals_ = "".join(f" v{i}={i}\n" for i in range(count))
+                change(self.main, f"bump(p *uint): *p+=1\nwork():\n{locals_} defer bump(&v{count - 1})\n")
+                result = self.compare()
+                live = query("c")
+                require(live == result[1], (count, live, result))
+                if graph is None:
+                    graph = self.records("graph")
+                require(graph and self.records("graph") == graph, "local edits replaced the checked graph")
 
     def parameter_defaults(self):
         change(self.main, "import core\nimport side\nmain() uint: core.value(0)+side.extra(23)\n")
