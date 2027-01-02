@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -395,8 +397,8 @@ main() uint uses alloc sync:
     yield "cutover_namesake", nested + "go_void<T>(x T): _=x\nsubmit(job Job): go_void(job)\n", []
 
 
-def check_cutover(clis, directory, env):
-    for name, source, issues in cutover_cases():
+def check_cutover(clis, directory, env, cases):
+    for name, source, issues in cases:
         path = directory / f"{name}.qq"
         path.write_text(source, encoding="utf-8")
         expected = []
@@ -420,6 +422,35 @@ def check_cutover(clis, directory, env):
             reports.append(report)
         if reports[0] != reports[1]:
             raise AssertionError((name, reports))
+
+
+def check_unary_transfers(clis, root, env):
+    from cases.parallel_sync import CASES
+
+    # Use a sibling SDK and equal-width names to preserve all reported paths and columns.
+    callers = root / "callers"
+    callers.mkdir()
+    sdk = shutil.copytree(ROOT / "std", root / "std", symlinks=True)
+    names = {"A": "Z", "F": "Y", "T": "X"}
+    for module in ("par.qq", "sync.qq"):
+        path = sdk / module
+        source = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r"\b[AFT]\b", lambda m: names[m[0]], source), encoding="utf-8")
+    roles = {"cutover_scope_argument", "cutover_spawn_record", "cutover_scope_record", "cutover_pool_record",
+             "cutover_spawn_copy", "channel_send", "channel_send_repaired"}
+    cases = [case for case in cutover_cases() if case[0] in roles]
+    if {name for name, *_ in cases} != roles:
+        raise AssertionError("missing single-argument transfer case")
+    cleanup = next(c.code for c in CASES if c.name == "ownership_par_client_worker_cleanup")
+    cases.append(("worker_cleanup", cleanup, [(10, 2, GENERIC), (12, 4, GENERIC)]))
+    renamed = dict(env, QQ_STD=str(sdk))
+    check_cutover(clis, callers, renamed, cases)
+    path = callers / "worker_cleanup.qq"
+    for cli in clis:
+        original = check(cli, path, env, "--json")
+        result = check(cli, path, renamed, "--json")
+        if original.returncode != 1 or result.returncode != 1 or json.loads(original.stdout) != json.loads(result.stdout):
+            raise AssertionError((cli, "worker cleanup after SDK parameter rename"))
 
 
 def main():
@@ -446,7 +477,8 @@ def main():
                     compact = check(cli, path, env, "--compact")
                     if compact.returncode != 1 or compact.stdout != f"{path.name}:{line}:{col} E134 {message}\n":
                         raise AssertionError((cli, name, compact))
-        check_cutover(clis, Path(td), env)
+        check_cutover(clis, Path(td), env, cutover_cases())
+        check_unary_transfers(clis, Path(td), env)
     print("PASS ordinary and cutover Send field diagnostics in Stage 0 and Selfhost")
 
 

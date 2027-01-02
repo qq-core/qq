@@ -52,7 +52,7 @@ impl Checker<'_> {
         let sig = &self.fns[fid.0 as usize];
         let modules = self.mod_meta();
         if !is_par_mod(modules, sig.module) || sig.name.split('$').next() != Some("shared") { return false; }
-        self.fn_type_subst.get(&fid).and_then(|s| s.get("T")).is_some_and(|&ty|
+        self.fn_type_subst.get(&fid).filter(|s| s.len() == 1).and_then(|s| s.values().next()).is_some_and(|&ty|
             is_send_ty(&self.types, modules, ty, &mut Vec::new())
                 && self.thread_issue(ty, 2, &mut Vec::new()).is_none())
     }

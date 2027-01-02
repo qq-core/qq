@@ -47,9 +47,9 @@ pub(in crate::check) fn send_capture(types: &TypeArena, m: ModMeta<'_>, ty: TyId
 // spawn transfers the result to a Future, which has its own Send check.
 pub(in super::super) fn worker_cleanup_uses_state(
     types: &TypeArena, fns: &[FnSig], drops: &super::super::destruction::Destructors,
-    name: &str, method: bool, param: &str, ty: TyId,
+    name: &str, method: bool, ty: TyId,
 ) -> bool {
-    if param != "F" || !matches!((name, method), ("spawn", true) | ("pool_spawn", false)) || ty == NO_TY { return false; }
+    if !matches!((name, method), ("spawn", true) | ("pool_spawn", false)) || ty == NO_TY { return false; }
     let Ty::Struct(sid) = *types.get(ty) else { return false };
     let Some(invoke) = types.owned_invoke(sid) else { return false };
     let Some(close) = drops.call(fns[invoke.0 as usize].ret) else { return false };
@@ -186,7 +186,7 @@ impl Checker<'_> {
             tys.into_iter().find_map(|(param, ty)| {
                 let shared = matches!(name, "shared" | "for_each" | "reduce") || (name == "map" && param == "T");
                 self.thread_error(ty, if shared { 3 } else { 2 }, &mut Vec::new()).or_else(|| {
-                    worker_cleanup_uses_state(&self.types, &self.fns, &self.drops, name, sig.recv.is_some(), param, ty)
+                    worker_cleanup_uses_state(&self.types, &self.fns, &self.drops, name, sig.recv.is_some(), ty)
                         .then(|| "worker result cleanup cannot access mutable global state ('uses state') across threads".into())
                 })
             }).or_else(|| self.par_worker_state_error(sig, owner, name, call))
