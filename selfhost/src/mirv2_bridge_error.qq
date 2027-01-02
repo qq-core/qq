@@ -102,7 +102,7 @@ _invoke(b *Builder,eid,expected uint,loc ir.SourceLoc,handler uint) ?uint uses a
  source=b.block
  error=b.begin([types.ERROR_TAG])
  use exits=Vec<Exit>{}
- arm_type=if handler!=NO&&sm.einfo[handler].r4!=0: T_VOID else: expected
+ arm_type=if handler!=NO&&b.sm.einfo[handler].r4!=0: T_VOID else: expected
  if handler==NO: b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
  elif !_handlers(b,handler,arm_type,loc,&exits,output??NO): return none
  // Every continuing value arm has copied its result before cleanup.
