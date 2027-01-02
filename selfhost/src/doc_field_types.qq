@@ -1,0 +1,86 @@
+/// A public field is readable even if its type includes a module-private name.
+import ast.*
+import tys.*
+import pool: is_priv
+
+_args(sm const *Sema,s,n uint) bool:
+ for i..n: if _checked(sm,sm.tids[s+i]): return true
+ false
+
+_errors(sm const *Sema,errors ?erased.Contract) bool:
+ if ec=errors:
+  if ec.closed:
+   for i..ec.n: if _checked(sm,err_payload.ty(sm,ec.start+i)): return true
+ false
+
+// Follow the printed type arguments and tuples, never the internals of named records.
+_checked(sm const *Sema,id uint) bool:
+ if id<=T_BYTES||id==NO: return false
+ t=sm.tys[id]
+ match t.kind:
+  K_PTR,K_SLICE,K_OPT,K_ARRAY: return _checked(sm,t.a)
+  K_IFACE: return is_priv(sm.ifaces[t.a].name)
+  K_STRUCT:
+   sig=erased.signature(sm,id)
+   if sig!=NO: return _checked(sm,sig)||_errors(sm,erased.contract(sm,id))
+   s=sm.structs[t.a]
+   if s.is_mono: return is_priv(s.orig_name)||_args(sm,s.orig_s,s.orig_n)
+   if !str.starts_with(s.name,"__tup$"): return is_priv(s.name)
+   for i..s.f_n: if _checked(sm,sm.sfields[s.f_s+i].ty): return true
+  K_ENUM:
+   e=sm.enums[t.a]
+   if e.is_mono: return is_priv(e.orig_name)||_args(sm,e.orig_s,e.orig_n)
+   return is_priv(e.name)
+  K_FNPTR,K_CLOSURE:
+   rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
+   return _checked(sm,rt)||_args(sm,t.a,t.b)||_errors(sm,borrowed_call.contract(sm,id))
+  _: {}
+ false
+
+// Qualifiers, length expressions, error tags and local type parameters are not type names.
+_syntax(ctx const *Ctx,params const []str,id uint,c *doc_sigs_errors.Cursor) bool uses alloc:
+ if id==NO: return false
+ t=ctx.tys[id]
+ if t.kind==TE_NAMED:
+  if !is_priv(t.s): return false
+  for name in params: if name==t.s: return false
+  return true
+ if t.kind in TE_GENERIC,TE_QUAL&&is_priv(t.s2): return true
+ if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return _syntax(ctx,params,t.a,c)
+ if t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
+  for i..t.b: if _syntax(ctx,params,ctx.ids[t.a+i],c): return true
+  if t.kind in TE_FNPTR,TE_CLOSURE:
+   if _syntax(ctx,params,t.c,c): return true
+   if t.error_contract==0: return false
+   e=ctx.callable_errors[(t.error_contract as uint)-1]
+   if !e.closed: return false
+   if slots=doc_sigs_errors.enter(ctx,c,e.add_s,e.add_n,e.sub_s,e.sub_n):
+    defer slots.close()
+    defer c.leave()
+    // An expanded alias binds its payload where the alias was declared.
+    for i..slots.len:
+     slot=slots[i]
+     scope=if slot>=e.add_s&&slot<e.add_s+e.add_n: params else: []
+     if _syntax(ctx,scope,err_syntax.ty(ctx,slot),c): return true
+   else:
+    for i..e.add_n: if _syntax(ctx,params,err_syntax.ty(ctx,e.add_s+i),c): return true
+ false
+
+pkg hidden(ctx const *Ctx,dl Decl,id uint,al ?const *find.ErrAliases=none,
+ checked ?const *Sema=none,ty uint=NO) bool uses alloc:
+ if sm=checked: return _checked(sm,ty)
+ use c=doc_sigs_errors.Cursor{aliases=al left=mono.MAX_MONO_TYPE_NODES expand=true}
+ _syntax(ctx,ctx.strs[dl.a..dl.a+dl.b],id,&c)
+
+pkg note(ctx const *Ctx,dl Decl,out *str.Buf,al ?const *find.ErrAliases,
+ checked ?const *Sema=none,start uint=0) uses alloc:
+ first=true
+ for i..dl.d:
+  f=ctx.fields[dl.c+i]
+  if !f.is_public(): continue
+  ty=NO
+  if sm=checked: ty=sm.sfields[start+i].ty
+  if !hidden(ctx,dl,f.ty,al,checked,ty): continue
+  out.push(if first: " [module-private type in ." else: ", .")
+  out.push(f.name);first=false
+ if !first: out.push_byte(']')

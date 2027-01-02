@@ -139,7 +139,8 @@ lookup_fn_id(sm const *Sema,mi uint,fd FnDecl,skip_generic bool=false) uint uses
 /// Formatted signatures with `--no-deps`, `--no-std`, `--pub`, `--layout`, `--lines`, and `--json`.
 format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem io:
  sb=str.buf_with_cap(sm.fns.len * 48+sm.structs.len * 64+256)
- if opts.json {sigs_json.fmt_json(sm,opts,&sb);return sb}
+ use fields=if opts.only_pub: doc_sigs_errors.checked(sm,fields=true) else: find.empty_err_aliases()
+ if opts.json {sigs_json.fmt_json(sm,opts,&sb,fields.linked());return sb}
  pref=shared_dir_prefix(sm.ctx,opts)
  if pref.len > 0 {sb.push("# dir: ");sb.push(pref[..pref.len - 1]);sb.push_byte('\n')}
  for mi..opts.limit(sm.ctx.mods.len):
@@ -148,7 +149,8 @@ format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem io:
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
    if dl.kind==DK_FN||dl.kind==DK_TEST||!doc.pub_decl(dl): continue
-   if _fmt_decl_ex(sm,mi,dl,opts,true,&sb):
+   al=if dl.kind==DK_STRUCT&&dl.b>0: fields.linked() else: none
+   if _fmt_decl_ex(sm,mi,dl,opts,true,&sb,al):
     push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref);sb.push_byte('\n')
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
@@ -356,7 +358,9 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf,alias
       if d.ty!=next&&(qualified(sm.ctx,d.ty)||qualified(sm.ctx,next)): grouped=same_type(sm.ctx,d.ty,next)
      grouped_field=grouped&&!keep
      if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty,aliases),colon)
-   sb.push_byte('}');return true
+   sb.push_byte('}')
+   if only_pub: doc_field_types.note(sm.ctx,dl,sb,aliases,sm,si.f_s)
+   return true
  elif k==DK_STRUCT&&dl.b > 0:
   return fmt_ast_struct(sm.ctx,dl,only_pub,layout,sb,aliases)
  elif k==DK_ENUM&&dl.b>0: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb,aliases)
@@ -480,8 +484,10 @@ fmt_ast_struct(ctx const *Ctx,dl Decl,only_pub,keep_uint bool,sb *Buf,al ?const 
   ni=_next_field(ctx,dl,i,only_pub)
   grouped=ni<dl.d&&same_field_scope(ctx.fields[dl.c+ni],fl)&&same_type(ctx,fl.ty,ctx.fields[dl.c+ni].ty)
   grouped_field=grouped&&!keep
-  if keep||!grouped&&(keep_uint||!is_uint_te(ctx,fl.ty)||ni<dl.d): ast_field_type(ctx,fl.ty,sb,colon,al)
- sb.push_byte('}');true
+  if keep||!grouped&&(keep_uint||!is_uint_te(ctx,fl.ty)||ni<dl.d): ast_field_type(ctx,fl.ty,sb,colon,doc_sigs_errors.generic_aliases(dl.b>0,al))
+ sb.push_byte('}')
+ if only_pub: doc_field_types.note(ctx,dl,sb,al)
+ true
 
 // --- JSON formatters (checked) ---
 

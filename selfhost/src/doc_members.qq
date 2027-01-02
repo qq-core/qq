@@ -6,6 +6,7 @@ pkg field_to(ctx const *Ctx,dl Decl,fl Field,out *Buf,al ?const *find.ErrAliases
  push_targs(ctx,dl.a,dl.b,out)
  out.push_byte('.');out.push(fl.name)
  ast_field_type(ctx,fl.ty,out,al=al)
+ if doc_field_types.hidden(ctx,dl,fl.ty,al): out.push(" [uses a module-private type]")
 
 pkg variant_to(ctx const *Ctx,v Variant,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push(v.name)

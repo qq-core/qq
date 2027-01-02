@@ -4,7 +4,10 @@ import ast.*; import pool.*; import sigs.*
 // Generic signatures keep their written types unless a public view needs
 // to resolve a private alias inside a callback or an error payload.
 pkg type_aliases(fd FnDecl,al ?const *find.ErrAliases) ?const *find.ErrAliases:
- if fd.tp_n+fd.rtp_n>0:
+ generic_aliases(fd.tp_n+fd.rtp_n>0,al)
+
+pkg generic_aliases(generic bool,al ?const *find.ErrAliases) ?const *find.ErrAliases:
+ if generic:
   if ea=al: if !ea.keep_public: return none
  al
 
@@ -120,12 +123,12 @@ pkg has_hidden(ctx const *Ctx,shown const []bool=[]) bool:
  for imp in ctx.imports: if doc_values.hidden_module(imp.path): return true
  false
 
-pkg checked(sm *tys.Sema,shown const []bool=[]) find.ErrAliases uses alloc mem:
- if sm.ealiases.len==0||!has_hidden(sm.ctx,shown): return find.empty_err_aliases()
+pkg checked(sm *tys.Sema,shown const []bool=[],fields bool=false) find.ErrAliases uses alloc mem:
+ if sm.ealiases.len==0||!sm.ctx.has_callable_type&&(fields||!has_hidden(sm.ctx,shown)): return find.empty_err_aliases()
  // Checked modules already have unique declarations and registered IDs.
  use dup=Vec<bool>{}
  ea=link(sm,sm.ctx.mods.len,&dup,shown)
- ea.keep_public=true
+ ea.keep_public=!fields
  ea
 
 // Linked signatures use slots for lookup. Keep only the aliases that the
@@ -190,17 +193,25 @@ format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses 
 // written contract on a repeated path or when the type budget runs out.
 pkg struct Cursor: aliases ?const *find.ErrAliases,left uint,path Vec<uint>,names ?const *api_check_types.Names,expand bool
 
-pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
- if n==0 || c.left==0: return false
- for id in c.path: if id==s: return false
+pkg enter(ctx const *Ctx,c *Cursor,s,n,r,k uint) ?Vec<uint> uses alloc:
+ if n==0||c.left==0: return none
+ for id in c.path: if id==s: return none
  al=c.aliases
  if scope=c.names: al=&scope.aliases
- aliases=al else return false
- if !c.expand&&aliases.keep_public&&!_hidden(ctx,aliases,s,n)&&!_hidden(ctx,aliases,r,k): return false
- use slots=find.error_slots(ctx,aliases,s,n,r,k)
- if slots.len>c.left: return false
- for slot in slots: if slot==NO: return false
+ if aliases=al:
+  if !c.expand&&aliases.keep_public&&!_hidden(ctx,aliases,s,n)&&!_hidden(ctx,aliases,r,k): return none
+ elif !c.expand||k==0: return none
+ slots=find.error_slots(ctx,al,s,n,r,k)
+ if slots.len>c.left {slots.close();return none}
+ for i..slots.len: if slots[i]==NO {slots.close();return none}
  c.left-=slots.len; c.path.push(s)
+ slots
+
+pkg Cursor.leave() uses alloc: path.truncate(path.len-1)
+
+pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
+ slots=enter(ctx,c,s,n,r,k) else return false
+ defer slots.close()
  if slots.len==0: sb.push("{}")
  for i..slots.len:
   if i>0: sb.push_byte('|')
@@ -208,5 +219,5 @@ pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
   t=err_syntax.ty(ctx,slot)
   if t!=NO:
    sb.push_byte('('); fmt_te_ex(ctx,t,", ","void",sb,c); sb.push_byte(')')
- c.path.truncate(c.path.len-1)
+ c.leave()
  true

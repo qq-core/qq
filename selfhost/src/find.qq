@@ -114,7 +114,7 @@ _slot(ctx const *Ctx,ea ?const *ErrAliases,s,n uint,tag str) uint:
  NO
 
 // Retain each payload's source slot, including aliases imported by another module.
-pkg error_slots(ctx const *Ctx,ea const *ErrAliases,s,n,r,k uint) Vec<uint> uses alloc:
+pkg error_slots(ctx const *Ctx,ea ?const *ErrAliases,s,n,r,k uint) Vec<uint> uses alloc:
  use tags=vec.new<str>()
  _resolve_err_set(ctx,ea,s,n,r,k,&tags)
  slots=vec.with_cap<uint>(tags.len)

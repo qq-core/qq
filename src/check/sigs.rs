@@ -140,18 +140,18 @@ impl Checked {
             Decl::Struct { name, type_params, packed, fields, zero_valid, .. } => {
                 let zero = if zero_valid.is_some() { "@zero_valid " } else { "" };
                 let pk = if *packed { "packed " } else { "" };
+                let note = |types: &[_]| self.field_note(mi, opts, fields, type_params, types);
                 if !type_params.is_empty() {
                     let fs = fmt_names(fields.iter().filter(|f| !opts.only_pub || f.is_public()).map(|f| Named {
                         is_pkg: f.is_pkg, readonly: f.readonly, ..named(&f.name, fmt_type_expr(&self.program.arena, &f.ty))
                     }), opts.layout, false);
-                    return Some(format!("{zero}{pk}struct {name}<{}> {{{}}}", type_params.join(", "), fs));
+                    return Some(format!("{zero}{pk}struct {name}<{}> {{{fs}}}{}", type_params.join(", "), note(&[])));
                 }
                 let si = self.types.structs.iter().find(|s| s.module == mi && s.name == *name && !s.name.contains('$'))?;
                 let fs = fmt_names(si.fields.iter().zip(fields).filter(|(_, d)| !opts.only_pub || d.is_public()).map(|(f, d)| Named {
                     is_pkg: d.is_pkg, readonly: d.readonly, offset: opts.layout.then_some(f.offset), ..named(&f.name, self.field_type(&d.ty, f.ty))
                 }), opts.layout, false);
-                Some(if opts.layout { format!("{zero}{pk}struct {name}({}/{}) {{{}}}", si.layout.size, si.layout.align, fs) }
-                    else { format!("{zero}{pk}struct {name} {{{}}}", fs) })
+                Some(format!("{zero}{pk}struct {name}{} {{{fs}}}{}", field_type::layout(opts, si), note(&si.fields)))
             }
             Decl::Iface { name, .. } => {
                 let ii = self.types.ifaces.iter().find(|i| i.module == mi && i.name == *name)?;

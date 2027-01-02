@@ -2,21 +2,21 @@
 
 import ast.*; import pool.*; import sigs.*; import tys.*
 
-pkg fmt_json(sm *Sema,opts SigsOpts,sb *Buf) uses alloc mem io:
+pkg fmt_json(sm *Sema,opts SigsOpts,sb *Buf,fields ?const *find.ErrAliases) uses alloc mem io:
  tmp = str.buf_new()
  sb.push("{\"modules\":["); fm = true
  for mi..opts.limit(sm.ctx.mods.len):
   if opts.no_std && is_std_mod(sm.ctx.mods[mi]): continue
   if !fm: sb.push_byte(',')
   fm=false
-  _=push_module(sm,mi,opts,sb,&tmp)
+  _=push_module(sm,mi,opts,sb,&tmp,fields)
  sb.push("]}\n")
 
-pkg push_module(sm *Sema,mi uint,opts SigsOpts,sb,tmp *Buf) bool uses alloc mem io:
+pkg push_module(sm *Sema,mi uint,opts SigsOpts,sb,tmp *Buf,fields ?const *find.ErrAliases=none) bool uses alloc mem io:
  m=sm.ctx.mods[mi]
  sb.push("{\"name\":");push_jstr(sb,m.name)
  if opts.lines&&m.file<sm.ctx.files.len {sb.push(",\"file\":");push_jstr(sb,sm.ctx.files[m.file].path)}
- if !_j_decls(sm,mi,m.decl_s,m.decl_n,opts,sb,tmp): return false
+ if !_j_decls(sm,mi,m.decl_s,m.decl_n,opts,sb,tmp,fields): return false
  m=sm.ctx.mods[mi]
  doc.j_externs(sm.ctx,m,opts,sb,tmp,sm,mi)
  _j_fns(sm,mi,opts,sb,tmp)
@@ -54,7 +54,7 @@ _payloads(sm *Sema,dl Decl,ei EInfo,opts SigsOpts,sb *Buf):
   sb.push("]}")
  if opened: sb.push_byte(']')
 
-_j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
+_j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf,fields ?const *find.ErrAliases) bool:
  sc = false; sg = false; se = false; ss = false
  for di in start..start+n:
   dl=sm.ctx.decls[di]
@@ -117,7 +117,7 @@ _j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
    j_open(sb,&ss,"structs")
    tmp.clear()
    if opts.type_paths!=none&&!api_check_fields.template(sm,mi,di,tmp): return false
-   doc.j_struct(sm.ctx,sm.ctx.decls[di],opts,sb,obligations=tmp.as_str())
+   doc.j_struct(sm.ctx,sm.ctx.decls[di],opts,sb,fields,tmp.as_str())
    continue
   if sid = sm.struct_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
    si = sm.structs[sid]; j_open(sb, &ss, "structs"); sb.push("{\"name\":"); push_jstr(sb, si.name)
@@ -129,6 +129,8 @@ _j_decls(sm *Sema,mi,start,n uint,opts SigsOpts,sb,tmp *Buf) bool:
     f = sm.sfields[si.f_s + i]; d=sm.ctx.fields[dl.c+i]
     if opts.only_pub&&!d.is_public() {omitted=true;continue}
     j_open(sb,&ff,"fields");doc.j_field_header(d,if omitted: i else: none,sb)
+    if opts.only_pub&&opts.type_paths==none&&doc_field_types.hidden(sm.ctx,sm.ctx.decls[di],d.ty,checked=sm,ty=f.ty):
+     sb.push(",\"has_private_type\":true")
     if opts.layout { sb.push(",\"offset\":"); sb.push_u64(f.off) }
     text=if opts.type_paths!=none: checked_type(sm,f.ty,opts) else: field_type(sm,d.ty,f.ty)
     sb.push(",\"ty\":");push_jstr(sb,text);sb.push_byte('}')

@@ -4,16 +4,102 @@
 
 import argparse
 from html import unescape
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 
-def check(qq, std, root):
-    def run(*args, sdk=std, status=0, partial=False):
+def check_field_types(run, sdk, drivers):
+    bare = sdk / 'bare.qq'
+    bare.write_text("""struct _Detail: at uint
+struct Bare<T>:
+ removed fn(T) uint!gone(_Detail)|retry-gone
+ retained fn(T) uint!gone(_Detail)|retry-retry
+""", encoding='utf-8')
+    for driver in drivers:
+        text = run('sigs', '--pub', str(bare), sdk=sdk, driver=driver).stdout
+        if '[module-private type in .retained]' not in text:
+            raise AssertionError((driver, text))
+    (sdk / 'external.qq').write_text("""struct Pub: id uint
+struct _Meta: id uint
+type Imported=missing(_Meta)|idle
+""", encoding='utf-8')
+    source = sdk / 'parts.qq'
+    source.write_text("""import std/external as e
+struct _Slot<T>: value T
+struct Box<T>: item T
+struct Part:
+ _internal _Slot<uint>
+ first, second Box<_Slot<uint>>
+ link const *_Slot<int>
+ normal Box<int>
+struct Stream<_T>: ring _Slot<_T>[3], count _T
+struct _Mark: key uint
+type Missing=gone(_Mark)
+type _Fault=gone(_Mark)
+struct Holder<_Mark>:
+ item _Mark
+ alias fn() uint!_Fault
+ direct fn() uint!own(_Mark)
+ mixed fn(e.Pub) uint!own(_Mark)|_Fault
+ removed fn() uint!own(_Mark)|_Fault-Drop
+ imported fn() uint!e.Imported-idle
+ plain fn() uint!e.Imported-missing
+ tag fn() uint!_Mark
+type Drop=gone
+struct Reader:
+ direct fn() uint!gone(_Mark)
+ alias fn() uint!Missing
+ qualified fn(e.Pub) uint!_Fault
+ callbacks [2]fn(e.Pub) uint!_Fault
+ pruned fn() uint!gone(_Mark)|retry-Drop
+""", encoding='utf-8')
+    note = '[module-private type in .first, .second, .link]'
+    for args in [('doc', 'std/parts'), ('doc', '--all', 'std/parts'), ('doc', 'std/parts.Part')]:
+        text = run(*args, sdk=sdk).stdout
+        if note not in text or '_internal' in text or 'Box<_Slot<uint>>' not in text:
+            raise AssertionError((args, text))
+    field = run('doc', 'std/parts.Part.second', sdk=sdk).stdout
+    if 'Part.second Box<_Slot<uint>> [uses a module-private type]' not in field:
+        raise AssertionError(field)
+    holder = run('doc', 'std/parts.Holder', sdk=sdk).stdout
+    expected = {
+        'Part': ['first', 'second', 'link'],
+        'Stream': ['ring'],
+        'Holder': ['alias', 'mixed', 'imported'],
+        'Reader': ['direct', 'alias', 'qualified', 'callbacks'],
+    }
+
+    def marker(fields):
+        return '[module-private type in .' + ', .'.join(fields) + ']'
+
+    if marker(expected['Holder']) not in holder:
+        raise AssertionError(holder)
+    for driver in drivers:
+        for flags in ([], ['--layout']):
+            for pub in ([], ['--pub']):
+                args = ['sigs', *flags, *pub, str(source)]
+                text = run(*args, sdk=sdk, driver=driver).stdout
+                raw = run(*args[:-1], '--json', args[-1], sdk=sdk, driver=driver).stdout
+                module = next(m for m in json.loads(raw)['modules'] if m['name'] == 'parts')
+                found = {s['name']: [f['name'] for f in s.get('fields', []) if f.get('has_private_type')]
+                         for s in module['structs']}
+                if {k: v for k, v in found.items() if v} != (expected if pub else {}):
+                    raise AssertionError((driver, args, raw))
+                for record, names in expected.items():
+                    line = next(row for row in text.splitlines() if row.startswith('struct ' + record))
+                    if (marker(names) in line) != bool(pub) or pub and '_internal' in line:
+                        raise AssertionError((driver, args, line))
+                if not pub and ('module-private type' in text or 'has_private_type' in raw):
+                    raise AssertionError((driver, args, text, raw))
+
+
+def check(qq, qqc, std, root):
+    def run(*args, sdk=std, status=0, partial=False, driver=qq):
         result = subprocess.run(
-            [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
+            [driver, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
         if result.returncode != status or (not partial and (result.stderr if status == 0 else result.stdout)):
@@ -30,6 +116,7 @@ def check(qq, std, root):
 
     sdk = root / 'std'
     sdk.mkdir()
+    check_field_types(run, sdk, (qq, qqc))
     (sdk / '_limits.qq').write_text('pkg const COUNT uint=5\n', encoding='utf-8')
     (sdk / 'bounds.qq').write_text('''import std/_limits as size
 const _CAP half=2+1
@@ -155,9 +242,9 @@ Poller.woken() bool: false
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ('qq', 'std'):
+    for flag in ('qq', 'qqc', 'std'):
         parser.add_argument(f'--{flag}', type=lambda s: Path(s).resolve(), required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-doc-public-fields-') as temp:
-        check(args.qq, args.std, Path(temp))
+        check(args.qq, args.qqc, args.std, Path(temp))
     print('Public field documentation and guide checks passed')

@@ -49,7 +49,7 @@ def suites(c):
         ("test_doc_effect_contract", [*c.both, "--std", "std"]),
         ("test_doc_error_contract", [*c.sh, "--std", "std"]),
         ("test_doc_members", c.both),
-        ("test_doc_public_fields", (*c.sh, "--std", "std")),
+        ("test_doc_public_fields", (*c.both, "--std", "std")),
         ("test_std_doc_claims", (*c.sh, "--std", "std")),
         ("test_doc_record_construction", [*c.sh, "--std", "std"]),
         ("test_doc_search_hint", c.both),

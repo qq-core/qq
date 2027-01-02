@@ -421,13 +421,14 @@ _push_docs(ctx const *Ctx,file,line,col uint,out *Buf,comments *doc_comments.Cac
 
 _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache,aliases ?const *find.ErrAliases) uses io alloc mem:
  dl=ctx.decls[hit.decl];out=Buf{}
- out.push(f"Signature: {dl.name}")
- sigs.push_targs(ctx,dl.a,if dl.kind==DK_IFACE: 0 else: dl.b,&out)
- out.push_byte('.')
+ out.push("Signature: ")
+ if dl.kind!=DK_STRUCT:
+  out.push(dl.name)
+  sigs.push_targs(ctx,dl.a,if dl.kind==DK_IFACE: 0 else: dl.b,&out)
+  out.push_byte('.')
  if dl.kind==DK_STRUCT:
   fl=ctx.fields[hit.member]
-  out.push(fl.name)
-  sigs.ast_field_type(ctx,fl.ty,&out,al=aliases)
+  doc_members.field_to(ctx,dl,fl,&out,aliases)
   out.push_byte('\n')
   _push_docs(ctx,dl.file,fl.line,fl.col,&out,comments)
  elif dl.kind==DK_ENUM:

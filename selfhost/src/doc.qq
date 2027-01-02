@@ -209,15 +209,16 @@ pkg j_field_header(f Field,index ?uint,sb *Buf):
  if i=index {sb.push(",\"index\":");sb.push_u64(i)}
 
 _j_fields(ctx *Ctx,start,n uint,only_pub bool,sb *Buf,al ?const *find.ErrAliases=none,
- names ?const *api_check_types.Names=none):
+ names ?const *api_check_types.Names=none,record Decl=Decl{}):
  use tmp=str.buf_new()
  ff=false;omitted=false
  for i..n:
   fl = ctx.fields[start + i]
   if only_pub&&!fl.is_public() {omitted=true;continue}
   j_open(sb,&ff,"fields");j_field_header(fl,if omitted: i else: none,sb)
+  if only_pub&&names==none&&doc_field_types.hidden(ctx,record,fl.ty,al): sb.push(",\"has_private_type\":true")
   sb.push(",\"ty\":")
-  j_type(ctx,fl.ty,sb,&tmp,al,names)
+  j_type(ctx,fl.ty,sb,&tmp,doc_sigs_errors.generic_aliases(record.b>0,al),names)
   sb.push_byte('}')
  if ff: sb.push_byte(']')
 
@@ -249,7 +250,7 @@ j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none,
  if dl.zero_line!=0: sb.push(",\"zero_valid\":true")
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.flag: sb.push(",\"packed\":true")
- _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb,al,opts.names)
+ _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb,al,opts.names,dl)
  sb.push(obligations)
  jline(sb,dl.line,opts.lines);sb.push_byte('}')
 
@@ -391,7 +392,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    if dl.kind == DK_IFACE && (!opts.only_pub || pub_decl(dl)): ifaces.push(m.decl_s + di)
    if dl.kind != DK_STRUCT || (opts.only_pub && !pub_decl(dl)): continue
    if dl.b!=0: templates.set(dl.name,m.decl_s+di)
-   j_open(sb,&ss,"structs"); j_struct(ctx,dl,opts,sb,if dl.b==0: aliases else: none)
+   j_open(sb,&ss,"structs");j_struct(ctx,dl,opts,sb,if dl.b==0||opts.only_pub: aliases else: none)
   if ss: sb.push_byte(']')
   j_ifaces(ctx,mi,ifaces.as_slice(),opts,sb,&tmp,none,aliases)
   j_externs(ctx,m,opts,sb,&tmp)
@@ -427,7 +428,7 @@ format_sigs_ast(ctx *Ctx, opts SigsOpts, linked ?const *find.ErrAliases=none) Bu
    dl = ctx.decls[m.decl_s + di]
    if dl.kind == DK_FN || dl.kind == DK_TEST || (opts.only_pub && !pub_decl(dl)): continue
    if dl.is_pkg: sb.push("pkg ")
-   generic=(dl.kind in DK_STRUCT,DK_ENUM) && dl.b>0
+   generic=(dl.kind==DK_ENUM||dl.kind==DK_STRUCT&&!opts.only_pub)&&dl.b>0
    if fmt_ast_decl_to(ctx,dl,opts.only_pub,&sb,if generic: none else: aliases,true):
     push_loc_p(ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref); sb.push_byte('\n')
   for di..m.decl_n:
