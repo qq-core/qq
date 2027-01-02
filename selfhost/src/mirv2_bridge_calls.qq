@@ -128,7 +128,11 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  offset=if callee.rk==RK_METHOD: 1 else: 0
  target=ex.a
  fid,count,first,order_first,order_count=(callee.r1,ex.ival,ex.d,ei.ord_s,ei.ord_n)
- sig=entry(b.declarations,fid) else return none
+ // Keep the source ID for type and arity checks. Only a proven self
+ // call can name the sole declaration in a local table.
+ if b.self_only&&fid!=b.fid: return none
+ index=if b.self_only: 0 else: fid
+ sig=entry(b.declarations,index) else return none
  if sig.fallible!=fallible||count+offset!=sig.params.count||order_count!=count||order.len!=0: return none
  if fid>=b.sm.fns.len||b.sm.fns[fid].par_n!=count||(b.sm.fns[fid].recv!=NO)!=(offset!=0): return none
  if scalar(ei.ty)!=sig.result:
@@ -208,7 +212,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   witness.push(pi)
  mirv2_bridge_boundary.share(b.m,roots[..],order[..])
  mirv2_bridge_logic.release(b,top)
- fid
+ index
 
 pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
  target=b.sm.ctx.exprs[call_id].a

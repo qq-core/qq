@@ -1,0 +1,179 @@
+/// Plan a recursive reduction from a verified word function. Both exits
+/// return directly. One arm combines a self call with an independent term.
+import ast
+import tys: Sema,T_U64,T_I64
+import mir2/ir
+import mir2/signatures
+
+pkg struct Word: literal bool,value uint
+pkg struct Reduction:
+ compare,limit,next uint
+ signed,invoke bool
+ op,inner byte
+ base,term,rhs Word
+
+// A constant exit can seed the accumulator. A variable exit needs
+// the neutral element across the full width of the result.
+pkg Reduction.seed() uint:
+ if base.literal: return base.value
+ if op==ir.MUL: return 1
+ if op==ir.BIT_AND: return ~0
+ 0
+
+// Each exit has one predecessor. Follow its parallel copies back to the
+// original parameter or to an instruction evaluated before the split.
+_source(m const *ir.Mir,e ir.Edge,id uint) uint:
+ b=m.blocks[e.target]
+ if id>=b.first&&id-b.first<b.params: return m.args[e.first+id-b.first]
+ id
+
+// A cast between two full words preserves the bits of a literal.
+// Leave variable casts in the body so comparisons keep their type.
+_literal(m const *ir.Mir,id uint) ?uint:
+ v=m.code[id]
+ if mirv2_native_ssa.word_cast(m,v): v=m.code[v.x]
+ if v.op==ir.LIT: v.x else: none
+
+// An offset is a wrapping addition at the original width.
+_word(m const *ir.Mir,e ir.Edge,id uint) ?Word:
+ x=_source(m,e,id)
+ if x==0: return Word{}
+ v=m.code[x]
+ if bits=_literal(m,x): return Word{literal=true value=bits}
+ if !(v.op in ir.ADD,ir.SUB): return none
+ a=_source(m,e,v.x)
+ b=_source(m,e,v.y)
+ if v.op==ir.ADD&&b==0:
+  b=a
+  a=0
+ if a!=0: return none
+ k=_literal(m,b) else: return none
+ Word{value=if v.op==ir.ADD: k else: 0-k}
+
+_step(m const *ir.Mir,e ir.Edge,id uint) ?uint:
+ c=m.calls[m.code[id].x]
+ w=_word(m,e,m.args[c.args.first]) else: return none
+ if w.literal: none else: w.value
+
+_associative(op byte) bool: op in ir.ADD,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR
+
+// Exactly the calls consumed by this result must run. All other
+// instructions must be total, with no reads, writes or cleanup.
+_reduce(m const *ir.Mir,base,loop ir.Edge,calls uint) ?Reduction:
+ stop=m.blocks[base.target]
+ body=m.blocks[loop.target]
+ if stop.term.kind!=ir.RET||body.term.kind!=ir.RET: return none
+ initial=_word(m,base,stop.term.value) else: return none
+ result=m.code[body.term.value]
+ if !_associative(result.op): return none
+ x,y=(result.x,result.y)
+ if x==y: return none
+ // A commutative operation can list the self calls in either order.
+ // Preserve execution order and only eliminate the last recursive frame.
+ if m.code[y].op!=ir.CALL||(m.code[x].op==ir.CALL&&x>y):
+  tmp=x
+  x=y
+  y=tmp
+ if m.code[y].op!=ir.CALL: return none
+ next=_step(m,loop,y) else: return none
+ invoke=m.code[x].op==ir.CALL
+ if calls!=(if invoke: 2 else: 1): return none
+ p=Reduction{=next =invoke op=result.op base=initial}
+ if invoke:
+  offset=_step(m,loop,x) else: return none
+  p.term.value=offset
+ elif value=_word(m,loop,x): p.term=value
+ else:
+  // The independent term may combine two offsets or constants. Neither
+  // operand can depend on a recursive value or on a memory operation.
+  v=m.code[_source(m,loop,x)]
+  if v.op!=ir.SUB&&!_associative(v.op): return none
+  left=_word(m,loop,v.x) else: return none
+  right=_word(m,loop,v.y) else: return none
+  p.inner=v.op
+  p.term=left
+  p.rhs=right
+ p
+
+_plan(m const *ir.Mir,fid uint) ?Reduction:
+ if m.blocks.len!=3||m.blocks[0].params!=1: return none
+ t=m.blocks[0].term
+ if t.kind!=ir.BRANCH||t.yes.target==t.no.target: return none
+ condition=m.code[t.value]
+ if !ast.is_cmp(mirv2_native_word.scalar_op(condition.op)): return none
+ if condition.x!=0&&condition.y!=0: return none
+ k=if condition.x==0: condition.y else: condition.x
+ limit=_literal(m,k) else: return none
+ // All recursive values must be defined on the same returning edge.
+ yes=m.blocks[t.yes.target]
+ on_yes=false
+ calls=0
+ for id,v in m.code:
+  match v.op:
+   ir.PARAM,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR: continue
+   ir.INT_CAST: if _literal(m,id)==none: return none
+   ir.CALL:
+    c=m.calls[v.x]
+    if id<m.blocks[0].end||c.callee!=fid||c.args.count!=1: return none
+    here=id>=yes.first&&id<yes.end
+    if calls!=0&&here!=on_yes: return none
+    on_yes=here
+    calls++
+   _: if id!=t.value: return none
+ if calls==0||calls>2: return none
+ base=if on_yes: t.no else: t.yes
+ loop=if on_yes: t.yes else: t.no
+ p=_reduce(m,base,loop,calls) else: return none
+ op=if on_yes: mirv2_bridge_order.opposite(condition.op) else: condition.op
+ cmp=mirv2_native_word.scalar_op(op)
+ p.compare=if condition.x==0: cmp else: ast.swap_cmp(cmp)
+ p.limit=limit
+ p
+
+// Avoid creating a signature table for functions without a direct self
+// call. This scan only rules out work. Selection uses the verified body.
+_call(sm *Sema,fid,id uint) bool:
+ if id==ast.NO: return false
+ e=sm.ctx.exprs[id]
+ match e.kind:
+  ast.EK_BINARY: _call(sm,fid,e.b)||_call(sm,fid,e.c)
+  ast.EK_CAST,ast.EK_UNARY: _call(sm,fid,e.b)
+  ast.EK_CALL: bk_util.is_self_call(sm,id,fid)
+  ast.EK_IF: _branch(sm,fid,e.a)
+  _: false
+
+_branch(sm *Sema,fid,id uint) bool:
+ d=sm.ctx.ifs[id]
+ for i in d.el_s..d.el_s+d.el_n:
+  arm=sm.ctx.elifs[i]
+  if _calls(sm,fid,arm.b_s,arm.b_n): return true
+ _calls(sm,fid,d.th_s,d.th_n)||_calls(sm,fid,d.eb_s,d.eb_n)
+
+_calls(sm *Sema,fid,first,count uint) bool:
+ for i in first..first+count:
+  s=sm.ctx.stmts[sm.ctx.ids[i]]
+  match s.kind:
+   ast.SK_EXPR,ast.SK_RETURN: if _call(sm,fid,s.a): return true
+   ast.SK_DECL: if _call(sm,fid,s.b): return true
+   ast.SK_ASSIGN: if _call(sm,fid,s.c): return true
+   ast.SK_IF: if _branch(sm,fid,s.a): return true
+   ast.SK_GUARD: if s.b==ast.GK_RETURN&&_call(sm,fid,s.c): return true
+   _: continue
+ false
+
+pkg plan(sm *Sema,fid uint) ?Reduction uses alloc mem:
+ f=&sm.fns[fid]
+ if f.par_n!=1||!(f.ret in T_I64,T_U64)||sm.fparams[f.par_s].ty!=f.ret: return none
+ if f.decl==0||f.fallible||f.ret_lid!=ast.NO||sm.preserve_calls||f.nlocals>128: return none
+ ret=f.ret
+ if !_calls(sm,fid,f.body_s,f.body_n)||!mirv2_bridge_calls.eligible(sm,fid,false): return none
+ tag=mirv2_bridge_expr.scalar(ret) as uint
+ use table=signatures.new(1)
+ table.define(0,[tag],tag)
+ use raw=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,&table,&raw,self_only=true)||raw.calls.len==0: return none
+ use m=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,&table,0,&m,calls=true,word_casts=true): return none
+ p=_plan(&m,0) else: return none
+ p.signed=ret==T_I64
+ p

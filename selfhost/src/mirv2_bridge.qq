@@ -31,21 +31,23 @@ pkg struct Builder:
  formals ir.Span
  guards ?*Vec<Guard>
  block uint
- may_split,skip_invariants bool
+ may_split,skip_invariants,self_only bool
 
 /// Lower a checked function into an empty body for independent replay.
 /// Local aggregates and registered cleanup receivers share the layout table.
 /// Supply an empty order table to carry index comparisons and replay it with the body.
+/// A self-only table binds this declaration to slot zero and admits no other callee.
 pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
- layouts ?*Storage=none,orders ?*Orders=none,skip_invariants bool=false) bool uses alloc mem:
- sig=mirv2_bridge_calls.entry(declarations,fid) else return false
+ layouts ?*Storage=none,orders ?*Orders=none,skip_invariants bool=false,self_only bool=false) bool uses alloc mem:
+ if self_only&&declarations.entries.len!=1: return false
+ sig=mirv2_bridge_calls.entry(declarations,if self_only: 0 else: fid) else return false
  f=sm.fns[fid]
  if sig.fallible!=f.fallible: return false
  body.result=scalar(f.ret)
  body.fallible=f.fallible
  use guards=Vec<Guard>{}
  use assigned=Vec<bool>{}
- use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts =skip_invariants
+ use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts =skip_invariants =self_only
   slots=vec.filled<uint>(f.nlocals,NO) view_assignments=&assigned}
  if sig.result!=body.result:
   if !mirv2_bridge_calls.result_matches(sm,f.ret,sig.result,f.fallible,layouts): return false
@@ -228,7 +230,8 @@ Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc m
    return mirv2_bridge_static_close.bind(self,si,eid,action.cfid,loc,base)
   if sm.is_slice_like(si.var_ty): return mirv2_bridge_array.local(self,si,eid,loc)
   return mirv2_bridge_record.local(self,si,eid,loc)
- value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_calls.coerce(self,eid,si.var_ty,loc) else: return false
+ value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc})
+ else: mirv2_bridge_calls.coerce(self,eid,si.var_ty,loc) else: return false
  bind(si.var_id,ty,value,loc)
 
 Builder.assignment_place(eid uint) ?uint uses alloc mem:

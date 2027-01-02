@@ -1,0 +1,109 @@
+/// Emit a verified recursive word reduction. Keep a frame only across a
+/// nested call. The final self call becomes a backedge in either case.
+import x64_gen: XGen
+import x64_asm.*
+import mir2/ir
+import mirv2_bridge_recur: Reduction,Word
+
+_load(a *Asm,w Word,dst,x uint) uses alloc:
+ if w.literal: a.mov_ri64(dst,w.value)
+ else: a.lea(dst,x,w.value as int)
+
+_merge(a *Asm,op byte,acc,x uint) uses alloc:
+ ok=mirv2_x64_emit.arithmetic(a,op,acc,acc,x,0)
+ assert(ok)
+
+// Literal inputs are loop invariant. The recursive path has no such
+// input and never depends on a volatile register across a call.
+_operand(a *Asm,w Word,dst,x uint) uint uses alloc:
+ if !w.literal:
+  if w.value==0: return x
+  _load(a,w,dst,x)
+ dst
+
+_term(a *Asm,p Reduction,x uint) uint uses alloc:
+ left=_operand(a,p.term,R10,x)
+ if p.inner==0: return left
+ right=_operand(a,p.rhs,R11,x)
+ ok=mirv2_x64_emit.arithmetic(a,p.inner,RDX,left,right,0)
+ assert(ok)
+ RDX
+
+// The current argument is dead on exit. A nonzero offset can replace
+// it in place, including when the accumulator is the return register.
+_finish(a *Asm,p Reduction,acc,x uint) uses alloc:
+ b=p.base
+ if b.literal:
+  a.mov_rr(RAX,acc)
+  return
+ if p.op==ir.ADD:
+  a.lea_idx(RAX,x,acc,0,b.value as int)
+  return
+ _load(a,b,x,x)
+ _merge(a,p.op,acc,x)
+ a.mov_rr(RAX,acc)
+
+_child(a *Asm,p Reduction,arg,cc,start uint) uses alloc:
+ a.lea(RAX,RBX,p.term.value as int)
+ a.cmp_i(RAX,p.limit as int)
+ if !p.base.literal&&p.base.value==0:
+  direct=a.jcc_rel32(cc)
+  a.mov_rr(arg,RAX)
+  a.call_pos(start)
+  a.patch_here(direct)
+ else:
+  again=a.jcc_rel32(cc^1)
+  _load(a,p.base,RAX,RAX)
+  done=a.jmp_rel32()
+  a.patch_here(again)
+  a.mov_rr(arg,RAX)
+  a.call_pos(start)
+  a.patch_here(done)
+
+pkg emit(g *XGen,fid uint) bool uses alloc mem:
+ if g.counters: return false
+ p=mirv2_bridge_recur.plan(g.sm,fid) else: return false
+ for v in [p.limit,p.next]: if !x64_opt.fits_i32(v): return false
+ for w in [p.term,p.rhs,p.base]: if !w.literal&&!x64_opt.fits_i32(w.value): return false
+ a=&g.a
+ arg=x64_rt_linux.arg_reg(g.is_win,0)
+ cc=x64_opt.int_cc(p.compare,p.signed)
+ a.cmp_i(arg,p.limit as int)
+ enter=a.jcc_rel32(cc^1)
+ _load(a,p.base,RAX,arg)
+ a.ret_()
+ a.patch_here(enter)
+ start=a.pos()
+ acc=if p.invoke: R12 else: RAX
+ x=if p.invoke: RBX else: arg
+ if p.invoke:
+  // Three saves leave the stack aligned at the nested call.
+  a.push(RBP)
+  a.mov_rr(RBP,RSP)
+  a.push(RBX)
+  a.push(R12)
+  if g.is_win: a.sub_i(RSP,32)
+  a.mov_rr(x,arg)
+ a.mov_ri64(acc,p.seed())
+ if p.term.literal: a.mov_ri64(R10,p.term.value)
+ if p.rhs.literal: a.mov_ri64(R11,p.rhs.value)
+ header=a.pos()
+ if p.invoke:
+  _child(a,p,arg,cc,start)
+  _merge(a,p.op,acc,RAX)
+ else:
+  term=_term(a,p,x)
+  _merge(a,p.op,acc,term)
+ if (p.next as int)<0&&x64_opt.fits_i32(0-p.next): a.sub_i(x,(0-p.next) as int)
+ else: a.add_i(x,p.next as int)
+ a.cmp_i(x,p.limit as int)
+ a.jcc_pos(cc^1,header)
+ _finish(a,p,acc,x)
+ if p.invoke:
+  if g.is_win: a.add_i(RSP,32)
+  a.pop(R12)
+  a.pop(RBX)
+  a.pop(RBP)
+ a.ret_()
+ if g.mir_checks: mirv2_x64_index.note(g)
+ true

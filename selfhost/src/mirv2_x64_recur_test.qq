@@ -1,0 +1,112 @@
+import ast
+
+// The counters include every selected body in the linked image. The
+// argument comes from the runtime, so the entry cannot fold the call.
+_linked(src str) uint uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="fold.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+ count
+
+test "a reversed test and a saved result keep recursive calls in evaluation order":
+ assert(_linked(r"fold(n uint) uint:
+ if 1<n:
+  x=fold(n-1)
+  return fold(n-2)^x
+ 9
+main() uses io: print_u(fold(arg(1).len))
+")==1)
+
+test "a recursive reduction follows local copies across a guard":
+ assert(_linked(r"fold(n int) int:
+ n>1 else return n+1
+ rest=fold(n-1)
+ n*rest
+main() uses io: print_u(fold(arg(1).len as int) as uint)
+")==1)
+
+_plan(src str) ?mirv2_bridge_recur.Reduction uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="fold.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"fold")
+ mirv2_bridge_recur.plan(&sm,fid)
+
+test "the last recursive call becomes the backedge even when it is the left operand":
+ p=_plan(r"fold(n uint) uint:
+ if n<2: return n
+ first=fold(n-2)
+ fold(n-1)+first
+main() int: fold(8) as int
+") else: assert(false)
+ assert(p.invoke&&p.term.value==0-2&&p.next==0-1)
+
+test "a self call keeps its identity when another function occupies slot zero":
+ assert(_plan(r"other(n uint) uint: n+7
+fold(n uint) uint:
+ if n<2: return n
+ other(n-2)+fold(n-1)
+main() int: fold(4) as int
+")==none)
+ p=_plan(r"other(n uint) uint: n+7
+fold(n uint) uint:
+ if n<2: return n
+ fold(n-2)+fold(n-1)
+main() int: (fold(4)+other(3)) as int
+") else: assert(false)
+ assert(p.invoke&&p.term.value==0-2&&p.next==0-1)
+
+test "the identity for a word intersection preserves the upper half":
+ p=_plan(r"fold(n uint) uint:
+ if n==0: return n-1
+ (n-9)&fold(n-1)
+main() int: fold(1) as int
+") else: assert(false)
+ assert(!p.invoke&&p.seed()&(0-8)==0xffff_ffff_ffff_fff8)
+
+test "a guard cannot discard a trap or an extra invocation on either edge":
+ for src in [r"fold(n uint) uint:
+ if n<2:
+  _=fold(n+1)
+  return n
+ n+fold(n-1)
+main() int: fold(4) as int
+",r"fold(n uint) uint:
+ if n<2: return n
+ _=1/(n-2)
+ n+fold(n-1)
+main() int: fold(2) as int
+",r"fold(n uint) uint:
+ if n<2: return n
+ _=fold(n-2)
+ n+fold(n-1)
+main() int: fold(4) as int
+",r"fold(n uint) uint:
+ if n<2: return n
+ x=fold(n-1)
+ x*x
+main() int: fold(4) as int
+"]:
+  assert(_plan(src)==none)
+
+test "a cast of an unsigned mask to a signed word keeps its zero upper half":
+ p=_plan(r"fold(n int) int:
+ if 1<n:
+  prev=fold(n-1)
+  return (0xffff_ffff as int)&prev
+ n-3
+main() int: fold(5)
+") else: assert(false)
+ assert(p.term.literal&&p.term.value==0xffff_ffff&&p.signed)
+
+test "a local product of two offsets stays independent of the recursive result":
+ assert(_linked(r"fold(n uint) uint:
+ if n<2: return n
+ x=(n+3)*(n-4)
+ x^fold(n-1)
+main() uses io: print_u(fold(arg(1).len))
+")==1)
