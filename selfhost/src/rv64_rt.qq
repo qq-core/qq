@@ -23,10 +23,12 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  // Each forward branch stays within one fixed-size runtime routine.
  saved_short = a.short_br; a.short_br = true
  rpos = vec.filled<uint>(RT_COUNT, NO)
- need_cstr = has_rt(used, RT_STAT) || has_rt(used, RT_OPEN_FD) || has_rt(used, RT_FILE_EXISTS) || has_rt(used, RT_REMOVE_FILE) || has_rt(used, RT_MKDIR) || has_rt(used, RT_CHMOD_EXEC) || has_rt(used, RT_RENAME) || has_rt(used, RT_RMDIR) || has_rt(used, RT_PATH_KIND)
+ need_cstr=has_rt(used,RT_STAT)||has_rt(used,RT_FILE_EXISTS)||has_rt(used,RT_REMOVE_FILE)
+ need_cstr=need_cstr||has_rt(used,RT_MKDIR)||has_rt(used,RT_CHMOD_EXEC)||has_rt(used,RT_RENAME)
+ need_cstr=need_cstr||has_rt(used,RT_RMDIR)||has_rt(used,RT_PATH_KIND)
  run=has_rt(used,RT_RUN_PROC);cap=has_rt(used,RT_CAPTURE_PROC)||a.need_capture_timeout;need_hs=has_rt(used,RT_HASH_SEED)
  path_buf = need_cstr || has_rt(used, RT_REALPATH) || has_rt(used, RT_READ_DIR)
- need_mm = path_buf || cap || has_rt(used, RT_MEMMOVE)
+ need_mm=path_buf||cap||has_rt(used,RT_MEMMOVE)||has_rt(used,RT_OPEN_FD)
  need_heap = path_buf || run || cap || has_rt(used, RT_POLL)
  need_alloc = need_heap || has_rt(used, RT_ALLOC) || has_rt(used, RT_REALLOC) || has_rt(used, RT_MU_NEW) || has_rt(used, RT_CV_NEW)
  need_free = need_heap || has_rt(used, RT_FREE) || has_rt(used, RT_MU_FREE) || has_rt(used, RT_CV_FREE)
@@ -46,7 +48,7 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if has_rt(used, RT_READ_FD): rpos[RT_READ_FD] = _emit_sys_leaf(a, SYS_READ)
  if has_rt(used, RT_CLOSE_FD): rpos[RT_CLOSE_FD] = _emit_sys_leaf(a, SYS_CLOSE)
  if has_rt(used, RT_EXIT) { p = a.pos(); emit_exit(a); rpos[RT_EXIT] = p }
- if has_rt(used, RT_OPEN_FD): rpos[RT_OPEN_FD] = _emit_open_fd(a, cstr_pos, free_pos)
+ if has_rt(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=rv64_rt_path.emit_open_fd(a,mm_pos)
  if has_rt(used, RT_FILE_SYNC):
   rpos[RT_FILE_SYNC] = a.pos(); full = a.b_fwd(BR_EQ, A1, ZERO)
   _ = _emit_sys_leaf(a, SYS_FDATASYNC); a.patch_j_here(full); _ = _emit_sys_leaf(a, SYS_FSYNC)
@@ -189,20 +191,6 @@ _emit_cstr(a *Asm, alloc_pos, mm_pos, oom_pos uint) uint:
  rest=a.pos()
  _rest_s(a,sz,ns)
  a.patch_j_here(j_ovf);a.j_pos(oom_pos);rv64_rt_frame.record(a,.path_cstr,p,rest,sz,ns)
-
-_emit_open_fd(a *Asm, cstr_pos, free_pos uint) uint:
- p = a.pos(); a.li(T0, 5); j_okm = a.b_fwd(BR_GEU, T0, A2); a.li(A0, -1 as uint); a.ret()
- a.patch_j_here(j_okm); _save_s(a, 32, 3); a.mv(S1, A2); a.mv(S2, A3); a.call_pos(cstr_pos); a.mv(S3, A0)
- a.li(A2, 0)
- a.li(T0, 1); a.bcc(BR_NE, S1, T0, 2); a.li(A2, 0x241)
- a.li(T0, 2); a.bcc(BR_NE, S1, T0, 2); a.li(A2, 0x42)
- a.li(T0, 3); a.bcc(BR_NE, S1, T0, 2); a.li(A2, 0x441)
- a.li(T0, 4); a.bcc(BR_NE, S1, T0, 2); a.li(A2, 0xc1)
- a.li(T0, 5); a.bcc(BR_NE, S1, T0, 2); a.li(A2, 2)
- a.li(T0, O_CLOEXEC); a.or_(A2, A2, T0)
- a.bcc(BR_NE, S2, ZERO, 2); a.li(S2, 0o644)
- a.li(A0, _AT_FDCWD as uint); a.mv(A1, S3); a.mv(A3, S2); syscall(a, SYS_OPENAT); _norm_err(a)
- a.mv(S1, A0); a.mv(A0, S3); a.call_pos(free_pos); a.mv(A0, S1); _rest_s(a, 32, 3); p
 
 _emit_at_call(a *Asm,cstr_pos,free_pos,nr,arg2 uint,eq0 bool,kind rv64_rt_frame.Kind) uint:
  p=a.pos();sz=32;ns=2;_save_s(a,sz,ns);a.call_pos(cstr_pos);a.mv(S1,A0)

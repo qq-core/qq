@@ -3,6 +3,8 @@ import rv_common.*
 import linux_abi: O_CLOEXEC,SYS_OPENAT
 import rv64_rt: syscall
 
+_PATH_MAX=4096
+
 // Validate the owned copy, including stack paths. Keep the aligned bulk move.
 pkg end_path(a *Asm,start,end uint):
  a.sb(ZERO,end,0)
@@ -15,31 +17,70 @@ pkg end_path(a *Asm,start,end uint):
  a.bcc(BR_EQ,T1,end,2)
  a.sb(ZERO,start,0)
 
-// Shared prologue. S1 points at the path in the first stack page, S3 holds the fd.
-pkg open_path(a *Asm,flags,mm_pos uint) uint uses alloc:
- p=a.pos()
- rv64_rt_frame.save_s(a,64,3)
- rv64_gen.reserve_stack(a,4096)
- a.li(T0,4096)
+// Linux counts the terminator in PATH_MAX. Keep one checked copy alive
+// through openat, even for a slice ending inside a longer name.
+_stack_path(a *Asm,mm_pos uint) uint uses alloc:
+ rv64_gen.reserve_stack(a,_PATH_MAX)
+ a.li(T0,_PATH_MAX)
  too_big=a.b_fwd(BR_GEU,A1,T0)
- a.add_imm(S1,SP,4095)
+ a.add_imm(S1,SP,_PATH_MAX-1)
  a.sub(S1,S1,A1)
  a.mv(A2,A1)
  a.mv(A1,A0)
  a.mv(A0,S1)
  a.call_pos(mm_pos)
- a.add_imm(T0,SP,4095)
+ a.add_imm(T0,SP,_PATH_MAX-1)
  end_path(a,S1,T0)
  a.li(A0,-100 as uint) // AT_FDCWD
  a.mv(A1,S1)
+ too_big
+
+// Shared prologue. S1 points at the path in the first stack page, S3 holds the fd.
+pkg open_path(a *Asm,flags,mm_pos uint) uint uses alloc:
+ p=a.pos()
+ rv64_rt_frame.save_s(a,64,3)
+ too_big=_stack_path(a,mm_pos)
  a.li(A2,flags|O_CLOEXEC)
  syscall(a,SYS_OPENAT)
  opened=a.b_fwd(BR_GE,A0,ZERO)
  a.patch_j_here(too_big)
  a.li(A0,0)
  a.li(A1,0)
- a.add_imm(SP,SP,4096)
+ a.add_imm(SP,SP,_PATH_MAX)
  rv64_rt_frame.rest_s(a,64,3)
  a.patch_j_here(opened)
  a.mv(S3,A0)
+ p
+
+pkg emit_open_fd(a *Asm,mm_pos uint) uint uses alloc:
+ p=a.pos()
+ // Modes 1..5 truncate, open or create for update, append, create exclusively or open for update.
+ flags=[0x241,0x42,0x441,0xc1,2]
+ a.li(T0,flags.len)
+ bad=a.b_fwd(BR_LTU,T0,A2)
+ rv64_rt_frame.save_s(a,32,3)
+ a.mv(S2,A2)
+ a.mv(S3,A3)
+ too_big=_stack_path(a,mm_pos)
+ a.li(A2,O_CLOEXEC)
+ read_only=a.b_fwd(BR_EQ,S2,ZERO)
+ for i..flags.len:
+  a.li(T0,i+1)
+  skip=a.b_fwd(BR_NE,S2,T0)
+  a.addi(A2,A2,flags[i] as int)
+  a.patch_j_here(skip)
+ a.patch_j_here(read_only)
+ a.mv(A3,S3)
+ a.bcc(BR_NE,A3,ZERO,2)
+ a.li(A3,0o644)
+ syscall(a,SYS_OPENAT)
+ opened=a.b_fwd(BR_GE,A0,ZERO)
+ a.patch_j_here(too_big)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(opened)
+ a.add_imm(SP,SP,_PATH_MAX)
+ rv64_rt_frame.rest_s(a,32,3)
+ a.patch_j_here(bad)
+ a.li(A0,-1 as uint)
+ a.ret()
  p
