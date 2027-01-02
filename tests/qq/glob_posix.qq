@@ -28,6 +28,16 @@ test "glob recognizes named classes without changing literal brackets":
  assert(!glob.validate("[[:digit:]")&&!glob.validate("[[:digits:]]")&&!glob.validate("[[::]]"))
  assert(!glob.validate("[[:digit\\:]]"))
 
+test "a literal [: can precede another bracket in a glob class":
+ for pat in ["[[:[:digit:]]","[[:x[:digit:]]"]:
+  assert(glob.validate(pat)&&glob.is_match(pat,"[")&&glob.is_match(pat,":"))
+  assert(glob.is_match(pat,"7")&&!glob.is_match(pat,"d"))
+ assert(glob.is_match("[![:x[:digit:]]","a")&&!glob.is_match("[![:x[:digit:]]","x"))
+ assert(glob.is_match("[[:x[a:]",":")&&!glob.is_match("[[:x[a:]","7"))
+ assert(!glob.validate("[[:x[:unknown:]]")&&!glob.validate("[[:x[:digit:]-z]"))
+ got=glob.filter("src/{[a[:x[:alpha:]],7}/f",["src/B/f","src/9/f","src/7/f"])
+ assert(got.len==2&&got[0]=="src/B/f"&&got[1]=="src/7/f")
+
 test "a glob range needs a single byte at each end":
  for pat in ["[0-[:digit:]]","[a-[:digit:]]","[0-[:foo:]]","[[:digit:]-z]","[![:digit:]-[:alpha:]]"]:
   assert(!glob.validate(pat)&&!glob.is_match(pat,"7]")&&!glob.is_match(pat,"d]")&&!glob.match_path(pat,"7"))

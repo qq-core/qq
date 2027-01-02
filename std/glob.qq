@@ -49,29 +49,37 @@ _prepare(pat str) ?(uint, uint):
 /// Reports whether `pat` has valid brackets, ASCII POSIX class names and escapes.
 validate(pat str) bool: _prepare(pat) != none
 
-_match_class(pat str, pi uint, ch byte) (bool, uint):
- i = pi + 1; n = pat.len
- if i >= n: return (false, 0)
- neg = false
- if pat[i] == '!' || pat[i] == '^' { neg = true; i++ }
- first = true; hit = false
- while i < n:
-  if !first && pat[i] == ']':
-   // The first complete named atom ends at the ordinary scanner's first `:]` close.
-   if pat[i - 1] == ':' && i - pi >= 4: return _match_class_named(pat, pi, ch)
-   return (if neg: !hit else: hit, i + 1)
-  first = false
-  lo byte = 0
-  if pat[i] == '\\' { i++; if i >= n: return (false, 0); lo = pat[i]; i++ }
-  else { lo = pat[i]; i++ }
-  if i + 1 < n && pat[i] == '-' && pat[i + 1] != ']':
+_match_class(pat str,pi uint,ch byte) (bool,uint):
+ i=pi+1;n=pat.len
+ if i>=n: return (false,0)
+ neg=pat[i] in '!','^'
+ if neg: i++
+ start=i;hit=false
+ while i<n:
+  lo=pat[i]
+  if lo==']'&&i!=start: return (hit!=neg,i+1)
+  if lo=='\\' {i++;if i>=n: return (false,0);lo=pat[i]}
+  elif lo=='[':
+   end=ascii.named_end(pat,i)
+   if end!=0:
+    if ascii.has_range(pat,end): return (false,0)
+    low,high=ascii.posix_masks(pat[i+2..end - 2])
+    if (low|high)==0: return (false,0)
+    if ch < 128&&!hit:
+     mask=if ch < 64: low else: high
+     hit=(mask & (1 <<(ch & 63)))!=0
+    i=end
+    continue
+  i++
+  if i+1 < n&&pat[i]=='-'&&pat[i+1]!=']':
    i++
-   hi byte = 0
-   if pat[i] == '\\' { i++; if i >= n: return (false, 0); hi = pat[i]; i++ }
-   else { hi = pat[i]; i++ }
-   if lo <= ch && ch <= hi: hit = true
-  elif ch == lo: hit = true
- (false, 0)
+   hi=pat[i]
+   if hi=='\\' {i++;if i>=n: return (false,0);hi=pat[i]}
+   elif hi=='['&&ascii.named_end(pat,i)!=0: return (false,0)
+   i++
+   if lo<=ch&&ch<=hi: hit=true
+  elif ch==lo: hit=true
+ (false,0)
 
 // Guaranteed O(P*T) two-pointer star matcher (single backtrack point, zero recursion).
 _match_seg(pat, text str) bool:
@@ -237,60 +245,23 @@ walk(root, pat str, max_depth uint = 64) vec.Vec<str.Buf>!io uses io alloc:
  out
 
 // Ranges cannot consume an unescaped closing bracket.
-_class_end(pat str, start uint) uint:
- i = start + 1; n = pat.len
- if i >= n: return 0
- if pat[i] in '!', '^': i++
- if i < n && pat[i] == ']': i++
+_class_end(pat str,start uint) uint:
+ i=start+1;n=pat.len
+ if i>=n: return 0
+ if pat[i] in '!','^': i++
+ if i < n&&pat[i]==']': i++
  while i < n:
-  c = pat[i]
-  if c == ']':
-   if pat[i - 1] == ':' && i - start >= 4:
-    _, end = _match_class_named(pat, start, 0)
-    return end
-   return i + 1
-  if c == '\\':
+  c=pat[i]
+  if c==']': return i+1
+  // An inner bracket may begin a named atom or end a range.
+  if c=='[':
+   _,end=_match_class(pat,start,0)
+   return end
+  if c=='\\':
    i++
-   if i == n: return 0
+   if i==n: return 0
   i++
  0
-
-// The ordinary fast path enters here only after seeing a possible name terminator.
-_match_class_named(pat str, pi uint, ch byte) (bool, uint):
- i = pi + 1; n = pat.len
- neg = pat[i] == '!' || pat[i] == '^'
- if neg: i++
- first = true; hit = false; checked_until = 0
- while i < n:
-  lo = pat[i]
-  if !first && lo == ']': return (hit != neg, i + 1)
-  first = false
-  if lo == '[' && i >= checked_until && i + 1 < n && pat[i + 1] == ':':
-   start = i + 2; end = start
-   while end < n && pat[end] != ']': end++
-   if end == n: return (false, 0)
-   if end > start && pat[end - 1] == ':':
-    if ascii.has_range(pat,end+1): return (false,0)
-    low, high = ascii.posix_masks(pat[start..end - 1])
-    if (low | high) == 0: return (false, 0)
-    if ch < 128 && !hit:
-     mask = if ch < 64: low else: high
-     hit = (mask & (1 << (ch & 63))) != 0
-    i = end + 1
-    continue
-   // No opener before this bracket has a complete name.
-   checked_until = end
-  i++
-  if lo == '\\' { if i >= n: return (false, 0); lo = pat[i]; i++ }
-  if ascii.has_range(pat,i):
-   i++
-   hi=pat[i]
-   if hi=='['&&ascii.named_end(pat,i)!=0: return (false,0)
-   i++
-   if hi == '\\' { if i >= n: return (false, 0); hi = pat[i]; i++ }
-   if lo <= ch && ch <= hi: hit = true
-  elif ch == lo: hit = true
- (false, 0)
 
 test "glob character classes, escapes and validation":
  assert(validate("*.qq") && validate("[a-z]") && validate("[]a]") && validate("[!]]") && validate("a\\*b"))
