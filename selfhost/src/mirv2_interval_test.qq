@@ -99,3 +99,49 @@ main() int: if only(4095)&&same(4095): 42 else: 0
  use a=mirv2_x64.select(&sm,&c,only,text,[]) else: trap()
  use b=mirv2_x64.select(&sm,&c,same,text,[]) else: trap()
  assert(a.code.as_str()==b.code.as_str())
+
+test "Two constant comparisons keep the tested parameter and membership polarity":
+ src=r"const MIN int=(-9223372036854775807-1)
+letter(pad,x uint) bool: x in 65,97
+next(x int) bool: 4096==x||x==4095
+other(x int) bool: 0!=x&&x!= -1
+nonzero(x int) bool: x!=MIN&&x!=0
+unit(x uint) bool: x in 0,1
+separate(x,y uint) bool: x==65||y==97
+gap(x int) bool: x==1||x==6
+both(x int) bool: x==1&&x==3
+either(x int) bool: x!=1||x!=3
+main() int:
+ if !letter(0,65)||!next(4096)||!other(1)||nonzero(MIN)||!unit(1): return 1
+ if separate(97,65)||gap(3)||both(1)||!either(3): return 2
+ 42
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pairs.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_native_ssa.declare(&sm,live.fn_live[..])
+ for name in ["letter","next","other","nonzero","unit","separate","gap","both","either"]:
+  fid=mirv2_bridge_fixture.named(&sm,&live,name)
+  use m=ir.Mir{}
+  assert(mirv2_native_word.lower(&sm,&table,fid,&m))
+  assert(verify.check_body(&m,&table,fid)==none)
+  if name in "separate","gap","both","either":
+   assert(m.blocks.len==3)
+   continue
+  assert(m.blocks.len==1)
+  cmp=m.code[m.blocks[0].term.value]
+  assert(m.code[cmp.y].op==ir.LIT)
+  op=m.code[cmp.x]
+  if name=="unit":
+   assert(cmp.op==ir.LE&&op.op==ir.PARAM&&m.code[cmp.y].x==1)
+  elif name in "letter","nonzero":
+   assert(cmp.op==(if name=="letter": ir.EQ else: ir.NE)&&op.op==ir.BIT_AND)
+   assert(op.x==(name=="letter") as uint)
+   assert(m.code[op.y].x==(if name=="letter": ~32 else: 0x7fffffffffffffff))
+   assert(m.code[cmp.y].x==(if name=="letter": 65 else: 0))
+  else:
+   assert(op.op==ir.INT_CAST&&op.ty==types.U64&&m.code[cmp.y].x==1)
+   offset=m.code[op.x]
+   if name=="next": assert(cmp.op==ir.LE&&offset.op==ir.SUB&&m.code[offset.y].x==4095)
+   else: assert(cmp.op==ir.GT&&offset.op==ir.ADD&&m.code[offset.y].x==1)
