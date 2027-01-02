@@ -4,8 +4,8 @@ mod repair;
 
 use super::imports::LabelPolicy;
 use super::project::SdkLookup;
-use super::loader::{self, Timings};
-use super::{Output, cache, fix, parse_stack_limit};
+use super::loader::{self, CompileOpts, Timings, compile_mir};
+use super::{Output, cache, fix, parse_stack_limit, resolve_or_exit};
 use crate::check::{CheckOpts, Checked};
 use crate::types::{FnId, Ty};
 use crate::span::{DiagBag, SourceMap, json_esc, terminal_esc};
@@ -364,6 +364,34 @@ pub(super) fn cmd_sigs(args: &[String], stdout: &mut Output) -> i32 {
             } else { eprint!("{}", diags.render_human(&sm)); }
             1
         }
+    }
+}
+
+pub(super) fn cmd_ir(args: &[String], stdout: &mut Output) -> i32 {
+    let (mut opt, mut release, mut unchecked) = (true, false, false);
+    let mut files = Vec::new();
+    for a in args {
+        match a.as_str() {
+            "--no-opt" => opt = false,
+            "--release" => release = true,
+            "--unchecked" => unchecked = true,
+            s if s.starts_with('-') => {
+                eprintln!("qqc ir: unknown flag '{s}'");
+                return 2;
+            }
+            _ => files.push(PathBuf::from(a)),
+        }
+    }
+    let files = match resolve_or_exit(&files, "qqc ir") {
+        Ok(f) => f,
+        Err(c) => return c,
+    };
+    match compile_mir(&files, CompileOpts { release, unchecked, opt, ..Default::default() }, None) {
+        Ok((_, mir, _)) => {
+            stdout.print(format_args!("{}", mir.dump()));
+            0
+        }
+        Err(c) => c,
     }
 }
 

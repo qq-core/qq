@@ -100,7 +100,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "init" => project::cmd_init(&args[1..], stdout),
         "check" => query::cmd_check(&args[1..], stdout),
         "sigs" => query::cmd_sigs(&args[1..], stdout),
-        "ir" => cmd_ir(&args[1..], stdout),
+        "ir" => query::cmd_ir(&args[1..], stdout),
         "build" | "run" if has_delegated_target(&args[1..]) => delegate_selfhost(&args, stdout),
         "build" => cmd_build(&args[1..], stdout),
         "run" => cmd_run(&args[1..]),
@@ -380,34 +380,6 @@ fn write_file(path: &Path, data: &[u8], cmd: &str) -> i32 {
         },
         |()| 0,
     )
-}
-
-fn cmd_ir(args: &[String], stdout: &mut Output) -> i32 {
-    let (mut opt, mut release, mut unchecked) = (true, false, false);
-    let mut files = Vec::new();
-    for a in args {
-        match a.as_str() {
-            "--no-opt" => opt = false,
-            "--release" => release = true,
-            "--unchecked" => unchecked = true,
-            s if s.starts_with('-') => {
-                eprintln!("qqc ir: unknown flag '{s}'");
-                return 2;
-            }
-            _ => files.push(PathBuf::from(a)),
-        }
-    }
-    let files = match resolve_or_exit(&files, "qqc ir") {
-        Ok(f) => f,
-        Err(c) => return c,
-    };
-    match compile_mir(&files, CompileOpts { release, unchecked, opt, ..Default::default() }, None) {
-        Ok((_, mir, _)) => {
-            stdout.print(format_args!("{}", mir.dump()));
-            0
-        }
-        Err(c) => c,
-    }
 }
 
 fn build_output(f: &BuildFlags) -> &Path {
