@@ -26,7 +26,7 @@ _guard_update(sc *SCtx,target,key uint) bool:
  false
 inline_writer(sc *SCtx,st *State,id,orig,key,via uint,store bool) (uint,uint) uses alloc:
  if store||_guard_update(sc,orig,key):
-  g=guard_binding.source(sc,st,id)
+  g=guard_binding.source(sc,st,id,writer=sc.sm.ctx.exprs[id].kind==EK_CALL)
   if g!=NO: return (g,NO)
  if sc.sm.ctx.exprs[id].kind==EK_SLICE: return (NO,safety_split.inline_slice(sc,st,id,key,via))
  (safety_index.offset_local(sc.sm,id,via),NO)

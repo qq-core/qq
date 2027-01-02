@@ -49,7 +49,7 @@ _call_source(sc *SCtx,id uint) uint uses alloc:
 
 // Follow addresses and borrowed results without following a loaded pointer
 // field. A named alias still needs its original guard loan.
-pkg source(sc *SCtx,st *State,eid uint) uint uses alloc:
+pkg source(sc *SCtx,st *State,eid uint,writer bool=false) uint uses alloc:
  if sc.in_trust||sc.defer_base!=0: return NO
  sm=sc.sm;id=eid;place=false
  while id!=NO:
@@ -66,7 +66,11 @@ pkg source(sc *SCtx,st *State,eid uint) uint uses alloc:
    id=_call_source(sc,id)
    if id==NO: return NO
    place=!_view(sm,sm.einfo[id].ty)
-  elif e.kind==EK_IDENT&&ei.rk==RK_LOCAL: return tracked(sc,st,ei.r1)
+  elif e.kind==EK_IDENT&&ei.rk==RK_LOCAL:
+   guard=tracked(sc,st,ei.r1)
+   if guard!=NO||!writer||!safety_borrow.checked_caller(sc)||!safety_split.row_storage(sc,ei.ty): return guard
+   edge=safety_field.sole_borrow(st,ei.r1) else return NO
+   return if edge.inherited: NO else: ei.r1
   elif e.kind==EK_CAST&&sm.einfo[e.b].ty==ei.ty: id=e.b
   elif e.kind==EK_ADDROF {id=e.a;place=true}
   elif e.kind==EK_SLICE&&_indexable(sm,e.a) {id=e.a;place=!_view(sm,sm.einfo[id].ty)}
