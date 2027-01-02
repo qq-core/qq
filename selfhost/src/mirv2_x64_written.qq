@@ -2,7 +2,83 @@
 /// has been written. All source array bounds checks still apply.
 import ast.*
 import tys.*
-import mirv2_x64_written_flow: Proof,Facts,Key,join
+
+/// Facts on paths reaching a local array access. The initialized prefix
+/// covers all in-bounds indices below count. Next covers count itself.
+struct Proof: sm const *Sema,array,count,capacity uint
+struct Key: local,field uint
+struct Facts: bound Key,strict,next,dead bool
+
+// Keys use one-based indices. Repeated field loads require the same
+// receiver and no intervening calls or writes.
+Proof.key(id uint) Key:
+ e=&sm.ctx.exprs[id]
+ v=&sm.einfo[id]
+ if v.ty!=T_U64: return Key{}
+ if e.kind==EK_IDENT&&v.rk==RK_LOCAL: return Key{local=v.r1+1}
+ if e.kind!=EK_FIELD||v.rk!=RK_FIELD: return Key{}
+ base=&sm.einfo[e.a]
+ if sm.ctx.exprs[e.a].kind!=EK_IDENT||base.rk!=RK_LOCAL: return Key{}
+ if v.r3!=0&&!sm.is_const_ptr(base.ty): return Key{}
+ Key{local=base.r1+1 field=v.r2+1}
+
+join(a,b Facts) Facts:
+ if a.dead: return b
+ if b.dead: return a
+ result=Facts{next=a.next&&b.next}
+ if a.bound==b.bound:
+  result.bound=a.bound
+  result.strict=a.strict&&b.strict
+ result
+
+Proof.edge(f Facts,id uint,taken bool) Facts:
+ e=&sm.ctx.exprs[id]
+ if e.kind!=EK_BINARY||!is_cmp(e.a): return f
+ if sm.einfo[e.b].ty!=T_U64||sm.einfo[e.c].ty!=T_U64: return f
+ // Normalize to value OP count on the selected edge.
+ op=if taken: e.a else: bk_util.inv_cmp(e.a)
+ x=e.b
+ if bk_util.is_local(sm,e.b,count):
+  op=swap_cmp(op)
+  x=e.c
+ elif !bk_util.is_local(sm,e.c,count): return f
+ if !(op in BO_LT,BO_LE,BO_EQ): return f
+ if sm.ctx.exprs[x].kind==EK_INT:
+  if sm.ctx.exprs[x].ival>=capacity: f.next=true
+  return f
+ k=key(x)
+ if k.local!=0:
+  f.bound=k
+  f.strict=op==BO_LT
+ f
+
+Proof.covered(f Facts,id uint,strict bool) bool:
+ if !strict&&bk_util.is_local(sm,id,count): return true
+ f.bound.local!=0&&(!strict||f.strict)&&key(id)==f.bound
+
+// Only value reads may observe the array. Decline address-taking,
+// captures, block expressions and implicit references in call arguments.
+Proof.value(f Facts,id uint) bool:
+ if id==NO: return true
+ e=&sm.ctx.exprs[id]
+ k=e.kind
+ if k<=EK_NONE||k==EK_DOTIDENT: return true
+ if k==EK_IDENT: return !bk_util.is_local(sm,id,array)
+ if k in EK_CAST,EK_UNARY: return value(f,e.b)
+ if k==EK_FIELD: return value(f,e.a)
+ if k==EK_BINARY: return value(f,e.b)&&value(f,e.c)
+ if k==EK_INDEX:
+  if bk_util.is_local(sm,e.a,array): return !e.flag&&covered(f,e.b,true)
+  return value(f,e.a)&&value(f,e.b)
+ if k==EK_SLICE: return value(f,e.a)&&value(f,e.b)&&value(f,e.c)
+ if k==EK_STRUCT:
+  for i..e.c: if !value(f,sm.ctx.lfields[e.b+i].val): return false
+  return true
+ if k==EK_CALL:
+  if f.bound.field!=0||!value(Facts{},e.a): return false
+  for i..e.ival: if !value(Facts{},sm.ctx.cargs[e.d+i].val): return false
+  return true
+ false
 
 // A store suggests a counter. The forward proof checks all uses of
 // both locals, including the store that suggested it.
