@@ -28,7 +28,11 @@ pkg collect(sm *tys.Sema) uses alloc mem:
 Index._populate(ctx const *ast.Ctx,heads const *Index,edges const []_Edge) uses alloc mem:
  prepare(ctx.mods.len)
  use ready=vec.new<_Source>()
+ // Outside the re-export graph the owner is always the declaring module.
+ use target=vec.filled<bool>(ctx.mods.len,false)
+ for edge in edges: target[edge.target]=true
  for mi..ctx.mods.len:
+  if !target[mi]&&heads.mods[mi].len==0: continue
   m=ctx.mods[mi]
   for i in m.decl_s..m.decl_s+m.decl_n:
    d=ctx.decls[i]

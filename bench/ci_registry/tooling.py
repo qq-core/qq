@@ -17,6 +17,7 @@ def suites(c):
         ("test_doc_reexports", c.both),
         ("test_doctor", c.sh),
         ("test_d_trace", c.sh),
+        ("test_find_reexports", c.both),
         ("test_fmt_source", c.both),
         ("test_measure", []),
         ("test_move_closure", (*c.both, "--run-linux")),

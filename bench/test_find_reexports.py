@@ -62,6 +62,7 @@ def write_sdk(sdk):
     (sdk / "routing.qq").write_text("pub import std/island/_router: fetch\n", encoding="utf-8")
     (sdk / "island/_router.qq").write_text("pub import _details: fetch\n", encoding="utf-8")
     (sdk / "_details.qq").write_text("fetch() uint: 3\n", encoding="utf-8")
+    (sdk / "shadow.qq").write_text("pub import std/_details: fetch\nfetch() bool: false\n", encoding="utf-8")
 
 
 def checked(exe, sdk, *args):
@@ -137,6 +138,9 @@ def check(qq, qqc, root):
             "_Concealed.hidden", "Restricted.hidden",
         ):
             assert not find(exe, sdk, query), query
+        local, = find(exe, sdk, "shadow.fetch()")
+        if (local["line"], local["sig"]) != (2, "fetch() bool"):
+            raise AssertionError(local)
         label, = find(exe, sdk, "facade.Ticket.label()")
         assert label["line"] == 4, label
 
