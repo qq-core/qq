@@ -244,6 +244,7 @@ pkg link_image(g *AGen,rt *a64_rt.RtOut,imps *Vec<str>,entry uint,
 _patch_fixups(g *AGen,rt *a64_rt.RtOut,lay *a64_macho.MachoLayout,
  imps,names,sorted const []str,adapters const []uint) uses alloc:
  use sym_map=map.str_new()
+ if sorted.len>1: sym_map.reserve(sorted.len)
  for i..sorted.len: sym_map.set(sorted[i],i)
  code_vm=a64_macho.TEXT_VMADDR+lay.code_off
  stubs=(lay.stubs_off-lay.code_off)/4
