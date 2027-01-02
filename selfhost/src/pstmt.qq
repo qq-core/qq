@@ -297,7 +297,7 @@ _try_unpack(p *Parser,ln,col uint,from_use bool=false,parens bool=false) uint:
  p.pos = stop + step
  sp = commit<str>(&p.ctx.strs, &p.sc.strs, sm)
  if from_use: err_code(p.ctx,"E010",p.file,ln,col,"'use' binds one name. Remove 'use' to destructure multiple values.")
- elif parens: err_code(p.ctx,"E010",p.file,ln,col,"write tuple bindings without parentheses, as in 'a, b = value'")
+ elif parens: plet.unpack_parens(p,stop-i-1,stop)
  if p.at(TK_COMMA): p.perr("expected a value before ',', as in 'a,b=(b,a)'","E010")
  rhs = if p.at(TK_COMMA): p.bad_e() else: _assigned_value(p)
  st = mk_s(SK_UNPACK, p.file, ln, col); st.a = sp.s; st.b = sp.n; st.c = rhs

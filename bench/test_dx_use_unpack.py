@@ -82,6 +82,26 @@ def condition_bindings(tools, root, env):
                 raise AssertionError((cli, body, result))
 
 
+def unpack_parens(tools, path, env):
+    raw = (PREAMBLE + "\t( a,\tb ) = pair()\n\t_=a+b\n").replace("\n", "\r\n").encode()
+    old = b"( a,\tb )"
+    start = raw.index(old)
+    edit = {"file": path.name, "p": [start, start + len(old)], "s": "a,\tb"}
+    for cli in tools:
+        path.write_bytes(raw)
+        preview = run(cli, ["check", "--json", "--fix", "--dry-run"], path, env)
+        if preview.returncode != 1 or json.loads(preview.stdout).get("edits") != [edit] or path.read_bytes() != raw:
+            raise AssertionError((cli, preview))
+        fixed = run(cli, ["check", "--json", "--fix", "--atomic"], path, env)
+        if fixed.returncode or path.read_bytes() != raw.replace(old, b"a,\tb"):
+            raise AssertionError((cli, fixed))
+        for lhs in (" (a,\n  b)", " if true: (a,b)"):
+            path.write_text(PREAMBLE + lhs + " = pair()\n", encoding="utf-8")
+            preview = run(cli, ["check", "--json", "--fix", "--dry-run"], path, env)
+            if preview.returncode != 1 or json.loads(preview.stdout).get("edits"):
+                raise AssertionError((cli, preview))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -91,6 +111,7 @@ def main():
     pair = (args.qqc.resolve(), args.qq.resolve())
     with tempfile.TemporaryDirectory(prefix="qq-use-unpack-") as tmp:
         condition_bindings(pair, Path(tmp), env)
+        unpack_parens(pair, Path(tmp) / "unpack.qq", env)
         for name, source in BAD.items():
             path = Path(tmp) / f"{name}.qq"
             path.write_text(source, encoding="utf-8")

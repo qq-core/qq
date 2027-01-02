@@ -215,6 +215,25 @@ impl Parser<'_> {
         matches!(self.peek(i).kind, TokKind::Semi | TokKind::Newline | TokKind::Eq)
     }
 
+    // The parser has matched a list of names. Keep the spelling and spacing between them.
+    fn unpack_parens(&self, open: usize) -> Option<Fix> {
+        let file = self.source?;
+        let tokens = &self.tokens[open..self.pos];
+        let start = tokens[0].span.start;
+        let end = tokens[tokens.len() - 2].span.end as usize;
+        if self.tokens.last()?.span.start as usize != file.src.len() { return None; }
+        let (line, col) = file.line_byte_col(start);
+        if !file.line_text(line).get(..col - 1)?.trim_matches([' ', '\t']).is_empty() { return None; }
+        for pair in tokens.windows(2) {
+            let gap = file.src.get(pair[0].span.end as usize..pair[1].span.start as usize)?;
+            if !gap.trim_matches([' ', '\t']).is_empty() { return None; }
+        }
+        let at = start as usize;
+        let old = file.src.get(at..end)?;
+        let new = old.strip_prefix('(')?.strip_suffix(')')?.trim_matches([' ', '\t']);
+        Some(Fix { line: 0, at, old: old.into(), new: new.into() })
+    }
+
     pub(super) fn try_parse_unpack(&mut self, start: Span, from_use: bool) -> Option<StmtId> {
         let parens = match self.cur().kind {
             TokKind::Ident(_) if self.peek(1).kind == TokKind::Comma => false,
@@ -241,7 +260,12 @@ impl Parser<'_> {
             if from_use {
                 self.diags.error("E010", start, "'use' binds one name. Remove 'use' to destructure multiple values.");
             } else if parens {
-                self.diags.error("E010", start, "write tuple bindings without parentheses, as in 'a, b = value'");
+                let msg = "write tuple bindings without parentheses, as in 'a, b = value'";
+                if let Some(fix) = self.unpack_parens(mark.pos) {
+                    self.diags.error_fix("E010", start, msg, fix);
+                } else {
+                    self.diags.error("E010", start, msg);
+                }
             }
             let value = if self.at(&TokKind::Comma) {
                 let here = self.cur().span;

@@ -20,6 +20,29 @@ pkg local_const_error(p *Parser,i uint) uses alloc mem io:
  err_code(p.ctx,"E010",p.file,t.line,t.col,
   "declare constants at module scope or write 'name Type = value' for a local binding")
 
+// Keep the original names and separators on a standalone binding.
+pkg unpack_parens(p *Parser,open,close uint) uses alloc mem io:
+ t=p.toks[open]
+ msg="write tuple bindings without parentheses, as in 'a, b = value'"
+ src=p.ctx.files[p.file].src
+ ok=p.toks[p.toks.len-1].start==src.len&&t.col-1<=t.start
+ if ok:
+  at=t.start-(t.col-1)
+  for i in open..close+2:
+   next=p.toks[i]
+   if next.start<at||next.start>src.len:
+    ok=false
+    break
+   for c in src[at..next.start]:
+    if c!=' '&&c!='\t': ok=false
+   if !ok: break
+   at=next.start+next.len
+ if ok:
+  last=p.toks[close-1]
+  names=src[p.toks[open+1].start..last.start+last.len]
+  err_fix_at(p.ctx,"E010",p.file,t.line,t.col,msg,FX_REPLACE,t.start,names,p.toks[close].start+1)
+ else: err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
+
 // The caller matched let, mut or const. NO resumes after any misplaced prefix.
 pkg parse_prefix(p *Parser) uint uses alloc mem io:
  t0=&p.toks[p.pos];k0=t0.kind;is_let=k0==TK_IDENT
