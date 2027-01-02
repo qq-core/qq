@@ -143,6 +143,33 @@ def payload(result):
         raise AssertionError(f"invalid JSON: {result.stdout!r} {result.stderr!r}") from exc
 
 
+def check_array_edits(exe, source, env):
+    # Read and write in the same group, with a caller that inherits the indexing effect.
+    body = ("read(p const *int[9], i uint) int: p[i]\n"
+            "write(p *int[9], x int): p[0x2] = x\n"
+            "main() int:\n a int[9]\n write(&a, 5)\n read(&a, 2)\n")
+    original = body.encode()
+    repaired = original.replace(b"p[", b"(*p)[")
+    spans = [original.index(b"p[i]"), original.index(b"p[0x2]")]
+    fixes = [dict(line=n, p=[i, i + 1], old="p", new="(*p)") for n, i in enumerate(spans, 1)]
+    for flags in ([], ["--safety-cfg-cutover"]):
+        source.write_bytes(original)
+        args = ["check", "--json", "--fix", *flags]
+        preview = payload(invoke(exe, [*args, "--dry-run"], source, env))
+        found = [row.get("fix") for row in preview["errors"] if row.get("validated")]
+        if found != fixes or source.read_bytes() != original:
+            raise AssertionError((exe, flags, preview))
+        fixed = invoke(exe, [*args, "--atomic"], source, env)
+        if fixed.returncode or source.read_bytes() != repaired:
+            raise AssertionError((exe, flags, fixed.stdout, fixed.stderr))
+        # A remaining error prevents publishing either edit.
+        blocked = original + b'other() int: "x"\n'
+        source.write_bytes(blocked)
+        result = invoke(exe, [*args, "--atomic"], source, env)
+        if result.returncode != 1 or source.read_bytes() != blocked or payload(result).get("fixed"):
+            raise AssertionError((exe, flags, result.stdout))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate-qqc", "--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -159,6 +186,8 @@ def main():
     failures = []
 
     with tempfile.TemporaryDirectory(prefix="qq-receiver-field-") as scratch:
+        for exe in (args.candidate_qqc, args.selfhost):
+            check_array_edits(exe, Path(scratch) / "main.qq", env)
         for name, source_text in CASES.items():
             source = Path(scratch) / f"{name}.qq"
             source.write_text(source_text, encoding="utf-8")

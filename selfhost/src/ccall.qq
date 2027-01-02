@@ -332,19 +332,22 @@ check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uin
     err_code(sm.ctx, "E116", fi, ln, col, "type mismatch: each 'move' closure expression has a distinct type")
    else:
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
-    candidate=NO
+    first=sm.ctx.diags.len
+    candidate=false
     by_ref=sm.is_const_ptr(to)
     if local=result_diag.local_argument(fc,eid,fr,to,callee):
      if !callable_field(sm,fr):
       if by_ref: msg.push(f" (pass '&{local}' to borrow it)")
       if result_diag.can_edit_argument(fc,callee):
        if !by_ref: msg.push(f" (pass '*{local}' to read the value)")
-       candidate=sm.ctx.diags.len
+       candidate=true
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
     else:
      result_diag.compat_mismatch(sm,fc.fn_id,eid,SourceLoc{fi ln col},&msg,fn_result)
-     if candidate!=NO: result_diag.borrow_mismatch(sm.ctx,candidate,eid,by_ref)
+     if candidate: result_diag.borrow_mismatch(sm.ctx,first,eid,by_ref)
+     elif sm.tys[fr].kind==K_ARRAY&&eid<sm.einfo.len&&sm.einfo[eid].ty==fr:
+      result_diag.array_edit(fc,eid,to,first,false)
   return fr
  ft = sm.tys[fr]
  iid = sm.tys[tin].a

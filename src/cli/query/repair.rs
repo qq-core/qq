@@ -77,14 +77,6 @@ fn length(c: &Checked, sm: &SourceMap, row: &Diag) -> Option<Fix> {
     None
 }
 
-fn argument(sm: &SourceMap, row: &Diag) -> Option<Fix> {
-    let prefix = row.argument_prefix?;
-    let f = sm.files.get(row.span.file.0 as usize)?;
-    let at = row.span.start as usize;
-    let old = f.src.get(at..row.span.end as usize)?;
-    Some(Fix { line: f.line_number(row.span.start), at, old: old.into(), new: format!("{prefix}{old}") })
-}
-
 // Only the audited transfer diagnostic records an exact identifier replacement.
 fn transfer(sm: &SourceMap, row: &Diag) -> Option<Fix> {
     let span = row.timeline.as_ref()?.edit?;
@@ -126,7 +118,7 @@ impl Plan<'_> {
             if row.fix.is_some() { return; }
             let change = match row.code {
                 "E116" => {
-                    let Some(fx) = argument(&group.sm, row) else { continue };
+                    let Some(fx) = row.local_edit.as_deref().cloned() else { continue };
                     fx
                 }
                 "E130" if row.hint.is_none() => {

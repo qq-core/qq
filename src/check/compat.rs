@@ -1,7 +1,10 @@
 use super::collect::Checker;
 use super::fx::{FnCtx, NO_TY};
 use super::*;
+use crate::span::Fix;
 use std::borrow::Cow;
+
+type EditHint = (String, Option<Box<Fix>>);
 
 pub(super) enum ArgSite<'a> {
     Named(&'a str, usize),
@@ -30,9 +33,11 @@ pub(super) fn call_arg_name(arena: &Arena, id: ExprId) -> Option<Cow<'_, str>> {
 }
 
 impl Checker<'_> {
-    fn array_element_hint(&self, arena: &Arena, id: ExprId, elem: TyId, write: bool) -> Option<String> {
+    fn array_element_hint(
+        &self, arena: &Arena, ctx: &FnCtx, (id, span): (ExprId, Span), elem: TyId, write: bool,
+    ) -> Option<EditHint> {
         let Expr::Index { base, idx, checked: false } = *arena.get_expr(id).0 else { return None };
-        let Expr::Ident(name) = arena.get_expr(base).0 else { return None };
+        let (Expr::Ident(name), at) = arena.get_expr(base) else { return None };
         let ptr = self.expr_ty[base.0 as usize];
         let index = self.expr_ty[idx.0 as usize];
         if ptr == NO_TY || index == NO_TY || !self.types.is_int(index) { return None; }
@@ -44,7 +49,12 @@ impl Checker<'_> {
             Expr::Int(n) if *n < len => Cow::Owned(n.to_string()),
             _ => return None,
         };
-        Some(format!(" (use '(*{name})[{i}]' for one element)"))
+        let edit = if at.file == span.file && self.cur_inst_span.is_none()
+            && self.is_local_expr(base) && (base.0 as usize) < ctx.parsed_exprs
+        {
+            self.sm.local_edit(name, at, format!("(*{name})"))
+        } else { None };
+        Some((format!(" (use '(*{name})[{i}]' for one element)"), edit))
     }
 
     fn satisfies_iface(&mut self, arena: &Arena, sid: StructId, iid: IfaceId, receiver: TyId) -> Result<u32, String> {
@@ -124,9 +134,11 @@ impl Checker<'_> {
             let first = self.diags.items.len();
             self.check_compat_expr(arena, ctx, value, from, to, span);
             if self.diags.items.len() == first + 1 && self.diags.items[first].code == "E116"
-                && let Some(target) = target && let Some(hint) = self.array_element_hint(arena, target, from, true)
+                && let Some(target) = target
+                && let Some((hint, edit)) = self.array_element_hint(arena, ctx, (target, span), from, true)
             {
                 self.diags.items[first].msg.push_str(&hint);
+                self.diags.items[first].local_edit = edit;
             }
         }
     }
@@ -185,7 +197,7 @@ impl Checker<'_> {
         if self.is_owned_closure(to) && self.is_owned_closure(from) && self.types.erased_signature(to).is_none() && self.types.erased_signature(from).is_none() {
             self.diags.error("E116", span, "type mismatch: each 'move' closure expression has a distinct type");
         } else {
-            let mut argument_prefix = None;
+            let mut local_edit = None;
             let mut msg = match site {
                 CompatSite::Argument(ArgSite::Written(callee, index)) => {
                     let label = call_arg_name(arena, callee).unwrap_or_else(|| {
@@ -197,9 +209,9 @@ impl Checker<'_> {
                     let mut msg = self.type_mismatch(Some(eid), from, to, Some((&label, index)));
                     if let Some(hint) = self.mutable_arg_hint(from, to) {
                         msg.push_str(" ("); msg.push_str(hint); msg.push(')');
-                    } else if let Some((hint, prefix)) = self.local_argument_hint(arena, ctx, eid, from, to, callee) {
+                    } else if let Some((hint, edit)) = self.local_argument_hint(arena, ctx, eid, from, to, callee) {
                         msg.push_str(&hint);
-                        argument_prefix = prefix;
+                        if arena.get_expr(eid).1 == span { local_edit = edit; }
                     }
                     msg
                 }
@@ -209,14 +221,15 @@ impl Checker<'_> {
                 _ => self.type_mismatch(Some(eid), from, to, None),
             };
             if matches!(self.types.get(from), Ty::Array { .. }) && self.expr_ty.get(eid.0 as usize) == Some(&from)
-                && let Some(hint) = self.array_element_hint(arena, eid, to, false)
+                && let Some((hint, edit)) = self.array_element_hint(arena, ctx, (eid, span), to, false)
             {
                 msg.push_str(&hint);
+                local_edit = edit;
             }
             let first = self.diags.items.len();
             self.emit_compat_mismatch(ctx, Some(eid), span, msg, site);
-            if argument_prefix.is_some() && self.diags.items.len() == first + 1 && arena.get_expr(eid).1 == span {
-                self.diags.items[first].argument_prefix = argument_prefix;
+            if local_edit.is_some() && self.diags.items.len() == first + 1 {
+                self.diags.items[first].local_edit = local_edit;
             }
         }
     }
@@ -241,7 +254,7 @@ impl Checker<'_> {
 
     fn local_argument_hint(
         &self, arena: &Arena, ctx: &FnCtx, id: ExprId, from: TyId, to: TyId, callee: ExprId,
-    ) -> Option<(String, Option<char>)> {
+    ) -> Option<EditHint> {
         let borrow = match (self.types.get(from), self.types.get(to)) {
             (_, Ty::Ptr { is_const: true, inner }) if *inner == from => true,
             (Ty::Ptr { inner, .. }, Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) if *inner == to => false,
@@ -266,9 +279,8 @@ impl Checker<'_> {
             ctx.parsed_exprs + i != index && *at == span && matches!(other, Expr::Ident(s) if s == name)
         }) { return None; }
         let hint = if borrow { format!(" (pass '&{name}' to borrow it)") } else { format!(" (pass '*{name}' to read the value)") };
-        let exact = self.sm.files.get(span.file.0 as usize)
-            .and_then(|f| f.src.get(span.start as usize..span.end as usize)) == Some(name.as_str());
-        Some((hint, (editable && exact).then_some(if borrow { '&' } else { '*' })))
+        let prefix = if borrow { '&' } else { '*' };
+        Some((hint, if editable { self.sm.local_edit(name, span, format!("{prefix}{name}")) } else { None }))
     }
 
     pub(super) fn mutable_arg_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {

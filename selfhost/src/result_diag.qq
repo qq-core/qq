@@ -85,14 +85,27 @@ _generic_signature_type(sm const *Sema,fid,id uint,function_result bool) bool:
   if mono_closure.mentions(sm.ctx,param,name)||mono_closure.mentions(sm.ctx,result,name): return true
  false
 
-pkg array_write(sm *Sema,st *Stmt,fr,first uint) uses alloc mem:
- if sm.ctx.diags.len!=first+1||sm.ctx.diags[first].code!="E116": return
- if hint=_array_element_hint(sm,st.a,fr,true):
-  msg=f"{sm.ctx.diags[first].msg}{hint}"
-  saved=sm.ctx.sp.take(&msg)
-  sm.ctx.diags[first].msg=saved
+pkg array_write(fc *chk.FnCtx,st *Stmt,fr,first uint) uses alloc mem:
+ if fc.sm.ctx.diags.len!=first+1||fc.sm.ctx.diags[first].code!="E116": return
+ if hint=_array_element_hint(fc.sm,st.a,fr,true):
+  msg=f"{fc.sm.ctx.diags[first].msg}{hint}"
+  saved=fc.sm.ctx.sp.take(&msg)
+  fc.sm.ctx.diags[first].msg=saved
+  array_edit(fc,st.a,fr,first,true)
 
-_array_element_hint(sm *Sema,id,elem uint,write bool) ?str uses alloc mem:
+pkg array_edit(fc *chk.FnCtx,id,elem,first uint,write bool) uses alloc mem:
+ sm=fc.sm
+ if sm.ctx.diags.len!=first+1||sm.ctx.diags[first].code!="E116"||sm.cur_inst_line!=0: return
+ base=_array_base(sm,id,elem,write) else return
+ parsed=if sm.ctx.parsed_exprs!=0: sm.ctx.parsed_exprs else: fc.parsed_exprs
+ if base>=parsed||sm.einfo[base].rk!=RK_LOCAL: return
+ ex=sm.ctx.exprs[base]
+ if ex.file!=sm.ctx.diags[first].file: return
+ start=suggest.name_start(sm.ctx,ex) else return
+ text=f"(*{ex.s})"
+ check_repair.replace(sm.ctx,first,start,start+ex.s.len,&text)
+
+_array_base(sm *Sema,id,elem uint,write bool) ?uint:
  ex=sm.ctx.exprs[id]
  if ex.kind!=EK_INDEX||ex.flag: return none
  base=sm.ctx.exprs[ex.a]
@@ -103,6 +116,12 @@ _array_element_hint(sm *Sema,id,elem uint,write bool) ?str uses alloc mem:
  if arr.kind!=K_ARRAY||arr.a!=elem||arr.b==0||sm.vec_buf_elem(bt)!=NO: return none
  i=sm.ctx.exprs[ex.b]
  if i.kind!=EK_IDENT&&(i.kind!=EK_INT||i.ival>=arr.b): return none
+ ex.a
+
+_array_element_hint(sm *Sema,id,elem uint,write bool) ?str uses alloc mem:
+ b=_array_base(sm,id,elem,write) else return none
+ base=sm.ctx.exprs[b]
+ i=sm.ctx.exprs[sm.ctx.exprs[id].b]
  use index=if i.kind==EK_IDENT: str.buf_from(i.s) else: f"{i.ival}"
  msg=f" (use '(*{base.s})[{index.as_str()}]' for one element)"
  sm.ctx.sp.take(&msg)

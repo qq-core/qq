@@ -128,6 +128,13 @@ impl SourceMap {
         id
     }
 
+    pub(crate) fn local_edit(&self, name: &str, span: Span, new: String) -> Option<Box<Fix>> {
+        let f = self.files.get(span.file.0 as usize)?;
+        let at = span.start as usize;
+        if f.src.get(at..span.end as usize)? != name { return None; }
+        Some(Box::new(Fix { line: f.line_number(span.start), at, old: name.into(), new }))
+    }
+
     pub fn get(&self, id: FileId) -> &SourceFile {
         &self.files[id.0 as usize]
     }
@@ -186,7 +193,7 @@ pub struct Diag {
     pub fix: Option<Fix>,
     pub(crate) validated: bool,
     /// Prefix for a typed local argument. Only a successful group trial can turn it into a fix.
-    pub(crate) argument_prefix: Option<char>,
+    pub(crate) local_edit: Option<Box<Fix>>,
     pub(crate) close_help: Option<CloseHelp>,
     pub(crate) timeline: Option<Box<Timeline>>,
 }
@@ -215,7 +222,7 @@ impl DiagBag {
             binding: None,
             origin: None,
             validated: false,
-            argument_prefix: None,
+            local_edit: None,
             close_help: None,
             timeline: matches!(code, "E123" | "E130" | "E132").then(Box::default),
             fix,
