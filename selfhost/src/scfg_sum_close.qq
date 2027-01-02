@@ -364,3 +364,22 @@ pkg mark_receiver_write(w *SumWalk,eid,fid uint,cs ScfgFnSum):
  fields=if ordinary: _receiver_writes(w,eid,fid,cs.mut_self_fmask) else: 0
  if fields!=0&&_stable_param0(w): w.cur.mut_p0_fmask|=fields
  else: mark_param0_mut(w,eid)
+
+// Only a cleanup method records field reads from a discarded value. A call
+// can acquire effects in a later round, even when all its tables are empty.
+pkg loop_clauses(w *SumWalk,s,n uint) uint:
+ sm=w.sm
+ if sm.fns[w.fid].recv!=NO&&is_close_fn(sm.fns[w.fid]): return n
+ budget=CATCH_PROOF_BUDGET
+ for i..n:
+  id=sm.ctx.ids[s+i]
+  if simple_value(sm.ctx,id,&budget): continue
+  fid=_simple_call(sm,id,&budget)
+  if fid==NO||sm.fns[fid].recv!=NO&&closes_value(sm,id,fid): return n
+  ty=sm.einfo[sm.ctx.exprs[id].a].ty
+  if ty<sm.tys.len&&(sm.tys[ty].kind in K_FNPTR,K_CLOSURE): return n
+  w.has_calls=true
+  _,calls=invoke_count(w.sum,fid)
+  if calls!=0||w.sum.store_n[fid]!=0||w.sum.close_paths[fid].len!=0: return n
+  if w.sum.fns[fid]!=ScfgFnSum{}: return n
+ 0

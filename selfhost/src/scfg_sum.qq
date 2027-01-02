@@ -360,6 +360,9 @@ _contract(w *SumWalk,eid uint) uses alloc:
  joined=common_closes(w,skipped)
  w.closed=joined
 
+pkg contract_masks(w *SumWalk,s,n uint) uses alloc:
+ for i..n: _contract(w,w.sm.ctx.ids[s+i])
+
 pkg postconditions(w *SumWalk,result SumMask) uses alloc:
  f=w.sm.fns[w.fid]
  // Diagnostic recovery can visit a return inside an already active postcondition.
@@ -367,7 +370,7 @@ pkg postconditions(w *SumWalk,result SumMask) uses alloc:
  use saved=guard_locals(w,true)
  if f.ret_lid<w.loc.len: w.loc[f.ret_lid]=result
  w.in_postcondition=true
- for i..f.ens_n: _contract(w,w.sm.ctx.ids[f.ens_s+i])
+ contract_masks(w,f.ens_s,f.ens_n)
  w.in_postcondition=false
  for lid..saved.len {w.loc[lid]=saved[lid]}
 

@@ -13,7 +13,63 @@ else:
     from test_scfg_cutover_gate import check
 
 
+def invariant_cases():
+    # Head checks include the final test. Per-item checks need an accepted item.
+    for name, loop, runs in (
+        ("head", "while false", True),
+        ("terminal", "for i..0", True),
+        ("empty", "for i in 2..=1", False),
+        ("filtered", "for i..2 if false", False),
+        ("selected", "for i..1 if true", True),
+        ("item", "for i in [3]", True),
+        ("bound", "while n=next_item()", True),
+    ):
+        source = f"""import std/box
+finish(p *box.Box<uint>) bool uses alloc:
+ p.close()
+ true
+next_item() ?uint: 1
+walk(p *box.Box<uint>) uses alloc:
+ {loop} inv true inv finish(p): break
+main() uses alloc:
+ value=box.new(7)
+ walk(&value)
+ _=value.get()
+"""
+        expected = Counter([("E123", 10, 2), ("E123", 11, 4)]) if runs else Counter()
+        yield f"invariant_{name}", source, expected
+
+    # The item carries the input through a call resolved on a later summary pass.
+    item = """import std/box
+walk(item *box.Box<uint>) uses alloc:
+ for entry in [item] if true inv forward(entry): break
+forward(entry *box.Box<uint>) bool uses alloc: finish(entry)
+finish(entry *box.Box<uint>) bool uses alloc:
+ entry.close()
+ true
+main() uses alloc:
+ value=box.new(4)
+ walk(&value)
+ _=value.get()
+"""
+    yield "invariant_item_input", item, Counter([("E123", 10, 2), ("E123", 11, 4)])
+
+    receiver = """struct Gauge: count uint
+Gauge.tick() bool:
+ count++
+ true
+Gauge.walk():
+ for i..1 if true inv self.tick(): break
+read(g const *Gauge): g.walk()
+main():
+ g=Gauge{}
+ read(&g)
+"""
+    yield "invariant_receiver", receiver, Counter([("E114", 7, 23)])
+
+
 def cases():
+    yield from invariant_cases()
     for name, size, iterable, body, prelude, stale in (
         ("empty_body", 0, "items", "visit()", "", False),
         ("empty_filter", 0, "items if probe()", "_=0", "probe() bool uses state:\n visit()\n true\n", False),

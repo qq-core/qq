@@ -229,7 +229,22 @@ pkg if_masks(w *SumWalk,idx,ty,dst uint) SumMask uses alloc:
 
 struct DeferredExit: index uint,exits CloseExits
 
-_loop_body(w *SumWalk,body,n,filter uint) Closed uses alloc:
+// Plain loops check the head before testing. Bound and filtered items
+// check only after selection. Both check again on the back edge.
+_loop_checks(w *SumWalk,body,n,inv_s,inv_n uint,paired bool) uses alloc:
+ if inv_n==0:
+  _=stmts_scan(w,body,n,NO)
+  return
+ if paired: contract_masks(w,inv_s,inv_n)
+ _=stmts_scan(w,body,n,NO)
+ // Body defers have run. Continue checks again, break leaves directly.
+ if cont=w.exits.continues:
+  joined=common_closes(w,cont)
+  w.closed=joined
+  w.exits.continues=none
+ if !w.closed.unreachable: contract_masks(w,inv_s,inv_n)
+
+_loop_body(w *SumWalk,body,n,filter uint,inv_s uint=0,inv_n uint=0,paired bool=false) Closed uses alloc:
  skip=dead_close()
  if filter!=NO:
   w.depth++;_=expr_masks(w,filter);w.depth--
@@ -237,10 +252,10 @@ _loop_body(w *SumWalk,body,n,filter uint) Closed uses alloc:
   truth=if w.sm.drops.cutover&&cond.kind==EK_BOOL: cond.flag else: scfg_sum_counted.truth(w.sm,&w.index,filter)
   if !(truth??true) {skip=w.closed;w.closed=dead_close();return skip}
   if !(truth??false): skip=w.closed
- _=stmts_scan(w,body,n,NO)
+ _loop_checks(w,body,n,inv_s,inv_n,paired)
  skip
 
-_for_body(w *SumWalk,sid uint) uses alloc:
+_for_body(w *SumWalk,sid uint,items SumMask) uses alloc:
  st=w.sm.ctx.stmts[sid]
  body=st.c;n=st.d
  filter=if st.kind==SK_FOR_RANGE: st.filter else: st.b
@@ -251,7 +266,17 @@ _for_body(w *SumWalk,sid uint) uses alloc:
  binding=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
  range=if st.kind==SK_FOR_RANGE: scfg_sum_counted.range_visits(w.sm,st,binding) else: none
  count=if r=range: r.count else: scfg_lower_loop.array_count(w.sm,sid)
+ paired=st.flag||st.kind==SK_FOR_ITER||filter!=NO
+ inv_n=if st.f==0: 0 else: loop_clauses(w,st.e,st.f)
+ if inv_n>0&&!paired: contract_masks(w,st.e,inv_n)
  if (count??1)==0: return
+ if inv_n>0&&st.kind==SK_FOR_ITER&&binding<w.loc.len:
+  // A clause can refer to the selected item. Project it as an indexed load.
+  ty=w.sm.sinfo[sid].var_ty
+  if items.lambdas.end!=0||is_view_ty(w.sm,ty)||is_owns_ty(w.sm,ty):
+   items.sa=0
+   if (items.b & 2)!=0: items.p0f=1<<63
+   scfg_nested.bind_mask(w,binding,items)
  if r=range:
   if st.f==0&&binding!=NO&&scfg_sum_counted.enter(&w.index,binding,r.count):
    breaks=dead_close()
@@ -267,7 +292,7 @@ _for_body(w *SumWalk,sid uint) uses alloc:
    scfg_sum_counted.leave(&w.index,r.count)
    return
  frame=start_loop(w)
- skip=_loop_body(w,body,n,filter)
+ skip=_loop_body(w,body,n,filter,st.e,inv_n,paired)
  finish_loop(w,frame,Closed{},skip,count)
 
 // A guard takes its exit bindings through all active scopes. Normal scope exit
@@ -385,18 +410,20 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,dst uint=NO) SumMask uses alloc:
   elif k==SK_WHILE:
    condition=sm.ctx.exprs[st.a]
    known=if cut&&condition.kind==EK_BOOL: condition.flag elif st.flag: none else: scfg_sum_counted.truth(sm,&w.index,st.a)
+   inv_n=if cut&&st.f>0: loop_clauses(w,st.e,st.f) else: 0
+   if inv_n>0&&!st.flag: contract_masks(w,st.e,inv_n)
    if !(known??true) {_=expr_masks(w,st.a);continue}
    frame=if cut: start_loop(w) else: CloseRegion{}
    m=expr_masks(w,st.a)
    tested=if known??false: dead_close() else: w.closed
    if st.flag&&sid<w.sm.sinfo.len:
     lid=w.sm.sinfo[sid].var_id;scfg_nested.bind_mask(w,lid,m)
-   _=stmts_scan(w,st.b,st.c,NO)
+   _loop_checks(w,st.b,st.c,st.e,inv_n,st.flag)
    if cut: finish_loop(w,frame,tested,dead_close(),none)
   elif k in SK_FOR_RANGE,SK_FOR_ITER:
-   _=expr_masks(w,st.a)
+   items=expr_masks(w,st.a)
    if k==SK_FOR_RANGE: _=expr_masks(w,st.b)
-   _for_body(w,sid)
+   _for_body(w,sid,items)
   elif k==SK_MATCH:
    last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,
     if i>0: sm.ctx.ids[s+i-1] else: NO,if is_t: dst else: NO)
