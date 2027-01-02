@@ -5,13 +5,8 @@ import std/vec
 
 pkg dead_close() Closed: Closed{unreachable=true}
 
-_without(origins *Vec<SlotSource>,slots,removed CloseSlots) CloseSlots uses alloc:
- high=slots.high
- for i in removed.high.start..removed.high.end:
-  if high.end==0: break
-  slot=(*origins)[i].slot
-  high=exclude_slot(origins,high,slot)
- CloseSlots{low=slots.low&~removed.low =high}
+_without(origins *Vec<SlotSource>,a,b CloseSlots) CloseSlots uses alloc:
+ CloseSlots{low=a.low&~b.low high=if b.high.end==0: a.high else: exclude_slot(origins,a.high,0,b.high)}
 
 _union(origins *Vec<SlotSource>,a,b CloseSlots) CloseSlots uses alloc:
  CloseSlots{low=a.low|b.low high=join_sources(origins,a.high,b.high)}
