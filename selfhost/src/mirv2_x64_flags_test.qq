@@ -1,0 +1,34 @@
+import ast
+import x64_asm: Asm,RAX,RDI,RSI,CC_NE,CC_E
+
+test "terminal zero tests read both inputs before materializing the returned bit":
+ src=r"bit(x,y uint) bool: (x&y)!=0
+same(x,y uint) bool: (x^y)==0
+diff(x,y uint) bool: x-y!=0
+main() uses io:
+ a fn(uint,uint) bool=bit
+ b fn(uint,uint) bool=same
+ c fn(uint,uint) bool=diff
+ i=arg(1).len
+ j=arg(2).len
+ print_u(a(i,j) as uint)
+ print_u(b(i,j) as uint)
+ print_u(c(i,j) as uint)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="flags.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==3)
+  code=out.data.as_str()
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+  for i,cc in [CC_NE,CC_E,CC_NE]:
+   use a=Asm{}
+   a.mov_ri64(RAX,0)
+   if i==0: a.test_(RDI,RSI)
+   else: a.cmp(RDI,RSI)
+   a.setcc(cc,RAX)
+   a.ret_()
+   assert(str.contains(code,a.code.as_str()))
