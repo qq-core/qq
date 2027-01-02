@@ -23,6 +23,7 @@ pkg struct Reader:
  cache Vec<byte>
  windows Vec<Window>
  start,dir_off uint
+ export_off,export_end uint
  repeat bool
  image,headers,dir,dir_size,nfunc,nname uint
  functions_off,names_off,ordinals_off uint
@@ -154,6 +155,7 @@ pkg Reader.load(f const *fs.File,lookups uint) !bad_pe|other_machine uses io all
   _=mem.replace(&cache,vec.from<byte>(block[section_at..section_at+n*40]))
   start=section_at
  else: _fill(f,section_at,n*40)?
+ find_dir=dir!=0
  for i..n:
   row=cache[i*40..i*40+40]
   vsize=read_u32_le(row,8);rva=read_u32_le(row,12)
@@ -164,6 +166,13 @@ pkg Reader.load(f const *fs.File,lookups uint) !bad_pe|other_machine uses io all
   (disk==0||off>=headers) else bad_pe
   raw=if disk<size: disk else: size
   sections.push(Section{=rva =size =off =raw flags=read_u32_le(row,36)})
+  // The first file-backed section ending past the directory RVA must
+  // also cover it. Otherwise an earlier section could supply a name.
+  if find_dir&&raw!=0&&rva+raw>dir:
+   find_dir=false
+   if rva<=dir:
+    export_end=rva+raw
+    export_off=off+(dir-rva)
  // Reuse the section buffer for a contiguous export directory, up to 4 KiB
  // per lookup and 256 KiB total. Other ranges keep using positional reads.
  budget=(if lookups<64: lookups else: 64)*4096
@@ -201,13 +210,21 @@ Reader._exports(f const *fs.File) !bad_pe uses io:
 
 // The name pointer table is sorted by export name. Compare at most one byte
 // beyond the queried name to distinguish a full match from a prefix.
-Reader._cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io:
+Reader._cmp(f const *fs.File,name_rva uint,name str) int!bad_pe uses io:
+ off uint
+ available uint
+ if name_rva>=dir&&name_rva<export_end:
+  off=export_off+(name_rva-dir)
+  available=export_end-name_rva
+ else:
+  range=_file(name_rva,1) else: fail bad_pe
+  off=range.off
+  available=range.len
  buf byte[128]
  i=0
- limit=if name.len<range.len: name.len+1 else: range.len
+ limit=if name.len<available: name.len+1 else: available
  while i<limit:
   n=limit-i
-  off=range.off+i
   part=if off>=start&&off-start<cache.len:
    at=off-start
    n min=cache.len-at
@@ -220,6 +237,7 @@ Reader._cmp(f const *fs.File,range FileRange,name str) int!bad_pe uses io:
   if order!=0: return order
   if k<n: return if part[k]==0: 0 else: 1
   i+=n
+  off+=n
  fail bad_pe
 
 pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
@@ -229,8 +247,7 @@ pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
  while lo<hi:
   i=lo+(hi-lo)/2
   name_rva=read_u32_le(_view(f,names_off+4*i,word[..])?,0)
-  range=_file(name_rva,1) else: fail bad_pe
-  cmp=_cmp(f,range,name)?
+  cmp=_cmp(f,name_rva,name)?
   if cmp<0: lo=i+1
   elif cmp>0: hi=i
   else:

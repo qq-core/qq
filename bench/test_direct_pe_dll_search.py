@@ -263,11 +263,18 @@ def check_export_ranges(compile_case, work):
         library.write_bytes(image)
         compile_case(label, [f"-L{work}", "-lsplit"], expected={**RUNTIME, "split.dll": [name]},
                      release=True, execute=True, work=work, input_file=source)
-    # The terminator is on disk but outside the section's mapped bytes.
-    pack_into("<I", image, 0x98 + 0xF0 + 40 + 8, start + len(name))
-    library.write_bytes(image)
-    compile_case("short-name", [f"-L{work}", "-lsplit"], error="expected a valid Win64 DLL export table",
-                 work=work, input_file=source)
+    # An earlier section can map the same name without its terminator.
+    # It wins even when the directory section has the complete string.
+    section = 0x98 + 0xF0 + 40
+    overlap = bytearray(image)
+    pack_into("<H", overlap, 0x86, 3)
+    overlap[section + 40:section + 80] = image[section:section + 40]
+    pack_into("<4I", overlap, section + 8, len(name), 0x2000 + start, len(name), 0x400 + start)
+    pack_into("<I", image, section + 8, start + len(name))
+    for label, data in (("short-name", image), ("earlier-name", overlap)):
+        library.write_bytes(data)
+        compile_case(label, [f"-L{work}", "-lsplit"], error="expected a valid Win64 DLL export table",
+                     work=work, input_file=source)
 
 
 def check_headers(compile_case, candidate, options):
