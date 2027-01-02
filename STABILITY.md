@@ -23,6 +23,7 @@ This document defines the stability tiers, machine-readable JSON schemas, persis
 | `qq find --json` and `find TERMS...` in `qq serve` | `Evolving` | `bench/find.py`, `bench/cli_resources.py` |
 | `qq sigs --json`, `qq map --json`, `qq verify --json`, `qq test --json` | `Stable v0.7+` | `bench/query_session.py`, `bench/repro_check.py` |
 | `qq verify --root-only [--json]` report scope | `Evolving` | `bench/test_verify_root_report.py` |
+| `qq verify --snapshot` and `qq verify --baseline FILE` | `Evolving` | `bench/test_verify_snapshot.py` |
 | `qq bench --json` timing fields and `"p95_method":"nearest_rank"` | `Evolving` | `bench/test_cli_bench.py` |
 | Root-scoped `qq lint [--fix] [--json]` diagnostics `E131`, `L001` to `L003` and whitespace repair | `Evolving` | `bench/test_cli_lint.py` |
 | `qq doctor --json` host-tool status and feature report | `Evolving` | `bench/test_doctor.py` |
@@ -284,6 +285,39 @@ Try `qq map --lines --json -m report examples/latency/main.qq` from the reposito
 - Envelope: `{"proved": uint, "disproved": uint, "unknown": uint, "assumed": uint, "elidable": uint, "cert": str}` plus optional `"obligations": [{"fn": str, "line": uint, "kind": str, "status": "proved"|"disproved"|"unknown"|"assumed", "detail"?: str}]`.
 - `"cert"` is a deterministic 64-hex SHA-256 digest of the verified function/extern inputs and obligation results (not a formal proof object). `--brief` / `qq v --json` filters `"obligations"` to unresolved/disproved items while keeping top-level counts intact.
 - `--root-only` keeps obligations from selected files and obligations without a file. The `"omitted"` object counts hidden obligations by status after any `--brief` filter. The global counts, certificate, exit status and SMT export stay the same.
+
+### `qq verify --snapshot` and `qq verify --baseline FILE` (`Evolving`)
+
+Save `answer() uint ens ret==42: 42` in `answer.qq`. Record the proofs before you edit the file.
+
+```sh
+qq verify --snapshot answer.qq > proofs.json
+```
+
+A snapshot writes JSON even without `--json`. It records existing disproofs and exits 0 if verification completes.
+
+```json
+{"format":"qq-verify-1","groups":[{"file":"answer.qq","fn":"answer","kind":"ens","proved":1,"statuses":["proved"]}]}
+```
+
+Groups sort by `file`, `fn` and `kind`. Each `statuses` array lists the obligations in order. Each entry is `proved`, `disproved`, `unknown` or `assumed`. The `proved` count covers just that group. Moving a function down a few lines leaves its group unchanged.
+
+Change the final `42` to `41`. Compare from the same directory with the same files and the same `--root-only` and `--no-tests` settings.
+
+```sh
+qq verify --baseline proofs.json --json answer.qq
+```
+
+```json
+{"ok":false,"regressions":[{"file":"answer.qq","fn":"answer","kind":"ens","ordinal":0,"from":"proved","to":"disproved"}]}
+```
+
+The comparison exits 1 because the return value now breaks the postcondition. If nothing regressed, it exits 0 and returns `{"ok":true,"regressions":[]}`, even if a disproof remains. Each regression identifies the group by `file`, `fn` and `kind`.
+
+- For equal group sizes, `ordinal` is the zero-based position in `statuses`. The fields `from` and `to` show a change from `proved` to `unknown` or a new disproof.
+- When the size changes, the comparison allows for insertions and removals. Each disproof needs a matching disproof in the baseline. A regression reports `proved_before`, `proved_after`, `disproved_before` and `disproved_after`. If the counts alone allow a match but the order rules it out, the entry also includes `"reason":"obligation_order"`.
+
+An unreadable or invalid baseline exits 2. With `--json` you get the `E001` error envelope and no `regressions` field.
 
 ### Build receipts
 
