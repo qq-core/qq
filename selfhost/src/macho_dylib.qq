@@ -16,7 +16,7 @@ pkg struct Reader:
  code Vec<Span>
  cache Vec<byte>
  // Consecutive imports often share a branch. Keep a bounded path of
- // offsets in this trie, independent of the pages currently resident.
+ // offsets independent of page residency. The end offset marks a miss.
  path Span[8]
  previous,depth uint
 
@@ -234,21 +234,24 @@ Reader._terminal(f const *fs.File,c *Cursor) Kind!bad_dylib uses io alloc:
   for s in code[..] {if s.contains(base+addr,4): return .code}
  .data
 
-Reader._shared(name,prior str) Span:
- while depth>0:
-  step=path[depth-1]
-  if str.starts_with(name,prior[..step.len]): return step
-  depth--
- Span{}
-
 // Look up one element of the same name list throughout this scan.
 // Each followed edge consumes at least one symbol byte. Traversal needs
 // bounded storage regardless of the size of the dylib or its export trie.
 pkg Reader.kind(f const *fs.File,names const []str,index uint) Kind!bad_dylib uses io alloc:
  if trie.len==0: return .missing
  name=names[index]
- step=_shared(name,names[previous])
+ prior=names[previous]
  previous=index
+ step=Span{}
+ // Siblings often differ at the last byte of a cached prefix.
+ while depth>0:
+  part=path[depth-1]
+  n=part.len-1
+  if n<name.len&&n<prior.len&&name[n]==prior[n]&&name[..n]==prior[..n]:
+   if part.off==trie.len: return .missing
+   step=part
+   break
+  depth--
  c=Cursor{pos=step.off end=trie.len stop=step.off}
  matched=step.len
  keep=true
@@ -264,6 +267,7 @@ pkg Reader.kind(f const *fs.File,names const []str,index uint) Kind!bad_dylib us
   if c.pos>=c.stop: _seek(f,&c)?
   count=cache[c.slot_off+(c.pos&4095)] as uint
   c.pos++
+  if count==0: return .missing
   found=false
   needed=0
   for _i..count:
@@ -300,4 +304,10 @@ pkg Reader.kind(f const *fs.File,names const []str,index uint) Kind!bad_dylib us
    c.pos=dest
    found=true
    break
-  if !found: return .missing
+  if !found:
+   // Every sibling differs within this prefix. A shorter query that
+   // ended inside a label cannot rule out its longer spellings.
+   if keep&&depth<path.len&&needed<=name.len:
+    path[depth]=Span{trie.len,needed}
+    depth++
+   return .missing

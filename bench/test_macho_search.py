@@ -211,3 +211,12 @@ def check_search(qq, work, tools, inspect, verify):
     trie[:len(root)] = root
     first.write_bytes(image)
     build("earlier-sibling", options[:-3], error="weak definition 'booklet'")
+
+    # A miss under _book for _bookland cannot rule out _booklet.
+    # The earlier root edge takes precedence over the shared prefix.
+    source.write_text("extern bookland() i32\nextern booklet() i32\n"
+                      "main() int uses mem: (bookland()+booklet()) as int\n")
+    dylib(second, "bookland", ledger)
+    trie[4095:4098] = b"end"
+    first.write_bytes(image)
+    build("miss-before-sibling", [*options[:-3], "-lledger"], error="weak definition 'booklet'")
