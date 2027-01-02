@@ -133,6 +133,28 @@ class Trial:
                 live = query("c")
                 require(live == result[1] and (b"E130" in live) == bool(status), (expr, live, result))
 
+    def helper_returns(self):
+        from query_client import session
+
+        # Removing the only failure must also clear it from the recursive caller.
+        change(self.main, """import core
+read() uint!missing: fail missing
+value(ok bool) uint!reported:
+ n=read() !missing: core.again(ok)?
+ n
+main() uint: value(true) !reported: 11
+""")
+        helper = "again(ok bool) !reported: report(ok)?\nreport(ok bool) !reported:\n "
+        failure = "fail reported\n"
+        edits = ((failure, 0), ("if ok: return\n " + failure, 1), (failure, 0), ("again(ok)?\n", 1), (failure, 0))
+        change(self.core, helper + failure)
+        with session(self.qq, self.root, self.main.name, raw=True) as query:
+            for body, status in edits:
+                change(self.core, helper + body)
+                result = self.compare(status)
+                live = query("c")
+                require(live == result[1] and (b"E116" in live) == bool(status), (body, live, result))
+
     def overlays(self):
         pristine = self.compare()
         graph, rows = self.records("graph"), self.records("qmi")
@@ -533,7 +555,7 @@ def main():
         print("PASS fresh checks without a running compiler image handle", flush=True)
         return
     for group in ("overlays", "call_cleanup", "guard_form", "self_store", "sdk_record_source", "damage",
-                  "cleanup_caller", "interfaces", "cycles_and_types", "resolution", "diagnostics",
+                  "cleanup_caller", "helper_returns", "interfaces", "cycles_and_types", "resolution", "diagnostics",
                   "compiler_image", "source_labels",
                   "copied_defaults", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:

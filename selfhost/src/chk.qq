@@ -31,7 +31,7 @@ struct FnCtx:
  names scope_index.Index
  withs Vec<WithVar>
  next_lid, glob_lid, last_glob, inf_ret, empty_return, probe_fid, pending_recursive_call uint
- has_inf, has_callbacks, value_return, flow_failed, indirect_close, global_close bool; inf_ret_af byte
+ has_inf,has_callbacks,value_return,flow_failed,indirect_close,global_close bool;inf_ret_af byte
  raised Vec<str>; raised_types Vec<err_payload.Raised>; error_closes Vec<Vec<uint>>
  try_edits Vec<try_edits.TryEdit>
  eff, decl_eff, type_eff, loop_d uint
@@ -87,7 +87,13 @@ FnCtx._reset(fid, mi, rv, ss, sn uint, rep bool):
  scopes.len = 0; depth = 0; withs.len = 0
  track_global_effects=false
  names.clear();ens_limit=NO
- next_lid = 0; inf_ret = T_VOID; has_inf = false; inf_ret_af = 0; value_return = false; discard_tail = false; tail_mode = 0
+ next_lid=0
+ inf_ret=T_VOID
+ has_inf=false
+ inf_ret_af=0
+ value_return=false
+ discard_tail=false
+ tail_mode=0
  raised.len = 0; raised_types.len = 0; eff = 0; type_eff = 0; loop_d = 0; report = rep; need_rep = false; ret_lid = NO; empty_return = NO
  in_defer = false; in_ens = false; in_trust = false; has_trust = false; has_arena_trust = false; called_extern = false; in_inf_ret_tail = false; in_probe = false; decl_eff = 0; sole_write = false; catch_tag = ""
 
@@ -325,32 +331,41 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  if fc.sm.bad_inputs.len!=0: callback_input.bind_tail(fc.sm,fid)
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if fid<fc.len_sites.len: fc.len_sites[fid]=suggest.LenSite{}
- f = sm.fns[fid]
- fc._reset(fid, f.module, f.recv, f.sub_s, f.sub_n, true); fc.decl_eff = f.decl_eff; fc.cap_s = f.cap_s; fc.cap_n = f.cap_n
+ f=&sm.fns[fid];start=f.par_s;count=f.par_n
+ fc._reset(fid,f.module,f.recv,f.sub_s,f.sub_n,true)
+ info=&sm.fns[fid]
+ fc.decl_eff=info.decl_eff;fc.cap_s=info.cap_s;fc.cap_n=info.cap_n
  closure_init.reset(fc)
  default_error = false
- for i..f.par_n:
-  pr = sm.fparams[f.par_s + i]; lid = fc.define(pr.name,pr.ty)
+ for i..count:
+  pr=sm.fparams[start+i];lid=fc.define(pr.name,pr.ty)
   if pr.default_error: default_error = true
   if pr.origin!=0: closure.bind_param(fc, pr.origin)
   if pr.use_fields { sid = sm.source_record(pr.ty); if sid != NO: fc.withs.push(WithVar{=lid sid is_ptr=sm.is_ptr(pr.ty)}) }
- err_payload.begin(fc,f)
+ err_payload.begin(fc)
  if default_error:
   if fc.in_fp: fc.need_rep = true
   else: coll.validate_fn_defaults(sm, fid, true)
- for i..f.req_n: _=check_cond(fc, sm.ctx.ids[f.req_s + i])
- before = sm.ctx.errs; fc.in_inf_ret_tail = f.ret_inf
- tail = check_block(fc, f.body_s, f.body_n, if f.ret_inf || f.ret == T_VOID: NO else: f.ret)
+ req=&sm.fns[fid];rs=req.req_s;rn=req.req_n
+ for i..rn: _=check_cond(fc,sm.ctx.ids[rs+i])
+ body=&sm.fns[fid]
+ bs=body.body_s;bn=body.body_n
+ inf=body.ret_inf;ret=body.ret
+ before=sm.ctx.errs;fc.in_inf_ret_tail=inf
+ tail=check_block(fc,bs,bn,if inf||ret==T_VOID: NO else: ret)
  fc.in_inf_ret_tail = false; chg = false
  closure.return_flow(fc, tail)
- if f.ret_inf:
-  if tail==T_VOID && !fc.value_return && infer.void_tail(sm.ctx,f.body_s,f.body_n): sm.fns[fid].settled_void=true
-  if tail != T_VOID && tail != T_ERR: merge_inf_ret(fc, tail, f.body_s, f.body_n, f.file, f.line, f.col)
+ if inf:
+  if tail==T_VOID&&!fc.value_return&&infer.void_tail(sm.ctx,bs,bn): sm.fns[fid].settled_void=true
+  if tail!=T_VOID&&tail!=T_ERR:
+   pos=&sm.fns[fid]
+   merge_inf_ret(fc,tail,bs,bn,pos.file,pos.line,pos.col)
   if fc.has_inf && fc.inf_ret != T_ERR && fc.inf_ret != sm.fns[fid].ret { sm.fns[fid].ret = fc.inf_ret; chg = true }
  safety_chk.check_fn_tail(fc, fid, tail, before)
- _check_ens(fc,f.ens_s,f.ens_n,sm.fns[fid].ret)
+ post=&sm.fns[fid]
+ _check_ens(fc,post.ens_s,post.ens_n,post.ret)
  if err_payload.finish(fc,fid): chg=true
- sm.fns[fid].inf_eff=fc.eff|fc.type_eff; sm.fns[fid].type_eff=fc.type_eff&(~(fc.eff|f.decl_eff))
+ sm.fns[fid].inf_eff=fc.eff|fc.type_eff;sm.fns[fid].type_eff=fc.type_eff&(~(fc.eff|fc.decl_eff))
  if fc.has_trust && !sm.fns.ptr[fid].has_trust: sm.fns.ptr[fid].has_trust = true
  sm.fns.ptr[fid].has_arena_trust = fc.has_arena_trust; sm.fns.ptr[fid].sole_write = fc.sole_write; sm.fns.ptr[fid].nlocals = fc.next_lid; sm.fns.ptr[fid].ret_lid = fc.ret_lid
  sm.mono_depth = prev_md; sm.restore_inst(prev_inst); chg
@@ -403,7 +418,7 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
  if k == SK_INCDEC { safety_chk.check_incdec(fc, st); return T_VOID }
  if k == SK_GUARD: _=check_cond(fc, st.a)
  if k == SK_FAIL || (k == SK_GUARD && st.b == GK_FAIL) { err_payload.fail_value(fc,st); return T_VOID }
- if k == SK_RETURN || (k == SK_GUARD && st.b == GK_RETURN) { _check_ret(fc, sid, if k == SK_RETURN: st.a else: st.c); return T_VOID }
+ if k==SK_RETURN||(k==SK_GUARD&&st.b==GK_RETURN) {return_flow.check_return(fc,sid,if k==SK_RETURN: st.a else: st.c);return T_VOID}
  if k in SK_BREAK, SK_CONT, SK_GUARD:
   br=k==SK_BREAK || (k==SK_GUARD && st.b==GK_BREAK)
   if br: fc.loop_break = true
@@ -442,29 +457,6 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
   if cf != NO { if fc.report && fc.sm.is_const_ptr(vt) { err_code(ctx,"E114",st.file,st.line,st.col,"'use' cannot close through a const pointer") }; tuple_chk.apply_close(fc,cf,st.file,st.line,st.col,false) }
   fc.sm.sinfo[sid].extra = cf; fc.sm.sinfo[sid].flag = fc.sm.is_ptr(vt); return T_VOID
  T_VOID
-
-_check_ret(fc *FnCtx, sid, eid uint):
- st = fc.sm.ctx.stmts[sid]
- if tuple_chk.post_return(fc,SourceLoc{st.file st.line st.col},"'return' cannot exit an 'ens' postcondition. Use a boolean expression"): return
- if fc.in_defer && fc.report: err_code(fc.sm.ctx, "E116", st.file, st.line, st.col, "'return' is not allowed inside a 'defer' block")
- if fc.fn_id == NO: return
- f = fc.sm.fns[fc.fn_id]
- if eid == NO:
-  tuple_chk.note_return(fc)
-  if fc.report && f.ret_inf { if fc.empty_return == NO: fc.empty_return = sid }
-  elif fc.report && f.ret != T_VOID && f.ret != T_ERR: suggest.typed(fc.sm, "E116", st.file, st.line, st.col, "missing return value of type", f.ret)
-  return
- fc.value_return=true
- exp = if f.ret_inf: NO else: f.ret
- if fc.sm.bad_inputs.len!=0: callback_input.bind_return(fc.sm,fc.fn_id,eid)
- vt = cexpr.check_expr(fc, eid, exp); ex = fc.sm.ctx.exprs[eid]
- closure.return_flow(fc, vt, eid)
- if f.ens_n!=0: tuple_chk.note_return(fc,eid,vt)
- if exp != NO:
-  if vt == T_VOID && exp != vt && return_flow.operand_exits(fc.sm, eid): return
-  _=ccall.check_iface_box(fc,eid,vt,exp,ex.file,ex.line,ex.col,fn_result=true)
- if fc.report && f.ret_inf && vt == T_VOID && fc.empty_return == NO && !expr_exits(fc.sm, eid, false): fc.empty_return = sid
- if f.ret_inf && vt != T_ERR: merge_inf_ret_e(fc, vt, eid, ex.file, ex.line, ex.col)
 
 check_if(fc *FnCtx, id uint, tail_exp uint, is_expr bool) uint uses alloc mem io:
  d = fc.sm.ctx.ifs[id]; ct = check_cond(fc, d.cond, d.bind, tail_exp)

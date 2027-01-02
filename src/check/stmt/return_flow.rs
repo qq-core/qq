@@ -35,10 +35,62 @@ impl Checker<'_> {
         self.operand_block_exits(arena, body, ExitContext::FunctionResult)
     }
 
+    pub(super) fn check_return_val(&mut self, arena: &Arena, ctx: &mut FnCtx, val: Option<ExprId>, span: Span) {
+        if self.post_return(ctx, span, "'return' cannot exit an 'ens' postcondition. Use a boolean expression") { return; }
+        ctx.value_return |= val.is_some();
+        if ctx.in_defer && ctx.report { self.diags.error("E116", span, "'return' is not allowed inside a 'defer' block"); }
+        let Some(fid) = ctx.fn_id else { return };
+        let (ret, ret_inferred) = (self.fns[fid.0 as usize].ret, self.fns[fid.0 as usize].ret_inferred);
+        match val {
+            Some(v) => {
+                if let Some(&i) = self.closure_bounds.bad_returns.get(&fid) { self.bind_callback_value(arena, v, i); }
+                let vt = self.check_expr(arena, ctx, v, (!ret_inferred).then_some(ret));
+                self.closure_return(arena, ctx, vt, &[], Some(v));
+                let exits = vt == self.types.void && self.return_operand_exits(arena, v);
+                if !exits { ctx.note_return(); }
+                if ret_inferred {
+                    if ctx.report && vt == self.types.void && !self.expr_exits(arena, v, false) { ctx.empty_return.get_or_insert(span); }
+                    if vt != self.types.error { self.merge_inferred_ret_expr(arena, ctx, vt, Some(v), arena.get_expr(v).1); }
+                } else if ret == vt || !exits {
+                    self.check_compat_site(arena, ctx, v, (vt, ret), arena.get_expr(v).1, CompatSite::FunctionResult);
+                }
+            }
+            None => self.check_empty_return(ctx, span, ret, ret_inferred),
+        }
+    }
+
+    // Revisit callers through the same worklist as inferred result types.
+    // Successful returns can occur inside arguments and failure payloads.
+    pub(super) fn update_no_success(&mut self, arena: &Arena, ctx: &FnCtx, fid: FnId, body: &[StmtId]) -> bool {
+        if !ctx.may_return && self.fns[fid.0 as usize].ret == self.types.void
+            && self.function_result_exits(arena, body)
+        {
+            self.no_success.insert(fid)
+        } else {
+            self.no_success.remove(&fid)
+        }
+    }
+
+    // Failure transfers control out of the caller only when propagated.
+    pub(in crate::check) fn helper_exits(&self, arena: &Arena, id: ExprId) -> bool {
+        let (call, propagate) = match arena.get_expr(id).0 {
+            Expr::Try(inner) if self.expr_has_err[inner.0 as usize] => (*inner, true),
+            Expr::Call { .. } => (id, false),
+            _ => return false,
+        };
+        // Inference keeps only resolved exits for this body. Full call targets
+        // are recorded later, when the checker reports diagnostics.
+        if self.body_exits.get(&call) == Some(&BodyExit::Helper) {
+            return self.expr_has_err[call.0 as usize] == propagate;
+        }
+        let Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = self.expr_res.get(&call) else { return false };
+        self.fns[fid.0 as usize].fallible == propagate && self.no_success.contains(fid)
+    }
+
     fn operand_exits(&self, arena: &Arena, id: ExprId, context: ExitContext) -> bool {
         match arena.get_expr(id).0 {
-            Expr::Call { .. } => matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(_)))
-                && self.is_div_call(arena, id),
+            Expr::Call { .. } | Expr::Try(_) => self.is_div_call(arena, id)
+                || (context != ExitContext::Coalesce && self.helper_exits(arena, id)),
             Expr::IfExpr { then_body, elifs, else_body, .. } => {
                 self.operand_if_exits(arena, then_body, elifs, else_body, context)
             }
@@ -64,8 +116,7 @@ impl Checker<'_> {
             }
             Stmt::Match { scrut, arms } if can_return => self.operand_match_exits(arena, *scrut, arms, context),
             Stmt::DeclVar { ty: Some(_), value: Some(v), .. } if context == ExitContext::FunctionResult => {
-                let to = self.expr_ty[v.0 as usize];
-                self.stmt_var_ty.get(&id) == Some(&to) && self.scalar_if_exits(arena, *v, to)
+                self.body_exits.get(v) == Some(&BodyExit::ScalarInitializer)
             }
             Stmt::Trust { body, .. } => self.operand_block_exits(arena, body, context),
             _ => false,
@@ -88,13 +139,15 @@ impl Checker<'_> {
 
     fn operand_match_exits(&self, arena: &Arena, scrut: ExprId, arms: &[MatchArm], context: ExitContext) -> bool {
         let ty = self.expr_ty[scrut.0 as usize];
-        if ty == NO_TY || ty == self.types.error || arms.is_empty()
-            || !arms.iter().all(|arm| self.operand_block_exits(arena, &arm.body, context))
-        {
-            return false;
-        }
-        // A numeric cast can produce a fieldless enum with no matching variant.
-        let needs_wild = self.types.enum_id_of(ty).is_some_and(|(id, _)| {
+        self.result_match_exhaustive(ty, arms, false)
+            && arms.iter().all(|arm| self.operand_block_exits(arena, &arm.body, context))
+    }
+
+    pub(in crate::check) fn result_match_exhaustive(&self, ty: TyId, arms: &[MatchArm], value: bool) -> bool {
+        if ty == NO_TY || ty == self.types.error || arms.is_empty() { return false; }
+        // A numeric cast can miss all named variants. A value match can use its default,
+        // but a control transfer needs an explicit fallback.
+        let needs_wild = !value && self.types.enum_id_of(ty).is_some_and(|(id, _)| {
             !self.types.enums[id.0 as usize].is_tagged
         });
         if needs_wild {

@@ -18,6 +18,81 @@ _scalar_arm_exits(sm *Sema,start,count uint) bool uses alloc:
  st=sm.ctx.stmts[sm.ctx.ids[start+count-1]]
  st.kind==SK_EXPR&&sm.ctx.exprs[st.a].kind==EK_CALL&&sm.einfo[st.a].ty==T_VOID&&_operand_exits(sm,st.a,.coalesce)
 
+pkg check_return(fc *chk.FnCtx,sid,eid uint):
+ st=&fc.sm.ctx.stmts[sid];loc=SourceLoc{st.file st.line st.col}
+ if tuple_chk.post_return(fc,loc,"'return' cannot exit an 'ens' postcondition. Use a boolean expression"): return
+ if fc.in_defer&&fc.report: err_code(fc.sm.ctx,"E116",loc.file,loc.line,loc.col,"'return' is not allowed inside a 'defer' block")
+ if fc.fn_id==NO: return
+ ret=fc.sm.fns[fc.fn_id].ret;inf=fc.sm.fns[fc.fn_id].ret_inf
+ if eid==NO:
+  tuple_chk.note_return(fc)
+  if fc.report&&inf {if fc.empty_return==NO: fc.empty_return=sid}
+  elif fc.report&&ret!=T_VOID&&ret!=T_ERR: suggest.typed(fc.sm,"E116",loc.file,loc.line,loc.col,"missing return value of type",ret)
+  return
+ fc.value_return=true
+ exp=if inf: NO else: ret
+ if fc.sm.bad_inputs.len!=0: callback_input.bind_return(fc.sm,fc.fn_id,eid)
+ vt=cexpr.check_expr(fc,eid,exp)
+ ex=&fc.sm.ctx.exprs[eid];kind=ex.kind
+ pos=SourceLoc{ex.file ex.line ex.col}
+ closure.return_flow(fc,vt,eid)
+ exits=vt==T_VOID&&operand_exits(fc.sm,eid)
+ if !exits: tuple_chk.note_return(fc)
+ if exp!=NO:
+  if exp!=vt&&exits: return
+  _=ccall.check_iface_box(fc,eid,vt,exp,pos.file,pos.line,pos.col,fn_result=true)
+ if fc.report&&inf&&vt==T_VOID&&fc.empty_return==NO:
+  done=if kind in EK_CALL,EK_TRY: exits else: safety_util.expr_exits(fc.sm,eid,false)
+  if !done: fc.empty_return=sid
+ if inf&&vt!=T_ERR: safety_util.merge_inf_ret_e(fc,vt,eid,pos.file,pos.line,pos.col)
+
+// Revisit callers when a void function gains or loses a successful path.
+// Successful returns can occur inside arguments and failure payloads.
+pkg update_no_success(sm *Sema,fid uint,may_return bool) bool uses alloc:
+ f=&sm.fns[fid]
+ exits=!may_return&&f.ret==T_VOID&&function_result_exits(sm,f.body_s,f.body_n)
+ _set_exit(sm,fid,exits)
+
+_set_exit(sm *Sema,fid uint,exits bool) bool:
+ if exits==sm.fns[fid].no_success: return false
+ sm.fns[fid].no_success=exits
+ true
+
+// A direct forwarding body has exactly the callee's successful paths.
+// Anything that can exit while computing an argument needs full inference.
+pkg forward_exit(sm *Sema,fid uint,changed *bool) bool:
+ f=&sm.fns[fid]
+ if f.ret!=T_VOID||f.body_n!=1||f.req_n!=0||f.ens_n!=0: return false
+ if f.decl==0||f.is_priv||f.pending_global||f.deferred_callback: return false
+ st=&sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if !(st.kind in SK_RETURN,SK_EXPR)||st.a==NO||sm.einfo[st.a].ty!=T_VOID: return false
+ site=_helper_call(sm,st.a)
+ if site==NO: return false
+ call=&sm.ctx.exprs[site]
+ if sm.ctx.exprs[call.a].kind!=EK_IDENT||sm.einfo[call.a].rk!=RK_FN: return false
+ callee=&sm.fns[sm.einfo[call.a].r1]
+ if callee.decl==0||callee.par_n!=call.ival||callee.ret!=T_VOID: return false
+ for j..call.ival:
+  arg=&sm.ctx.cargs[call.d+j]
+  if arg.is_def||sm.einfo[arg.val].rk!=RK_LOCAL||sm.ctx.exprs[arg.val].kind!=EK_IDENT: return false
+ *changed=_set_exit(sm,fid,callee.no_success)
+ true
+
+// Failure transfers control out of the caller only when propagated.
+_helper_call(sm const *Sema,id uint) uint:
+ ex=&sm.ctx.exprs[id]
+ propagate=ex.kind==EK_TRY
+ if propagate&&!sm.einfo[ex.a].fallible: return NO
+ site=if propagate: ex.a else: id
+ call=&sm.ctx.exprs[site]
+ if call.kind!=EK_CALL: return NO
+ cal=&sm.einfo[call.a]
+ if (cal.rk in RK_FN,RK_METHOD)&&sm.fns[cal.r1].fallible==propagate: site else: NO
+
+pkg helper_exits(sm const *Sema,id uint) bool:
+ site=_helper_call(sm,id)
+ site!=NO&&sm.fns[sm.einfo[sm.ctx.exprs[site].a].r1].no_success
+
 pkg operand_exits(sm *Sema,id uint) bool uses alloc:
  _operand_exits(sm,id,.return_operand)
 
@@ -29,8 +104,10 @@ pkg function_result_exits(sm *Sema,start,count uint) bool uses alloc:
  _block_exits(sm,start,count,.function_result)
 
 _operand_exits(sm *Sema,id uint,context _ExitContext) bool uses alloc:
- ex=sm.ctx.exprs[id]
- if ex.kind==EK_CALL: return safety_util.expr_exits(sm,id,false)
+ ex=&sm.ctx.exprs[id]
+ if ex.kind in EK_CALL,EK_TRY:
+  if ex.kind==EK_CALL&&safety_util.div_call(sm,id): return true
+  return context!=.coalesce&&helper_exits(sm,id)
  if ex.kind==EK_IF: return _if_exits(sm,ex.a,context)
  if context!=.coalesce&&ex.kind==EK_MATCH: return _match_exits(sm,ex.a,ex.b,ex.c,context)
  if ex.kind==EK_TRUST: return _block_exits(sm,ex.a,ex.b,context)
@@ -39,19 +116,21 @@ _operand_exits(sm *Sema,id uint,context _ExitContext) bool uses alloc:
 _block_exits(sm *Sema,start,count uint,context _ExitContext) bool uses alloc:
  can_return=context!=.coalesce
  for i..count:
-  sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid]
-  if context==.function_result&&st.kind==SK_DECL&&st.a!=NO&&st.b!=NO:
-   to=sm.einfo[st.b].ty
-   if sm.sinfo[sid].var_ty==to&&scalar_if_exits(sm,st.b,to): return true
-  if can_return&&(st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT): return true
-  if can_return&&st.kind==SK_WHILE&&sm.sinfo[sid].flag: return true
-  if st.kind==SK_EXPR&&_operand_exits(sm,st.a,context): return true
-  if can_return&&st.kind==SK_ASSIGN&&st.b==AO_SET:
-   target=sm.ctx.exprs[st.a]
-   if target.kind==EK_IDENT&&target.s=="_"&&_operand_exits(sm,st.c,context): return true
-  if st.kind==SK_IF&&_if_exits(sm,st.a,context): return true
-  if can_return&&st.kind==SK_MATCH&&_match_exits(sm,st.a,st.b,st.c,context): return true
-  if st.kind==SK_TRUST&&_block_exits(sm,st.a,st.b,context): return true
+  sid=sm.ctx.ids[start+i];st=&sm.ctx.stmts[sid]
+  k=st.kind;a=st.a
+  b=st.b;c=st.c
+  if context==.function_result&&k==SK_DECL&&a!=NO&&b!=NO:
+   to=sm.einfo[b].ty
+   if sm.sinfo[sid].var_ty==to&&scalar_if_exits(sm,b,to): return true
+  if can_return&&(k in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT): return true
+  if can_return&&k==SK_WHILE&&sm.sinfo[sid].flag: return true
+  if k==SK_EXPR&&_operand_exits(sm,a,context): return true
+  if can_return&&k==SK_ASSIGN&&b==AO_SET:
+   target=&sm.ctx.exprs[a]
+   if target.kind==EK_IDENT&&target.s=="_"&&_operand_exits(sm,c,context): return true
+  if k==SK_IF&&_if_exits(sm,a,context): return true
+  if can_return&&k==SK_MATCH&&_match_exits(sm,a,b,c,context): return true
+  if k==SK_TRUST&&_block_exits(sm,a,b,context): return true
  false
 
 _if_exits(sm *Sema,id uint,context _ExitContext) bool uses alloc:
@@ -64,14 +143,16 @@ _if_exits(sm *Sema,id uint,context _ExitContext) bool uses alloc:
 
 _match_exits(sm *Sema,scrut,start,count uint,context _ExitContext) bool:
  ty=sm.einfo[scrut].ty
- if ty==NO||ty==T_ERR||count==0: return false
+ if !exhaustive(sm,ty,start,count): return false
  for i..count:
   arm=sm.ctx.arms[start+i]
   if !_block_exits(sm,arm.b_s,arm.b_n,context): return false
- exhaustive(sm,ty,start,count)
+ true
 
-pkg exhaustive(sm const *Sema,ty,start,count uint) bool uses alloc:
- // A numeric cast can produce a fieldless enum with no matching variant.
+pkg exhaustive(sm const *Sema,ty,start,count uint,value bool=false) bool uses alloc:
+ if ty==NO||ty==T_ERR||count==0: return false
+ // A numeric cast can miss all named variants. A value match can use its default,
+ // but a control transfer needs an explicit fallback.
  tag_ty=if sm.tys[ty].kind==K_PTR: sm.tys[ty].a else: ty
- needs_wild=sm.tys[tag_ty].kind==K_ENUM&&!sm.enums[sm.tys[tag_ty].a].is_tagged
+ needs_wild=!value&&sm.tys[tag_ty].kind==K_ENUM&&!sm.enums[sm.tys[tag_ty].a].is_tagged
  safety_util.match_is_exhaustive(sm,ty,start,count,require_wild=needs_wild)

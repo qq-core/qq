@@ -113,8 +113,9 @@ zero_closes(sm *Sema, ty uint) bool uses alloc mem:
  _zero_closes(sm, ty, &seen)
 
 check_fn_tail(fc *chk.FnCtx, fid, tail, before uint) uses alloc mem io:
- sm = fc.sm; f = sm.fns[fid]
- if f.ret == T_VOID || f.ret == T_ERR: return
+ sm=fc.sm
+ if sm.fns[fid].ret in T_VOID,T_ERR: return
+ f=sm.fns[fid]
  if !f.ret_inf && tail != T_VOID && f.body_n > 0:
   ls = sm.ctx.stmts[sm.ctx.ids[f.body_s + f.body_n - 1]]
   check_tail_compat(fc,f.body_s,f.body_n,tail,f.ret,ls.file,ls.line,ls.col,fn_result=true)

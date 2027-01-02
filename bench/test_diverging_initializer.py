@@ -22,6 +22,12 @@ NO_TAIL = """choose(n uint) uint uses io:
 main() uint uses io: choose(1)
 """
 
+HELPER = """read(pick bool) uint uses io: stop(pick)
+stop(pick bool) uses io:
+ x uint=if pick: exit(17) else: exit(19)
+main() uint uses io: read(false)
+"""
+
 NESTED = """choose(pick bool) uint uses io:
  if pick:
   x uint=if pick: exit(17) else: exit(19)
@@ -54,6 +60,7 @@ RUNTIME = (
     (MUTABLE.format(choice="true"), 17, ""),
     (MUTABLE.format(choice="false"), 19, ""),
     (NO_TAIL, 31, ""),
+    (HELPER, 19, ""),
     (NESTED + "main() uint uses io: choose(true)\n", 17, ""),
     (NESTED + "main() uint uses io: choose(false)\n", 29, ""),
     (TRACE_AND_EXIT.replace("CHOICE", "true"), 23, ""),
@@ -68,6 +75,10 @@ choose(pick bool) uses io:
 """
 
 INVALID = (
+    (
+        HELPER.replace(": exit(17)", " { if pick: return; exit(17) }"),
+        ("E116", "function 'read' must return a value on all paths"),
+    ),
     (
         """exit(n uint) { _=n }
 choose(pick bool) uint:

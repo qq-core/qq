@@ -277,7 +277,7 @@ _recheck_body(fc chk.FnCtx,base *chk.Baseline,mk SemaMark,old_fns const *Vec<_Ol
   if f.has_trust != old.has_trust || f.has_arena_trust != old.has_arena_trust || f.sole_write != old.sole_write: return false
   if f.calls_extern!=old.calls_extern||f.has_ind_call!=old.has_ind_call: return false
   if f.closure_forbid!=old.closure_forbid||f.closure_called!=old.closure_called: return false
-  if called[i] != 0 && (safety_cursor.return_field(fc.sm, fid) != old_rf[i] || _callee_body_inspected(fc.sm, &base.sum, fid)): return false
+  if called[i]!=0&&(f.no_success||safety_cursor.return_field(fc.sm,fid)!=old_rf[i]||_callee_body_inspected(fc.sm,&base.sum,fid)): return false
   if !_check_fn_sum(fc.sm, &base.sum, &base.any_m, base.indirect_close, fid): return false
  // 6. Temporarily splice new eff_edges onto base.eff_head/eff_edges for view_unsafe & safety_one.
  eh_len0 = base.eff_head.len; ee_len0 = base.eff_edges.len
@@ -384,7 +384,7 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   // An edit can close a cycle through an unchanged caller. Its cached
   // result would seed an inference fixed point that a clean check never reaches.
   f=&live.sm.fns[fid]
-  if hc&&(f.ret_inf||(!f.has_err_exp&&f.fallible)): return false
+  if hc&&(f.ret_inf||f.no_success||(!f.has_err_exp&&f.fallible)): return false
   called.push(if hc: 1 else: 0)
   if hc && _callee_body_inspected(&live.sm, &base.sum, fid): return false
   old_rf.push(safety_cursor.return_field(&live.sm, fid))
@@ -403,7 +403,7 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   if !f.has_err_exp && !f.is_test { f.fallible = if f.decl != 0: live.sm.ctx.fndecls[(f.decl as uint) - 1].fallible else: false; f.err_s = 0; f.err_n = 0 }
   f.inf_eff = 0; f.type_eff = 0; f.has_trust = false; f.has_arena_trust = false
   // Live._apply_src already checked the replacement body for reflection.
-  f.sole_write=false
+  f.sole_write=false;f.no_success=false
   f.calls_extern=false
   f.has_ind_call=false
   f.nlocals=0

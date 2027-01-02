@@ -82,6 +82,7 @@ impl Checker<'_> {
         self.cur_inst_span = self.fn_inst_span.get(&fid).copied();
         if !report { self.eff_callees[fi].clear(); }
         else if !self.len_sites.is_empty() { self.len_sites.remove(&fi); }
+        self.body_exits.clear();
         ctx.reset(Some(fid), mi, recv, report);
         ctx.recv_enum = recv_enum;
         ctx.declares_mem = decl_eff.0 & Effects::MEM.0 != 0;
@@ -135,7 +136,8 @@ impl Checker<'_> {
             self.check_result_paths(arena, fid, &body, tail_ty != self.types.void);
         }
         self.check_ens(arena, ctx, &ens, ret);
-
+        let mut changed = ret != old_ret;
+        if !report { changed |= self.update_no_success(arena, ctx, fid, &body); }
         (self.fn_bodies[bi].2, self.fn_bodies[bi].3, self.fn_bodies[bi].4) = (reqs, ens, body);
         self.mono_depth = prev_mono;
         self.cur_inst_span = prev_inst;
@@ -143,7 +145,6 @@ impl Checker<'_> {
         self.set_fn_effects(fi, ctx.used_effects, ctx.type_effects);
         (self.fns[fi].has_trust, self.fns[fi].has_arena_trust, self.fns[fi].trust_blocks) = (ctx.trust_blocks > 0, ctx.has_arena_trust, ctx.trust_blocks);
         self.fns[fi].sole_write = ctx.sole_write;
-        let mut changed = self.fns[fi].ret != old_ret;
         if !has_exp_errs {
             if !ctx.raised_errs.is_empty() { self.fns[fi].fallible = true; }
             if self.fns[fi].errs != ctx.raised_errs {
@@ -428,31 +429,6 @@ impl Checker<'_> {
         }
         let allow_bool_bit = tt == self.types.bool_ && matches!(op, AssignOp::And | AssignOp::Or | AssignOp::Xor);
         if !matches!(op, AssignOp::Set | AssignOp::QQ) && !allow_bool_bit { self.check_operands(ctx, &[tt], span, before, false); }
-    }
-
-    fn check_return_val(&mut self, arena: &Arena, ctx: &mut FnCtx, val: Option<ExprId>, span: Span) {
-        if self.post_return(ctx, span, "'return' cannot exit an 'ens' postcondition. Use a boolean expression") { return; }
-        ctx.value_return |= val.is_some();
-        if ctx.in_defer && ctx.report { self.diags.error("E116", span, "'return' is not allowed inside a 'defer' block"); }
-        let Some(fid) = ctx.fn_id else { return };
-        let (ret, ret_inferred) = (self.fns[fid.0 as usize].ret, self.fns[fid.0 as usize].ret_inferred);
-        match val {
-            Some(v) => {
-                if let Some(&i) = self.closure_bounds.bad_returns.get(&fid) { self.bind_callback_value(arena, v, i); }
-                let vt = self.check_expr(arena, ctx, v, (!ret_inferred).then_some(ret));
-                self.closure_return(arena, ctx, vt, &[], Some(v));
-                if ctx.scopes.watch_returns && (vt != self.types.void || !self.return_operand_exits(arena, v)) {
-                    ctx.note_return();
-                }
-                if ret_inferred {
-                    if ctx.report && vt == self.types.void && !self.expr_exits(arena, v, false) { ctx.empty_return.get_or_insert(span); }
-                    if vt != self.types.error { self.merge_inferred_ret_expr(arena, ctx, vt, Some(v), arena.get_expr(v).1); }
-                } else if vt != self.types.void || ret == vt || !self.return_operand_exits(arena, v) {
-                    self.check_compat_site(arena, ctx, v, (vt, ret), arena.get_expr(v).1, CompatSite::FunctionResult);
-                }
-            }
-            None => self.check_empty_return(ctx, span, ret, ret_inferred),
-        }
     }
 
     pub(super) fn check_value_block(&mut self, arena: &Arena, id: ExprId, ty: TyId) {

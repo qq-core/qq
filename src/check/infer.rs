@@ -218,9 +218,8 @@ impl Checker<'_> {
         &mut self, ctx: &mut FnCtx, tparams: &[String], (module, params): (usize, &[Param]),
         call: &CallSite<'_>, template: Option<&FnDecl>, preset: &mut FxMap<String, TyId>,
     ) -> Result<Vec<TyId>, DeferredCall> {
-        if !call.type_args.is_empty() {
-            return Ok(self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span));
-        }
+        if !call.type_args.is_empty() { return Ok(self.resolve_type_args_ctx(call.arena, ctx, call.type_args, call.span)); }
+        let exits = std::mem::take(&mut self.body_exits);
         let (sr, sp, se, ser) = (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs.clone());
         let sec = ctx.fn_id.map(|f| self.eff_callees[f.0 as usize].len());
         (ctx.report, ctx.in_probe) = (false, true);
@@ -279,6 +278,7 @@ impl Checker<'_> {
                 if ret.is_some() { pending |= self.pending_callback(invoke); }
             }
         }
+        self.body_exits = exits;
         (ctx.report, ctx.in_probe, ctx.used_effects, ctx.raised_errs) = (sr, sp, se, ser);
         if let (Some(f), Some(len)) = (ctx.fn_id, sec) { self.eff_callees[f.0 as usize].truncate(len); }
         let inp = InferInput {

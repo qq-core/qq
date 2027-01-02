@@ -1,4 +1,4 @@
-use super::{collect::Checker, compat::CompatSite};
+use super::{collect::{BodyExit, Checker}, compat::CompatSite};
 use super::fx::*;
 use super::lambda::send_container_args;
 mod record;
@@ -245,7 +245,7 @@ impl Checker<'_> {
                 }
                 Stmt::Match { scrut, arms } => {
                     let st = self.expr_ty[scrut.0 as usize];
-                    st != NO_TY && match_is_exhaustive(&self.types, st, arms)
+                    self.result_match_exhaustive(st, arms, tail)
                         && arms.iter().all(|a| self.block_exits(arena, &a.body, tail))
                 }
                 Stmt::Trust { body, .. } => self.block_exits(arena, body, tail),
@@ -263,7 +263,7 @@ impl Checker<'_> {
             }
             Expr::MatchExpr { scrut, arms } => {
                 let st = self.expr_ty[scrut.0 as usize];
-                st != NO_TY && match_is_exhaustive(&self.types, st, arms)
+                self.result_match_exhaustive(st, arms, value)
                     && arms.iter().all(|a| self.block_exits(arena, &a.body, value))
             }
             Expr::Trust { body, .. } => self.block_exits(arena, body, value),
@@ -271,24 +271,23 @@ impl Checker<'_> {
                 && arms.iter().all(|a| self.block_exits(arena, &a.body, value)),
             _ => {
                 let ty = self.expr_ty[id.0 as usize];
-                (value && ty != NO_TY && ty != self.types.void) || self.is_div_call(arena, id)
+                (value && ty != NO_TY && ty != self.types.void) || self.is_div_call(arena, id) || self.helper_exits(arena, id)
             }
         }
     }
 
-    pub(super) fn is_div_call(&self, arena: &Arena, id: ExprId) -> bool {
-        let is_af = || matches!(arena.get_expr(id).0, Expr::Call { args, .. } if args.len() == 1 && args[0].name.is_none() && matches!(arena.get_expr(args[0].value).0, Expr::Bool(false)));
-        match self.expr_res.get(&id) {
-            Some(ExprRes::Builtin(Builtin::Trap | Builtin::ComptimeError | Builtin::Rt(RuntimeFn::Exit))) => true,
-            Some(ExprRes::Builtin(Builtin::Assert)) => is_af(),
-            Some(_) => false,
-            None if self.expr_res.is_empty() => matches!(arena.get_expr(id).0, Expr::Call { callee, .. } if match arena.get_expr(*callee).0 {
-                Expr::Ident(s) if s == "trap" || s == "exit" || s == "comptime_error" => true,
-                Expr::Ident(s) if s == "assert" => is_af(),
-                _ => false,
-            }),
-            None => false,
+    pub(super) fn builtin_exits(arena: &Arena, id: ExprId, b: Builtin) -> bool {
+        match b {
+            Builtin::Trap | Builtin::ComptimeError | Builtin::Rt(RuntimeFn::Exit) => true,
+            Builtin::Assert => matches!(arena.get_expr(id).0, Expr::Call { args, .. }
+                if args.len() == 1 && args[0].name.is_none() && matches!(arena.get_expr(args[0].value).0, Expr::Bool(false))),
+            _ => false,
         }
+    }
+
+    pub(super) fn is_div_call(&self, arena: &Arena, id: ExprId) -> bool {
+        self.body_exits.get(&id) == Some(&BodyExit::Builtin)
+            || matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(b)) if Self::builtin_exits(arena, id, *b))
     }
 
     pub(super) fn block_arr_flags(&self, arena: &Arena, body: &[StmtId]) -> u8 {

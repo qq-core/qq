@@ -153,7 +153,7 @@ main() uint:
  Chosen = Mode.on
  answer = match Chosen { on: 21, off: 1 }
  if answer!=21 || !coalesce(true,true): return 7
- match Chosen { on: return 0, off: return 8 }
+ match Chosen { on: return 0, off: return 8, _: return 9 }
 """, 0),
     ("formatted_match", """enum Mode: on, off
 main() uint uses alloc:

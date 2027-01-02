@@ -446,7 +446,7 @@ impl Checker<'_> {
 
     fn result_match_gap(&self, arena: &Arena, at: Span, scrut: ExprId, arms: &[MatchArm], value: bool) -> (Span, ResultGap) {
         let ty = self.expr_ty[scrut.0 as usize];
-        if ty == super::fx::NO_TY || !super::safety_util::match_is_exhaustive(&self.types, ty, arms) {
+        if !self.result_match_exhaustive(ty, arms, value) {
             return (at, ResultGap::Match);
         }
         arms.iter().find(|a| !self.block_exits(arena, &a.body, value))

@@ -1,5 +1,5 @@
 use super::call::CallSite;
-use super::collect::Checker;
+use super::collect::{BodyExit, Checker};
 use super::fx::{FnCtx, NO_TY};
 use super::*;
 
@@ -180,6 +180,9 @@ impl Checker<'_> {
             return self.types.u64_;
         }
         if ctx.report { self.expr_res.insert(call.id, ExprRes::Builtin(b)); }
+        else if Self::builtin_exits(call.arena, call.id, b) {
+            self.body_exits.insert(call.id, BodyExit::Builtin);
+        }
         if let Builtin::Cast(t) = b {
             if !call.type_args.is_empty() { return self.check_args_untyped(ctx, call); }
             self.check_arity(ctx, name, 1, call.args.len(), call.span);

@@ -262,10 +262,10 @@ contains_mut_ptr0(sm *Sema, ty uint) bool uses alloc:
  use seen=vec.new<uint>()
  record_storage.contains_ptr(sm,ty,&seen,false)
 
-_is_div_call(sm *Sema, id uint) bool:
+pkg div_call(sm const *Sema,id uint) bool:
  if id >= sm.ctx.exprs.len: return false
- ex = sm.ctx.exprs[id]; if ex.kind != EK_CALL: return false
- cei = sm.einfo[ex.a]; if cei.rk != RK_BUILTIN: return false
+ ex=&sm.ctx.exprs[id];if ex.kind!=EK_CALL: return false
+ cei=&sm.einfo[ex.a];if cei.rk!=RK_BUILTIN: return false
  if cei.r1 == BI_TRAP || cei.r1 == BI_EXIT || cei.r1 == BI_COMPTIME_ERR: return true
  cei.r1 == BI_ASSERT && ex.ival == 1 && !sm.ctx.cargs[ex.d].has_name && sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind == EK_BOOL && !sm.ctx.exprs[sm.ctx.cargs[ex.d].val].flag
 
@@ -279,7 +279,7 @@ _if_exits(sm *Sema, id uint, value bool) bool:
 
 _match_exits(sm *Sema, scrut, start, count uint, value bool) bool:
  ty = sm.einfo[scrut].ty
- if ty == NO || !match_is_exhaustive(sm, ty, start, count): return false
+ if !return_flow.exhaustive(sm,ty,start,count,value): return false
  for i..count:
   ar = sm.ctx.arms[start + i]
   if !block_exits(sm, ar.b_s, ar.b_n, value): return false
@@ -298,7 +298,7 @@ expr_exits(sm *Sema, id uint, value bool) bool uses alloc:
    if !block_exits(sm, ca.b_s, ca.b_n, value): return false
   return true
  t = sm.einfo[id].ty
- (value && t != NO && t != T_VOID) || _is_div_call(sm, id)
+ (value&&t!=NO&&t!=T_VOID)||((k in EK_CALL,EK_TRY)&&(div_call(sm,id)||return_flow.helper_exits(sm,id)))
 
 /// Only a tail value or an unconditional exit satisfies the block.
 block_exits(sm *Sema, s, n uint, value bool = false) bool uses alloc:
@@ -356,7 +356,8 @@ fn_disp(sm *Sema, f FnInfo) str uses alloc mem:
  if f.recv!=NO && owned.invoke(sm,f.recv)!=NO: return "closure"
  if f.recv != NO: trust { join3(&sm.ctx.sp, sm.recv_name(f.recv), ".", f.name) } else: f.name
 
-fn_eff(f FnInfo) uint: if f.is_priv: f.inf_eff else: f.decl_eff | f.inf_eff
+fn_eff(f FnInfo) uint: effective(&f)
+pkg effective(f const *FnInfo) uint: if f.is_priv: f.inf_eff else: f.decl_eff|f.inf_eff
 decl_required(f const *FnInfo) uint: if f.is_mono && f.sub_n>0: f.inf_eff & (~f.type_eff) else: f.inf_eff
 
 check_glob_fs(sm *Sema, gi, eff uint, called_ext bool) uses alloc mem io:

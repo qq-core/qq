@@ -136,6 +136,7 @@ pub(super) struct FnCtx {
     pub report: bool,
     pub in_probe: bool,
     pub value_return: bool,
+    pub may_return: bool,
     pub empty_return: Option<Span>,
     pub function_result_stmt: Option<StmtId>,
     pub bound_catch: Option<ExprId>,
@@ -150,6 +151,7 @@ impl FnCtx {
     pub fn reset(&mut self, fn_id: Option<FnId>, module: usize, recv: Option<StructId>, report: bool) {
         (self.fn_id, self.module, self.recv, self.recv_enum, self.report) = (fn_id, module, recv, None, report);
         self.value_return = false;
+        self.may_return = false;
         self.empty_return = None;
         self.function_result_stmt = None;
         self.bound_catch = None;

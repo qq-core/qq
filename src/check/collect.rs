@@ -1,6 +1,10 @@
 use super::fx::*;
 use super::*;
 
+// Scope resolved exits to the current function body or generic argument probe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyExit { Builtin, Helper, ScalarInitializer }
+
 pub(super) struct Checker<'a> {
     pub types: TypeArena,
     pub fns: Vec<FnSig>,
@@ -93,6 +97,8 @@ pub(super) struct Checker<'a> {
     pub std_recv_mem_sites: FxMap<usize, ExprId>,
     pub trusted_mem: FxMap<usize, Span>,
     pub forever_loops: FxSet<StmtId>,
+    pub no_success: FxSet<FnId>,
+    pub body_exits: FxMap<ExprId, BodyExit>,
     pub stmt_var_ty: HashMap<StmtId, TyId>,
     pub drops: destruction::Destructors,
     pub stmt_close: HashMap<StmtId, FnId>,
@@ -158,7 +164,7 @@ fn check_program(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: Ch
         expr_res: locals::Resolutions::new(&arena), call_arg_order: HashMap::new(),
         len_sites: FxMap::default(), std_recv_mem_sites: FxMap::default(), trusted_mem: FxMap::default(),
         fn_pointer_hints: FxSet::default(),
-        loop_break: false, forever_loops: FxSet::default(),
+        loop_break: false, forever_loops: FxSet::default(), no_success: FxSet::default(), body_exits: FxMap::default(),
         drops: destruction::Destructors::default(),
         stmt_var_ty: HashMap::new(), stmt_close: HashMap::new(), stmt_with_key: HashMap::new(), vtables: Vec::new(),
         vtable_map: FxMap::default(), expr_iface_box: HashMap::new(), docs: HashMap::new(),

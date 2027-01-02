@@ -4,7 +4,7 @@ import chk.*
 _INPUTS_CHANGED=2
 
 // A silent pass can request a final check without emitting an error (e.g. interface boxing).
-pkg infer_fn(fc *FnCtx,fi uint) bool:
+pkg infer_fn(fc *FnCtx,fi uint,exit_only ?*bool=none) bool:
  sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
  sm.mono_limit_hit=false;sm.fns[fi].pending_global=false
  // Generated adapters keep the effect edges registered at conversion.
@@ -13,6 +13,10 @@ pkg infer_fn(fc *FnCtx,fi uint) bool:
  first=fc.closure_pairs.len
  sm.in_named_probe=infer.named_probe(sm,fi)
  changed=check_fn(fc,fi)
+ // Only successful returns establish a scope for postconditions.
+ if return_flow.update_no_success(fc.sm,fi,fc.ens_limit!=ast.NO):
+  if only=exit_only: *only=!changed
+  changed=true
  fc.sm.in_named_probe=false
  if fi<fc.capture_revs.len&&fc.capture_revs[fi]!=0:
   fc.body_effects.grow_fill(fi+1,BodyEffects{})
@@ -79,20 +83,25 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
    shape=owned.capture_shape(sm,fi)
    if shape==owned.SUPERSEDED&&!sm.fns[fi].deferred_callback {dirty[fi]=0;continue}
    if !delayed&&shape!=0 {owned_pending.push(fi);continue}
-   inputs=dirty[fi]==_INPUTS_CHANGED;dirty[fi]=0
+   inputs=dirty[fi]==_INPUTS_CHANGED
+   recheck_exit=dirty[fi]==call_graph.EXIT_ONLY&&saw_diag[fi]==0
+   dirty[fi]=0
    if drop_plan.is_helper(sm,fi): continue
-   changed=infer_fn(fc,fi)
-   sm=fc.sm
-   if b=base:
-    // Only reuse specializations available before this body's first inference pass.
-    b.fn_limit.grow_fill(fi+1,before as word)
-    if sm.fns.len!=before: b.fn_limit[fi]=0
+   changed=false;exit_only=false
+   if recheck_exit: exit_only=return_flow.forward_exit(sm,fi,&changed)
+   if !exit_only:
+    changed=infer_fn(fc,fi,&exit_only)
+    sm=fc.sm
+    saw_diag[fi]=if fc.need_rep: 1 else: 0
+    if b=base:
+     // Only reuse specializations available before this body's first inference pass.
+     b.fn_limit.grow_fill(fi+1,before as word)
+     if sm.fns.len!=before: b.fn_limit[fi]=0
    if changed||inputs:
-    f0=sm.fns[fi]
+    f0=&sm.fns[fi]
     if !call_graph.record_revision(sm,&revs,ng+fi,f0.file,f0.line,f0.col,fc.old_sil): return false
-    chg=true;call_graph.enqueue_callers(fc,fi,&dirty,&pending)
+    chg=true;call_graph.enqueue_callers(fc,fi,&dirty,&pending,exit_only&&!inputs)
     infer.note_named_revision(fc,fi)
-   saw_diag[fi]=if fc.need_rep: 1 else: 0
   pending.len=0
   phead=0
   owned_pending.clear()

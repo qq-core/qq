@@ -389,6 +389,9 @@ impl Checker<'_> {
             *slot = Some(fid);
         }
         let ret = s.ret;
+        if !ctx.report && ret == self.types.void && self.no_success.contains(&fid) {
+            self.body_exits.insert(call.id, BodyExit::Helper);
+        }
         if ret == self.types.void && !ctx.report && !ctx.in_probe && ctx.in_inf_ret_tail
             && s.ret_inferred && ctx.fn_id == Some(fid) {
             ctx.pending_recursive_call = Some(call.id);

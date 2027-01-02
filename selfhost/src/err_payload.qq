@@ -358,13 +358,15 @@ pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:
  _fail_registered(fc,st.s,id,loc)
 
 // Reserve the destination parameters before assigning local variable IDs.
-pkg begin(fc *FnCtx,f FnInfo):
+pkg begin(fc *FnCtx):
  fc.ambiguous_fail=false
  if fc.fn_id<fc.error_closes.len: fc.error_closes[fc.fn_id].clear()
- fc.next_lid+=err_runtime.reserved(fc.sm,f)
+ if fc.sm.err_schema.len!=0: fc.next_lid+=err_runtime.reserved(fc.sm,fc.sm.fns[fc.fn_id])
 
 pkg finish(fc *FnCtx,fid uint) bool uses alloc mem io:
- sm=fc.sm;f=sm.fns[fid]
+ sm=fc.sm
+ if fc.raised.len==0&&fc.raised_types.len==0&&sm.fns[fid].err_n==0: return false
+ f=sm.fns[fid]
  if f.is_test||fid==sm.main_fn:
   for i..fc.raised_types.len:
    t=fc.raised_types[i].ty

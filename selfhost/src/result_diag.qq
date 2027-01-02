@@ -51,7 +51,7 @@ _if_gap(sm *Sema, at SourceLoc, id uint, value bool) _Gap uses alloc:
 
 _match_gap(sm *Sema, at SourceLoc, scrut, start, n uint, value bool) _Gap uses alloc:
  ty=sm.einfo[scrut].ty
- if ty==NO || !safety_util.match_is_exhaustive(sm,ty,start,n): return _Gap{at kind=.match_case}
+ if !return_flow.exhaustive(sm,ty,start,n,value): return _Gap{at kind=.match_case}
  for i..n:
   arm=sm.ctx.arms[start+i]
   if !safety_util.block_exits(sm,arm.b_s,arm.b_n,value): return _block_gap(sm,at,arm.b_s,arm.b_n,value)

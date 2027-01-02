@@ -1,6 +1,6 @@
 // Only wide scopes need a lookup index. Keep the ordered bindings for shadowing
 // and suggestions. A bucket links its entries newest first using slot numbers.
-use super::collect::Checker;
+use super::collect::{BodyExit, Checker};
 use super::fx::{BindingKind, FnCtx, FxHasher, FxMap, FxSet, NO_TY, ScopeBinding};
 use super::{Checked, ExprRes, FnSig};
 use crate::ast::{Arena, Expr, ExprId, StmtId, TypeExpr};
@@ -71,7 +71,6 @@ impl Resolutions {
     }
 
     fn position(&self, id: &ExprId) -> Option<usize> { self.positions.get(id.0 as usize)?.checked_sub(1) }
-    pub fn is_empty(&self) -> bool { self.entries.is_empty() }
     pub fn values(&self) -> impl Iterator<Item = &ExprRes> { self.entries.iter().map(|(_, r)| r) }
     pub fn contains_key(&self, id: &ExprId) -> bool { self.position(id).is_some() }
     pub fn get(&self, id: &ExprId) -> Option<&ExprRes> { Some(&self.entries[self.position(id)?].1) }
@@ -107,9 +106,9 @@ fn resolution_holes_and_replacements() {
     assert!(matches!(res.insert(id, ExprRes::Const(7)), Some(ExprRes::None)));
     assert!(!res.contains_key(&ExprId(90)));
     res.remove(&ExprId(90));
-    assert!(!res.is_empty());
+    assert!(!res.entries.is_empty());
     res.remove(&id);
-    assert!(res.is_empty());
+    assert!(res.entries.is_empty());
     res.insert(ExprId(4), ExprRes::Const(5));
     res.insert(id, ExprRes::None);
     res.insert(ExprId(1), ExprRes::Const(3));
@@ -158,6 +157,7 @@ impl Checker<'_> {
         if let Some(to) = expected {
             if local && ty == self.types.void && self.scalar_if_exits(arena, value, to) {
                 self.expr_ty[value.0 as usize] = to;
+                self.body_exits.insert(value, BodyExit::ScalarInitializer);
                 return;
             }
             self.closure_use(arena, ctx, value, ty, Some(to), None);
@@ -397,10 +397,13 @@ impl FnCtx {
         (entry.1, entry.2) = (ty, BindingKind::Local);
     }
 
-    // Only outer bindings in scope on the first successful exit reach every postcondition.
     pub fn note_return(&mut self) {
+        // Generic argument probes run before call targets and their exits settle.
+        if self.in_defer || self.in_probe { return; }
+        self.may_return = true;
+        // Only bindings in scope on the first successful exit reach every postcondition.
         let s = &mut self.scopes;
-        if s.watch_returns && !self.in_defer && !self.in_probe {
+        if s.watch_returns {
             s.post_end = Some(s.marks.first().copied().unwrap_or(s.entries.len()));
             s.watch_returns = false;
         }

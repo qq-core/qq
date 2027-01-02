@@ -139,10 +139,10 @@ pkg check_ens_cond(fc *FnCtx,id uint) uses alloc mem io:
   err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,text)
 
 // Outer declarations after the first successful exit can miss that exit.
-pkg note_return(fc *FnCtx,id uint=NO,ty uint=T_VOID) uses alloc:
- if fc.ens_limit!=NO||fc.in_defer||fc.in_probe: return
- if id!=NO&&ty==T_VOID&&return_flow.operand_exits(fc.sm,id): return
- fc.ens_limit=fc.next_lid
+pkg note_return(fc *FnCtx):
+ // Generic argument probes run before call targets and their exits settle.
+ if fc.in_defer||fc.in_probe: return
+ if fc.ens_limit==NO: fc.ens_limit=fc.next_lid
 
 // Successful returns evaluate postconditions. Error exits skip them.
 pkg post_return(fc *FnCtx,at SourceLoc,msg str) bool uses alloc mem io:

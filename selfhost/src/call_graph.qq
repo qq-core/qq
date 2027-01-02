@@ -44,7 +44,9 @@ pkg record_revision(sm *Sema,revs *Vec<uint>,idx,fi,ln,col uint,old_sil bool) bo
  err_code(sm.ctx,"E116",fi,ln,col,"type inference did not converge, add an explicit type")
  false
 
-enqueue_callers(fc *chk.FnCtx, fi uint, dirty *Vec<byte>, pending *Vec<uint>) uses alloc:
+// A pending type or input change always requires the full body.
+pkg const EXIT_ONLY=3
+enqueue_callers(fc *chk.FnCtx,fi uint,dirty *Vec<byte>,pending *Vec<uint>,exit_only bool) uses alloc:
  wl = vec.new<uint>()
  u = fi
  wi = 0
@@ -56,7 +58,10 @@ enqueue_callers(fc *chk.FnCtx, fi uint, dirty *Vec<byte>, pending *Vec<uint>) us
    c = e.caller
    if drop_plan.is_helper(fc.sm, c) { safety_util.push_u_uniq(&wl, c); continue }
    while dirty.len <= c: dirty.push(1)
-   if dirty[c] == 0 { dirty[c] = 1; pending.push(c) }
+   if dirty[c]==0:
+    dirty[c]=if exit_only: EXIT_ONLY else: 1
+    pending.push(c)
+   elif !exit_only&&dirty[c]==EXIT_ONLY: dirty[c]=1
   if wi == wl.len: return
   u = wl[wi]
   wi++
@@ -138,20 +143,22 @@ propagate_effects(fc *chk.FnCtx,inactive const []bool=[]) uses alloc:
   fi=if next<n { next++; next-1 } else { head++; pending[head-1] }
   queued[fi]=0; ei=fc.eff_head[fi]
   if ei==NO||owned_retire.excludes(inactive,fi): continue
-  f=sm.fns[fi]; cur=f.inf_eff; plain=cur & (~f.type_eff); mono=f.is_mono && f.sub_n>0
+  f=&sm.fns[fi];cur=f.inf_eff
+  plain=cur & (~f.type_eff);mono=f.is_mono&&f.sub_n>0
   changed=false
   while ei!=NO:
    ed=fc.eff_edges[ei];ei=ed.next
    if owned_retire.excludes(inactive,ed.callee): continue
-   cal=&sm.fns[ed.callee];ef=safety_util.fn_eff(*cal)
+   ef=safety_util.effective(&sm.fns[ed.callee])
    if ed.in_trust: ef &= ~EFF_MEM
    cur|=ef
    if mono && ef!=0:
     derived=if ed.by_type: ef else: ef & owned.forwarded_effects(sm,fi,ed.callee)
     plain|=ef & (~derived)
     if owned.note_invocations(sm,fi,ed.callee,derived,ed.by_type): changed=true
-  only=if mono: cur & (~(plain|f.decl_eff)) else: f.type_eff
-  if !changed && cur==f.inf_eff && only==f.type_eff: continue
+  info=&sm.fns[fi]
+  only=if mono: cur & (~(plain|info.decl_eff)) else: info.type_eff
+  if !changed&&cur==info.inf_eff&&only==info.type_eff: continue
   sm.fns[fi].inf_eff=cur; sm.fns[fi].type_eff=only
   if fi>=fc.cg_head.len: continue
   ei=fc.cg_head[fi]

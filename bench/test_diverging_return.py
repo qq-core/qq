@@ -152,6 +152,45 @@ main() uint:
  if read(true)!=12: return 99
  read(false)
 """, 22),
+    ("exit-helper", """import std/os
+port(ok bool) int uses io:
+ if ok: return 8080
+ stop(37)
+stop(code int) uses io: return os.exit(code)
+main() int uses io:
+ if port(true)!=8080: return 2
+ port(false)
+""", 37),
+    ("inferred-argument", """id<T>(v T) T: v
+stop(ok bool) uses io:
+ _=id(if ok { return exit(23) } else { 1 })
+ exit(31)
+read(ok bool) uint uses io: stop(ok)
+main() uint uses io: read(true)
+""", 23),
+    ("nested-exit-probe", """id<T>(v T) T: v
+main() uint uses io:
+ id(trust {
+  if false: finish()
+  else: id(trust { if false: exit(17) else: 7 })
+ })
+finish() uses io: exit(19)
+""", 7),
+    ("propagated-helper", """read(ok bool) uint!missing:
+ if ok: return 17
+ fail missing
+recover(ok bool, count *uint) uint!reported(uint):
+ defer: *count+=1
+ n=read(ok) !missing: report(29)?
+ n
+report(code uint) !reported(uint): fail reported(code)
+main() uint:
+ n=0
+ a=recover(true,&n) catch reported(code): code
+ b=recover(false,&n) catch reported(code): code
+ if n!=2||a!=17: return 99
+ b
+""", 29),
 )
 DIAGNOSTICS = (
     ("returning", "wait(): return\nf() uint: return wait()\n", "E116", "got 'void'"),
@@ -200,6 +239,29 @@ read(s Side) uint uses io:
  return trust { _=match s { .Left: exit(17), .Right: exit(19) } }
 main() uint uses io mem: read(7 as Side)
 """, "E116", "got 'void'"),
+    ("return-match-gap", """enum Side: Left, Right
+read(s Side) uint:
+ match s { .Left: return 17, .Right: return 19 }
+main() uint uses mem: read(7 as Side)
+""", "E116", "remaining match cases"),
+    ("helper-match-gap", """enum Side: Left, Right
+stop() uses io: exit(17)
+read(s Side) uint uses io:
+ match s { .Left: stop(), .Right: stop() }
+main() uint uses io mem: read(7 as Side)
+""", "E116", "remaining match cases"),
+    ("return-in-helper-argument", """stop(ok bool) uses io: exit(if ok { return } else { 11 })
+f(ok bool) uint uses io: stop(ok)
+""", "E116", "must return a value"),
+    ("caught-helper", """stop() !bad: fail bad
+f() uint:
+ stop() !bad: {}
+""", "E116", "must return a value"),
+    ("shadowed-exit-probe", """id<T>(v T) T: v
+read(b bool) uint: id(trust { if b: exit() else: 7 })
+exit() {}
+""", "E116", "expression must produce a value"),
+    ("indirect-helper", "f(done fn()) uint: done()\n", "E116", "must return a value"),
 )
 TRAP_RETURN = """struct Pair: a, b uint
 read(stop bool) ?Pair uses panic:
