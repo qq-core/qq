@@ -64,9 +64,22 @@ _general_name(s str,n _tls_der.Tlv) bool:
   other=nc.other_name(s,n) else return false
   return _tls_der.valid_tree(s,other.1)
  if n.tag==0xa4: return _tls_name.directory(s,n)
- if n.tag==0xa3||n.tag==0xa5: return _tls_der.valid_tree(s,n)
+ if n.tag==0xa3: return _tls_der.valid_tree(s,n)
+ if n.tag==0xa5: return _edi_party(s,n)
  if n.tag==0x88: return _tls_der.valid_oid_contents(s,n.head,n.end)
  false
+
+// RFC 5280 §4.2.1.6. Each tagged DirectoryString contains exactly one choice.
+_edi_field(s str,t _tls_der.Tlv) bool:
+ v=_tls_der.read_tlv(s,t.head,t.end) else return false
+ v.end==t.end&&_tls_name.directory_string(v)&&_tls_der.valid_tree(s,v)
+
+_edi_party(s str,n _tls_der.Tlv) bool:
+ field=_tls_der.read_tlv(s,n.head,n.end) else return false
+ if field.tag==0xa0:
+  if !_edi_field(s,field): return false
+  field=_tls_der.read_tlv(s,field.end,n.end) else return false
+ field.tag==0xa1&&field.end==n.end&&_edi_field(s,field)
 
 _san(s str,t _tls_der.Tlv) bool:
  if t.tag!=0x30||t.head==t.end: return false
@@ -449,3 +462,11 @@ test "URI subject names require a scheme and validate authority and escapes":
  for name in ["//host.test/p","_x:p","x:","x:///p","x://a@b@host.test","x://[::1]p","x://host.test:no",
   "x://host.test/a%2G","x://%2f.example","x://%c0%af.test","urn:a#b#c"]:
   assert(!_general_name(name,_tls_der.Tlv{tag=0x86 head=0 end=name.len}))
+
+test "X.509 EDI names require one party after an optional assigner":
+ for body in ["\xa1\x03\x0c\x01p","\xa0\x03\x13\x01a\xa1\x04\x1e\x02\x00p"]:
+  assert(_edi_party(body,_tls_der.Tlv{tag=0xa5 head=0 end=body.len}))
+ for body in ["","\xa0\x03\x13\x01a","\xa1\x02\x0c\x00","\xa1\x03\x16\x01p",
+  "\xa1\x03\x0c\x01p\xa0\x03\x13\x01a","\xa1\x06\x13\x01a\x13\x01b",
+  "\xa0\x03\x0c\x01\xff\xa1\x03\x13\x01p","\xa1\x03\x1e\x01p"]:
+  assert(!_edi_party(body,_tls_der.Tlv{tag=0xa5 head=0 end=body.len}))
