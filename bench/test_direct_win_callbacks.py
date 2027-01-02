@@ -39,6 +39,10 @@ double qq_write(write_cb f) {
     f(&out, -7, 1.25f, 4294967296.5, -0.25);
     return out;
 }
+
+int32_t qq_walk(int32_t a, int32_t b, int32_t c, int32_t d, int32_t (*visit)(void)) {
+    return visit() + a + b + c + d;
+}
 '''
 
 # Take both addresses so register allocation cannot hide an unnormalized argument.
@@ -74,6 +78,35 @@ put(out *f64,n i32,x f32,y,z f64):
 main() int uses mem: if qq_write(put)==4294967297.5: 0 else: 79
 """
 
+# The fifth argument grows the caller's stack. Keep the DLL frame live across
+# the callback, then walk through the caller to the next application frame.
+WALK = r"""extern qq_walk(a,b,c,d i32,visit fn() i32) i32 uses mem
+extern GetModuleHandleA(name const *byte) uint uses mem
+extern RtlCaptureStackBackTrace(skip,limit word,frames *uint,hash uint) half uses mem
+extern RtlLookupFunctionEntry(pc uint,base *uint,history uint) uint uses mem
+
+visit() i32 uses mem:
+ app=GetModuleHandleA(0 as *byte)
+ dll=GetModuleHandleA("qq_callbacks.dll\0".ptr)
+ if app==0||dll==0: return 81
+ frames uint[8]
+ n=RtlCaptureStackBackTrace(0,frames.len as word,frames.ptr,0) as uint
+ owners uint[4]=[app,dll,app,app]
+ matched uint=0
+ previous uint=0
+ for i..n:
+  base uint=0
+  entry=RtlLookupFunctionEntry(frames[i],&base,0)
+  if matched==0&&base!=app: continue
+  if entry==0||entry==previous||base!=owners[matched]: return 82
+  previous=entry
+  matched++
+  if matched==owners.len: return 0
+ 83
+
+main() int uses mem: (qq_walk(1,2,4,8,visit) as int)-15
+"""
+
 LOCAL = """extern unused() int
 
 total(a int,b f32,c int,d,e f64) f64: if a==1&&c==3: b as f64+d+e else: 0.0
@@ -96,6 +129,7 @@ main() int uses mem:
 
 CASES = [(name, src) for name, src, _, _ in BOOL_CASES] + [
     ("typed", TYPED), ("erased", ERASED), ("stack_bool", STACK_BOOL), ("write", WRITE), ("local", LOCAL),
+    ("walk", WALK),
 ]
 
 
