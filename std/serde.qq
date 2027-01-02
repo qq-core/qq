@@ -312,21 +312,21 @@ pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
   pos=0;decode_json_value(src,&pos,dst,_RootReplace{},_MAX_DEPTH,codec)?
  else:
   staged T
-  if !T.has_close:
-   replay=false
-   if T.kind=="struct":
-    pos=0;expect_json_char(src,&pos,'{')?;pos++
-    if (peek_json(src,&pos) else badjson)=='}':
-     pos++;if peek_json(src,&pos)!=none: fail trailing
-     return
-    replay=!update.copy_fields(&staged,dst)
-   elif T.kind in "tuple","array":
-    replay=if T.kind=="array"&&T.size>0: update.has_record(&(*dst)[0]) else: update.has_record(dst)
-    if T.size<=64&&replay:
-     if initial=update.initial(dst) {staged=initial;replay=false}
-   decode_json(src,&staged,false,codec)?
-   if !replay { *dst=staged;return}
-  else: decode_json(src,&staged,false,codec)?
+  replay=T.has_close
+  if T.kind=="struct"&&!T.has_close:
+   pos=0;expect_json_char(src,&pos,'{')?;pos++
+   if (peek_json(src,&pos) else badjson)=='}':
+    pos++;if peek_json(src,&pos)!=none: fail trailing
+    return
+   replay=!update.copy_fields(&staged,dst)
+  elif T.kind in "tuple","array":
+   replay=if T.kind=="array"&&T.size>0: update.has_record(&(*dst)[0]) else: update.has_record(dst)
+   if !T.has_close&&T.size<=64&&replay:
+    if initial=update.initial(dst) {staged=initial;replay=false}
+  decode_json(src,&staged,false,codec)?
+  if !replay:
+   if T.has_close: drop_val(dst)
+   *dst=staged;return
   decode_json(src,dst,false,codec)?
 
 /// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).

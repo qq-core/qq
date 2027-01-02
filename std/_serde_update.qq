@@ -1,8 +1,11 @@
+import std/str
+import std/vec
+
 // Only a record reached through fixed positions can retain omitted fields.
-// Inspect just one element of a fixed array. Empty values have no fields to save.
+// Inspect just one element of a fixed array. Buffers and vectors are replaced as a whole.
 pkg has_record<T>(v const *T) bool:
- if T.size==0: return false
- if T.kind=="struct": return true
+ if T.size==0: return T.has_close
+ if T.kind=="struct": return T.type_id!=str.Buf.type_id&&T.origin_id!=vec.Vec<byte>.origin_id
  elif T.kind=="tuple":
   for f in T.fields if f.type.kind in "struct","tuple","array"&&has_record(f.ptr(v)): return true
  elif T.kind=="array"&&T.size>0: return has_record(&(*v)[0])

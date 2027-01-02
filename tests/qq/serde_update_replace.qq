@@ -1,5 +1,7 @@
+import std/opt
 import std/serde
 import std/str
+import std/vec
 
 struct _Child: kept,updated str
 
@@ -82,3 +84,43 @@ test "a late tuple error rolls back a partial record with repeated keys":
  assert(failed&&pair.0.kept=="keep"&&pair.0.updated=="old"&&pair.1==2)
  serde.from_json_into("[{\"updated\":\"first\",\"u\\u0070dated\":\"last\"},4]",&pair)?
  assert(pair.0.kept=="keep"&&pair.0.updated=="last"&&pair.1==4)
+
+test "fixed JSON buffers publish together after escaped strings and the final token":
+ words str.Buf[3]
+ serde.from_json_into("[\"first\",\"middle\",\"last\"]",&words)?
+ failed=0
+ serde.from_json_into("[\"x\",\"\",\"\\ud800\"]",&words) !badjson {failed++} !_ {trap()}
+ serde.from_json_into("[\"x\",\"\",\"z\"] null",&words) !trailing {failed++} !_ {trap()}
+ assert(failed==2&&words[0]=="first"&&words[1]=="middle"&&words[2]=="last")
+ serde.from_json_into("[\"\\ud83d\\ude80\",\"\",\"a\\u0000b\"]",&words)?
+ assert(words[0]=="🚀"&&words[1]==""&&words[2]=="a\0b")
+
+struct _Note: label,text str.Buf
+
+test "a tuple update retains omitted fields in each owned array record":
+ notes _Note[2]
+ value=(str.buf_from("old"),notes)
+ serde.from_json_into("[\"first\",[{\"label\":\"a\"},{\"text\":\"b\"}]]",&value)?
+ serde.from_json_into("[\"next\",[{\"text\":\"c\"},{}]]",&value)?
+ assert(value.0=="next"&&value.1[0].label=="a"&&value.1[0].text=="c"&&value.1[1].text=="b")
+
+mut _closed uint
+struct _Entry: id,kept uint
+_Entry.close() uses state:
+ _closed+=id
+ id=0
+
+test "a JSON tuple drops rejected and replaced owners exactly once":
+ _closed=0
+ old ?_Entry=_Entry{1,7}
+ pair=(vec.new<uint>(),old)
+ pair.0.push(10)
+ rejected=false
+ serde.from_json_into("[[20],{\"id\":2}] true",&pair) !trailing {rejected=true} !_ {trap()}
+ kept=opt.as_ref(&pair.1) else trap()
+ assert(rejected&&_closed==2&&pair.0[0]==10&&kept.id==1&&kept.kept==7)
+ serde.from_json_into("[[30],{\"id\":4}]",&pair)?
+ fresh=opt.as_ref(&pair.1) else trap()
+ assert(_closed==3&&pair.0[0]==30&&fresh.id==4&&fresh.kept==0)
+ serde.from_json_into("[[],null]",&pair)?
+ assert(_closed==7&&pair.0.len==0&&pair.1==none)
