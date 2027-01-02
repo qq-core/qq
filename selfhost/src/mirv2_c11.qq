@@ -174,7 +174,7 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
    callee=m.calls[v.x].callee
    _abi(sm,table,callee,layouts)&&!table.entries[callee].fallible
   ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE
-  ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES: true
+  ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES,ir.BYTE_LOAD: true
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
@@ -265,7 +265,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
    wb(g,'=')
    mirv2_c11_place.write(g,m,v.x)
    w(g,";\n")
-  ir.TABLE_LOAD: mirv2_c11_place.table(g,m,v,id)
+  ir.TABLE_LOAD,ir.BYTE_LOAD: mirv2_c11_place.table(g,m,v,id)
   ir.INIT_TABLE: mirv2_c11_place.init_table(g,m,v)
   ir.GLOBAL_LOAD:
    decl(g,v.ty,id)

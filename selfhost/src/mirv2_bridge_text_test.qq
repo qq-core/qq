@@ -16,6 +16,24 @@ _score(src str) ir.Mir uses alloc mem:
  assert(false)
  body
 
+test "a string loop reads the byte pool without a local array":
+ src=r#"const WORD="\0\xff*"
+score(i int) int:
+ for j,x in WORD:
+  if i==j as int: return (x as int)+("\0\xff*"[i] as int)
+ 0
+main() int: score(2)
+"#
+ use body=_score(src)
+ assert(body.byte_spans.len==2&&body.views.len==0)
+ reads=0
+ for v in body.code:
+  if v.op!=ir.BYTE_LOAD: continue
+  reads++
+  span=body.byte_spans[v.x]
+  assert(span.count==3&&body.byte_data[span.first+1]==255)
+ assert(reads==2)
+
 test "MirV2 binds literal bytes by name across a fallible operand":
  src=r#"const PAYLOAD="A\0\xff"
 const LABEL=PAYLOAD

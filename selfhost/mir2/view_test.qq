@@ -129,3 +129,31 @@ test "a checked byte word retains its view and treats the end as an immediate":
  m.views[0].read_only=true
  m.views[0].element=U64
  _reject(&m,&sigs,none,Issue.instruction,b,word)
+
+test "a checked byte read keeps the index live and verifies its full span":
+ use sigs=signatures.new(1)
+ sigs.define(0,[U8,U64],U8)
+ use m=Mir{result=U8}
+ b=m.start([U8,U64])
+ span=m.save_bytes("A\0\xff")
+ id=m.load_byte(span,1,_at())
+ m.finish(b,Term{kind=RET value=id})
+ assert(verify.check_body(&m,&sigs,0)==none)
+ use life=liveness.measure(&m) else: trap()
+ assert(life[0].last==0&&life[1].last==id)
+ m.code[id].loc=SourceLoc{}
+ _reject(&m,&sigs,none,Issue.location,b,id)
+ m.code[id].loc=_at()
+ m.code[id].y=id
+ _reject(&m,&sigs,none,Issue.instruction,b,id)
+ m.code[id].y=0
+ _reject(&m,&sigs,none,Issue.instruction,b,id)
+ m.code[id].y=1
+ m.code[id].ty=U64
+ _reject(&m,&sigs,none,Issue.instruction,b,id)
+ m.code[id].ty=U8
+ m.code[id].x=~0
+ _reject(&m,&sigs,none,Issue.instruction,b,id)
+ m.code[id].x=0
+ m.byte_spans[0].first=1
+ _reject(&m,&sigs,none,Issue.instruction,b,id)

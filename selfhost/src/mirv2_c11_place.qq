@@ -190,12 +190,19 @@ _index(g *CGen,m const *ir.Mir,loc ir.SourceLoc,id,length uint,checked bool,base
  wb(g,')')
 
 pkg table(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
- length=g.sm.const_arrs[v.x].len
+ bytes=v.op==ir.BYTE_LOAD
+ length=if bytes: m.byte_spans[v.x].count else: g.sm.const_arrs[v.x].len
  checked=_check_index(g,m,v.loc,v.y,length)
  mirv2_c11_ops.decl(g,v.ty,id)
- w(g,"=qqc_")
- wu(g,v.x)
- w(g,".a.d[")
+ if bytes:
+  span=m.byte_spans[v.x]
+  w(g,"=((const uint8_t*)")
+  bf_cstr(&g.out,m.byte_data[span.first..span.first+span.count])
+  w(g,")[")
+ else:
+  w(g,"=qqc_")
+  wu(g,v.x)
+  w(g,".a.d[")
  _index(g,m,v.loc,v.y,length,checked)
  w(g,"];\n")
 

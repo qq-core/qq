@@ -12,6 +12,7 @@ struct Counted:
  source,item,home,element uint
  offset,table ?uint
  formal bool
+ text ?uint
 
 pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
@@ -45,7 +46,12 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  offset ?uint=none
  formal=false
  table ?uint=none
- if array.kind==K_ARRAY:
+ text=if ty==tys.T_STR: mirv2_bridge_text.index_span(b,eid) else: none
+ if span=text:
+  if element!=types.U8: return false
+  size=b.m.byte_spans[span].count
+  upper=b.m.add(ir.Inst{op=ir.LIT ty=U64 x=size =loc})
+ elif array.kind==K_ARRAY:
   // An immutable table already has a stable value for the entire loop.
   if b.sm.einfo[eid].rk==tys.RK_CONST_ARR: table=eid
   else: source=mirv2_bridge_record.snapshot(b,eid,ty,loc) else: return false
@@ -67,7 +73,7 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  else:
   if !b.bind(lid,U64,zero,loc): return false
   index=b.slots[lid]
- plan=Counted{=index =upper =first =count =filter =source =item =element =offset =table =formal =home}
+ plan=Counted{=index =upper =first =count =filter =source =item =element =offset =table =formal =home =text}
  _counted(b,plan,outer,loc)
 
 _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc mem:
@@ -87,6 +93,10 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
   ty=mirv2_bridge_expr.scalar_tag(plan.element)
   value=mirv2_bridge_global.table_read(b,eid,index,ty,loc) else: return false
   if !b.bind(plan.item,ty,value,loc): return false
+ elif span=plan.text:
+  index=b.load_slot(plan.index,loc)
+  value=b.m.load_byte(span,index,loc)
+  if !b.bind(plan.item,types.U8,value,loc): return false
  elif plan.source!=NO:
   index=b.load_slot(plan.index,loc)
   base=NO

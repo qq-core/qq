@@ -30,6 +30,8 @@ const GLOBAL_STORE byte=46
 /// Read scalar element y of constant array x. Check the U64 index against
 /// the declared length before narrowing it or computing a byte offset.
 const TABLE_LOAD byte=56
+/// Read byte y of byte_spans[x] after checking the full U64 index.
+const BYTE_LOAD byte=58
 /// Integer division and remainder trap at a zero divisor. Float division follows IEEE-754.
 const DIV byte=14
 const REM byte=15
@@ -170,18 +172,21 @@ Mir.byte_span(index uint) ?Span:
  s=byte_spans[index]
  if span_within(s.first,s.count,byte_data.len): s else: none
 
-Mir._save_bytes(data const []byte) uint uses alloc:
+Mir.save_bytes(data const []byte) uint uses alloc:
  first=byte_data.len
  byte_data.extend_slice(data)
  byte_spans.push(Span{=first count=data.len})
  byte_spans.len-1
 
+Mir.load_byte(span,index uint,loc SourceLoc) uint uses alloc:
+ add(Inst{op=BYTE_LOAD ty=types.U8 x=span y=index =loc})
+
 Mir.arg_bytes(data const []byte,loc SourceLoc) uint uses alloc:
- span=_save_bytes(data)
+ span=save_bytes(data)
  add(Inst{op=ARG_BYTES x=span =loc})
 
 Mir.init_bytes(root uint,data const []byte,loc SourceLoc) uint uses alloc:
- span=_save_bytes(data)
+ span=save_bytes(data)
  add(Inst{op=INIT_BYTES x=root y=span =loc})
 
 /// Append a root or projected place. Place definitions yield no scalar value.

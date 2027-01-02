@@ -222,6 +222,10 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
    _pair(b,op,ty,x,y,lt,rt,loc)
   EK_INDEX:
    if sm.einfo[ex.a].rk==RK_CONST_ARR: return mirv2_bridge_global.table_load(b,eid,ty,loc)
+   if ty==types.U8&&!ex.flag&&ex.b!=NO&&sm.einfo[ex.a].ty==T_STR:
+    if span=mirv2_bridge_text.index_span(b,ex.a):
+     index=mirv2_bridge_array.bound(b,ex.b,loc) else: return none
+     return b.m.load_byte(span,index,loc)
    at=mirv2_bridge_array.read_place(b,eid) else return none
    b.m.add(ir.Inst{op=ir.LOAD =ty x=at =loc})
   EK_IF: mirv2_bridge_logic.select(b,ex.a,ty,loc,eid)

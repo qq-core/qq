@@ -79,6 +79,17 @@ choose(left,right int) int: left + right
 
 main() int uses panic: choose(right=stop(0),left=divide(0))
 """, 1, 4),
+    "text_index": (r"""const KEY="\0\xff*"
+pick(n i8) int:
+ total int=0
+ for i,x in KEY if x!=0:
+  if i==1&&x!=255: return 1
+  if i==2: total+=x as int
+ if "\0\xff*"[n]!=255: return 2
+ total
+
+main() int: pick(1)
+""", 42, 2),
     "shared_borrows": ("""read(a const *i16,add int,b const *bool,c,d const *byte) int:
  if !*b: return 1
  (*a as int)+add+(*c as int)+(*d as int)

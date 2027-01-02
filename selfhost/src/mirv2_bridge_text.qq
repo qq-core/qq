@@ -49,10 +49,20 @@ pkg local_keys(sm *Sema,subject,start,count uint) bool:
   if !_plain(sm,id)||pkg_audit_guard.known_str(sm,id)==none: return false
  true
 
+index_data(sm const *tys.Sema,id uint) ?str:
+ s=pkg_audit_guard.known_str(sm,id) else: return none
+ if !_plain(sm,id): return none
+ s
+
+pkg index_span(b *Builder,id uint) ?uint uses alloc:
+ m=b.m
+ data=index_data(b.sm,id) else: return none
+ m.save_bytes(data)
+
 // Only constant alternatives can be regrouped without changing evaluation order.
 _key(b *Builder,id uint,k *Key) bool:
- s=pkg_audit_guard.known_str(b.sm,id) else: return false
- if s.len>=_WIDTHS||!_plain(b.sm,id): return false
+ s=index_data(b.sm,id) else: return false
+ if s.len>=_WIDTHS: return false
  k.size=s.len
  for j in 0..(k.size+7)/8:
   n=k.size-j*8

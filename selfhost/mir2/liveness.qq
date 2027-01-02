@@ -39,7 +39,7 @@ _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint,word_immedia
   UMULH,DIV,REM,STORE,COPY,OWNER_MOVE:
    life[v.x].last=id
    life[v.y].last=id
-  GLOBAL_STORE,TABLE_LOAD: life[v.y].last=id
+  GLOBAL_STORE,TABLE_LOAD,BYTE_LOAD: life[v.y].last=id
   PLACE_FIELD: life[m.places[v.x].base].last=id
   PLACE_INDEX:
    place=m.places[v.x]
