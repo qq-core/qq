@@ -77,6 +77,9 @@ _events(d const *Diag) _Chain:
 
 struct _Chain: steps _Event[4],help str
 
+pkg const FIELD_MOVE_MSG=(
+ "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field")
+
 // Keep advice tied to the same evidence as the rendered events.
 _advice(d const *Diag,t const *Trace,at SourceLoc) str:
  if d.code=="E123":
@@ -84,6 +87,8 @@ _advice(d const *Diag,t const *Trace,at SourceLoc) str:
   if d.close_help==CloseHelp.container: return "leave cleanup to the container, or remove the whole element outside iteration and let it close at scope exit"
   if d.close_help==CloseHelp.borrowed: return "remove the close here and let the owner handle cleanup"
   if t.take!=0&&d.suggest_end!=0: return ""
+  if t.moved==at&&d.msg==FIELD_MOVE_MSG:
+   return "use '.take()' on a live mutable field if it returns the whole field value"
   if t.partial_close&&d.origin.line==0: return "leave the fields live so the owner can close them together"
   if t.conditional_close: return "leave the value live on every path through the helper and let the caller close it after its last use"
   if t.ended.line!=0: return "close this value once on each path, after its last use"

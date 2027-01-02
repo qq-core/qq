@@ -143,6 +143,9 @@ impl Timeline {
         // A checked replacement already has a more specific suggestion.
         let help = match d.code {
             "E123" if self.edit.is_some() && d.hint.is_some() => None,
+            "E123" if d.msg == super::FIELD_MOVE_MSG && moved.is_some_and(|s| same_site(s, conflict)) => {
+                Some("use '.take()' on a live mutable field if it returns the whole field value")
+            }
             "E123" if self.partial_close && d.origin.is_none() => Some("leave the fields live so the owner can close them together"),
             "E123" if self.conditional_close => Some("leave the value live on every path through the helper and let the caller close it after its last use"),
             "E123" if end.is_some() => Some("close this value once on each path, after its last use"),

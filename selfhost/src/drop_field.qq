@@ -101,8 +101,14 @@ closed_slot(sc *SCtx, cid, v uint, path str, fi, ln, col uint) uint uses alloc m
 pkg const CONDITIONAL_FIELD = "helper may leave an owning field only conditionally closed"
 pkg const REPLACEMENT_BORROW=(
  "replacement value borrows from the record being updated (copy the data into a separate owner that outlives the replacement)")
-pkg const FIELD_MOVE_MSG=(
- "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field")
+pkg const FIELD_MOVE_MSG=diag_timeline.FIELD_MOVE_MSG
+
+pkg report_field_move(sc *SCtx,id uint,at SourceLoc) uses alloc mem io:
+ if !set_has_add(&sc.seen_e123,id): return
+ // A separate type error can prevent graph enrichment for the whole file.
+ t=diag_timeline.Trace{}
+ if !sc.sm.seen_e114.has(id): t.moved=at
+ diag_timeline.report(sc.sm.ctx,"E123",at,FIELD_MOVE_MSG,t,none,none)
 
 pkg close_member(sc *SCtx, v uint, path str) uint:
  sm=sc.sm; ld=sc.dl.loc_info[v]

@@ -177,6 +177,9 @@ pub struct EffectOrigin {
     pub chain: Vec<String>,
 }
 
+pub(crate) const FIELD_MOVE_MSG: &str =
+    "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field";
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CloseHelp { Borrowed, Container, Result }
 

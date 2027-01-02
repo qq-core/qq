@@ -9,8 +9,7 @@ use super::*;
 
 pub(super) const REPLACEMENT_BORROW: &str =
     "replacement value borrows from the record being updated (copy the data into a separate owner that outlives the replacement)";
-pub(super) const FIELD_MOVE_MSG: &str =
-    "cannot move owning field out of struct. Borrow with '&' for access or use 'mem.replace' on a live mutable field";
+pub(super) use crate::span::FIELD_MOVE_MSG;
 
 mod e123;
 mod temp;
@@ -166,6 +165,16 @@ mod plans;
 mod post;
 
 impl Checker<'_> {
+    pub(super) fn report_field_move(&mut self, sc: &mut SCtx, id: ExprId, span: Span) {
+        // A separate type error can prevent graph enrichment for the whole file.
+        if let Some(i) = self.emit_traced(sc, id, span, FIELD_MOVE_MSG.into())
+            && !self.seen_e114.contains(&id.0)
+            && let Some(t) = self.diags.items[i].timeline.as_mut()
+        {
+            t.moved = Some(span);
+        }
+    }
+
     pub(super) fn try_take_local(&mut self, sc: &mut SCtx, st: &mut State, v: VarId, id: ExprId) -> bool {
         if self.consumes_parameter(sc, v, false) { return false; }
         let Some(state) = st.live.get_mut(&v) else { return true };

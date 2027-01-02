@@ -306,10 +306,12 @@ h() { _=3
         src.write_text(source, encoding="utf-8")
         rows = run("check", *mode)["errors"]
         actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in rows]
-        if actual != [("E123", line, col, field_move)]:
+        help_text = "use '.take()' on a live mutable field if it returns the whole field value"
+        if (actual != [("E123", line, col, field_move)] or rows[0].get("help") != help_text
+                or "fix" in rows[0] or "suggest" in rows[0]):
             raise AssertionError((tool, mode, rows))
 
-    # Borrow the connection where the package-private take method is unavailable.
+    # Both repairs work on a stream. A compound owner below has no take method.
     stream_move = """import std/net
 struct Job: stream net.TcpStream
 _touch(p *net.TcpStream): _=p
@@ -320,9 +322,10 @@ serve(job Job) uses io net:
     stream_borrow = stream_move.replace("use s=job.stream", "s=&job.stream").replace("_touch(&s)", "_touch(s)")
     for mode in ((), ("--safety-cfg-shadow",), ("--safety-cfg-cutover",)):
         reject_move(stream_move, 5, 8, mode)
-        src.write_text(stream_borrow, encoding="utf-8")
-        if not run("check", *mode, status=0)["ok"]:
-            raise AssertionError((tool, mode, stream_borrow))
+        for repaired in (stream_borrow, stream_move.replace("job.stream", "job.stream.take()")):
+            src.write_text(repaired, encoding="utf-8")
+            if not run("check", *mode, status=0)["ok"]:
+                raise AssertionError((tool, mode, repaired))
 
     # A compound owning return cannot borrow from its local source. Extract its owning member.
     field_return = """import std/str

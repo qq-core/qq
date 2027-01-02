@@ -376,9 +376,9 @@ impl Checker<'_> {
             _ if matches!(self.expr_res.get(&id), Some(ExprRes::Global(_))) =>
                 self.emit_e123(sc, id, sp, "cannot move a global owning value, borrow with '&' instead".into()),
             Expr::Ident(_) if matches!(self.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..))) =>
-                self.emit_e123(sc, id, sp, super::implicit::FIELD_MOVE_MSG.into()),
+                self.report_field_move(sc, id, sp),
             Expr::Field { .. } if !matches!(self.expr_res.get(&id), Some(ExprRes::EnumVal(..))) =>
-                self.emit_e123(sc, id, sp, super::implicit::FIELD_MOVE_MSG.into()),
+                self.report_field_move(sc, id, sp),
             Expr::Index { .. } | Expr::Deref(_) => self.emit_e123(sc, id, sp,
                 "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead".into()),
             Expr::Cast { inner, .. } if sum.is_move_expr(&self.types, &self.expr_ty, *inner) =>

@@ -230,6 +230,17 @@ def check(binary, folder, file, mode, expected, sites, env):
         raise AssertionError(report)
     if not all(not row.get("fix") for row in report.get("errors", []) if row["code"] == "E114"):
         raise AssertionError(report)
+    # An unrelated E114 can prevent graph enrichment. Only the mutable field can move.
+    rows = report.get("errors", [])
+    e114_sites = {(e["line"], e["col"]) for e in rows if e["code"] == "E114"}
+    for row in rows:
+        if row["msg"] != FIELD_MOVE:
+            continue
+        at = row["line"], row["col"]
+        moves = [(e["line"], e["col"]) for e in row["timeline"] if e["kind"] == "move_site"]
+        expect_move = at not in e114_sites
+        if moves != ([at] if expect_move else []) or (".take()" in row.get("help", "")) != expect_move:
+            raise AssertionError(report)
     if mode == "shadow":
         shadow = report["safety_cfg_shadow"]
         if not (shadow["replay_ok"] and shadow["findings_count"] == len(sites)):
