@@ -83,6 +83,8 @@ Dylibs._add(sp *pool.Pool,libs const []str,seen *map.StrMap,search *macho_search
    // already names a different file. Borrow the key from the input in both cases.
    key=if str.starts_with(name,"lib")&&!str.ends_with(lib,".dylib"): lib else: name
    if seen.has(key): continue
+   // A distinct filename can resolve to an install name already loaded.
+   seen.set(key,1)
    if search.dirs.len==0: _load(key,true)
    else:
     id=search.resolve(sp,key,count+1)
@@ -90,7 +92,6 @@ Dylibs._add(sp *pool.Pool,libs const []str,seen *map.StrMap,search *macho_search
     if id.path.len==0: continue
     _load(id.path,false,id)
    sibling=count
-   seen.set(key,1)
 
 _plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses io alloc mem:
  d=Dylibs{cmds=str.buf_with_cap(64)}

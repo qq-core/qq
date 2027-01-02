@@ -119,6 +119,13 @@ def check_search(qq, work, tools, inspect, verify):
                         'libs=["orchard","sqlite3","ledger","c"]\n')
     if direct != build("manifest", [], release=True):
         raise RuntimeError("CLI and package dylib resolution differ")
+    # Two filenames share one install identity. Repeating the alias through the
+    # manifest must keep the imports on their original library ordinals.
+    alias = later / "libharvest.dylib"
+    dylib(alias, "orchard_score", orchard)
+    manifest.write_text('name="direct"\nversion="1.0.0"\n[link]\nlibs=["libharvest.dylib","harvest"]\n')
+    if direct != build("install-alias", [*options, "-lharvest"], release=True):
+        raise RuntimeError("a repeated install alias changed the client")
     manifest.unlink()
     build("wrong-arch", ["-L", early, *libs], error="expected an arm64 macOS dylib")
     build("missing", [*options, "-lunknown"], error="dylib not found")
