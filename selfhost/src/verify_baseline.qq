@@ -86,7 +86,21 @@ _lost(a,b Group) bool:
  added=if b.n>a.n: b.n-a.n else: 0
  a.proved>b.proved+b.assumed+removed||b.disproved>a.disproved+a.assumed+added
 
-_emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint) uses io alloc:
+_regressed(from,to uint) bool:
+ (from==ST_PROVED&&to in ST_UNKNOWN,ST_DISPROVED)||(from==ST_UNKNOWN&&to==ST_DISPROVED)
+
+// Match the shorter sequence in order. The earliest compatible status
+// leaves the largest suffix for every later obligation.
+_aligned(before,after const []byte) bool:
+ growing=before.len<after.len
+ i=0;j=0
+ while i<before.len&&j<after.len:
+  if !_regressed(before[i],after[j]) {i++;j++}
+  elif growing: j++
+  else: i++
+ if growing: i==before.len else: j==after.len
+
+_emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint,order_loss bool=false) uses io alloc:
  buf.clear()
  if as_json:
   if first: buf.push("{\"ok\":false,\"regressions\":[")
@@ -100,6 +114,7 @@ _emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint) uses io alloc:
    json.push_kv_str(buf,false,"from",status_name(from))
    json.push_kv_str(buf,false,"to",status_name(to))
   else:
+   if order_loss: json.push_kv_str(buf,false,"reason","obligation_order")
    json.push_kv_u64(buf,false,"proved_before",a.proved)
    json.push_kv_u64(buf,false,"proved_after",b.proved)
    json.push_kv_u64(buf,false,"disproved_before",a.disproved)
@@ -119,6 +134,7 @@ _emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint) uses io alloc:
    buf.push(" -> ")
    buf.push(status_name(to))
   else:
+   if order_loss: buf.push(" no order-preserving match without a regression,")
    buf.push(" proved ")
    buf.push_u64(a.proved)
    buf.push(" -> ")
@@ -141,14 +157,15 @@ _diff(old,now const *Snapshot,as_json bool) int uses io alloc:
   if cmp>=0: j++
   if cmp!=0: continue
   if a.n!=b.n:
-   if _lost(a,b):
-    _emit(&buf,as_json,ok,a,b,0,0,0)
+   counts=_lost(a,b)
+   if counts||!_aligned(old.statuses[a.start..a.start+a.n],now.statuses[b.start..b.start+b.n]):
+    _emit(&buf,as_json,ok,a,b,0,0,0,!counts)
     ok=false
    continue
   for k..a.n:
    from=old.statuses[a.start+k] as uint
    to=now.statuses[b.start+k] as uint
-   if (from==ST_PROVED&&to in ST_UNKNOWN,ST_DISPROVED)||(from==ST_UNKNOWN&&to==ST_DISPROVED):
+   if _regressed(from,to):
     _emit(&buf,as_json,ok,a,b,k,from,to)
     ok=false
  if as_json: io.println(if ok: "{\"ok\":true,\"regressions\":[]}" else: "]}")

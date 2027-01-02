@@ -94,6 +94,23 @@ def check(qq, work):
                          disproved_before=0, disproved_after=0)
     require(change == dict(ok=False, regressions=[expected_loss]), change)
 
+    # Moving the only proof to the end cannot be explained by an insertion.
+    write('score(x uint) uint ens ret>0 ens ret>1 ens ret==x: x')
+    ordered = dict(expected_loss, proved_after=1, reason='obligation_order')
+    result = json.loads(run('--baseline', baseline, '--json', code=1))
+    require(result == dict(ok=False, regressions=[ordered]), result)
+    require(b'no order-preserving match' in run('--baseline', baseline, code=1), result)
+
+    # On removal a compatible suffix is enough, even if the first ordinal changed.
+    write('score(x uint) uint ens ret>0 ens ret==x ens ret>=0: x')
+    baseline.write_bytes(run('--snapshot'))
+    write('score(x uint) uint ens ret>1 ens ret==x: x')
+    require(json.loads(run('--baseline', baseline, '--json')) == same, 'removal')
+    write(before)
+    result = json.loads(run('--baseline', baseline, '--json', code=1))
+    require(result == dict(ok=False, regressions=[dict(ordered, proved_before=2)]), result)
+    baseline.write_bytes(raw)
+
     for flags in (('--snapshot', '--baseline', baseline), ('--baseline', baseline, '--baseline', baseline),
                   ('--baseline',), ('--snapshot', '--snapshot'), ('--baseline', '--snapshot')):
         invalid = json.loads(run(*flags, '--json', code=2))
