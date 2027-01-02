@@ -24,6 +24,14 @@ test "a late conversion error leaves a fixed scalar array unchanged":
  serde.from_json_into("[0,1,255]",&values)?
  assert(values[0]==0&&values[1]==1&&values[2]==255)
 
+test "an empty fixed array of owners still checks the JSON array boundary":
+ values str.Buf[0]
+ serde.from_json_into(" [ ] ",&values)?
+ rejected=0
+ serde.from_json_into("[\"extra\"]",&values) !badjson {rejected++} !_ {trap()}
+ serde.from_json_into("[] true",&values) !trailing {rejected++} !_ {trap()}
+ assert(rejected==2)
+
 test "a fixed array of records retains omitted fields in each position":
  values _Child[2]=[_Child{"left","old left"},_Child{"right","old right"}]
  serde.from_json_into("[{\"updated\":\"new\"},{}]",&values)?

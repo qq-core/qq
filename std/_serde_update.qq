@@ -30,6 +30,6 @@ pkg initial<T>(old const *T) ?T:
   for f in T.fields if f.type.size>0&&f.type.kind in "struct","tuple","array":
    if f.type.kind=="array"&&!has_record(f.ptr(old)): continue
    *f.ptr(&next)=initial(f.ptr(old))?
- elif T.kind=="array":
+ elif T.kind=="array"&&T.size>0:
   for i..(*old).len: next[i]=initial(&(*old)[i])?
  next
