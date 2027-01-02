@@ -249,17 +249,17 @@ Vec<T>.close() uses alloc:
  p=ptr;n=len;slot.clear(&ptr);len=0;cap=0
  slot.retire(&p,0,n)
 /// Borrow elements in order and return the first index matching `pred`, or `none`.
-Vec<T>.find_by(pred Fn(const *T) bool) ?uint:
+Vec<T>.find_by(pred Fn(const *T) bool uses io net) ?uint uses ..pred:
  for i..len: if pred(ref_mut(i) as const *T): return i
  none
 /// Stop at the first match for `pred`. An empty vector returns `false`.
-Vec<T>.any(pred Fn(const *T) bool) bool: find_by(pred)!=none
+Vec<T>.any(pred Fn(const *T) bool uses io net) bool uses ..pred: find_by(pred)!=none
 /// Stop at the first element that fails `pred`. An empty vector returns `true`.
-Vec<T>.all(pred Fn(const *T) bool) bool:
+Vec<T>.all(pred Fn(const *T) bool uses io net) bool uses ..pred:
  for i..len: if !pred(ref_mut(i) as const *T): return false
  true
 
-_retain_tail<T>(s []T,w uint,pred Fn(const *T) bool) uint:
+_retain_tail<T>(s []T,w uint,pred Fn(const *T) bool uses io net) uint uses ..pred:
  // Every write stays behind the read cursor after the first rejection.
  for r in w+1..s.len:
   pr=&s[r] as const *T
@@ -271,7 +271,7 @@ _retain_tail<T>(s []T,w uint,pred Fn(const *T) bool) uint:
  w
 
 /// Keeps elements matching `pred(&elem)` in order. Drops removed owners.
-Vec<T>.retain(pred Fn(const *T) bool):
+Vec<T>.retain(pred Fn(const *T) bool uses io net) uses ..pred:
  w=0;n=len
  while w<n&&pred(ref_mut(w) as const *T): w++
  if w==n: return

@@ -50,3 +50,15 @@ test "Vec.retain keeps mutable views and callbacks usable across a gap":
  seen=0
  fs.retain(|_| {seen++;seen==2})
  assert(fs.len==1&&fs[0](3)==11)
+
+_eligible(n const *uint) bool uses io: *n%2==0
+
+_filter(items *Vec<uint>,keep Fn(const *uint) bool uses io net) uses ..keep:
+ assert((items.find_by(keep)??items.len)==1)
+ assert(items.any(keep)&&!items.all(keep))
+ items.retain(keep)
+
+test "Vector predicates forward effects through search and compaction":
+ use items=vec.from<uint>([3,8,1,4])
+ _filter(&items,_eligible)
+ assert(items.len==2&&items[0]==8&&items[1]==4)
