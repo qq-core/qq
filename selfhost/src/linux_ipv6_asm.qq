@@ -1,5 +1,9 @@
-/// Leaf instruction adapters for the shared Linux IPv6 literal parser.
+/// Instruction adapters for the shared Linux IPv6 parser and zone lookup.
 import ast: NO
+import x64_linux_cap
+import a64_linux
+import rv64_rt
+import linux_abi: SYS_IOCTL
 import x64_asm; import a64_asm; import rv_common
 
 pkg const EQ = 0
@@ -31,6 +35,16 @@ pkg X64.shl(d, n uint) uses alloc: a.shl_i(XR[d], n)
 pkg X64.shr(d, n uint) uses alloc: a.shr_i(XR[d], n)
 pkg X64.load(d, p, off uint) uses alloc: a.load(XR[d], XR[p], off as int, 1)
 pkg X64.store(p, off, s uint) uses alloc: a.store(XR[p], off as int, XR[s], 1)
+pkg X64.store32(p,off,s uint) uses alloc: a.store(XR[p],off as int,XR[s],4)
+pkg X64.stack(d uint) uses alloc: a.mov_rr(XR[d],x64_asm.RSP)
+pkg X64.load32(d,p,off uint) uses alloc: a.load(XR[d],XR[p],off as int,4)
+pkg X64.ifindex(request,off uint) Branch uses alloc:
+ a.mov_rr(x64_asm.RDI,x64_asm.R12)
+ a.mov_ri64(x64_asm.RSI,request)
+ a.lea(x64_asm.RDX,x64_asm.RSP,off as int)
+ x64_linux_cap.retry(a,16) // ioctl
+ a.test_(x64_asm.RAX,x64_asm.RAX)
+ _branch(NE,NO)
 pkg X64.branch(cc, x, y uint, to uint=NO) Branch uses alloc:
  a.cmp(XR[x], XR[y]); _branch(cc, to)
 pkg X64.branch_i(cc, x, n uint, to uint=NO) Branch uses alloc:
@@ -59,6 +73,15 @@ pkg A64.shl(d, n uint) uses alloc: a.lsl_imm(d, d, n)
 pkg A64.shr(d, n uint) uses alloc: a.lsr_imm(d, d, n)
 pkg A64.load(d, p, off uint) uses alloc: a.ldr_uoff(d, p, 1, off)
 pkg A64.store(p, off, s uint) uses alloc: a.str_uoff(s, p, 1, off)
+pkg A64.store32(p,off,s uint) uses alloc: a.str_uoff(s,p,4,off)
+pkg A64.stack(d uint) uses alloc: a.mov_sp(d,a64_asm.SP)
+pkg A64.load32(d,p,off uint) uses alloc: a.ldr_uoff(d,p,4,off)
+pkg A64.ifindex(request,off uint) Branch uses alloc:
+ a.movz(1,request,0)
+ a.add_imm(2,a64_asm.SP,off)
+ a64_linux.retry(a,SYS_IOCTL)
+ a.cmp_imm(0,0)
+ _branch(NE,NO)
 pkg A64.branch(cc, x, y uint, to uint=NO) Branch uses alloc:
  a.cmp(x, y); _branch(cc, to)
 pkg A64.branch_i(cc, x, n uint, to uint=NO) Branch uses alloc:
@@ -86,6 +109,14 @@ pkg RV64.shl(d, n uint) uses alloc: a.slli(RR[d], RR[d], n)
 pkg RV64.shr(d, n uint) uses alloc: a.srli(RR[d], RR[d], n)
 pkg RV64.load(d, p, off uint) uses alloc: a.lbu(RR[d], RR[p], off as int)
 pkg RV64.store(p, off, s uint) uses alloc: a.sb(RR[s], RR[p], off as int)
+pkg RV64.store32(p,off,s uint) uses alloc: a.sw(RR[s],RR[p],off as int)
+pkg RV64.stack(d uint) uses alloc: a.mv(RR[d],rv_common.SP)
+pkg RV64.load32(d,p,off uint) uses alloc: a.lw(RR[d],RR[p],off as int)
+pkg RV64.ifindex(request,off uint) Branch uses alloc:
+ a.li(rv_common.A1,request)
+ a.addi(rv_common.A2,rv_common.SP,off as int)
+ rv64_rt.retry(a,SYS_IOCTL)
+ _branch(NE,rv_common.A0,rv_common.ZERO,NO)
 pkg RV64.branch(cc, x, y uint, to uint=NO) Branch uses alloc: _branch(cc, RR[x], RR[y], to)
 pkg RV64.branch_i(cc, x, n uint, to uint=NO) Branch uses alloc:
  a.li(rv_common.T1, n); _branch(cc, RR[x], rv_common.T1, to)

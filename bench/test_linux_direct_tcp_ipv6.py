@@ -2,6 +2,7 @@
 """Exercise raw TCP and std/net IPv6 half-close on the three Linux direct targets."""
 
 import argparse
+import ipaddress
 from pathlib import Path
 import select
 import socket
@@ -14,6 +15,7 @@ from direct_linux import TARGETS, fixture_receipt
 from test_tcp_connect import (MODES, ROOT, bind_loopback, exchange, exchange_localhost, expect_rejection,
                               ipv6_available, run)
 
+# Rejection probes send only Q. Fail a spurious connection before it waits for a reply.
 CLIENT = """import std/str
 dial(h str,p uint,mode str) int uses net:
 {dial}
@@ -22,6 +24,7 @@ main() int uses io mem net:
  fd=dial(arg(1),p,arg(3))
  if fd<0: return 42
  request=arg(4)
+ if request=="Q": return 46
  if write_fd(fd,request.ptr,request.len)!=request.len as int: return 43
  b byte[1]=[0]
  if read_fd(fd,&b[0],1)!=1: return 44
@@ -89,7 +92,34 @@ def exchange_half_close(command, listener, payload=b"CD"):
                 child.kill()
 
 
-def check(target, prefix, qq, flags, directory, have_ipv6):
+def scoped_loopback(command, modes):
+    with bind_loopback(socket.AF_INET6, listen=True) as listener, bind_loopback(socket.AF_INET6) as refused:
+        # A scope can have the same bytes as the family and port saved for a localhost retry.
+        family = socket.AF_INET.to_bytes(2, "little")
+        port = listener.getsockname()[1].to_bytes(2, "big")
+        host = f"::1%{int.from_bytes(family + port, 'little')}"
+        for mode in modes:
+            exchange(command, listener, host, mode)
+            expect_rejection(command, refused, host, mode)
+
+
+def scoped_link_local(command, host):
+    # Use a private Linux network namespace to test names such as 42 and 99999999999999a.
+    address = ipaddress.IPv6Address(host)
+    if not address.is_link_local or not address.scope_id:
+        raise ValueError(f"expected a link-local address with interface name, got {host!r}")
+    index = socket.if_nametoindex(address.scope_id)
+    ip = str(ipaddress.IPv6Address(address.packed))
+    with socket.socket(socket.AF_INET6) as listener:
+        listener.bind((ip, 0, 0, index))
+        listener.listen()
+        exchange(command, listener, host, "timed")
+        # A 16-digit index cannot be mistaken for a Linux interface name.
+        exchange(command, listener, f"{ip}%{index:016d}", "blocking")
+        expect_rejection(command, listener, host + "x" * 16, "timed")
+
+
+def check(target, prefix, qq, flags, directory, have_ipv6, link_local):
     families = [(socket.AF_INET, "127.0.0.1")]
     if have_ipv6:
         families.append((socket.AF_INET6, "::1"))
@@ -109,21 +139,29 @@ def check(target, prefix, qq, flags, directory, have_ipv6):
             with bind_loopback(family) as refused:
                 expect_rejection(command, refused, host, modes[-1])
         if have_ipv6:
+            scoped_loopback(command, modes)
             for mode in modes:
                 exchange_localhost(command, mode)
         if form != "mixed":
             continue
+        for local in link_local:
+            scoped_link_local(command, local)
         alternatives = [(socket.AF_INET, "LoCaLhOsT")]
         if have_ipv6:
             alternatives.extend((
                 (socket.AF_INET6, "0000:0000:0000:0000:0000:0000:0000:0001"),
+                (socket.AF_INET6, "0000:0000:0000:0000:0000:0000:0000:0001%4294967295"),
+                (socket.AF_INET6, "::1%0"),
                 (socket.AF_INET, "::ffff:127.0.0.1"),
+                (socket.AF_INET, "::ffff:127.0.0.1%1"),
                 (socket.AF_INET, "0:0::FFFF:127.0.0.1"),
             ))
         for family, host in alternatives:
             with bind_loopback(family, listen=True) as listener:
                 exchange(command, listener, host, "timed")
         invalid = ("", "127.0.00.1", "999.0.0.1", ":::", "::1:", "::1%lo",
+                   "127.0.0.1%1", "::1%", "::1%+1", "::1%1%1", "::1%4294967296",
+                   "::1:%1", "::ffff:127.0.0%1", "::ffff:127.0.0.1.%1",
                    "0:0:0:0:0:0:0::1", "::ffff:127.00.0.1")
         for family, host in families:
             with bind_loopback(family, listen=True) as listener:
@@ -146,6 +184,8 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--target", action="append", choices=TARGETS)
     parser.add_argument("--require-ipv6", action="store_true")
+    parser.add_argument("--link-local", action="append", default=[], metavar="ADDR%IFACE",
+                        help="test an assigned link-local address in a private network namespace")
     parser.add_argument("--profile", choices=("dev", "release", "debug"), default="release")
     args = parser.parse_args()
     if sys.platform != "linux":
@@ -162,7 +202,7 @@ def main():
                     parser.error(f"no runner available for {target}")
                 print(f"SKIP {target} because no runner is available")
                 continue
-            check(target, prefix, args.qq.resolve(), flags, Path(temporary), have_ipv6)
+            check(target, prefix, args.qq.resolve(), flags, Path(temporary), have_ipv6, args.link_local)
 
 
 if __name__ == "__main__":

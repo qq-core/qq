@@ -3,6 +3,7 @@ import a64_asm.*; import a64_rt.*
 import a64_linux: svc, norm_err, retry, has_rt
 import ast: NO
 import linux_abi.*; import linux_ipv6
+import linux_ipv6_asm: A64
 
 pkg emit(a *Asm, used uint, pos *Vec<uint>, alloc_pos, free_pos, signal_off uint) uses alloc:
  timed = has_rt(used, RT_TCP_TIMED); plain = has_rt(used, RT_TCP_CONN)
@@ -200,7 +201,7 @@ _finish_connect(a *Asm, wait uint):
 // X0:X1 host, X2 port. Linux evaluates but ignores the X3 write-first hint.
 _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 uint=NO) uint:
  timed = wait != NO
- space=if timed: 48 else: 32
+ space=if listener: 32 else: linux_ipv6.CONNECT_BYTES
  p=_save(a,space,1)
  limit = 0
  if timed:
@@ -213,15 +214,18 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
   any = a.reserve(); a.bl_pos(parse); invalid = a.reserve(); a.str_uoff(0, SP, 4, 4)
   a.patch_cbz_here(any, 1); a.movz(0, 2, 0)
  else:
+  a.str_uoff(31,SP,1,linux_ipv6.ZONE_OFFSET)
   a.mov_reg(19, 0); a.str_uoff(1, SP, 8, linux_ipv6.SCOPE_OFFSET); a.bl_pos(parse); v6 = a.reserve()
   a.str_uoff(0,SP,4,4)
   // Save the family and port beyond the poll scratch area only for localhost.
   a.lsr_imm(9,0,32);a.ldr_uoff(10,SP,4,0);a.mul(9,9,10)
-  a.str_uoff(9,SP,4,linux_ipv6.SCOPE_OFFSET);ready_addr=a.reserve()
+  a.str_uoff(9,SP,4,linux_ipv6.RETRY_OFFSET)
+  ready_addr=a.reserve()
   a.patch_tbnz_here(v6, 0, 63); a.mov_reg(0, 19); a.ldr_uoff(1, SP, 8, linux_ipv6.SCOPE_OFFSET)
   a.add_imm(2, SP, linux_ipv6.ADDR_OFFSET); a.bl_pos(parse6); invalid = a.reserve()
   a.movz(9, linux_ipv6.AF_INET6, 0); a.str_uoff(9, SP, 2, 0)
-  a.str_uoff(31, SP, 4, 4); a.str_uoff(31, SP, 4, linux_ipv6.SCOPE_OFFSET)
+  a.str_uoff(31,SP,4,4)
+  a.str_uoff(31,SP,4,linux_ipv6.RETRY_OFFSET)
   a.patch_b_here(ready_addr)
  clock_fail = 0
  if timed:
@@ -239,6 +243,8 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
  if listener:
   a.movz(1, 1, 0); a.movz(2, 2, 0); a.add_imm(3, SP, 16)
   a.str_uoff(1, 3, 4, 0); a.movz(4, 4, 0); svc(a, SYS_SETSOCKOPT) // SO_REUSEADDR
+ zone=A64{a}
+ lookup=linux_ipv6.lookup(&zone,listener)
  a.mov_reg(0, 19); a.mov_sp(1, SP); a.movz(2, 16, 0)
  if !listener:
   a.ldr_uoff(9, SP, 2, 0); a.movz(10, linux_ipv6.SOCKADDR_BYTES, 0)
@@ -253,10 +259,12 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
  if !listener: _nodelay(a, 19, 16)
  a.mov_reg(0, 19); ok = a.reserve()
  if listener: a.patch_cbnz_here(bind_fail, 0)
+ else {fix=A64{a};fix.patch(lookup)}
  a.patch_cbnz_here(rejected, 0); a.mov_reg(0, 19); svc(a, SYS_CLOSE)
  a.patch_tbnz_here(no_fd,0,63)
  if !listener:
-  a.ldr_uoff(19,SP,4,linux_ipv6.SCOPE_OFFSET);literal=a.reserve()
+  a.ldr_uoff(19,SP,4,linux_ipv6.RETRY_OFFSET)
+  literal=a.reserve()
   expired=0
   error=0
   backwards=0
@@ -269,7 +277,7 @@ _socket(a *Asm, parse uint, listener bool, wait uint=NO, clock uint=NO, parse6 u
    a.cmp(0,20)
    expired=a.reserve()
    a.patch_cbz_here(plain,20)
-  // Zero scope consumes the fallback before trying ::1 on a fresh socket.
+  // The second pair clears both scope and retry for ::1.
   a.add_imm(19,19,linux_ipv6.AF_INET6-2);a.stp_off(19,31,SP,0)
   a.mov_imm64(9,linux_ipv6.LOOPBACK_TAIL);a.stp_off(9,31,SP,16)
   a.b((attempt as int)-(a.pos() as int))

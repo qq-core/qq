@@ -1,5 +1,5 @@
 /// Shared numeric IPv6 parser for the zero-libc Linux socket thunks.
-import linux_ipv6_asm: X64, A64, RV64, EQ, NE, LT, GE
+import linux_ipv6_asm: X64,A64,RV64,Branch,EQ,NE,LT,GE
 import x64_asm; import a64_asm; import rv_common
 
 // The IPv4 parser sets bit 32 only for the name localhost. A literal
@@ -10,6 +10,16 @@ pkg const AF_INET6 = 10
 pkg const SOCKADDR_BYTES = 28
 pkg const ADDR_OFFSET = 8
 pkg const SCOPE_OFFSET = 24
+// The first 16 bytes become poll scratch. Keep the localhost retry word
+// outside sockaddr_in6, followed by the clock sample, zone kind and ifreq.
+pkg const RETRY_OFFSET=SOCKADDR_BYTES
+pkg const ZONE_OFFSET=40
+_IFREQ=48
+_IFNAMSIZ=16
+_SIOCGIFINDEX=0x8933
+_NAME=1
+_NAME_OR_INDEX=2
+pkg const CONNECT_BYTES=_IFREQ+48 // 40-byte ifreq rounded up for stack alignment
 
 pkg emit_x64(a *x64_asm.Asm) uint uses alloc { e = X64{a}; _emit(&e) }
 pkg emit_a64(a *a64_asm.Asm) uint uses alloc { e = A64{a}; _emit(&e) }
@@ -17,13 +27,14 @@ pkg emit_rv64(a *rv_common.Asm) uint uses alloc { e = RV64{a}; _emit(&e) }
 
 _P=0; _END=1; _LIMIT=2; _OUT=3; _GAP=4; _START=5; _VALUE=6; _BYTE=7; _TMP=8
 
-// Parse (ptr, len, output) into 16 network-order bytes. Return 1 on success.
+// Parse (ptr, len, output) into the address, scope and optional interface name.
+// The output starts at ADDR_OFFSET in the connect frame. Return 1 on success.
 // The two cursors stop at their limits. An optional :: records where the
 // tail must be moved to make room for at least one zero group.
 _emit<T>(e *T) uint uses alloc:
  p = e.pos(); enter = e.jump()
  bad = e.pos(); e.finish(false); e.patch(enter)
- e.branch_i(LT, _END, 2, bad); e.branch_i(GE, _END, 46, bad)
+ e.branch_i(LT,_END,2,bad)
  e.add(_END, _P); e.mov(_OUT, _LIMIT); e.addi(_LIMIT, 16); e.set(_GAP, 0)
  e.load(_BYTE, _P, 0); head = e.branch_i(NE, _BYTE, ':')
  e.addi(_P, 1); e.load(_BYTE, _P, 0); e.branch_i(NE, _BYTE, ':', bad)
@@ -32,23 +43,53 @@ _emit<T>(e *T) uint uses alloc:
  end1 = e.branch(EQ, _P, _END); e.branch(EQ, _OUT, _LIMIT, bad)
  e.mov(_START, _P); e.set(_VALUE, 0)
  digit = e.pos()
- e.load(_BYTE, _P, 0); colon = e.branch_i(EQ, _BYTE, ':'); v4 = e.branch_i(EQ, _BYTE, '.')
+ e.load(_BYTE,_P,0)
+ colon=e.branch_i(EQ,_BYTE,':')
+ zone=e.branch_i(EQ,_BYTE,'%')
+ v4=e.branch_i(EQ,_BYTE,'.')
  e.mov(_TMP, _P); e.sub(_TMP, _START); e.branch_i(GE, _TMP, 4, bad)
  e.subi(_BYTE, '0'); decimal = e.branch_i(LT, _BYTE, 10)
  e.addi(_BYTE, '0'); e.ori(_BYTE, 32); e.subi(_BYTE, 'a')
  e.branch_i(GE, _BYTE, 6, bad); e.addi(_BYTE, 10); e.patch(decimal)
  e.shl(_VALUE, 4); e.add(_VALUE, _BYTE); e.addi(_P, 1); e.branch(NE, _P, _END, digit)
- e.patch(colon); e.branch(EQ, _P, _START, bad)
- e.mov(_BYTE, _VALUE); e.shr(_BYTE, 8)
- e.store(_OUT, 0, _BYTE); e.store(_OUT, 1, _VALUE); e.addi(_OUT, 2)
- end2 = e.branch(EQ, _P, _END); e.addi(_P, 1); e.branch(EQ, _P, _END, bad)
+ e.patch(colon)
+ e.patch(zone)
+ // Only :: can end with an empty group immediately before the zone.
+ empty=e.branch(EQ,_P,_START)
+ e.mov(_TMP,_VALUE)
+ e.shr(_TMP,8)
+ e.store(_OUT,0,_TMP)
+ e.store(_OUT,1,_VALUE)
+ e.addi(_OUT,2)
+ end2=e.branch(EQ,_P,_END)
+ scoped=e.branch_i(EQ,_BYTE,'%')
+ e.addi(_P,1)
+ e.branch(EQ,_P,_END,bad)
  e.load(_BYTE, _P, 0); e.branch_i(NE, _BYTE, ':', group)
  e.branch_i(NE, _GAP, 0, bad); e.mov(_GAP, _OUT); e.addi(_P, 1); e.jump(group)
- e.patch(v4); _ipv4_tail(e, bad)
- e.patch(end1); e.patch(end2)
- _complete(e, bad); p
+ e.patch(empty)
+ e.branch_i(NE,_BYTE,'%',bad)
+ e.branch(NE,_OUT,_GAP,bad)
+ tail=e.jump()
+ e.patch(v4)
+ _ipv4_tail(e,bad)
+ e.patch(end1)
+ e.patch(end2)
+ e.patch(scoped)
+ e.patch(tail)
+ e.mov(_START,_LIMIT)
+ _complete(e,bad)
+ _scope(e,bad)
+ p
 
-// A dotted-decimal suffix consumes two groups and must end the input.
+_decimal<T>(e *T) uses alloc:
+ e.mov(_TMP,_VALUE)
+ e.shl(_TMP,3)
+ e.shl(_VALUE,1)
+ e.add(_VALUE,_TMP)
+ e.add(_VALUE,_BYTE)
+
+// A dotted-decimal suffix consumes two groups and ends the address.
 _ipv4_tail<T>(e *T, bad uint) uses alloc:
  e.mov(_P, _START); e.mov(_TMP, _LIMIT); e.subi(_TMP, 4)
  e.branch(LT, _TMP, _OUT, bad); e.set(_START, 4)
@@ -58,20 +99,25 @@ _ipv4_tail<T>(e *T, bad uint) uses alloc:
  e.addi(_P, 1)
  digit = e.pos()
  last = e.branch(EQ, _P, _END)
- e.load(_BYTE, _P, 0); dot = e.branch_i(EQ, _BYTE, '.')
+ e.load(_BYTE,_P,0)
+ dot=e.branch_i(EQ,_BYTE,'.')
+ zone=e.branch_i(EQ,_BYTE,'%')
  e.branch_i(EQ, _VALUE, 0, bad) // Reject multi-digit octets with a leading zero.
  e.subi(_BYTE, '0'); e.branch_i(GE, _BYTE, 10, bad)
- e.mov(_TMP, _VALUE); e.shl(_TMP, 3); e.shl(_VALUE, 1)
- e.add(_VALUE, _TMP); e.add(_VALUE, _BYTE); e.branch_i(GE, _VALUE, 256, bad)
+ _decimal(e)
+ e.branch_i(GE,_VALUE,256,bad)
  e.addi(_P, 1); e.jump(digit)
  e.patch(dot); e.branch_i(EQ, _START, 1, bad)
  e.store(_OUT, 0, _VALUE); e.addi(_OUT, 1); e.addi(_P, 1); e.subi(_START, 1); e.jump(octet)
- e.patch(last); e.branch_i(NE, _START, 1, bad)
+ e.patch(last)
+ e.patch(zone)
+ e.branch_i(NE,_START,1,bad)
  e.store(_OUT, 0, _VALUE); e.addi(_OUT, 1)
 
 _complete<T>(e *T, bad uint) uses alloc:
  compressed = e.branch_i(NE, _GAP, 0)
- e.branch(NE, _OUT, _LIMIT, bad); e.finish(true)
+ e.branch(NE,_OUT,_LIMIT,bad)
+ done=e.jump()
  e.patch(compressed); e.branch(EQ, _OUT, _LIMIT, bad)
  move = e.pos()
  fill = e.branch(EQ, _OUT, _GAP)
@@ -80,4 +126,85 @@ _complete<T>(e *T, bad uint) uses alloc:
  e.patch(fill); e.set(_BYTE, 0)
  zero = e.pos()
  e.subi(_LIMIT, 1); e.store(_LIMIT, 0, _BYTE); e.branch(NE, _LIMIT, _GAP, zero)
+ e.patch(done)
+
+// _START points just past the address. Keep a valid numeric zone as a
+// fallback. Even all-digit strings can be Linux interface names.
+_scope<T>(e *T,bad uint) uses alloc:
+ e.set(_VALUE,0)
+ plain=e.branch(EQ,_P,_END)
+ e.addi(_P,1)
+ e.branch(EQ,_P,_END,bad)
+ e.mov(_OUT,_P)
+ kind=_GAP
+ digit=e.pos()
+ e.load(_BYTE,_P,0)
+ e.subi(_BYTE,'0')
+ named=e.branch_i(GE,_BYTE,10)
+ _decimal(e)
+ e.mov(_TMP,_VALUE)
+ e.shr(_TMP,32)
+ overflow=e.branch_i(NE,_TMP,0)
+ e.addi(_P,1)
+ e.branch(NE,_P,_END,digit)
+ e.set(kind,_NAME_OR_INDEX)
+ number=e.jump()
+ e.patch(named)
+ e.patch(overflow)
+ e.set(kind,_NAME)
+ e.set(_VALUE,0)
+ e.patch(number)
+
+ // Only link-local unicast TCP peers (fe80::/10) take a name.
+ e.mov(_LIMIT,_START)
+ e.subi(_LIMIT,16)
+ e.load(_BYTE,_LIMIT,0)
+ other=e.branch_i(NE,_BYTE,0xfe)
+ e.load(_BYTE,_LIMIT,1)
+ e.shr(_BYTE,6)
+ outside=e.branch_i(NE,_BYTE,2)
+ e.mov(_TMP,_END)
+ e.sub(_TMP,_OUT)
+ long=e.branch_i(GE,_TMP,_IFNAMSIZ)
+ e.store(_START,ZONE_OFFSET-SCOPE_OFFSET,kind)
+ e.mov(_LIMIT,_START)
+ e.addi(_LIMIT,_IFREQ-SCOPE_OFFSET)
+ copy=e.pos()
+ e.load(_BYTE,_OUT,0)
+ e.branch_i(EQ,_BYTE,0,bad)
+ e.store(_LIMIT,0,_BYTE)
+ e.addi(_OUT,1)
+ e.addi(_LIMIT,1)
+ e.branch(NE,_OUT,_END,copy)
+ e.set(_BYTE,0)
+ e.store(_LIMIT,0,_BYTE)
+ copied=e.jump()
+
+ e.patch(other)
+ e.patch(outside)
+ e.patch(long)
+ e.branch_i(EQ,kind,_NAME,bad)
+ e.patch(plain)
+ e.patch(copied)
+ e.store32(_START,0,_VALUE)
  e.finish(true)
+
+// Resolve on the outbound socket. A missing name without a numeric
+// fallback takes the caller's normal close path. Slots 4 and 6 survive
+// the syscall and its EINTR retry on all three architectures.
+pkg lookup<T>(e *T,listener bool) Branch uses alloc:
+ if listener: return Branch{0,0}
+ frame=4
+ kind=6
+ e.stack(frame)
+ e.load(kind,frame,ZONE_OFFSET)
+ skip=e.branch_i(EQ,kind,0)
+ miss=e.ifindex(_SIOCGIFINDEX,_IFREQ)
+ e.load32(_TMP,frame,_IFREQ+_IFNAMSIZ)
+ e.store32(frame,SCOPE_OFFSET,_TMP)
+ found=e.jump()
+ e.patch(miss)
+ failed=e.branch_i(EQ,kind,_NAME)
+ e.patch(skip)
+ e.patch(found)
+ failed

@@ -2,6 +2,7 @@
 import x64_asm.*; import x64_rt_linux.*
 import ast: NO
 import x64_linux_signal; import x64_linux_reactor; import linux_ipv6
+import linux_ipv6_asm: X64
 import linux_abi: SOMAXCONN, SIG_STATE_INSTALL, SIG_STATE_PENDING, SIG_STATE_READ_FD
 import linux_abi: SIG_STATE_MAP_LOCK, SIG_STATE_FREE_HEAD, SIG_STATE_BUCKETS, SIG_BUCKET_COUNT
 import linux_abi: SIG_NODE_KEY_A, SIG_NODE_KEY_B, SIG_NODE_KIND, SIG_NODE_GATE, SIG_NODE_REFS, SIG_NODE_NEXT, SIG_NODE_SIZE, SIG_SLAB_NODES, SIG_SLAB_SIZE
@@ -272,7 +273,7 @@ _finish_connect(a *Asm,wait uint):
 
 _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO) uint:
  timed=wait!=0
- p=prolog(a,1,R12,0,0,if listener:24 else:40)
+ p=prolog(a,1,R12,0,0,if listener: 24 else: linux_ipv6.CONNECT_BYTES)
  limit=0
  if timed:
   a.cmp_i(RCX,2147483647); limit=a.jcc_rel32(CC_A)
@@ -283,7 +284,10 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
  a.mov_ri64(RAX,0); a.store(RSP,8,RAX,8)
  any=0
  if listener { a.test_(RSI,RSI); any=a.jcc_rel32(CC_E) }
- else { a.mov_rr(R12,RDI); a.store(RSP,linux_ipv6.SCOPE_OFFSET,RSI,8) }
+ else:
+  a.store(RSP,linux_ipv6.ZONE_OFFSET,RAX,1)
+  a.mov_rr(R12,RDI)
+  a.store(RSP,linux_ipv6.SCOPE_OFFSET,RSI,8)
  a.call_pos(parse); a.test_(RAX,RAX)
  invalid=0
  if listener:
@@ -293,12 +297,15 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
   v6=a.jcc_rel32(CC_S);a.store(RSP,4,RAX,4)
   // Keep the family and port beyond the poll scratch area only for localhost.
   a.shr_i(RAX,32);a.load(RCX,RSP,0,4);a.imul(RAX,RCX)
-  a.store(RSP,linux_ipv6.SCOPE_OFFSET,RAX,4);ready=a.jmp_rel32()
+  a.store(RSP,linux_ipv6.RETRY_OFFSET,RAX,4)
+  ready=a.jmp_rel32()
   a.patch_here(v6); a.mov_rr(RDI,R12); a.load(RSI,RSP,linux_ipv6.SCOPE_OFFSET,8)
   a.lea(RDX,RSP,linux_ipv6.ADDR_OFFSET); a.call_pos(parse6)
   a.test_(RAX,RAX); invalid=a.jcc_rel32(CC_E)
   a.mov_ri64(RAX,linux_ipv6.AF_INET6); a.store(RSP,0,RAX,2)
-  a.xor32(RAX,RAX); a.store(RSP,4,RAX,4); a.store(RSP,linux_ipv6.SCOPE_OFFSET,RAX,4)
+  a.xor32(RAX,RAX)
+  a.store(RSP,4,RAX,4)
+  a.store(RSP,linux_ipv6.RETRY_OFFSET,RAX,4)
   a.patch_here(ready)
  clock_fail=0
  if timed:
@@ -316,6 +323,8 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
  if listener:
   a.mov_rr(RDI,R12); a.mov_ri64(RSI,1); a.mov_ri64(RDX,2)
   a.lea(R10,RSP,16); a.store(R10,0,RSI,4); a.mov_ri64(R8,4); sys(a,_SETSOCKOPT)
+ zone=X64{a}
+ lookup=linux_ipv6.lookup(&zone,listener)
  a.mov_rr(RDI,R12); a.mov_rr(RSI,RSP); a.mov_ri64(RDX,16)
  if !listener:
   a.load(RAX,RSP,0,2); a.mov_ri64(R10,linux_ipv6.SOCKADDR_BYTES)
@@ -328,10 +337,13 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
  else:
   _nodelay(a,R12); a.xor32(RAX,RAX)
  a.mov_rr(RAX,R12); ok=a.jcc_rel32(CC_GE)
+ if !listener {fix=X64{a};fix.patch(lookup)}
  a.patch_here(rejected); a.mov_rr(RDI,R12); sys(a,_CLOSE)
  a.patch_here(no_fd)
  if !listener:
-  a.load(R12,RSP,linux_ipv6.SCOPE_OFFSET,4);a.test_(R12,R12);literal=a.jcc_rel32(CC_E)
+  a.load(R12,RSP,linux_ipv6.RETRY_OFFSET,4)
+  a.test_(R12,R12)
+  literal=a.jcc_rel32(CC_E)
   expired=0
   error=0
   backwards=0
@@ -341,9 +353,11 @@ _socket(a *Asm,parse uint,listener bool,wait uint=0,clock uint=0,parse6 uint=NO)
    a.cmp(RAX,R9)
    expired=a.jcc_rel32(CC_AE)
    a.patch_here(plain)
-  // Rebuild ::1 with the original port. Zero scope also consumes the fallback.
+  // Rebuild ::1 with the original port and clear both scope and retry.
   a.add_i(R12,linux_ipv6.AF_INET6-2);a.store(RSP,0,R12,8)
-  a.xor32(RAX,RAX);a.store(RSP,8,RAX,8);a.store(RSP,linux_ipv6.SCOPE_OFFSET,RAX,4)
+  a.xor32(RAX,RAX)
+  a.store(RSP,8,RAX,8)
+  a.store(RSP,linux_ipv6.SCOPE_OFFSET,RAX,8)
   a.mov_ri64(RAX,linux_ipv6.LOOPBACK_TAIL);a.store(RSP,16,RAX,8);a.jmp_pos(attempt)
   a.patch_here(literal)
   if timed:

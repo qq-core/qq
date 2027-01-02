@@ -115,7 +115,10 @@ _emit_net(a *Asm, ro *Buf, used uint, pos *Vec<uint>, alloc_pos, free_pos, sig_o
     pos[RT_TCP_CONN] = a.pos()
     if timed: a.li(A3, 0)
    if timed: pos[RT_TCP_TIMED] = a.pos()
-   _save_s(a, 64, 2); rv64_net.socket(a, parse, false, if timed: wait else: NO, clock, parse6); _rest_s(a, 64, 2)
+   space=linux_ipv6.CONNECT_BYTES+32
+   _save_s(a,space,2)
+   rv64_net.socket(a,parse,false,if timed: wait else: NO,clock,parse6)
+   _rest_s(a,space,2)
  if has_rt(used, RT_TCP_PORT): pos[RT_TCP_PORT] = rv64_net.port(a)
  if has_rt(used, RT_TCP_ACCEPT):
   gate_acquire=NO;gate_release=NO
