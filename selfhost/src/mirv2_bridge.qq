@@ -299,14 +299,15 @@ Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc,rest ir.Span) bo
 
 Builder.loop(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=sm.ctx.stmts[sid]
+ cond,paired,first,count=(st.a,st.flag,st.b,st.c)
  entry=block
  header=begin()
  jump(entry,header,loc)
- if !st.flag&&!mirv2_bridge_loop.invariants(self,st): return false
- split=mirv2_bridge_option.condition(self,st.a,st.flag,loc) else: return false
+ if !paired&&!mirv2_bridge_loop.invariants(self,sid): return false
+ split=mirv2_bridge_option.condition(self,cond,paired,loc) else: return false
  before=initialized.len
- body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc,ir.Span{first=st.b count=st.c}) else: return false
- previous=mirv2_bridge_loop.body(self,st,st.flag,loc) else: return false
+ body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc,ir.Span{=first =count}) else: return false
+ previous=mirv2_bridge_loop.body(self,sid,paired,loc) else: return false
  if block!=NO: jump(block,header,loc)
  initialized.len=before
  exit=begin()

@@ -82,9 +82,8 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
  entry=b.block
  header=b.begin()
  b.jump(entry,header,loc)
- st=b.sm.ctx.stmts[plan.sid]
- paired=plan.inclusive||plan.filter!=NO||st.kind==ast.SK_FOR_ITER
- if !paired&&!mirv2_bridge_loop.invariants(b,st): return false
+ paired=plan.inclusive||plan.filter!=NO||b.sm.ctx.stmts[plan.sid].kind==ast.SK_FOR_ITER
+ if !paired&&!mirv2_bridge_loop.invariants(b,plan.sid): return false
  compare=b.block
  i=b.load_slot(plan.index,loc)
  end=b.load_slot(limit,loc)
@@ -127,7 +126,7 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
   filter_end=b.block
   _=b.begin()
  body=b.block
- previous=mirv2_bridge_loop.body(b,st,paired,loc) else: return false
+ previous=mirv2_bridge_loop.body(b,plan.sid,paired,loc) else: return false
  b.initialized.len=live
  body_end=b.block
  latch=if filter_end!=NO||(b.loop_scope.has_continue&&b.loop_scope.post==none): b.begin() else: body_end

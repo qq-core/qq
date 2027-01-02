@@ -1,5 +1,5 @@
 /// Collect loop transfers until the enclosing exit and step blocks are known.
-import ast: Stmt,SK_WHILE,NO,GK_BREAK,GK_CONT,GK_RETURN,GK_FAIL
+import ast: SK_WHILE,NO,GK_BREAK,GK_CONT,GK_RETURN,GK_FAIL
 import mir2/ir
 import mir2/types: BOOL
 import mirv2_bridge: Builder
@@ -12,10 +12,12 @@ _enter(b *Builder) Scope:
  b.loop_scope=Scope{first=b.transfers.len depth=b.pending.len active=true}
  previous
 
-pkg invariants(b *Builder,st Stmt) bool uses alloc mem:
+pkg invariants(b *Builder,sid uint) bool uses alloc mem:
  if b.skip_invariants: return true
- for i..st.f:
-  eid=b.sm.ctx.ids[st.e+i]
+ st=b.sm.ctx.stmts[sid]
+ first,count=(st.e,st.f)
+ for i..count:
+  eid=b.sm.ctx.ids[first+i]
   ex=b.sm.ctx.exprs[eid]
   loc=mirv2_bridge_expr.location(ex.file,ex.line,ex.col)
   if !mirv2_bridge_logic.require(b,eid,ir.TRAP_INV,loc): return false
@@ -23,7 +25,8 @@ pkg invariants(b *Builder,st Stmt) bool uses alloc mem:
 
 // A binding or filter needs the same check on entry and on normal step.
 // Lower it once in the enclosing scope so transfers inside it go to that loop.
-pkg body(b *Builder,st Stmt,paired bool,loc ir.SourceLoc) ?Scope uses alloc mem:
+pkg body(b *Builder,sid uint,paired bool,loc ir.SourceLoc) ?Scope uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
  first,count=if st.kind==SK_WHILE: (st.b,st.c) else: (st.c,st.d)
  live=b.initialized.len
  check,decision,after=(NO,NO,NO)
@@ -33,7 +36,7 @@ pkg body(b *Builder,st Stmt,paired bool,loc ir.SourceLoc) ?Scope uses alloc mem:
   check=b.begin([BOOL])
   b.jump(entry,check,loc,[before])
   phase=b.save_slot(b.m.blocks[check].first,loc)
-  if !invariants(b,st): return none
+  if !invariants(b,sid): return none
   after=b.load_slot(phase,loc)
   b.initialized.len=live
   decision=b.block
