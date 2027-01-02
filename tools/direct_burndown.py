@@ -27,12 +27,14 @@ from safety_matrix_eval import runtime_env, runtime_stderr
 if __package__:
     from .direct_apps import APPS, for_target
     from .direct_discovery import declared_tests, has_main, inventory, isolation_filter
-    from .direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
+    from .direct_report import LOADER, Report, excerpt, failed_phase, parse_tests, print_gaps
+    from .direct_report import runtime_diagnostic, runtime_failure
     from . import direct_programs, direct_qemu
 else:
     from direct_apps import APPS, for_target
     from direct_discovery import declared_tests, has_main, inventory, isolation_filter
-    from direct_report import LOADER, Report, excerpt, parse_tests, runtime_diagnostic, runtime_failure
+    from direct_report import LOADER, Report, excerpt, failed_phase, parse_tests, print_gaps
+    from direct_report import runtime_diagnostic, runtime_failure
     import direct_programs, direct_qemu
 
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-windows")
@@ -70,21 +72,26 @@ def case_failure(detail, verified, framed):
 
 
 def isolate(run_driver, cmd, path, name, needle, cluster, detail, target, release, verified):
-    def together(kind, outcome):
-        # A failed build ran no tests. An isolated result cannot replace that evidence.
-        failure = kind if verified and kind else "shared driver/" + cluster
-        return failure, f"{excerpt(detail, 190)}\nIn isolation: {excerpt(outcome, 190)}"
+    def together(kind, outcome, built=True):
+        # A replay can explain a runtime failure only when both drivers ran.
+        failure = kind if verified and built and kind else "shared driver/" + cluster
+        evidence = f"{excerpt(detail, 190)}\nIn isolation: {excerpt(outcome, 190)}"
+        return failure, evidence, kind or "passed"
 
     try:
         p = run_driver([*cmd, "-k", needle])
         if p.returncode and not p.stdout.strip():
             error = p.stderr.decode(errors="replace").strip()
-            return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}")
+            return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}", built=False)
         rows, built, _ = parse_tests(p, path, target, release)
     except (subprocess.TimeoutExpired, TimeoutError) as e:
         return together("isolation timeout", str(e))
     except (OSError, KeyError, TypeError, ValueError) as e:
         return together("isolation failed", f"Invalid report: {e}")
+    raw, framed = runtime_stderr(p.stderr)
+    if phase := failed_phase(rows, built):
+        reason = rows[0].get("detail") or raw.strip()
+        return together(classify(reason, phase), reason or phase, built=False)
     # -k is a substring filter. Do not assign a sibling's first trap to this case.
     if len(rows) != 1 or rows[0]["name"] != name:
         return together("ambiguous test output", "Filter did not select just this case")
@@ -92,12 +99,12 @@ def isolate(run_driver, cmd, path, name, needle, cluster, detail, target, releas
         return together("", "passed")
     if rows[0].get("skipped"):
         return together("skipped in isolation", "Skipped")
-    raw, framed = runtime_stderr(p.stderr)
     raw = rows[0].get("detail") or raw
     reason = rows[0].get("detail") or raw.strip()
-    if not reason or (not verified and (built or reason != detail)):
-        return together("test failure", reason or "Failed without a diagnostic")
-    return case_failure(raw, built, framed), reason
+    kind = case_failure(raw, built, framed) if reason else "test failure"
+    if not reason or verified != built or (not verified and reason != detail):
+        return together(kind, reason or "Failed without a diagnostic", built)
+    return kind, reason, kind
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
@@ -129,16 +136,16 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         try:
             p = run_driver(cmd)
         except (OSError, subprocess.TimeoutExpired) as e:
-            driver_error(report, target, suite, label, expected, str(e), classify(e, "driver"))
+            report.driver_error(target, suite, label, expected, str(e), classify(e, "driver"))
             continue
         raw, framed = runtime_stderr(p.stderr)
         stderr = raw.strip()
         try:
             cases, verified, entry = parse_tests(p, path, target, report.release)
             # A phase failure before case selection affects every declared test.
-            if not verified and len(cases) == 1 and cases[0]["name"] in ("<parse>", "<check>", "<compile>", "<link>"):
+            if phase := failed_phase(cases, verified):
                 detail = cases[0].get("detail") or stderr
-                driver_error(report, target, suite, label, expected, detail, classify(detail, cases[0]["name"][1:-1]))
+                report.driver_error(target, suite, label, expected, detail, classify(detail, phase))
                 continue
             # Each match consumes a declaration. Missing cases and repeated titles are allowed.
             remaining = (name for name, _ in titles)
@@ -149,7 +156,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             detail = f"exit {p.returncode}, {e}\n{stderr}"
             error = stderr if p.returncode and not p.stdout.strip() else ""
             cluster = classify(error, "invalid test report")
-            driver_error(report, target, suite, label, expected, detail, cluster)
+            report.driver_error(target, suite, label, expected, detail, cluster)
             continue
         if len(cases) != len(titles):
             missing = expected - Counter(case["name"] for case in cases)
@@ -164,23 +171,19 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
                 cluster = case_failure(case.get("detail") or raw, verified, framed)
-                # A file can contain several distinct traps. Replay when it has no per-case detail.
+                # Replay cases without individual diagnostics to separate failures in the same driver.
+                isolation = None
                 if len(cases) > 1 and not case.get("detail") and stderr:
                     needle = isolation_filter(titles, case["name"], os.name == "nt" or bool(wine_driver))
                     if needle is None:
                         cluster = "ambiguous test output" if verified else "shared driver/" + cluster
                     else:
-                        cluster, detail = isolate(run_driver, cmd, path, case["name"], needle, cluster, detail,
-                                                  target, report.release, verified)
-                report.record(target, suite, name, cluster, detail)
+                        cluster, detail, isolation = isolate(run_driver, cmd, path, case["name"], needle,
+                                                             cluster, detail, target, report.release, verified)
+                report.record(target, suite, name, cluster, detail, isolation=isolation)
             else:
                 report.record(target, suite, name)
     return entries
-
-
-def driver_error(report, target, suite, label, expected, detail, cluster):
-    for name in expected.elements() if expected else [""]:
-        report.record(target, suite, label + (" / " + name if name else ""), cluster, detail)
 
 
 def build(report, target, suite, source, folder, child):
@@ -488,11 +491,7 @@ def main():
             print(f"{key:32} {row['passed']:5}/{row['total']}")
         for key, rows in result["blocked"].items():
             print(f"{key:32} {len(rows):5} blocked", dict(Counter(row["reason"] for row in rows)))
-        for cluster, count in result["clusters"].items():
-            print(f"{count:5} {cluster}")
-            for gap in result["gaps"]:
-                if gap["cluster"] == cluster:
-                    print("      ", gap["target"], gap["name"])
+        print_gaps(result)
     return int(bool(result["gaps"]))
 
 

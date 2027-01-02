@@ -80,9 +80,7 @@ def reports(work):
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     for phase, built in (("<check>", False), ("<parse>", False), ("<check>", True), ("<other>", False)):
         rows = dict(total=1, passed=0, failed=1, cases=[dict(two, name=phase)])
-        response = CompletedProcess([], 1, payload(rows, built=built), b"error[E130]: bad input")
-        with patch.object(tracker.subprocess, "run", return_value=response):
-            tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
+        submit(1, rows, b"error[E130]: bad input", built=built)
     if report.result()["clusters"] != {"diagnostic/E130": 4, "invalid test report": 4}:
         raise AssertionError(report.gaps)
     if [g["name"] for g in report.gaps] != [path + " / " + name for name in ("one", "two")] * 4:
@@ -118,8 +116,7 @@ def reports(work):
     if [gap["cluster"] for gap in report.gaps] != ["trap/0x01", "test failure"]:
         raise AssertionError(report.gaps)
 
-    # A diagnostic can come from a child, the failed driver or a test name
-    # quoted by a timeout exception. Only a failed driver owns this one.
+    # Only a failed driver owns a diagnostic quoted in child output or a timeout command.
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     diagnostic = b"error[verify-output]: invalid store at offset 0x8"
     timeout = TimeoutExpired(["qq", "test", diagnostic.decode()], 120)
@@ -144,30 +141,33 @@ def reports(work):
     }:
         raise AssertionError(report.result())
 
-    # A failed file build ran no children. Replays can fail for unrelated
-    # reasons, but each row must still explain why the shared driver failed.
-    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    # Replaying a test can change whether the compiler manages to build the driver.
+    def failed(cases, error, built=False):
+        return CompletedProcess([], 1, payload(cases, built=built), error)
+
+    passed = CompletedProcess([], 0, payload(dict(total=1, passed=1, failed=0, cases=[dict(two, ok=True)])), b"")
     other = b"error[verify-output]: invalid store at offset 0x20"
-    responses = [
-        CompletedProcess([], 1, payload(blocked, built=False), b"a" * 810 + b"\n" + diagnostic),
-        CompletedProcess([], 1, payload(first), b"b" * 810 + b"\nqq trap 0x01"),
-        CompletedProcess([], 1, payload(last, built=False), other),
-        CompletedProcess([], 1, payload(blocked, built=False), b"cannot emit driver"),
-        timeout,
-        CompletedProcess([], 0, payload(dict(total=1, passed=1, failed=0, cases=[dict(two, ok=True)])), b""),
-    ]
-    with patch.object(tracker.subprocess, "run", side_effect=responses):
-        tracker.run_tests(report, "riscv64-linux", "tests", [source] * 2, {})
-    if report.result()["clusters"] != {
-        "shared driver/verify-output/invalid store": 2, "shared driver/build": 2,
-    }:
-        raise AssertionError(report.result())
-    if report.counts["riscv64-linux/tests"] != {"total": 4, "passed": 0}:
-        raise AssertionError
-    for gap, original, isolated in zip(report.gaps, [diagnostic.decode()] * 2 + ["cannot emit driver"] * 2,
-                                       ["qq trap 0x01", other.decode(), "timed out", "In isolation: passed"]):
-        if not (original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800):
-            raise AssertionError(gap)
+    link = dict(last, cases=[dict(two, name="<link>")])
+    groups = (
+        (failed(blocked, b"a" * 810 + b"\n" + diagnostic), "verify-output/invalid store", diagnostic.decode(),
+         (failed(first, b"b" * 810 + b"\nqq trap 0x01", True), "trap/0x01", "qq trap 0x01"),
+         (failed(last, other), "verify-output/invalid store", other.decode())),
+        (failed(blocked, b"cannot emit driver"), "build", "cannot emit driver",
+         (timeout, "isolation timeout", "timed out"), (passed, "passed", "In isolation: passed")),
+        (failed(blocked, b"qq trap 0x05", True), "trap/0x05", "qq trap 0x05",
+         (failed(link, b"error[E130]: cannot link"), "diagnostic/E130", "cannot link"),
+         (failed(last, other), "verify-output/invalid store", other.decode())),
+    )
+    for original, cluster, text, *replays in groups:
+        report = tracker.Report("qq", work, {"riscv64-linux": ()})
+        with patch.object(tracker.subprocess, "run", side_effect=[original, *(r[0] for r in replays)]):
+            tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
+        if report.counts["riscv64-linux/tests"] != {"total": 2, "passed": 0}:
+            raise AssertionError(report.result())
+        for gap, (_, kind, note) in zip(report.gaps, replays, strict=True):
+            if (gap["cluster"] != "shared driver/" + cluster or gap.get("isolation") != kind
+                    or len(gap["detail"]) > 800 or text not in gap["detail"] or note not in gap["detail"]):
+                raise AssertionError(gap)
 
     # A repeated title may be missing. Swapped names must never move a failure to another test.
     source.write_bytes(b'test "one": assert(true)\ntest "one": assert(true)\ntest "two": assert(false)\n')

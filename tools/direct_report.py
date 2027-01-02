@@ -48,14 +48,21 @@ class Report:
         self.counts = {}
         self.gaps = []
 
-    def record(self, target, suite, name, failure="", detail=""):
+    def record(self, target, suite, name, failure="", detail="", *, isolation=None):
         key = f"{target}/{suite}"
         counts = self.counts.setdefault(key, {"total": 0, "passed": 0})
         counts["total"] += 1
         if failure:
-            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=excerpt(detail)))
+            gap = dict(target=target, suite=suite, name=name, cluster=failure, detail=excerpt(detail))
+            if isolation is not None:
+                gap["isolation"] = isolation
+            self.gaps.append(gap)
         else:
             counts["passed"] += 1
+
+    def driver_error(self, target, suite, label, expected, detail, cluster):
+        for name in expected.elements() if expected else [""]:
+            self.record(target, suite, label + (" / " + name if name else ""), cluster, detail)
 
     def block(self, target, suite, name, reason):
         # One missing runner or failed build is one root gap. Keep every dependent
@@ -68,6 +75,22 @@ class Report:
         return dict(compiler=self.compiler, std=str(self.sdk), runners=self.targets, test_compilers=self.driver_hashes,
                     release=self.release, counts=self.counts, build_only=self.build_only, blocked=self.blocked,
                     clusters=ranked, gaps=self.gaps)
+
+
+def print_gaps(result):
+    for cluster, count in result["clusters"].items():
+        print(f"{count:5} {cluster}")
+        for gap in result["gaps"]:
+            if gap["cluster"] == cluster:
+                note = f"  [replay {gap['isolation']}]" if "isolation" in gap else ""
+                print(f"       {gap['target']} {gap['name']}{note}")
+
+
+def failed_phase(cases, verified):
+    # A failed compiler phase replaces the case list before test selection.
+    if not verified and len(cases) == 1 and cases[0]["name"] in ("<parse>", "<check>", "<compile>", "<link>"):
+        return cases[0]["name"][1:-1]
+    return None
 
 
 def parse_tests(p, path, target, release):
