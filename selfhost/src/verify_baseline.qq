@@ -205,23 +205,11 @@ _diff(old,now const *Snapshot,as_json bool) int uses io alloc:
  elif ok: io.println("No verification regressions.")
  if ok: 0 else: 1
 
-_error(msg str,as_json bool) int uses io alloc:
- if as_json:
-  use b=str.buf_new()
-  b.push("{\"ok\":false,")
-  json.push_kv_str(&b,true,"error",msg)
-  b.push_byte('}')
-  io.println(b.as_str())
- else:
-  io.eprint("qq verify: ")
-  io.eprintln(msg)
- 2
-
-pkg compare(path,current str,as_json bool) int uses io alloc mem:
- use raw=fs.read_limit(path,MAX_SNAPSHOT) !_: return _error("cannot read baseline",as_json)
+pkg compare(path,current str,as_json bool) int!invalid(str) uses io alloc mem:
+ use raw=fs.read_limit(path,MAX_SNAPSHOT) !_: fail invalid("cannot read baseline")
  use sp=pool_new()
  use old=_new()
- if !old._read(raw.as_str(),&sp): return _error("invalid baseline snapshot",as_json)
+ if !old._read(raw.as_str(),&sp): fail invalid("invalid baseline snapshot")
  use now=_new()
- if !now._read(current,&sp): return _error("invalid current snapshot",as_json)
+ if !now._read(current,&sp): fail invalid("invalid current snapshot")
  _diff(&old,&now,as_json)

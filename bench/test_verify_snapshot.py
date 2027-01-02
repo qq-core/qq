@@ -138,10 +138,17 @@ def check(qq, work):
                   ('--baseline',), ('--snapshot', '--snapshot'), ('--baseline', '--snapshot')):
         invalid = json.loads(run(*flags, '--json', code=2))
         require(invalid.get('ok') is False, (flags, invalid))
+    def usage(path, message, *args, cmd='verify'):
+        invalid = json.loads(run('--baseline', path, '--json', *args, cmd=cmd, code=2))
+        require(invalid.get('ok') is False and 'regressions' not in invalid, invalid)
+        error, = invalid['errors']
+        require((error['code'], error['file'], error['line'], error['col'], error['msg']) ==
+                ('E001', '<input>', 1, 1, 'qq verify: ' + message), invalid)
+
+    usage(work / 'absent', 'cannot read baseline', '--timings', cmd='v')
     for malformed in [dict(expected, groups=[{}]), dict(expected, groups=[dict(expected['groups'][0], proved=2)])]:
         baseline.write_text(json.dumps(malformed), encoding='utf-8')
-        invalid = json.loads(run('--baseline', baseline, '--json', code=2))
-        require(invalid.get('ok') is False, invalid)
+        usage(baseline, 'invalid baseline snapshot')
 
     # Test titles can be empty or share a name with a function. Lambda IDs change with the module.
     source = ('test "": assert(true)\ntest "score": assert(true)\n'

@@ -58,7 +58,10 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
  if opts.snapshot&&res.text.len==0:
   ast.err_code(sm.ctx,"E001",ast.NO,1,1,"verify snapshot exceeds 16 MiB")
   return check_failed(sm.ctx)
- if !opts.snapshot||baseline.len==0: io.print(res.text)
- if timings: print_timings(t1 - t0, t2 - t1, "verify", t3 - t2, t3 - t0)
- if baseline.len>0: return verify_baseline.compare(baseline,res.text,opts.json)
- if !opts.snapshot&&res.disproved>0: 1 else: 0
+ if baseline.len>0:
+  rc=verify_baseline.compare(baseline,res.text,opts.json) catch {invalid(msg): check_usage(st,n,join2(&fsp,"qq verify: ",msg))}
+ else:
+  io.print(res.text)
+  if !opts.snapshot&&res.disproved>0: rc=1
+ if timings&&!(opts.json&&rc==2): print_timings(t1 - t0,t2 - t1,"verify",t3 - t2,t3 - t0)
+ rc
