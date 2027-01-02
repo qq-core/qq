@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Check Box ownership transfer and borrowed payloads in both solvers."""
+"""Check Box ownership transfer and borrowed payloads in default and cutover modes."""
 import argparse
+import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 
 from cases import Case
+from cases.cleanup_alias import CASES as CLEANUP_CASES
 from cases.view_coerce import CASES as VIEW_CASES
-from safety_cfg_cutover import GateError, ROOT, check_expectation, invoke, signature
+from safety_cfg_cutover import ROOT, check_expectation, signature
+from scfg_cutover_report import GateError, check_fixture_paths, check_report
 from scfg_test_args import parse_compilers
 
 
@@ -19,22 +24,42 @@ extract(b *box.Box<str.Buf>) str.Buf uses alloc:
  b.close()
  out
 """)
-    by_name = {case.name: case for case in VIEW_CASES}
+    by_name = {case.name: case for case in (*VIEW_CASES, *CLEANUP_CASES)}
     for name in (
         "box_str_ret_e122",
+        "box_take_str_ret_e122",
         "box_str_inval_e130",
+        "box_take_str_inval_e130",
+        "box_replace_str_inval_e130",
         "box_ref_after_take_e130",
+        "drop_box_nested_reader",
+        "drop_box_nested_close",
     ):
         yield by_name[name]
 
 
-def check(binary, case, path):
-    rows, _, status = invoke(binary, case, path, path.parent, ROOT, ("--no-cache",), 30,
-                             require_solver_work=True)
+def check(binary, case, path, cutover):
+    command = [binary, "check", "--json", "--no-cache"]
+    if cutover:
+        command.append("--safety-cfg-cutover")
+    process = subprocess.run([*command, path], cwd=path.parent, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+                             text=True, capture_output=True, timeout=30)
+    data = json.loads(process.stdout)
+    status = process.returncode
+    if cutover:
+        rows = check_report(data, status, require_solver_work=True)
+    else:
+        errors = data.get("errors", [])
+        if status != int(bool(errors)) or data.get("ok") is not (status == 0):
+            raise GateError("default check exit status disagrees with report")
+        rows = []
+        for group, level in (("errors", "error"), ("warnings", "warning")):
+            for row in data.get(group, []):
+                if row.setdefault("level", level) != level:
+                    raise GateError(f"unexpected diagnostic level in {group}")
+                rows.append(row)
+    check_fixture_paths(rows, path, path.parent)
     check_expectation(case, rows, status)
-    if case.expected != "pass":
-        if not rows or any((path.parent / row["file"]).resolve() != path for row in rows):
-            raise GateError("expected the diagnostic in the Box fixture")
     return signature(rows, path.parent)
 
 
@@ -49,18 +74,20 @@ def main():
         for case in cases():
             path = fixture_root / case.src_rel
             path.write_text(case.code, encoding="utf-8")
-            reports = []
-            for label, binary in binaries:
-                total += 1
-                try:
-                    reports.append(check(binary, case, path))
-                except GateError as error:
-                    print(f"FAIL {label} {case.name} {error}")
+            # The two checkers can attribute a borrow to different source locations.
+            for mode in ("default", "cutover"):
+                reports = []
+                for label, binary in binaries:
+                    total += 1
+                    try:
+                        reports.append(check(binary, case, path, mode == "cutover"))
+                    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+                        print(f"FAIL {label} {mode} {case.name} {error}")
+                        failures += 1
+                if len(reports) == 2 and reports[0] != reports[1]:
+                    print(f"FAIL {mode} {case.name} paired diagnostic mismatch")
                     failures += 1
-            if len(reports) == 2 and reports[0] != reports[1]:
-                print(f"FAIL {case.name} paired diagnostic mismatch")
-                failures += 1
-    print(f"Box cutover ran {total} checks with {failures} failures")
+    print(f"Box transfer ran {total} checks with {failures} failures")
     return int(failures != 0)
 
 
