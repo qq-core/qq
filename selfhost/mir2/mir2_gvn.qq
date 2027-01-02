@@ -208,20 +208,24 @@ _literal(m const *Mir,name const []uint,v Inst) ?uint:
   if mask.op==LIT: return mask.x
  none
 
-// A value number can bound the bits in a field even if the local
-// instruction is a parameter. An arithmetic right shift can fill
-// every high bit with the sign.
-_ones(m const *Mir,name const []uint,id,full uint) ?uint:
- v=m.code[name[id]]
+_field(m const *Mir,name const []uint,v Inst) ?uint:
  if v.op==LIT: return v.x
  if v.op==BIT_AND: return _literal(m,name,v)
- if v.op in SHL,SHR:
-  count=m.code[name[v.y]]
-  if count.op==LIT:
-   if v.op==SHL: return (full<<(count.x&63))&full
-   if signed(v.ty): return full
-   return full>>(count.x&63)
  none
+
+// A value number can bound the bits in a field even across a join.
+// Look through one shift. A signed shift copies the sign into the high bits.
+_ones(m const *Mir,name const []uint,id,full uint) ?uint:
+ v=m.code[name[id]]
+ if !(v.op in SHL,SHR): return _field(m,name,v)
+ count=m.code[name[v.y]]
+ if count.op!=LIT: return none
+ bits=full
+ if mask=_field(m,name,m.code[name[v.x]]): bits=mask
+ k=count.x&63
+ if v.op==SHL: return (bits<<k)&full
+ if signed(v.ty)&&bits>full>>1: return (bits>>k)|(full^(full>>k))
+ bits>>k
 
 // Two fields with no possible one bit in common intersect at zero.
 // A value number can supply this bound without a local copy.

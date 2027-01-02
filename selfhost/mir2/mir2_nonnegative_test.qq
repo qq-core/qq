@@ -85,3 +85,30 @@ test "the sign of a narrow field and the low six count bits survive a join":
     for v in m.code:
      if other==72&&(ty==U8||mask==127): assert(v.op!=SHR)
     assert(run(&m,[255,1])==first&&run(&m,[255,0])==second)
+
+test "a shifted field keeps only the source bits and any sign fill":
+ for ty in [U8,I8,U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  top=(1 as uint)<<(width(ty)-1)
+  for op in [SHL,SHR]:
+   for sign in [0,top]:
+    mask=(if op==SHL: 0x13 else: 0x4c)|sign
+    covered=if op==SHL: 0x4c else: mask>>2
+    for outer in [covered,covered-1,if op==SHL: 0x10 else: 8]:
+     use m=Mir{result=ty}
+     b=m.start([ty])
+     k=m.add(Inst{op=LIT =ty x=mask})
+     x=m.add(Inst{op=BIT_AND =ty x=k y=0})
+     count=m.add(Inst{op=LIT ty=U8 x=66})
+     shift=m.add(Inst{=op =ty =x y=count})
+     bits=m.add(Inst{op=LIT =ty x=outer})
+     value=m.add(Inst{op=BIT_AND =ty x=shift y=bits})
+     m.finish(b,Term{kind=RET =value})
+     expected=run(&m,[mask])
+     check(&m,&table)
+     result=m.code[m.blocks[0].term.value]
+     if outer==covered&&!(op==SHR&&signed(ty)&&sign!=0): assert(result.op==op)
+     elif covered&outer==0: assert(result.op==LIT&&result.x==0)
+     else: assert(result.op==BIT_AND)
+     assert(run(&m,[mask])==expected)
