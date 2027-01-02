@@ -24,8 +24,8 @@ emit_catch_bind(g *CGen,rt,ai uint) uses alloc mem:
  vid=g.sm.carm_var[ai];es=g.sm.carm_es[ai];en=g.sm.carm_en[ai]
  cframe.bind(g,vid,tys.T_STR)
  if en==1:
-  cgen_str_slot.name(&g.out,g.bare,g.sm,es);w(g,";\n");return
- cgen_str_slot.literal(&g.out,g.bare,"unknown");w(g,";\n")
+  cgen_str_slot.name(&g.out,&g.long_text,g.bare,g.sm,es);w(g,";\n");return
+ cgen_str_slot.literal(&g.out,&g.long_text,g.bare,"unknown");w(g,";\n")
  for j..en:
   hash=pool.fnv1a_32(g.sm.strs[es+j])
   if j > 0: w(g,"else ")
@@ -36,7 +36,7 @@ emit_catch_bind(g *CGen,rt,ai uint) uses alloc mem:
   w(g,"U)")
   w_lv(g,vid)
   wb(g,'=')
-  cgen_str_slot.name(&g.out,g.bare,g.sm,es+j);w(g,";\n")
+  cgen_str_slot.name(&g.out,&g.long_text,g.bare,g.sm,es+j);w(g,";\n")
 
 pkg emit(g *CGen,eid uint,ex Expr,ei ExprInfo) uses alloc mem:
  ii=g.sm.einfo[ex.a]

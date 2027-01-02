@@ -12,15 +12,10 @@ add(t *Table,code,file,line uint) uint uses alloc:
  t.sites.push(Site{code,file,line})
  id
 
-// C11 only guarantees 4095 bytes for a string literal, including concatenated fragments.
-// A byte initializer also bounds source lines when every character needs escaping.
 _text(g *CGen,names str):
- if names.len<=1000 {w_cstr(g,names[..names.len-1]);return}
- wb(g,'{')
- for i..names.len:
-  if (i&31)==0: wb(g,'\n')
-  wu(g,names[i] as uint);wb(g,',')
- wb(g,'}')
+ data=names[..names.len-1]
+ if names.len<=1000: w_cstr(g,data)
+ else: cgen_str_slot.initializer(&g.out,data)
 
 // An external C function can have the same name as an internal helper.
 // Keep the assembly symbol outside the C identifier namespace even when

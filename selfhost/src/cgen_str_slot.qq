@@ -2,31 +2,88 @@
 
 import cgen.*
 import tys.*
+import std/owned_map
 
-pkg literal(out *Buf,bare bool,s str,init bool=false) uses alloc mem:
+// Concatenation still counts against C11's 4095-byte literal limit.
+// A MirV2 body can release its byte spans before the preamble is written.
+pkg data(out *Buf,text *owned_map.OwnedStrMap<uint>,s str) uses alloc mem:
+ if s.len<=4095:
+  start=0
+  while s.len-start>1000:
+   bf_cstr(out,s[start..start+1000])
+   bf_b(out,'\n')
+   start+=1000
+  bf_cstr(out,s[start..])
+  return
+ bf_w(out,"qqr_text_")
+ if id=text.get(s) {bf_u(out,id);return}
+ id=text.len()
+ text.set(s,id)
+ bf_u(out,id)
+
+// Keep source lines short even when every byte needs escaping.
+pkg initializer(out *Buf,s str) uses alloc mem:
+ bf_b(out,'{')
+ for i..s.len+1:
+  if (i&31)==0: bf_b(out,'\n')
+  bf_u(out,if i==s.len: 0 else: s[i] as uint)
+  bf_b(out,',')
+ bf_b(out,'}')
+
+_storage(out *Buf,id uint):
+ bf_w(out,"QQ_SHARED const uint8_t qqr_text_")
+ bf_u(out,id)
+ bf_b(out,'[')
+
+// A library export cannot use qqr_. An external link name can.
+pkg declarations(out *Buf,text const *owned_map.OwnedStrMap<uint>,sm const *Sema) uses alloc mem:
+ if text.len()==0: return
+ bf_w(out,"#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n")
+ alias=false
+ for e in sm.externs:
+  if str.starts_with(e.link,"qqr_text_") {alias=true;break}
+ for id..text.len():
+  _storage(out,id)
+  bf_u(out,text.key_at(id).len+1)
+  bf_b(out,']')
+  if alias:
+   bf_w(out,"\n#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qqdata.")
+   bf_u(out,id)
+   bf_w(out,"\")\n#endif\n")
+  bf_w(out,";\n")
+
+// Split builds put startup and the data that follows it in the first unit.
+pkg definitions(out *Buf,text const *owned_map.OwnedStrMap<uint>) uses alloc mem:
+ for id..text.len():
+  _storage(out,id)
+  bf_w(out,"]=")
+  initializer(out,text.key_at(id))
+  bf_w(out,";\n")
+
+pkg literal(out *Buf,text *owned_map.OwnedStrMap<uint>,bare bool,s str,init bool=false) uses alloc mem:
  if bare: bf_w(out,"qqt_str_slot((uint64_t)(uintptr_t)(uint8_t*)")
  else: bf_w(out,if init: "{(uint8_t*)" else: "(qqt_str){(uint8_t*)")
- bf_cstr(out,s)
+ data(out,text,s)
  bf_b(out,',')
  bf_u(out,s.len)
  bf_w(out,if bare: "ULL)" else: "ULL}")
 
-pkg name(out *Buf,bare bool,sm const *Sema,id uint) uses alloc mem:
- literal(out,bare,sm.strs[id])
+pkg name(out *Buf,text *owned_map.OwnedStrMap<uint>,bare bool,sm const *Sema,id uint) uses alloc mem:
+ literal(out,text,bare,sm.strs[id])
 
-pkg part(out *Buf,bare bool,sm const *Sema,tm,id uint) uses alloc mem:
- _literal_temp(out,bare,tm,sm.ctx.strs[id])
+pkg part(out *Buf,text *owned_map.OwnedStrMap<uint>,bare bool,sm const *Sema,tm,id uint) uses alloc mem:
+ _literal_temp(out,text,bare,tm,sm.ctx.strs[id])
 
-pkg expr(out *Buf,bare bool,sm const *Sema,tm,eid uint) uses alloc mem:
+pkg expr(out *Buf,text *owned_map.OwnedStrMap<uint>,bare bool,sm const *Sema,tm,eid uint) uses alloc mem:
  ei=sm.einfo[eid]
  s=if ei.rk==RK_CONST_STR: sm.strs[ei.r1] else: sm.ctx.exprs[eid].s
- _literal_temp(out,bare,tm,s)
+ _literal_temp(out,text,bare,tm,s)
 
-_literal_temp(out *Buf,bare bool,tm uint,s str) uses alloc mem:
+_literal_temp(out *Buf,text *owned_map.OwnedStrMap<uint>,bare bool,tm uint,s str) uses alloc mem:
  bf_w(out,"qqt_str ")
  bf_tm(out,tm)
  bf_b(out,'=')
- literal(out,bare,s,true)
+ literal(out,text,bare,s,true)
  bf_w(out,";\n")
 
 pkg temps(g *CGen,ptr,len uint) uses alloc mem:

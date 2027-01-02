@@ -242,7 +242,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
    w(g,"qqt_str ")
    name(g,id)
    wb(g,'=')
-   cgen_str_slot.literal(&g.out,g.bare,m.byte_data[span.first..span.first+span.count],true)
+   cgen_str_slot.literal(&g.out,&g.long_text,g.bare,m.byte_data[span.first..span.first+span.count],true)
    w(g,";\n")
   ir.VIEW_LEN: mirv2_c11_place.view_length(g,m,v,id)
   ir.OPT_NONE,ir.OPT_SOME,ir.CAPTURE,ir.FN_REF: mirv2_c11_place.value(g,m,v,id,layouts)

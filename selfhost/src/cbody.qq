@@ -440,7 +440,7 @@ _emit_pat_cond(g *CGen, st, sty, pid uint):
  ps=""
  if bk_util.pat_str(g.sm,pid,&ps):
   cgen.string_eq(g,false);w_tm(g,st);wb(g,',')
-  cgen_str_slot.literal(&g.out,g.bare,ps);wb(g,')');return
+  cgen_str_slot.literal(&g.out,&g.long_text,g.bare,ps);wb(g,')');return
  pi = g.sm.pinfo[pid]
  if !pi.is_const && pi.vid == NO { wb(g, '0'); return }
  if bk_util.is_tagged_pat(g.sm, sty, pi) { w_tm(g, st); w(g, ".tag=="); wu(g, pi.vid); wb(g, 'U') }

@@ -405,7 +405,7 @@ emit_fstr(g *CGen, ex ast.Expr, ei ExprInfo) uses alloc mem:
   m = g.eb.len
   if pe == ast.NO:
    st=next_tmp(g)
-   cgen_str_slot.part(&g.out,g.bare,g.sm,st,ex.b+i)
+   cgen_str_slot.part(&g.out,&g.long_text,g.bare,g.sm,st,ex.b+i)
    ew_tm(g, st)
   else:
    pt = g.sm.fparams[g.sm.fns[pfid].par_s].ty
@@ -470,7 +470,7 @@ _emit_push_fstr(g *CGen, ex ast.Expr, ei, ci ExprInfo):
   pfid = g.sm.tids[fei.ord_s + i]; pe = g.sm.ctx.ids[fex.a + i]; av = vals[i]
   if pe==ast.NO:
    av=next_tmp(g)
-   cgen_str_slot.part(&g.out,g.bare,g.sm,av,fex.b+i)
+   cgen_str_slot.part(&g.out,&g.long_text,g.bare,g.sm,av,fex.b+i)
   w(g, "qqf_"); wu(g, pfid); wb(g, '('); w_tm(g, tgt); wb(g, ','); w_tm(g, av)
   if pe != ast.NO { code = fstr.parse_fspec(g.sm.ctx.strs[fex.b + i]); if (code & 0x10000) != 0 { wb(g, ','); wu(g, fstr.fspec_arg(code)); w(g, "ULL") } }
   w(g, ");\n")

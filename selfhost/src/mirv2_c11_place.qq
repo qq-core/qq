@@ -205,7 +205,7 @@ pkg table(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
  if bytes:
   span=m.byte_spans[v.x]
   w(g,"=((const uint8_t*)")
-  bf_cstr(&g.out,m.byte_data[span.first..span.first+span.count])
+  cgen_str_slot.data(&g.out,&g.long_text,m.byte_data[span.first..span.first+span.count])
   w(g,")[")
  else:
   w(g,"=qqc_")

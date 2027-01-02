@@ -45,6 +45,15 @@ main() int: run(3)
 main() int: run(1)
 """, 24, 2, None, None
 
+    prefix = "x" * 4095
+    yield "slice_long_literal", rf"""const A="{prefix}\0*"
+const B="{prefix}\0!"
+pick(s str,i uint) int:
+ tail=s[i..]
+ (tail[1] as int)+(B[i+1] as int)-(tail[0] as int)
+main() int: pick(A,4095)
+""", 75, 2, None, None
+
     yield "slice_local_formal", """take(a str,b const []byte,n uint) int:
  (a[n] as int)+(b[b.len-1] as int)
 

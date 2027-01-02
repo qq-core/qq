@@ -18,6 +18,7 @@ struct CGen:
  release,unchecked,trace,debug,need_div,need_idx,need_slice,need_trap,need_stdio,need_cstr,need_capture bool
  need_eq, need_shrs, need_f2i, need_f2u, load32, load64, load_crc bool
  crc_operand uint
+ long_text owned_map.OwnedStrMap<uint>
  need_run_stderr,need_win_child bool
  clean Vec<Cleanup>
  ctys, debug_paths Vec<str>
@@ -138,6 +139,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
   =release =unchecked =trace =debug =coverage =bare =need_capture =need_run_stderr
   clean=vec.new<Cleanup>() =ctys =callbacks =elid =con
+  long_text=owned_map.new<uint>()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
  g.layout.enabled=layout!=none
  g.traps.on=release&&!debug&&!trace&&!strip_traps&&!bare
@@ -156,6 +158,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  if strict_mir==none: cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if !debug: _runtime_needs(&g,is_test)
  if library == none: cframe.emit_main(&g, entry, is_test)
+ cgen_str_slot.definitions(&g.out,&g.long_text)
  body=g._take_body(wide_mmio)
  _emit_prefix(&g,&r,is_test,library,runtime,layout)
  n=g.out.len
@@ -171,6 +174,7 @@ _emit_prefix(g *CGen,r *reach.Reach,is_test bool,library ?str,runtime ?*RuntimeS
  cgen_types.emit(g,&r.fn_live,library!=none)
  _emit_runtime(g,library!=none,runtime)
  if span=runtime: span.end=g.out.len
+ cgen_str_slot.declarations(&g.out,&g.long_text,g.sm)
  if dst=layout:
   g.layout.prefix=g.out.len
   mem.swap(dst,&g.layout)
