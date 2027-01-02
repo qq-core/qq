@@ -246,11 +246,12 @@ ClientHand.start() str.Buf!badtls|badstate|badlen|rand uses alloc io:
  wire=tls.encode_client_hello(&cfg,rnd[..],sid[..],ks_buf[..ks_len])?
  if wire.len<9: fail badtls
  tr.update(wire.as_str()[5..]); state=1; started=true; wire
-/// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extensions and unoffered ALPN.
+/// Checks TLS 1.3 `EncryptedExtensions` framing, unique IDs, placement, server name and groups.
+/// Rejects ALPN without an offer. Unknown extensions remain opaque without the original ClientHello.
 ee_ok(msg str) bool:
  empty str[0]
  tls_hs.ee_ok_alpn(msg,empty[..])
-/// Validates `EncryptedExtensions` framing, duplicate extensions, and ALPN selection against `offered_alpn`.
+/// Like `ee_ok`, allowing the server to select one protocol from `offered_alpn`.
 ee_ok_with_alpn(msg str,offered_alpn const []str) bool: tls_hs.ee_ok_alpn(msg,offered_alpn)
 /// Server-side TLS 1.3 key encapsulation (`X25519MLKEM768` or `X25519`), returning `(srv_klen, ss_len)`.
 kx_encaps(group half,cli_ks str,srv_ks,ss []byte) (uint,uint)!badtls|badlen|rand uses io:

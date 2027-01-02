@@ -75,15 +75,11 @@ _exts_ok_bits(b str,start,end uint) bool:
  o=start
  while o < end:
   if end - o < 4: return false
-  eid=read_u16_be(b,o)
-  xl=read_u16_be(b,o+2)
-  o+=4
+  eid=read_u16_be(b,o);xl=read_u16_be(b,o+2);o+=4
   if xl > end - o: return false
-  idx=eid>>6
-  bit=(1 as uint) <<(eid & 63)
+  idx=eid>>6;bit=(1 as uint) <<(eid & 63)
   if (seen[idx] & bit)!=0: return false
-  seen[idx]|=bit
-  o+=xl
+  seen[idx]|=bit;o+=xl
  true
 
 /// Validates TLS extension TLV framing and rejects duplicate 16-bit extension IDs in O(n) zero-alloc time.
@@ -91,20 +87,13 @@ pkg exts_ok(b str,start,end uint) bool:
  if start > end||end > b.len: return false
  if start==end: return true
  if end - start > _SMALL_EXT_BYTES: return _exts_ok_bits(b,start,end)
- seen half[32]
- n uint=0
- o=start
+ seen half[_SMALL_EXT_BYTES/4];n uint=0;o=start
  while o < end:
   if end - o < 4: return false
-  eid=read_u16_be(b,o) as half
-  xl=read_u16_be(b,o+2)
-  o+=4
+  eid=read_u16_be(b,o) as half;xl=read_u16_be(b,o+2);o+=4
   if xl > end - o: return false
-  for i..n:
-   if seen[i]==eid: return false
-  seen[n]=eid
-  n++
-  o+=xl
+  for i..n: if seen[i]==eid: return false
+  seen[n]=eid;n++;o+=xl
  true
 
 // Keep the header in the buffer and borrow the body.
@@ -145,8 +134,12 @@ pkg const ALERT_ILLEGAL_PARAMETER byte=47
 pkg const ALERT_DECODE_ERROR byte=50
 const _UNSUPPORTED_EXTENSION byte=110
 
-// Return zero on success or the fatal alert description from RFC 9846 §6.2.
-// Only three extension IDs can reach the duplicate check, all below 64.
+// RFC 9846 §4.3 excludes these extensions from EncryptedExtensions.
+const _ECH_OUTER=64768 // ech_outer_extensions
+_no_ee(id uint) bool: id in 5,13,18,21,27,29,30,31,33,34,41,43,44,45,47,48,49,50,51,52,59,63,_ECH_OUTER
+_ee_groups(n,size uint) bool: n&1==0&&size==n-2
+
+// Return zero or a fatal alert (RFC 9846 §6.2). Only SNI, groups and ALPN reach the duplicate check.
 pkg client_ee_alert(msg str,sent_sni bool,alpn str="",optional bool=false) byte:
  required=!optional&&alpn.len!=0
  if !required&&msg==_EMPTY_EE: return 0
@@ -162,38 +155,46 @@ pkg client_ee_alert(msg str,sent_sni bool,alpn str="",optional bool=false) byte:
    if !sent_sni: return _UNSUPPORTED_EXTENSION
    if n!=0: return ALERT_DECODE_ERROR
   elif id==_EXT_GROUPS:
-   if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return ALERT_DECODE_ERROR
+   if n<4||!_ee_groups(n,read_u16_be(msg,pos)): return ALERT_DECODE_ERROR
   elif id==_EXT_ALPN:
    if alpn.len==0: return _UNSUPPORTED_EXTENSION
    protocol=selected_alpn(msg[pos..pos+n]) else return ALERT_DECODE_ERROR
    if protocol!=alpn: return ALERT_ILLEGAL_PARAMETER
-  // Registered TLS 1.3 extensions with no EE placement (RFC 9846 §4.3).
-  elif id in 5,13,18,21,27,29,30,31,33,34,41,43,44,45,47,48,49,50,51,52,59,63,64768: return ALERT_ILLEGAL_PARAMETER
+  elif _no_ee(id): return ALERT_ILLEGAL_PARAMETER
   else: return _UNSUPPORTED_EXTENSION
-  if seen&(1<<id)!=0: return ALERT_ILLEGAL_PARAMETER
-  seen|=1<<id;pos+=n
+  bit=1<<id
+  if seen&bit!=0: return ALERT_ILLEGAL_PARAMETER
+  seen|=bit;pos+=n
  // HTTPS permits omission. A required protocol is a local handshake policy.
  if required&&seen&(1<<_EXT_ALPN)==0: return _HANDSHAKE_FAILURE
  0
 
-/// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extension IDs
-/// and any ALPN protocol not present in `offered_alpn` (when empty, ALPN extension is rejected).
-/// Zero-alloc and linear time across all 16-bit extension IDs.
-pkg ee_ok_alpn(msg str, offered_alpn const []str) bool:
- if !_ee_header(msg)||!exts_ok(msg,6,msg.len): return false
- o uint=6
- while o < msg.len:
-  eid = read_u16_be(msg, o) as half
-  xn = read_u16_be(msg, o + 2)
-  o += 4
-  if eid == _EXT_ALPN:
-   sel=selected_alpn(msg[o..o+xn]) else return false
-   matched = false
-   for oa in offered_alpn:
-    if oa == sel { matched = true; break }
+pkg ee_ok_alpn(msg str,offered_alpn const []str) bool:
+ if msg.len==6: return msg==_EMPTY_EE
+ if !_ee_header(msg): return false
+ seen=0;hi=0
+ overlap=false;pos=6
+ while pos<msg.len:
+  if msg.len-pos<4: return false
+  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
+  if n>msg.len-pos: return false
+  bit=1<<(id&63)
+  if id>=64:
+   if id==_ECH_OUTER: return false
+   overlap=overlap||hi&bit!=0
+   hi|=bit;pos+=n;continue
+  if seen&bit!=0: return false
+  seen|=bit
+  if id==_EXT_SNI: if n!=0: return false
+  elif id==_EXT_GROUPS: if n<4||!_ee_groups(n,read_u16_be(msg,pos)): return false
+  elif id==_EXT_ALPN:
+   matched=false;sel=selected_alpn(msg[pos..pos+n]) else return false
+   for name in offered_alpn: if name==sel {matched=true;break}
    if !matched: return false
-  o += xn
- true
+  elif _no_ee(id): return false
+  pos+=n
+ // Check all 16 bits only when two high IDs share a bit.
+ !overlap||exts_ok(msg,6,msg.len)
 
 /// Extracts `(session_id, key_exchange)` for `want_group` from a `ClientHello` handshake message.
 pkg ch_extract(ch_hs str,want_group half) ?(str,str):

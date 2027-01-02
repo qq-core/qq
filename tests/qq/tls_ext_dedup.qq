@@ -194,3 +194,22 @@ test "ClientHello key_share_groups duplicate check handles >32 entries":
   tls.default_config("")
  }
  assert(rej)
+
+_check_ee(extra str,valid bool) uses alloc:
+ offered str[2]=["http/1.1","h2"]
+ for protocol in ["","\0\x10\0\x05\0\x03\x02h2"]:
+  n=extra.len+protocol.len
+  use msg=str.buf_with_cap(n+6)
+  msg.push_byte(8);push_u24_be(&msg,n+2);push_u16_be(&msg,n)
+  msg.push(protocol);msg.push(extra)
+  assert(tls13.ee_ok(msg.as_str())==(valid&&protocol.len==0))
+  assert(tls13.ee_ok_with_alpn(msg.as_str(),offered[..])==valid)
+
+test "EncryptedExtensions checks placement and fields alongside an ALPN selection":
+ _check_ee("\0\0\0\0\0\x0a\0\x04\0\x02\0\x1d",true)
+ _check_ee("\0\0\0\x01x",false)
+ _check_ee("\0\x0a\0\x04\0\x04\0\x1d",false)
+ _check_ee("\0\x2b\0\x02\x03\x04",false)
+ _check_ee("\0\x33\0\0",false)
+ _check_ee("\0\0\0\0\0\x40\0\0\0\0\0\0",false)
+ _check_ee("\0\x40\0\0\xfd\0\0\0",false)
