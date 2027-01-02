@@ -26,7 +26,7 @@ impl Checker<'_> {
             if report { self.diags.error("E116", span, INVALID_CONTRACT); }
             return self.types.error;
         };
-        if !self.callable_contract_fits(sig, &contract) {
+        if !self.callable_contract_fits(sig, contract.closed_tags()) {
             self.mono_error(span, report, "fallible callback type exceeds the type complexity limit");
             return self.types.error;
         }

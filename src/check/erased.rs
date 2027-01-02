@@ -95,8 +95,11 @@ impl Checker<'_> {
             if report { self.diags.error("E116", span, "OwnedFn parameters must have a value type"); }
             return self.types.error;
         }
-        if let Some((_, errors)) = &key && !self.callable_contract_fits(sig, errors) {
-            self.mono_error(span, report, "fallible OwnedFn type exceeds the type complexity limit");
+        let tags = key.as_ref().and_then(|(_, e)| e.closed_tags());
+        if !self.callable_contract_fits(sig, tags) {
+            let msg = if key.is_some() { "fallible OwnedFn type exceeds the type complexity limit" }
+                else { "OwnedFn type exceeds the type complexity limit" };
+            self.mono_error(span, report, msg);
             return self.types.error;
         }
         // Indirect call summaries group targets by function pointer type. Keep
@@ -114,7 +117,7 @@ impl Checker<'_> {
         let destroy = marker("destroy");
         // Keep the private function pointer infallible. A missing value carries
         // no owner on failure, even when the success type itself is optional.
-        let result = if let Some(tags) = key.as_ref().and_then(|(_, e)| e.closed_tags()) {
+        let result = if let Some(tags) = tags {
             self.callback_result(ret, tags, span)
         } else { ret };
         let fields = [

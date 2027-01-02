@@ -23,9 +23,12 @@ pkg fits(sm const *Sema,ty,d uint,budget *uint) bool:
   if si.is_mono {for i..si.orig_n {if !fits(sm,sm.tids[si.orig_s+i],d+1,budget) {return false}}}
   elif str.starts_with(si.name,"__tup$") {for i..si.f_n {if !fits(
    sm,sm.sfields[si.f_s+i].ty,d+1,budget) {return false}}}
-  elif ec=erased.contract(sm,ty):
-   if !fits(sm,erased.signature(sm,ty),d+1,budget): return false
-   for i..ec.n: if !fits(sm,err_payload.ty(sm,ec.start+i),d+1,budget): return false
+  else:
+   sig=erased.signature(sm,ty)
+   if sig!=NO:
+    if !fits(sm,sig,d+1,budget): return false
+    if ec=erased.contract(sm,ty):
+     for i..ec.n: if !fits(sm,err_payload.ty(sm,ec.start+i),d+1,budget): return false
  elif k==K_ENUM:
   ei=sm.enums[t.a]
   if ei.is_mono {for i..ei.orig_n {if !fits(sm,sm.tids[ei.orig_s+i],d+1,budget) {return false}}}

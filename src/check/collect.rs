@@ -251,13 +251,13 @@ impl Checker<'_> {
         false
     }
 
-    pub(super) fn callable_contract_fits(&self, sig: TyId, errors: &CallableErrors) -> bool {
+    pub(super) fn callable_contract_fits(&self, sig: TyId, tags: Option<&ErrSet>) -> bool {
         let mut budget = Self::TYPE_NODE_LIMIT - 1;
-        self.contract_mono_ok(sig, errors, 1, &mut budget)
+        self.contract_mono_ok(sig, tags, 1, &mut budget)
     }
 
-    fn contract_mono_ok(&self, sig: TyId, errors: &CallableErrors, d: u32, budget: &mut u32) -> bool {
-        self.ty_mono_ok(sig, d, budget) && self.tags_mono_ok(errors.closed_tags(), d, budget)
+    fn contract_mono_ok(&self, sig: TyId, tags: Option<&ErrSet>, d: u32, budget: &mut u32) -> bool {
+        self.ty_mono_ok(sig, d, budget) && self.tags_mono_ok(tags, d, budget)
     }
 
     fn tags_mono_ok(&self, tags: Option<&ErrSet>, d: u32, budget: &mut u32) -> bool {
@@ -277,8 +277,8 @@ impl Checker<'_> {
             }
             Ty::Struct(sid) => {
                 let si = &self.types.structs[sid.0 as usize];
-                if let Some(sig) = si.erased_signature && let Some(errors) = self.types.erased_errors(ty) {
-                    return self.contract_mono_ok(sig, errors, d + 1, budget);
+                if let Some(sig) = si.erased_signature {
+                    return self.contract_mono_ok(sig, self.invoke_errors(ty), d + 1, budget);
                 }
                 if si.name.starts_with("__tup$") { si.fields.iter().all(|f| self.ty_mono_ok(f.ty, d + 1, budget)) }
                 else { si.generic_origin.as_ref().is_none_or(|(_, _, a)| a.iter().all(|&x| self.ty_mono_ok(x, d + 1, budget))) }

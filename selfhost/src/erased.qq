@@ -105,8 +105,9 @@ pkg intern(sm *Sema, ps,pn,ret,effects,fi,ln,col uint, report bool, open_errors 
   if t.sig!=sig: continue
   if !open_errors && t.error_contract==0: return t.ty
   if open_errors && t.error_contract!=0 && !sm.erased.errors[(t.error_contract as uint)-1].closed: return t.ty
- if open_errors && !mono.callable_contract_fits(sm,sig):
-  mono.emit_mono_limit(sm,fi,ln,col,report,"fallible OwnedFn type exceeds the type complexity limit")
+ if !mono.callable_contract_fits(sm,sig):
+  msg=if open_errors: "fallible OwnedFn type exceeds the type complexity limit" else: "OwnedFn type exceeds the type complexity limit"
+  mono.emit_mono_limit(sm,fi,ln,col,report,msg)
   return T_ERR
  _add(sm,sig,fi,ln,col,if open_errors: Contract{} else: none)
 

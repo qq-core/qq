@@ -127,6 +127,13 @@ struct Sized: raw [Width]byte
 def complexity_cases():
     callable_limit = "fallible OwnedFn type exceeds the type complexity limit"
     generic_limit = "monomorphization depth limit exceeded"
+    # Each OwnedFn adds a wrapper and a signature, including inside a generic argument.
+    nested = "OwnedFn() " * 31
+    yield f"accept(f {nested}*uint) uses alloc: _=f\n", None
+    yield f"accept(f {nested}OwnedFn() uint) uses alloc: _=f\n", "OwnedFn type exceeds the type complexity limit"
+    for prefix, error in (("*", None), ("**", generic_limit)):
+        yield f"struct Wrap<T>: item T\naccept(x Wrap<{prefix}{nested}uint>) uses alloc: _=x\n", error
+
     for count in (509, 510):
         tags = "|".join(f"tag{i}" for i in range(count))
         yield f"accept(f OwnedFn() uint!{tags}) uses alloc: _=f\n", None if count == 509 else callable_limit
