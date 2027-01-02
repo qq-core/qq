@@ -43,33 +43,35 @@ pkg struct Bindings:
 
 // The first default definition sets the version required by the caller.
 // An earlier single-@ alias may supply the function even if the default is data.
-pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,lib,records str) bool uses alloc:
+pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,records str) bool uses alloc:
  // The caller just appended this provider. Keep its index through deferred alias checks.
+ file=image.needed.last() ??return false
  provider=image.needed.len-1
  while choices.len<limit: choices.push(Choice{})
  // An unused declaration can introduce a label that a later call needs.
- use labels=vec.new<str>()
+ use labels=vec.new<elf_verwrite.Label>()
  while records.len>0:
   flags=records[0]
   name,rest=split(records[1..])
   if name.len==0: return false
   version=""
+  slot=labels.len
   if (flags&_LABEL)!=0:
    version,rest=split(rest)
    if version.len==0: return false
-   labels.push(version)
+   labels.push(elf_verwrite.Label{text=version})
   elif (flags&_REF)!=0:
    if rest.len<2: return false
    slot=read_u16_le(rest,0)
    if slot>=labels.len: return false
-   version=labels[slot]
+   version=labels[slot].text
    rest=rest[2..]
   if symbol=seen.get(name):
    if symbol<limit&&!choices[symbol].bound:
     if (flags&(_COMPAT|_DATA))!=0: pending.push(Candidate{=symbol =provider =version =flags})
     if (flags&_COMPAT)==0:
      choices[symbol]=Choice{=version bound=true}
-     if version.len!=0&&!image.require_version(symbol,lib,version): return false
+     if slot<labels.len&&!image.versions.bind(&image.names,symbol,file,&labels[slot]): return false
   records=rest
  true
 

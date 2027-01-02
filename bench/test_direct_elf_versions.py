@@ -13,13 +13,14 @@ from test_direct_elf_image import LOADERS, _section_offset
 from test_direct_elf_search import ROOT, TARGETS, require, run
 
 
-# The first use of QQ_1 is dead. A later live symbol still needs that label.
+# A dead declaration introduces QQ_1. Two live uses follow in reverse call order.
 CLIENT = """\
 extern qq_seed() i32
 extern qq_number(n i32) i32
 extern qq_marker() i32
+extern qq_again() i32
 extern qq_unused() i32
-main() int uses mem: (qq_number(40)+qq_marker()) as int
+main() int uses mem: (qq_number(40)+qq_again()+qq_marker()) as int
 test "versioned library": assert(qq_number(40)==42)
 """
 
@@ -28,12 +29,13 @@ int qq_seed(void) { return 1; }
 int compat(int n) { return n + 1; }
 int current(int n) { return n + 2; }
 int qq_marker(void) { return 0; }
+int qq_again(void) { return 0; }
 int qq_unused(void) { return 3; }
 __asm__(".symver compat,qq_number@QQ_1,remove");
 __asm__(".symver current,qq_number@@QQ_2,remove");
 """
 MAP = """\
-QQ_1 { global: qq_seed; qq_marker; };
+QQ_1 { global: qq_seed; qq_marker; qq_again; };
 QQ_2 {} QQ_1;
 QQ_3 { global: qq_unused; } QQ_2;
 """
@@ -152,6 +154,7 @@ def exercise(qq, target, work, sysroot):
         require(("qq_number@" + version if version else "qq_number") in slots, report)
         marker = "QQ_2" if label == "shared-label" else "QQ_1"
         require(f"qq_marker@{marker}" in slots and "qq_seed" not in report, report)
+        require("qq_again@QQ_1" in slots and report.count("Name: QQ_1 ") == 1, report)
         require("qq_unused" not in report and "QQ_3" not in report, report)
         if label == "shared-label":
             require(report.count("Name: QQ_2 ") == 2, report)

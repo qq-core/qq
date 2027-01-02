@@ -17,6 +17,9 @@ pkg const VERSION_LIMIT=0x8000
 struct Provider: file uint,first,last,count half
 struct Version: name,size,at uint,hash word,next,low,high,even,odd half,bit,tag byte
 
+// One definition in this provider, numbered only when a live symbol needs it.
+pkg struct Label: text str,id half
+
 pkg struct Table:
  ids Vec<half>
  primary Provider
@@ -78,28 +81,35 @@ Table._intern(names *Buf,p *Provider,version str) uint uses alloc:
  names.push_byte(0)
  link
 
-// The local version index is two plus the auxiliary record's storage index.
 pkg Table.require(names *Buf,symbol,file uint,version str) bool uses alloc:
- if version.len==0: return false
+ label=Label{text=version}
+ bind(names,symbol,file,&label)
+
+pkg Table.bind(names *Buf,symbol,file uint,label *Label) bool uses alloc:
  if symbol<ids.len&&ids[symbol]!=0: return false
- p=primary
- i=0
- if p.count!=0&&p.file!=file:
-  i=1
-  while i<=others.len&&others[i-1].file!=file: i++
-  p=if i<=others.len: others[i-1] else: Provider{}
- before=versions.len
- link=_intern(names,&p,version)
- if link==0: return false
- if link>before:
-  p.file=file
-  if i==0: primary=p
-  elif i>others.len: others.push(p)
-  else: others[i-1]=p
- if symbol==ids.len: ids.push((link+1) as half)
+ if label.id==0:
+  version=label.text
+  if version.len==0: return false
+  p=primary
+  i=0
+  if p.count!=0&&p.file!=file:
+   i=1
+   while i<=others.len&&others[i-1].file!=file: i++
+   p=if i<=others.len: others[i-1] else: Provider{}
+  before=versions.len
+  link=_intern(names,&p,version)
+  if link==0: return false
+  if link>before:
+   p.file=file
+   if i==0: primary=p
+   elif i>others.len: others.push(p)
+   else: others[i-1]=p
+  // The local version index is two plus the auxiliary record's storage index.
+  label.id=(link+1) as half
+ if symbol==ids.len: ids.push(label.id)
  else:
   ids.grow_zeros(symbol+1)
-  ids[symbol]=(link+1) as half
+  ids[symbol]=label.id
  true
 
 pkg Table.layout(off,count uint) uint:

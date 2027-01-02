@@ -102,7 +102,7 @@ pkg Image.finish(seen *map.StrMap,libs const []str,arch uint,declared uint=ast.N
   prior=needed.len
   _need(&dsos,name)
   if pairs.len==0||prior==needed.len: continue
-  if !bindings.apply(self,seen,limit,name,pairs): invalid_version=true
+  if !bindings.apply(self,seen,limit,pairs): invalid_version=true
  bindings.check_aliases(self)
  // These libraries are implicit in the hosted C driver too.
  _need(&dsos,LIBM)
