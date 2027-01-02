@@ -12,23 +12,15 @@ pkg rv_amo_step(st *RvState,w uint):
  if k==0||k==2:
   if st.sv!=0&&(k==2||st.addr_uncertain): st.sv|=0x80000000
   return
- if rv_overlaps_saved(st,lo,hi,width): st.sv|=0x80000000
- // Only a full exchange preserves the source value exactly.
+ saved=rv_overlaps_saved(st,lo,hi,width)
+ if saved: st.sv|=0x80000000
+ // An exchange can replace an ordinary local spill. An arithmetic
+ // update can spread the old bits across the whole result.
  value,vlo,vhi=rv_reg_info(st,src)
- if value!=0:
-  if (w>>27)!=1||width!=8:
-   value=2
-   vlo=0
-   vhi=0
-  if k==1:
-   rv_mem_store(st,lo,width,value,vlo,vhi)
-  else:
-   rv_mem_store_bound(st,lo,hi,width,value,vlo,vhi,rv_shift(st,r))
-  return
- for i..st.mem_n:
-  old=st.mem_addr[i]
-  if lo<old+8&&old<hi+width: st.mem_kind[i]=2
- if st.ovf_kind!=0&&lo<st.ovf_ahi+8&&st.ovf_alo<hi+width:
-  st.ovf_kind=2
-  st.ovf_lo=0
-  st.ovf_hi=0
+ shift=rv_shift(st,r)
+ local=lo>=st.sp&&hi<=-width&&!saved
+ if (w>>27)!=1||value==0&&!local:
+  if value==0&&rv_mem_load_bound(st,lo,hi,width,k==1,shift).0==0: return
+  value=2;vlo=0;vhi=0
+ if k==1: rv_mem_store(st,lo,width,value,vlo,vhi)
+ else: rv_mem_store_bound(st,lo,hi,width,value,vlo,vhi,shift)
