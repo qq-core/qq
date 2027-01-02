@@ -330,6 +330,18 @@ Chan<T>.shutdown() uses sync:
  defer: gate.leave(&ops._v,&mu,&not_full)
  raw.seal(&tail._v);mu.acquire()
  not_empty.broadcast();not_full.broadcast();mu.release()
+pkg Chan<T>.has_pending() bool uses sync: (tail.load()&(~_CLOSED_BIT))!=head.load()
+// The last reference owns the whole queue. With no senders, receivers
+// or buffered values, there are no remaining payload drops.
+pkg release_drained<T>(queue Chan<T>) uses alloc sync:
+ assert(queue.ops.load()==0&&queue.is_closed()&&queue.len_approx()==0)
+ slot=mem.init(queue)
+ q=slot.borrow_live()
+ q.not_empty.close()
+ q.not_full.close()
+ q.mu.close()
+ raw.dispose(&q.slots)
+
 /// The teardown owner drains operations and drops unread values. Other close calls can return during value cleanup.
 Chan<T>.close() uses alloc sync:
  if !_begin_close(&closing,&mu): return

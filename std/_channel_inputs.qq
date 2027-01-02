@@ -1,0 +1,53 @@
+/// Keep the original selector indices across removals without adding
+/// an extra word to every queue visited by a scan.
+import std/vec
+import std/par
+import std/mem
+import std/sync
+
+// Inputs added since the last compaction have consecutive indices.
+pkg struct Order: _ids vec.Vec<uint>,_removed uint
+
+pkg Order.index(i uint) uint: if i<_ids.len: _ids[i] else: _removed+i
+
+// Only the selector consumes these queues. After shutdown a sender
+// cannot reserve another slot, but a reserved slot still counts.
+pkg Order.make_room<T>(inputs *vec.Vec<par.Shared<sync.Chan<T>>>,first,end,next uint) (uint,uint) uses alloc sync:
+ assert(index(inputs.len)!=~0)
+ if inputs.len==0||inputs.len<inputs.cap: return (first,next)
+ // A group of open or buffered inputs can grow without an index table.
+ if first==0&&end==inputs.len:
+  i=0
+  while i<end:
+   q=inputs[i].as_ref()
+   if q.is_closed()&&q.len_approx()==0: break
+   i++
+  if i==end: return (first,next)
+ kept=0
+ before=0
+ for i in first..end:
+  q=inputs[i].as_ref()
+  if q.is_closed()&&q.len_approx()==0: continue
+  if kept!=i: inputs.swap(kept,i)
+  id=index(i)
+  if kept<_ids.len: _ids[kept]=id
+  else: _ids.push(id)
+  kept++
+  if i<next: before=kept
+ _removed+=inputs.len-kept
+ _ids.truncate(kept)
+ // A sender finishing its final notification can still own a reference.
+ while inputs.len>kept:
+  let owner=inputs.pop() else: break
+  if last=owner.take_last(): sync.release_drained(last)
+  // take_last already released this handle, whether or not it was last.
+  _=mem.init(owner)
+ // Make room for at least half a vector of appends between passes.
+ inputs.reserve(inputs.cap/2)
+ // A cursor remapped to zero still has a predecessor. Only a fresh
+ // selector should move past all its inputs on the initial empty scan.
+ (0,if next==~0: next else: before)
+
+pkg Order.close() uses alloc:
+ _ids.close()
+ _removed=0

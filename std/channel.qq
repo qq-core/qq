@@ -1,5 +1,6 @@
 /// Bounded channels with separate sending and receiving handles and a blocking receive selector.
 
+import std/_channel_inputs as inputs
 import std/context
 import std/par
 import std/sync
@@ -96,13 +97,15 @@ _shutdown<T>(q const *sync.Chan<T>) uses sync:
 struct Selected<T>: index uint, value T
 
 /// A selector owns the receiving side of every channel created by `add`.
-struct Selector<T>: _inputs vec.Vec<par.Shared<sync.Chan<T>>>,_first,_end,_next uint,_ready par.Shared<sync.Chan<byte>>
+struct Selector<T>: _inputs vec.Vec<par.Shared<sync.Chan<T>>>,_first,_end,_next uint,_order inputs.Order,_ready par.Shared<sync.Chan<byte>>
 
 /// Create an empty group of channels for round-robin selection.
-selector<T>() Selector<T> uses alloc sync: Selector<T>{_ready=par.shared(sync.chan<byte>(1))}
+selector<T>() Selector<T> uses alloc sync: Selector<T>{_next=~0 _ready=par.shared(sync.chan<byte>(1))}
 
 /// Append a channel and return its sending handle. The selector keeps its only receiver.
 Selector<T>.add(capacity uint) Sender<T> uses alloc sync:
+ first,next=_order.make_room(&_inputs,_first,_end,_next)
+ _first=first;_next=next
  q=par.shared(sync.chan<T>(capacity))
  _inputs.push(q.clone())
  _end=_inputs.len
@@ -118,7 +121,7 @@ Selector<T>._scan() ?Selected<T> uses sync:
  if _next<n||q0.len_approx()!=0:
   if value=q0.try_recv():
    _next=start+1
-   return Selected<T>{index=start =value}
+   return Selected<T>{index=_order.index(start) =value}
  // No further send can extend a closed queue. Check its length after closure.
  while _first<n:
   front=_inputs[_first].as_ref()
@@ -130,7 +133,7 @@ Selector<T>._scan() ?Selected<T> uses sync:
   n--
  _end=n
  // Keep the old cursor when the tail drains. An appended channel can be next.
- if _next==0: _next=_inputs.len
+ if _next==~0: _next=_inputs.len
  elif _next<_first: _next=_first
  i=_first
  left=n-_first
@@ -140,10 +143,10 @@ Selector<T>._scan() ?Selected<T> uses sync:
  for _..left:
   if i==n: i=_first
   q=_inputs[i].as_ref()
-  if q.len_approx()!=0:
+  if q.has_pending():
    if value=q.try_recv():
     _next=i+1
-    return Selected<T>{index=i =value}
+    return Selected<T>{index=_order.index(i) =value}
   i++
  none
 
@@ -219,7 +222,8 @@ Selector<T>.close() uses alloc sync:
  _ready.close()
  _first=0
  _end=0
- _next=0
+ _next=~0
+ _order.close()
 
 test "the last sender leaves queued owners for the receiver and a failed send drops immediately":
  value=par.shared(sync.atomic(0))
@@ -303,14 +307,17 @@ test "a new channel keeps its turn after both ends drain":
  first=group.add(1)
  middle=group.add(1)
  last=group.add(1)
- first.close()
- last.close()
+ held=first._end.as_ref().queue.clone()
+ first.close();last.close()
  assert(group.try_recv()==none&&group.try_recv()==none)
  assert(group._first==1&&group._end==2)
  extra=group.add(2)
  assert(middle.send(41)&&extra.send(42)&&extra.send(43))
  middle.close()
  extra.close()
+ for _..group._inputs.cap:
+  retired=group.add(1);retired.close()
+ assert(held.strong_count()==1)
  for v in [42,41,43]:
   item=group.recv() else trap()
   assert(item.index==(if v==41: 1 else: 3)&&item.value==v)
