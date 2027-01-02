@@ -178,6 +178,23 @@ main() uses panic:
  done ?Done=none
  assert(opt.replace(&done,Done{})==none&&opt.take(&done)!=none&&done==none)
 """
+# Moving a Token preserves ownership. Only discarding one requires its close effect.
+EFFECTS = """import std/mem
+import std/opt
+import std/vec
+struct Token: id uint
+Token.close() uses mem {}
+swap(a,b *Token): mem.swap(a,b)
+field(p *Token,x Token) Token: mem.replace(p,x)
+element(v *vec.Vec<Token>,i uint,x Token) Token: v.replace(i,x)
+take(p *?Token) ?Token: opt.take(p)
+install(p *?Token,x Token) ?Token: opt.replace(p,x)
+drop_set(v *vec.Vec<Token>,i uint,x Token) uses mem: v.set(i,x)
+drop_element(v *vec.Vec<Token>,i uint,x Token) uses mem: _=v.replace(i,x)
+drop_field(p *Token,x Token) uses mem: _=mem.replace(p,x)
+drop_take(p *?Token) uses mem: _=opt.take(p)
+drop_install(p *?Token,x Token) uses mem: _=opt.replace(p,x)
+"""
 CONFLICTS = """import std/mem
 import std/opt
 import std/str
@@ -401,6 +418,12 @@ def check_exchange(tmp, compiler):
     reads = [i for i, line in enumerate(RETURNED.splitlines(), 1) if line.endswith(".len")]
     cases = (("ownership_exchange.qq", []), ("stale.qq", [("E130", i) for i in lines]),
              ("conflicts.qq", sorted(conflicts)), ("returned.qq", [("E130", i) for i in reads]))
+    drops = [("E105", i) for i, line in enumerate(EFFECTS.splitlines(), 1) if line.startswith("drop_")]
+    for layout, source in (("stored", EFFECTS), ("empty", EFFECTS.replace(" id uint", ""))):
+        ok, missing = f"{layout}_ok.qq", f"{layout}.qq"
+        (tmp / ok).write_text(source, encoding="utf-8")
+        (tmp / missing).write_text(source.replace(" uses mem:", ":"), encoding="utf-8")
+        cases += ((ok, []), (missing, drops))
     for name, expected in cases:
         cmd = [str(compiler), "check", "--no-cache", "--json", "--library", "--safety-cfg-cutover", name]
         rc, out, err, expired = run_cmd(cmd, 60, tmp)
@@ -416,6 +439,8 @@ def check_exchange(tmp, compiler):
                                  if line.startswith(("replace<T>(", "pkg replace<T>(")))
             diagnostics = [d for d in diagnostics if d["code"] != "E130" or
                            (Path(d["file"]).name, d["line"]) not in transfers]
+        if expected == drops and any(d["level"] != "error" or not d["msg"].endswith(": mem") for d in diagnostics):
+            raise ValueError(f"{cmd} expected errors for undeclared mem {diagnostics}")
         actual = sorted((d["code"], d["line"]) for d in diagnostics)
         if actual != expected or any(Path(d["file"]).name != name for d in diagnostics):
             raise ValueError(f"{cmd} unexpected diagnostics {diagnostics}")
