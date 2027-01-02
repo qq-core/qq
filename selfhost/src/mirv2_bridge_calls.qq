@@ -11,7 +11,7 @@ import mirv2_bridge_borrow: Root
 
 pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
  f=&sm.fns[fid]
- if (f.recv!=NO)!=method||f.req_n!=0||f.ens_n!=0||f.is_test: return false
+ if (f.recv!=NO)!=method||f.req_n!=0||f.ens_n!=0: return false
  if f.fallible&&!mirv2_bridge_error.prepared(sm,*f): return false
  if f.cap_n!=0||f.has_trust||f.has_arena_trust||f.intrinsic!=.ordinary: return false
  !drop_plan.fn_has_drops(sm,fid)||owners&&mirv2_bridge_static_close.eligible(sm,fid)

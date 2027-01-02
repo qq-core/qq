@@ -1,29 +1,46 @@
 /// Keep command flags and artifact verification out of the C11 emitter.
 enum Route: ordinary,strict_c11,direct
 
+pkg build_flags(fl const *main.Flags) bool uses io:
+ if !fl.has_tgt:
+  io.eprintln("qq build --mir requires an explicit target, use -t native to link the C11 output")
+  return false
+ fl.release||mir_bridge.release_ok(fl.target)
+
+pkg test_flags(fl const *main.Flags) bool uses io alloc mem:
+ if !fl.has_tgt||fl.target!="native": return cli_test_output.reject("qq test --mir requires -t native")
+ if fl.diff||fl.doc_tests||fl.coverage.enabled||fl.interleave!=0:
+  return cli_test_output.reject("qq test --mir does not support --diff, --trace, --doc, --coverage or --interleave")
+ if fl.debug.symbols()||fl.unchecked||fl.freestanding:
+  return cli_test_output.reject("qq test --mir does not support --debug, --unchecked or --freestanding")
+ true
+
 _route(fl const *main.Flags,cmd str) Route:
  if cmd!="build": return .ordinary
  if fl.mir&&mirv2_c11_program.handles(fl.target): return .strict_c11
  if !fl.mir&&!fl.verify_out&&fl.receipt.len==0: return .ordinary
  if receipt.can_verify(fl.target): .direct else: .ordinary
 
-_write(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,out str,selected *uint) int uses alloc mem io sync state:
- use code=cgen.program(sm,sm.main_fn,fl.release,false,false,fl.target=="native",fl.debug,strict_mir=selected)
- if code.source.len==0:
-  io.eprintln("qq build: the MIR C11 path cannot compile this program yet")
+pkg emit_c(sp *pool.Pool,sm *tys.Sema,entry uint,tgt,opt str,release,is_test,unchecked bool,out str,
+ dirs,libs const []str,groups const []pkg_link_stage.SourceGroup,stage_root str,opts trap_table.Options,
+ cpu str,strict_mir ?*uint,trace,reuse,test_or_run bool,coverage ?const *cli_cov.Plan=none) int uses alloc mem io sync state:
+ use code=cgen.program(sm,entry,release,is_test,unchecked,tgt=="native",opts,trace,coverage,strict_mir)
+ if strict_mir!=none&&code.source.len==0:
+  if is_test: io.eprintln("qq test: the MIR C11 path cannot compile this test group yet")
+  else: io.eprintln("qq build: the MIR C11 path cannot compile this program yet")
   return 1
- if fl.target=="native":
-  return c_link.native(sp,&code,out,fl.opt,source_path.on_macos(),source_path.on_windows(),
-   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,false,false,fl.release,sm,
-   fl.codegen.flag)
- if cli_aux.write_file_out(out,code.source,false): 0 else: 1
+ if tgt=="c11": return if cli_aux.write_file_out(out,code.source,false): 0 else: 1
+ return c_link.native(sp,&code,out,opt,source_path.on_macos(),source_path.on_windows(),dirs,libs,groups,stage_root,
+  trace||coverage!=none,opts.symbols(),release,sm,cpu,test_or_run=test_or_run,reuse=reuse)
 
 /// Only the ordinary route can fall through to the caller's default emitter.
 pkg build(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,cmd,out str,selected *uint,
  link const *pkg_link.Direct) ?int uses io alloc mem sync state:
  match _route(fl,cmd):
   .ordinary: none
-  .strict_c11: _write(sp,sm,fl,out,selected)
+  .strict_c11:
+   emit_c(sp,sm,sm.main_fn,fl.target,fl.opt,fl.release,false,false,out,fl.link_dirs[..],fl.link_libs[..],
+    fl.link_groups[..],fl.link_stage_root,fl.debug,fl.codegen.flag,selected,false,false,false)
   .direct:
    receipt.build_direct(sp,sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
     fl.exports[..],fl.simd,fl.debug,if fl.mir: selected else: none,fl.link_libs[..],link)

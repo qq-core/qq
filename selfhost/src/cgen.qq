@@ -121,7 +121,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  exports ?const *Vec<uint> =none,coverage ?const *cli_cov.Plan=none,
  bare bool=false,wide_mmio ?*SourceLoc=none,layout ?*mod_cache_c_layout.Plan=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
- if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
+ if strict_mir!=none&&(library!=none||profile||coverage!=none): return ""
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
  callbacks = vec.new<uint>()

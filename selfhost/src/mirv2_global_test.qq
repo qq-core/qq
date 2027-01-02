@@ -5,6 +5,16 @@ import mir2/storage: Storage
 import mir2/types
 import mir2/verify
 
+test "strict C11 selects test roots instead of the application entry":
+ src="add(x uint) uint: x+1\nmain() int: 17\ntest \"first\": assert(add(41)==42)\ntest \"second\": assert(add(4)==5)\n"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="cases_test.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ selected=0 as uint
+ code=cgen.emit_c_ex(&sm,ast.NO,false,true,false,strict_mir=&selected)
+ assert(selected==3&&str.contains(code,"/* MirV2 */"))
+ assert(str.contains(code,"if(idx<0||idx==1)"))
+
 test "a table value gets one local root and C11 rechecks its source before writing":
  src=r"const KEYS i16[3]=[10,42,30]
 main() int:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run strict MIR C11 bodies and compare their results with the ordinary C11 path."""
 import argparse
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -374,6 +375,36 @@ def check_reject(qq, work, flags):
             raise ValueError(f"strict C11 did not preserve existing output and receipt: {rejected.stderr!r}")
 
 
+def check_test_groups(qq, work, flags):
+    fixture = work / "selected_test.qq"
+    fixture.write_text("""add(x uint) uint: x+1
+main() int: 17
+test "number first": assert(add(41)==42)
+test "number second": assert(add(4)==9)
+packed struct Box: value int
+pick(n int) int:
+ box=Box{n}
+ box.value
+test "packed value": assert(pick(7)==7)
+""", encoding="utf-8")
+    command = (qq, "test", *flags, "-t", "native", "--json", "--timings", fixture)
+    cases = [("number first", True), ("number second", False), ("packed value", True)]
+    for options, expected, counts in (
+        ((), cases, []),
+        (("--mir", "-k", "first"), cases[:1], [b"2"]),
+        (("--mir", "-k", "number"), cases[:2], [b"3"]),
+        (("--mir",), [(name, False) for name, _ in cases], [b"0"]),
+    ):
+        result = call(*command, *options)
+        data = json.loads(result.stdout)
+        actual = [(item["name"], item["ok"]) for item in data["cases"]]
+        failed = sum(not ok for _, ok in expected)
+        selected = re.findall(rb"^mir: (\d+) functions$", result.stderr, re.M)
+        if (result.returncode != int(failed > 0) or data["failed"] != failed or actual != expected
+                or selected != counts or (b"cannot compile this test group" in result.stderr) != (counts == [b"0"])):
+            raise ValueError(f"native test selection {options} gave {result!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -410,6 +441,7 @@ main() int uses io panic:
                 check_program(args.qq.resolve(), args.cc, work, f"record_propagate_{value}",
                               record_propagation_source(value), status, 3, flags, error_tag=tag)
             check_reject(args.qq.resolve(), work, flags)
+            check_test_groups(args.qq.resolve(), work, flags)
     print("Strict MIR C11 agrees with ordinary C11 and preserves output on rejection")
 
 
