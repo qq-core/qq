@@ -175,7 +175,8 @@ _skip_empty(tail str) str:
    i+=2
    while i<tail.len&&tail[i]!='\n': i++
    continue
-  if i+1<tail.len&&tail[i]=='/'&&tail[i+1]=='*':
+  // SQLite needs a third byte to recognize a block comment.
+  if i+2<tail.len&&tail[i]=='/'&&tail[i+1]=='*':
    i+=2
    while i+1<tail.len&&!(tail[i]=='*'&&tail[i+1]=='/'): i++
    if i+1>=tail.len: return ""

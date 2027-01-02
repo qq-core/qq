@@ -248,7 +248,9 @@ main() i32 uses alloc io:
  if _reject("SELECT ?1")!="bad_args": return 12
  if _reject("SELECT 1\x00")!="bad_sql"||_reject("SELECT 1; SELECT 2")!="bad_sql": return 13
  if _reject("SELECT 7; -- trailing comment")!="success": return 14
- if _reject("SELECT 7; /* trailing comment */")!="success"||_reject("SELECT 7; /*")!="success": return 15
+ comment="SELECT 7; /*x"
+ if _reject("SELECT 7; /* trailing comment */")!="success"||_reject(comment)!="success": return 15
+ if _read_failure(comment[..comment.len-1])!="bad_sql": return 61
  if _reject("SELECT 7;\x0c")!="success"||_reject("SELECT 7; /* comment */\x0c")!="success": return 16
  if _reject("SELECT 7; -- x\rSELECT 8")!="success": return 17
  if _reject("SELECT 7; -- x\nSELECT 8")!="bad_sql": return 18
