@@ -1,104 +1,175 @@
-/// X.501 distinguished-name comparison for X.509 path construction.
+/// Address syntax and X.501 distinguished-name comparison for X.509 paths.
 
 import std/str
 import std/_tls_der
-import std/_tls_constraints as nc
+import std/_ip
+import std/unicode
+import std/_tls_prep as prep
+
+// Class 2 is a DNS letter, digit or hyphen. Class 1 adds the remaining RFC 5322 atext bytes.
+const _MAIL_CHAR byte[256]=[
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,1,0,1,1,1,1,1,0,0,1,1,0,2,0,1,2,2,2,2,2,2,2,2,2,2,0,0,0,1,0,1,
+ 0,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,0,0,0,1,1,
+ 1,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,1,1,1,1,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+]
+ldh(c byte) bool: _MAIL_CHAR[c as uint]==2
+
+pkg valid_dns(s str,wild bool) bool:
+ if s.len>0&&s[s.len-1]=='.': s=s[..s.len-1]
+ if s.len==0||s.len>253: return false
+ start=if wild&&s.len>2&&s[0]=='*'&&s[1]=='.': 2 else: 0
+ label=start
+ for i in start..s.len:
+  c=s[i]
+  if ldh(c): continue
+  if c!='.'||i==label||i-label>63||s[label]=='-'||s[i-1]=='-': return false
+  label=i+1
+ (start==0||label>start)&&label<s.len&&s.len-label<=63&&s[label]!='-'&&s[s.len-1]!='-'
+
+// Address literals are valid mail hosts but never match DNS subtrees.
+_mail_domain(host str) bool:
+ if host[0]!='[': return host[host.len-1]!='.'&&valid_dns(host,false)
+ if host[host.len-1]!=']': return false
+ ip byte[16]
+ if host.len>7&&str.eq_ignore_ascii(host[1..6],"IPv6:"):
+  return _ip.parse(host[6..host.len-1],&ip)==16
+ _ip.parse(host[1..host.len-1],&ip)==4
+
+pkg const EMAIL_OID="\x2a\x86\x48\x86\xf7\x0d\x01\x09\x01"
+// RFC 5280 Appendix A allows an extra byte for the legacy emailAddress attribute.
+pkg const EMAIL_ATTRIBUTE_LIMIT=255
+pkg const SMTP_LIMIT=254
+
+// RFC 5321 §4.1.2. A quoted local part may contain spaces and @.
+// RFC 8398 reserves the UTF-8 form for non-ASCII local parts.
+pkg mail_host(s str,limit uint=SMTP_LIMIT,utf8 bool=false) ?str:
+ if s.len<3||s.len>limit: return none
+ nonascii=false
+ i=0
+ if s[0]=='"':
+  i=1
+  while i<s.len:
+   c=s[i];i++
+   if c=='"': break
+   if c=='\\':
+    if i==s.len||s[i]<0x20||s[i]>0x7e: return none
+    i++
+   elif c>=128: nonascii=true
+   elif c<0x20||c==0x7f: return none
+ else:
+  while i<s.len:
+   c=s[i]
+   if _MAIL_CHAR[c as uint]==0:
+    if c=='@': break
+    if c>=128: nonascii=true
+    elif c!='.'||i==0||s[i-1]=='.': return none
+   i++
+  if i==0||s[i-1]=='.': return none
+ if i>64||i+1>=s.len||s[i]!='@'||nonascii!=utf8: return none
+ // Validate both quoted and unquoted local parts without normalizing or case folding.
+ if utf8:
+  j=0
+  while j<i:
+   cp=(unicode.next(s,&j) !badutf8: return none)?
+   if 0x80<=cp&&cp<=0x9f||cp==0xfeff: return none
+ host=s[i+1..]
+ if !utf8&&!_mail_domain(host): return none
+ host
 
 _ci_directory_oid(oid str) bool:
  if oid.len==3&&oid[0]==0x55&&oid[1]==0x04:
-  return oid[2] in 3,4,5,6,7,8,9,10,11,12,13,15,17,41,42,43,44,65
+  return oid[2] in 3,4,5,6,7,8,9,10,11,12,13,15,17,41,42,43,44,46,65
  oid=="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x01"
 
+// RFC 5280 Appendix A assigns PrintableString to serialNumber, countryName
+// and dnQualifier. Only the first two have a length restriction there.
+_directory_value(oid str,t _tls_der.Tlv) bool:
+ n=t.end-t.head
+ if n==0: return false
+ if oid.len==3:
+  if oid[2]==5: return t.tag==0x13&&n<=64
+  if oid[2]==6: return t.tag==0x13&&n==2
+  if oid[2]==46: return t.tag==0x13
+ t.tag in 0x0c,0x13,0x14,0x1c,0x1e
+
 const _DOMAIN_OID="\x09\x92\x26\x89\x93\xf2\x2c\x64\x01\x19"
-_ci_ia5_oid(oid str) bool: oid==_DOMAIN_OID||oid==nc.EMAIL_OID
+_ci_ia5_oid(oid str) bool: oid==_DOMAIN_OID||oid==EMAIL_OID
 
 _ia5_valid(s str,t _tls_der.Tlv,domain bool) bool:
  if t.tag!=0x16||t.head==t.end: return false
- if !domain: return nc.mail_host(s[t.head..t.end],nc.EMAIL_ATTRIBUTE_LIMIT)!=none
+ if !domain: return mail_host(s[t.head..t.end],EMAIL_ATTRIBUTE_LIMIT)!=none
  if t.end-t.head>63||s[t.head]=='-'||s[t.end-1]=='-': return false
  for i in t.head..t.end:
-  if !nc.ldh(s[i]): return false
+  if !ldh(s[i]): return false
  true
 
-// Nonidentical DirectoryStrings compare only in the bounded ASCII subset.
-struct _Text: data str,width uint
+// Most attributes use the fixed five-byte DER encoding of a 2.5.4 OID.
+// Check the header here. The certificate parser also validates the OID contents.
+_attribute_oid(s str,at _tls_der.Tlv) ?_tls_der.Tlv:
+ p=at.head
+ if at.end-p>=5&&s[p]==6&&s[p+1]==3: return _tls_der.Tlv{tag=6 head=p+2 end=p+5}
+ oid=_tls_der.read_tlv(s,p,at.end)?
+ if oid.tag!=6: return none
+ oid
 
-_text(s str,t _tls_der.Tlv) ?_Text:
- width=if t.tag==0x1e: 2 elif t.tag==0x1c: 4 else: 1
- size=t.end-t.head
- if size>1024*width||size%width!=0: return none
- _Text{data=s[t.head..t.end] =width}
+// Printable ASCII has no combining marks. Compare one space-delimited word at a time.
+_words(a,b str) bool:
+ i=0;j=0
+ while true:
+  while i<a.len&&a[i]==' ': i++
+  while j<b.len&&b[j]==' ': j++
+  if i==a.len||j==b.len: return i==a.len&&j==b.len
+  start=i
+  while i<a.len&&a[i]!=' ': i++
+  n=i-start
+  if n>b.len-j||j+n<b.len&&b[j+n]!=' '||!str.eq_ignore_ascii(a[start..i],b[j..j+n]): return false
+  j+=n
 
-// Skip outer spaces and return one space for an internal run. Zero marks the end.
-_Text.next(cursor *uint) ?byte:
- start=*cursor
- pos=start
- while pos<data.len:
-  c=data[pos]
-  if width>1:
-   if c!=0||width==4&&(data[pos+1]!=0||data[pos+2]!=0): return none
-   c=data[pos+width-1]
-  if c<0x20||c>0x7e: return none
-  if c==' ' {pos+=width;continue}
-  if start>0&&pos!=start {*cursor=pos;return ' '}
-  *cursor=pos+width
-  if 'A'<=c&&c<='Z': return c+32
-  return c
- 0
-
-_attr_equal(a,b str,at,bt _tls_der.Tlv) bool:
- aa=_tls_der.read_tlv(a,at.head,at.end) else return false
- ba=_tls_der.read_tlv(b,bt.head,bt.end) else return false
- if aa.tag!=6||ba.tag!=6||a[aa.head..aa.end]!=b[ba.head..ba.end]: return false
+// A nonidentical value outside the supported matching rules is indeterminate.
+_attr_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
+ aa=_attribute_oid(a,at) else return false
+ n=aa.end-at.head
+ if n>bt.end-bt.head: return false
+ end=bt.head+n
+ if a[at.head..aa.end]!=b[bt.head..end]: return false
  av=_tls_der.read_tlv(a,aa.end,at.end) else return false
- bv=_tls_der.read_tlv(b,ba.end,bt.end) else return false
+ bv=_tls_der.read_tlv(b,end,bt.end) else return false
  if av.end!=at.end||bv.end!=bt.end: return false
  oid=a[aa.head..aa.end]
  if _ci_ia5_oid(oid):
   domain=oid==_DOMAIN_OID
   if !_ia5_valid(a,av,domain)||!_ia5_valid(b,bv,domain): return false
   return str.eq_ignore_ascii(a[av.head..av.end],b[bv.head..bv.end])
- if !_ci_directory_oid(oid): return a[aa.end..av.end]==b[ba.end..bv.end]
- if oid=="\x55\x04\x06"&&(av.end-av.head!=2||bv.end-bv.head!=2): return false
- if oid=="\x55\x04\x05"&&(av.end-av.head==0||av.end-av.head>64||bv.end-bv.head==0||bv.end-bv.head>64): return false
- allowed=false
- if oid=="\x55\x04\x05"||oid=="\x55\x04\x06": allowed=av.tag==0x13&&bv.tag==0x13
- else: allowed=(av.tag in 0x0c,0x13,0x14,0x1c,0x1e)&&(bv.tag in 0x0c,0x13,0x14,0x1c,0x1e)
- if !allowed: return false
- if a[aa.end..av.end]==b[ba.end..bv.end]: return true
- x=_text(a,av) else return false
- y=_text(b,bv) else return false
- // Identical spacing needs no folding. Different string tags still require ASCII.
- if x.width==1&&y.width==1&&str.eq_ignore_ascii(x.data,y.data):
-  for i..x.data.len: if x.data[i]<0x20||x.data[i]>0x7e: return false
-  return true
- i=0
- j=0
- while true:
-  left=x.next(&i) else return false
-  right=y.next(&j) else return false
-  if left!=right: return false
-  if left==0: return true
+ if !_ci_directory_oid(oid):
+  if a[aa.end..av.end]==b[end..bv.end]: return true
+  return none
+ if !_directory_value(oid,av)||!_directory_value(oid,bv): return false
+ x=a[av.head..av.end];y=b[bv.head..bv.end]
+ if av.tag in 0x1c,0x1e||bv.tag in 0x1c,0x1e: return prep.equal(x,y,av.tag,bv.tag)
+ if av.tag==0x14&&bv.tag==0x14&&x==y: return true
+ if av.tag!=0x13&&unicode.ascii_end(x,0)<x.len||bv.tag!=0x13&&unicode.ascii_end(y,0)<y.len:
+  return prep.equal(x,y,av.tag,bv.tag)
+ if x.len>prep.MAX_CHARS||y.len>prep.MAX_CHARS: return none
+ _words(x,y)
 
 _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
  if at.tag!=0x30: return false
- oid=_tls_der.read_tlv(s,at.head,at.end) else return false
- if oid.tag!=6: return false
+ oid=_attribute_oid(s,at) else return false
  raw=s[oid.head..oid.end]
- // A recognized attribute identifier already has a canonical encoding.
  directory=_ci_directory_oid(raw)
- if !directory&&!_tls_der.valid_oid_contents(s,oid.head,oid.end): return false
+ if !directory&&!_tls_der.valid_oid_contents(raw,0,raw.len): return false
  value=_tls_der.read_tlv(s,oid.end,at.end) else return false
  if value.end!=at.end: return false
  // Count the attribute sequence and its OID before walking the value.
  if !_tls_der.count_nodes(nodes,2): return false
  if !_tls_der.valid_subtree(s,value,depth+3,nodes): return false
  if directory:
-  n=value.end-value.head
-  if n==0: return false
-  if raw=="\x55\x04\x06": return value.tag==0x13&&n==2
-  if raw=="\x55\x04\x05": return value.tag==0x13&&n<=64
-  if !(value.tag in 0x0c,0x13,0x14,0x1c,0x1e): return false
+  if !_directory_value(raw,value): return false
   if value.tag==0x14:
    for i in value.head..value.end: if s[i]<0x20||s[i]==0x7f: return false
   elif value.tag==0x1e:
@@ -115,7 +186,7 @@ _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
     i+=4
   elif value.tag==0x0c:
    for i in value.head..value.end: if s[i]<0x20||s[i]==0x7f: return false
-  true
+  return true
  if _ci_ia5_oid(raw):
   domain=raw==_DOMAIN_OID
   return _ia5_valid(s,value,domain)
@@ -147,14 +218,20 @@ valid_name(s str,t _tls_der.Tlv,allow_empty bool) bool:
  nodes=0
  name_subtree(s,t,allow_empty,0,&nodes)
 
+// The directoryName choice explicitly wraps one complete Name.
+pkg directory(s str,n _tls_der.Tlv) bool:
+ t=_tls_der.read_tlv(s,n.head,n.end) else return false
+ t.end==n.end&&valid_name(s,t,true)
+
 // Most RDNs contain just one attribute. Keep the set matching scratch off that path.
-_rdn_equal(a,b str,at,bt _tls_der.Tlv) bool:
+_rdn_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
  if at.tag!=0x31||bt.tag!=0x31: return false
  x=_tls_der.read_tlv(a,at.head,at.end) else return false
  y=_tls_der.read_tlv(b,bt.head,bt.end) else return false
  if x.tag!=0x30||y.tag!=0x30: return false
  if x.end==at.end||y.end==bt.end:
-  return x.end==at.end&&y.end==bt.end&&_attr_equal(a,b,x,y)
+  if x.end!=at.end||y.end!=bt.end: return false
+  return _attr_equal(a,b,x,y)
  _multi_equal(a,b,x,y,at.end,bt.end)
 
 _attributes(s str,first _tls_der.Tlv,end uint,out []_tls_der.Tlv) ?uint:
@@ -168,42 +245,75 @@ _attributes(s str,first _tls_der.Tlv,end uint,out []_tls_der.Tlv) ?uint:
  n
 
 // Nonidentical encodings can sort differently. Match each attribute exactly once.
-_multi_equal(a,b str,x,y _tls_der.Tlv,a_end,b_end uint) bool:
+_multi_equal(a,b str,x,y _tls_der.Tlv,a_end,b_end uint) ?bool uses alloc:
  av _tls_der.Tlv[64];bv _tls_der.Tlv[64];used bool[64]
- na=_attributes(a,x,a_end,av[..]) else return false
- nb=_attributes(b,y,b_end,bv[..]) else return false
+ na=_attributes(a,x,a_end,av[..])?
+ nb=_attributes(b,y,b_end,bv[..])?
  if na!=nb: return false
+ unresolved=false
  for i..na:
-  found=false
+  found=false;unknown=false
   for j..nb:
-   if !used[j]&&_attr_equal(a,b,av[i],bv[j]) {used[j]=true;found=true;break}
-  if !found: return false
+   if used[j]: continue
+   if same=_attr_equal(a,b,av[i],bv[j]):
+    if same {used[j]=true;found=true;break}
+   else: unknown=true
+  if !found:
+   if !unknown: return false
+   unresolved=true
+ if unresolved: return none
  true
 
-_equal(a,b str,deep bool) bool:
- if !deep&&a==b: return true
+// Byte equality alone cannot establish that stored text has a comparison key.
+// An all-ASCII encoding without BMPString or UniversalString tags always does.
+_plain(s str) bool:
+ unicode.ascii_end(s,0)==s.len&&str.index_of_byte(s,0x1c)==none&&str.index_of_byte(s,0x1e)==none
+
+// An identical RDN needs no set matching or scratch space for permutations.
+// Compare each stored value with itself to rule out undefined preparations.
+_identical(s str,rdn _tls_der.Tlv) bool uses alloc:
+ if _plain(s[rdn.head..rdn.end]): return true
+ p=rdn.head
+ while p<rdn.end:
+  item=_tls_der.read_tlv(s,p,rdn.end) else return false
+  yes=_attr_equal(s,s,item,item) else return false
+  if !yes: return false
+  p=item.end
+ true
+
+_equal(a,b str,deep bool,prefix bool=false,exclude bool=false) bool uses alloc:
+ if !deep&&a==b&&(exclude||_plain(a)): return true
  ar=_tls_der.read_tlv(a,0,a.len) else return false
  br=_tls_der.read_tlv(b,0,b.len) else return false
  if ar.tag!=0x30||br.tag!=0x30||ar.end!=a.len||br.end!=b.len: return false
  if deep:
   if !valid_name(a,ar,true)||!valid_name(b,br,true): return false
-  if a==b: return true
+  if a==b&&_plain(a): return true
  ap=ar.head;bp=br.head
  while ap<ar.end&&bp<br.end:
   x=_tls_der.read_tlv(a,ap,ar.end) else return false
   y=_tls_der.read_tlv(b,bp,br.end) else return false
-  if !_rdn_equal(a,b,x,y): return false
+  if a[ap..x.end]==b[bp..y.end]:
+   if !exclude&&!_identical(a,x): return false
+  else:
+   if same=_rdn_equal(a,b,x,y):
+    if !same: return false
+   elif !exclude: return false
   ap=x.end;bp=y.end
- ap==ar.end&&bp==br.end
+ bp==br.end&&(prefix||ap==ar.end)
+
+// RFC 5280 §7.1 compares whole RDNs in order and allows extra trailing RDNs.
+// An indeterminate comparison cannot grant permission or rule out an exclusion.
+pkg within(subject,base str,exclude bool) bool uses alloc: _equal(subject,base,false,true,exclude)
 
 /// Compares complete DER Names using their X.501 attribute matching rules.
-equal(a,b str) bool: _equal(a,b,true)
+equal(a,b str) bool uses alloc: _equal(a,b,true)
 /// Compares Name fields borrowed from certificates that passed complete DER validation.
-equal_parsed(a,b str) bool: _equal(a,b,false)
+equal_parsed(a,b str) bool uses alloc: _equal(a,b,false)
 
 // Compare against a parsed issuer before spending a full DER walk on an unrelated root.
 // A match is provisional until parse_anchor validates the entire certificate.
-pkg may_match_issuer(issuer,subject str) bool: _equal(issuer,subject,false)
+pkg may_match_issuer(issuer,subject str) bool uses alloc: _equal(issuer,subject,false)
 
 test "Name attribute values share the enclosing DER depth limit":
  for levels in [21,22]:
@@ -239,6 +349,8 @@ test "X.501 name matching accepts equivalent ASCII DirectoryString encodings":
  assert(equal(multi,equivalent)&&equal(equivalent,multi))
  assert(!equal(multi,ca_printable)&&!equal(ca_printable,multi))
  assert(!equal(multi,reordered))
+ assert(within(reordered,ca_utf8,false)&&!within(ca_utf8,reordered,false))
+ assert(within(equivalent,multi,false)&&!within(multi,ca_printable,true))
  duplicate="\x30\x16\x31\x14\x30\x08\x06\x03\x55\x04\x03\x13\x01x\x30\x08\x06\x03\x55\x04\x03\x13\x01x"
  mixed="\x30\x16\x31\x14\x30\x08\x06\x03\x55\x04\x03\x13\x01x\x30\x08\x06\x03\x55\x04\x03\x13\x01y"
  assert(equal(duplicate,duplicate))
@@ -256,6 +368,14 @@ test "X.501 name matching accepts equivalent ASCII DirectoryString encodings":
  if bad=_tls_der.read_tlv(bad_order,0,bad_order.len): assert(!valid_name(bad_order,bad,true))
  else: assert(false)
 
+test "dnQualifier uses caseIgnoreMatch and requires PrintableString":
+ ca="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x2e\x13\x02CA"
+ folded="\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x2e\x13\x03 ca"
+ other="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x2e\x13\x02CB"
+ utf8="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x2e\x0c\x02CA"
+ assert(equal(ca,folded)&&within(folded,ca,false))
+ assert(!within(other,ca,true)&&!equal(utf8,utf8))
+
 test "X.501 folding checks every high byte of a wide character":
  ascii="\x30\x0c\x31\x0a\x30\x08\x06\x03\x55\x04\x03\x0c\x01a"
  bmp="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x1e\x02\x00A"
@@ -265,7 +385,10 @@ test "X.501 folding checks every high byte of a wide character":
  letter="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x1e\x02\x01A"
  other="\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x1c\x04\x00\x00\x01A"
  plane="\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x1c\x04\x00\x01\x00A"
- assert(equal(letter,letter)&&equal(other,other)&&equal(plane,plane))
+ assert(equal(letter,letter)&&equal(other,other)&&!equal(plane,plane))
+ // U+10041 was unassigned in Unicode 3.2. U+10441 is a Deseret letter.
+ deseret="\x30\x0f\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x1c\x04\x00\x01\x04A"
+ assert(equal(deseret,deseret)&&!equal(deseret,ascii))
  assert(!equal(letter,ascii)&&!equal(ascii,other)&&!equal(plane,ascii))
 
 test "domain components allow a single DNS label and mail local parts allow underscores":
@@ -282,4 +405,26 @@ test "legacy emailAddress permits 255 bytes":
  for n in 254..257:
   t=_tls_der.Tlv{tag=0x16 head=0 end=n}
   assert(_ia5_valid(addr.as_str(),t,false)==(n<=255))
-  assert((nc.mail_host(addr.as_str()[..n])!=none)==(n<=254))
+  assert((mail_host(addr.as_str()[..n])!=none)==(n<=254))
+
+test "a multi-valued RDN distinguishes folded, different and indeterminate attributes":
+ base="\x30\x1d\x31\x1b\x30\x09\x06\x03\x55\x04\x03\x0c\x02\xc3\xa9\x30\x0e\x06\x03\x55\x04\x0b\x0c\x07Support"
+ other="\x30\x1d\x31\x1b\x30\x09\x06\x03\x55\x04\x03\x0c\x02\xc3\x89\x30\x0e\x06\x03\x55\x04\x0b\x0c\x07Finance"
+ folded="\x30\x1d\x31\x1b\x30\x09\x06\x03\x55\x04\x03\x0c\x02\xc3\x89\x30\x0e\x06\x03\x55\x04\x0b\x0c\x07Support"
+ assert(!within(other,base,true)&&!within(base,other,true))
+ assert(within(folded,base,true)&&within(folded,base,false))
+ // U+0221 was unassigned in Unicode 3.2.
+ unknown="\x30\x1d\x31\x1b\x30\x09\x06\x03\x55\x04\x03\x0c\x02\xc8\xa1\x30\x0e\x06\x03\x55\x04\x0b\x0c\x07Support"
+ assert(within(unknown,base,true)&&!within(unknown,base,false))
+ assert(!equal(unknown,unknown)&&!within(unknown,unknown,false)&&within(unknown,unknown,true))
+ // Identical BMPString bytes can also encode U+0221 without any high bytes.
+ wide="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x1e\x02\x02!"
+ assert(!equal(wide,wide)&&!within(wide,wide,false)&&within(wide,wide,true))
+
+test "identical multi-valued RDNs need no permutation scratch":
+ // Each attribute contains a distinct two-byte UTF-8 value in DER order.
+ use name=str.buf_from("\x30\x82\x02\xcf\x31\x82\x02\xcb")
+ for i..65:
+  name.push("\x30\x09\x06\x03\x55\x04\x03\x0c\x02")
+  unicode.push(&name,0xc0+i)?
+ assert(equal(name.as_str(),name.as_str()))

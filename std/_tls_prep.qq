@@ -1,0 +1,84 @@
+/// RFC 5280 §7.1 and RFC 4518 caseIgnoreMatch for DirectoryString values.
+import std/str
+import std/unicode
+import std/_tls_prep_data as data
+import std/_tls_prep_text as text
+
+// Bound input by scalar count, including characters removed by mapping.
+pkg const MAX_CHARS=1024
+
+// A space followed by a combining mark is part of the text. Only the other
+// spaces collapse. The padding is the same for empty and all-space values.
+_spaces(s str,out *str.Buf) bool uses alloc:
+ out.push_byte(' ')
+ i=0;pending=false
+ while i<s.len:
+  start=i
+  cp=(unicode.next(s,&i) !badutf8: return false) else return false
+  if cp==' ':
+   next=i
+   c=(unicode.next(s,&next) !badutf8: return false) else break
+   if !data.mark(c):
+    pending=true
+    continue
+  if pending&&out.len>1: out.push("  ")
+  pending=false
+  out.push(s[start..i])
+ out.push_byte(' ')
+ true
+
+// The table applies Unicode 3.2 case folding and NFKC per scalar. The final
+// NFC pass orders and composes across boundaries between successive mappings.
+_map(s str,tag byte,out *str.Buf,check_only bool) bool uses alloc:
+ width=if tag==0x1e: 2 elif tag==0x1c: 4 else: 1
+ limit=if tag==0x0c: 4*MAX_CHARS else: MAX_CHARS*width
+ if s.len>limit||s.len%width!=0: return false
+ if !check_only: out.reserve(s.len)
+ i=0;count=0
+ while i<s.len:
+  if count==MAX_CHARS: return false
+  count++
+  cp=0
+  if tag==0x0c:
+   cp=(unicode.next(s,&i) !badutf8: return false) else return false
+  else:
+   // There is no standard Unicode mapping for non-ASCII TeletexString.
+   if width==1&&s[i]>=128: return false
+   for _..width {cp=(cp<<8)|(s[i] as uint);i++}
+  value=data.mapped(cp) else return false
+  if check_only||value==0: continue
+  if 0xd800<=value&&value<=0xdfff: out.push(text.expansion(value-0xd800))
+  else: unicode.push(out,value) !badscalar: return false
+ true
+
+pkg key(s str,tag byte,out *str.Buf) bool uses alloc:
+ use mapped=str.buf_new()
+ if !_map(s,tag,&mapped,false): return false
+ use norm=unicode.nfc(mapped.as_str()) !badutf8: return false
+ out.reserve(norm.len+2)
+ _spaces(norm.as_str(),out)
+
+pkg equal(a,b str,ta,tb byte) ?bool uses alloc:
+ use left=str.buf_new()
+ // Identical values still have to pass stored-value checks. The mapping table
+ // already excludes every scalar with a prohibited normalized replacement.
+ if ta==tb&&a==b:
+  if !_map(a,ta,&left,true): return none
+  return true
+ if !key(a,ta,&left): return none
+ use right=str.buf_new()
+ if !key(b,tb,&right): return none
+ left.as_str()==right.as_str()
+
+test "directory values use stored Unicode 3.2 mappings and compose across scalar boundaries":
+ for pair in [(" E\xcc\x81 ","é"),("Straße","STRASSE"),("a\xc2\xadb","ab"),("a\xc2\xa0 b","a b"),("ﬃ","ffi"),("Ａ","a")]:
+  assert(equal(pair.0,pair.1,12,12)?)
+ assert(equal("a\xe2\x80\x8b","a",12,19)?)
+ assert(equal("\x00\xc9","é",30,12)?)
+ assert(equal("😀","x",12,12)==none)
+ assert(equal("\xc9","é",20,12)==none)
+
+test "a marked space survives compression":
+ assert(!equal("a \xcc\x81","a\xcc\x81",12,12)?)
+ assert(!equal("a  \xcc\x81","a \xcc\x81",12,12)?)
+ assert(equal("a   \xcc\x81","a  \xcc\x81",12,12)?)

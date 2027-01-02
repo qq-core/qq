@@ -59,9 +59,9 @@ _algorithm(s str,t _tls_der.Tlv,depth uint,nodes *uint) bool:
  p==t.end
 
 _general_name(s str,n _tls_der.Tlv) bool:
- if n.tag==0x82: return nc.valid_dns(s[n.head..n.end],true)
+ if n.tag==0x82: return _tls_name.valid_dns(s[n.head..n.end],true)
  if n.tag==0x87: return n.end-n.head==4||n.end-n.head==16
- if n.tag==0x81: return nc.mail_host(s[n.head..n.end])!=none
+ if n.tag==0x81: return _tls_name.mail_host(s[n.head..n.end])!=none
  if n.tag==0x86:
   if n.head==n.end: return false
   for i in n.head..n.end: if s[i]<0x21||s[i]>0x7e: return false
@@ -69,10 +69,7 @@ _general_name(s str,n _tls_der.Tlv) bool:
  if n.tag==0xa0:
   other=nc.other_name(s,n) else return false
   return _tls_der.valid_tree(s,other.1)
- if n.tag==0xa4:
-  // The certificate DER walk stops at the extension's OCTET STRING.
-  if name=_tls_der.read_tlv(s,n.head,n.end): return name.end==n.end&&_tls_name.valid_name(s,name,true)
-  false
+ if n.tag==0xa4: return _tls_name.directory(s,n)
  if n.tag==0xa3||n.tag==0xa5: return _tls_der.valid_tree(s,n)
  if n.tag==0x88: return _tls_der.valid_oid_contents(s,n.head,n.end)
  false
@@ -279,7 +276,7 @@ _dns_match(pattern,host str) bool:
 Certificate.matches_dns(host str) bool:
  if !has_san||host.len==0: return false
  h=if host[host.len-1]=='.': host[..host.len-1] else: host
- if !nc.valid_dns(h,false): return false
+ if !_tls_name.valid_dns(h,false): return false
  seq=_need_tlv(san,0,san.len) !bad_der: return false
  p=seq.head
  while p<seq.end:
@@ -355,7 +352,7 @@ test "X.509 v3 parsing, SAN matching, and chain bounds":
    !cert.matches("127.0.0.1.")&&cert.matches("2001:db8::1")&&cert.matches("2001:0db8:0:0:0:0:0:1")&&
    is_ip_host("127.0.0.1")&&!is_ip_host("127.0.0.1.")&&is_ip_host("2001:db8::1")&&
    !is_ip_host("example.test")&&cert.matches("api.example.test")&&!cert.matches("a.b.example.test")&&
-   !cert.matches("example.invalid")&&!nc.valid_dns("*.com",true)&&!nc.valid_dns("*.com.",true),
+   !cert.matches("example.invalid")&&!_tls_name.valid_dns("*.com",true)&&!_tls_name.valid_dns("*.com.",true),
    "DNS, IP, and wildcard SAN matching")
   testing.ok(!cert.matches("evilexample.test")&&!cert.matches(".example.test")&&!cert.matches("127.0.0.2")&&!cert.matches("010.0.0.1")&&!cert.matches("2001:db8::2"),"DNS suffix boundary and invalid IP literals")
   testing.ok(cert.valid_at(cert.not_before)&&cert.valid_at(cert.not_after)&&!cert.valid_at(cert.not_before-1),"inclusive certificate validity bounds")

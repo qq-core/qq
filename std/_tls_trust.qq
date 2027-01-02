@@ -45,7 +45,7 @@ _verify_signature(child,issuer _tls_x509.Certificate) bool:
 _ca_ok(c _tls_x509.Certificate,now int) bool:
  c.valid_at(now)&&c.has_basic_constraints&&c.is_ca&&(!c.has_key_usage||c.key_cert_sign)&&(!c.has_eku||c.server_auth)
 
-_step(cert _tls_x509.Certificate) uint:
+_step(cert _tls_x509.Certificate) uint uses alloc:
  (cert.is_ca&&!_tls_name.equal_parsed(cert.subject,cert.issuer)) as uint
 
 _issued_by(child,issuer _tls_x509.Certificate,below uint) bool uses alloc:

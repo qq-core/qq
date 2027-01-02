@@ -31,7 +31,7 @@ pkg unpack(msg str) flight.Plain!badcompression uses alloc:
  plain
 
 /// Parses a complete TLS 1.3 Certificate handshake into caller-owned certificate slots.
-parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint:
+parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint uses alloc:
  if msg.len<=8||msg.len>MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
  if msg[4]!=0||read_u24_be(msg,5)!=msg.len-8: return none
  pos=8
