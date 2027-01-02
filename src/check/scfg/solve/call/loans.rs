@@ -215,6 +215,7 @@ pub(in super::super) fn group_reports(cfg: &Scfg, rows: &mut Vec<Diag>, arg: imp
     let mut n = 0;
     for i in 0..rows.len() {
         let d = &rows[i];
+        if diagnostic_sites::redundant_view(cfg, rows, n, d) { continue; }
         if d.kind == DIAG_ESCAPE && rows[..n].iter().any(|r| formatted(r) && r.primary == d.origin) { continue; }
         if d.kind == DIAG_VIEW_MUT && !d.iteration_read && cfg.ops.iter().rev().scan(d.place, |key, o| {
             if root_kind(*key) != SC_ROOT_TEMP { return None; }

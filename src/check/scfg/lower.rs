@@ -176,7 +176,7 @@ impl<'a> Walker<'a> {
                 self.expr_goto(join, id);
                 if let Expr::Coalesce { rhs, .. } = *e {
                     self.block = no;
-                    let b = self.input(rhs, take);
+                    let b = self.result_input(rhs, take, false, self.view_use(Some(id)));
                     self.branch_value(out, rhs, b);
                     self.expr_goto(join, id);
                 }
@@ -382,7 +382,7 @@ impl<'a> Walker<'a> {
             }
             Stmt::DeclVar { ref name, value, .. } => keep = self.declare(id, name, value, false),
             Stmt::UseBind { ref name, value } => keep = self.declare(id, name, Some(value), true),
-            Stmt::Expr(e) => { self.expr_value(e); }
+            Stmt::Expr(e) => { self.result_input(e, false, false, Some(ViewUse::Discard)); }
             Stmt::Return(e) => self.finish(Some(id), e, false),
             Stmt::Fail(_) => self.finish(Some(id), self.c.program.arena.fail_payloads.get(&id).copied(), true),
             Stmt::Guard { cond, ref action } => {

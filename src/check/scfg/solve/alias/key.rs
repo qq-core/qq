@@ -84,3 +84,101 @@ pub(in super::super) fn expr_key(c: &Checked, cfg: &Scfg, eid: ExprId, _depth: u
     }
     u64::MAX
 }
+
+// A field read copies the containing record first. Follow that value only
+// across consecutive field selections in the same block.
+pub(in super::super) fn reported_view(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, out: &[Diag],
+) -> Option<u32> {
+    if !cfg.cutover || st.saturated || st.closed.is_empty() || out.is_empty() { return None; }
+    let index = st.current_op.checked_sub(1)? as usize;
+    let mut ops = cfg.ops.get(index..)?.iter();
+    let current = ops.next()?;
+    // A length or pointer reads the selected descriptor. It has no independent
+    // backing on the record, but its source still needs the normal read checks.
+    let member = matches!(c.expr_res.get(&ExprId(current.origin_expr)),
+        Some(ExprRes::SliceLen | ExprRes::SlicePtr));
+    let mut op = if member {
+        let prev = cfg.ops.get(index.checked_sub(1)?)?;
+        if current.flags != 0 || current.subkind != 1 || prev.block != current.block || prev.dst != current.src {
+            return None;
+        }
+        let Expr::Field { base, .. } = *c.program.arena.get_expr(ExprId(current.origin_expr)).0 else { return None };
+        if base.0 != prev.origin_expr || !is_slice_or_str_expr(c, prev.origin_expr) { return None; }
+        prev
+    } else { current };
+    while op.kind == SC_COPY && op.flags == 0 && op.subkind <= 1 {
+        if cfg.places.get(op.place as usize)?.root_kind != SC_ROOT_LOCAL { return None; }
+        if is_slice_or_str_expr(c, op.origin_expr) {
+            let key = place_key(cfg, op.place);
+            let root = root_only(key);
+            let read = if member {
+                let slot = place_key(cfg, current.place);
+                if !overlap(key, slot) || field_tag(slot) <= field_tag(key) || slot & (1 << 52) != 0 { return None; }
+                current.src
+            } else { op.place };
+            return (op.src != op.place && op.src != SC_NO && !st.is_addressed(root)
+                && inline_view(c, cfg, facts, op) && reported_field(st, key, out)
+                && write::local_copy(cfg, root)).then_some(read);
+        }
+        if op.subkind != 0 || cfg.places.get(op.dst as usize)?.root_kind != SC_ROOT_TEMP
+            || !matches!(c.types.get(expr_ty(c, op.origin_expr)?), Ty::Struct(_)) { return None; }
+        let next = ops.next()?;
+        if next.block != op.block || next.src != op.dst { return None; }
+        let (Expr::Field { base, .. }, _) = c.program.arena.exprs.get(next.origin_expr as usize)? else { return None };
+        if base.0 != op.origin_expr { return None; }
+        op = next;
+    }
+    None
+}
+
+fn inline_view(c: &Checked, cfg: &Scfg, facts: &Facts, op: &ScfgOp) -> bool {
+    let p = &cfg.places[op.place as usize];
+    if p.projection_len == 0 { return false; }
+    let start = p.projection_start as usize;
+    let Some(path) = cfg.projections.get(start..start + p.projection_len as usize) else { return false };
+    let mut id = ExprId(op.origin_expr);
+    for pr in path.iter().rev() {
+        let Some(ExprRes::FieldAccess(owner, index)) = c.expr_res.get(&id) else { return false };
+        if pr.kind != SC_PROJ_FIELD || pr.value != *index as u32 { return false; }
+        let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0 else { return false };
+        let ty = c.ty_of(base);
+        if !matches!(c.types.get(ty), Ty::Struct(s) if s == owner) || facts.moves(ty) { return false; }
+        id = base;
+    }
+    matches!(c.program.arena.get_expr(id).0, Expr::Ident(_))
+        && matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))
+        && expr_key(c, cfg, id, 0) == root_key(cfg, op.place)
+}
+
+// A complete projection identifies each enclosing loan with one of the
+// fields, including the temporary whose cleanup has already been reported.
+fn reported_field(st: &State, key: u64, out: &[Diag]) -> bool {
+    let root = root_only(key);
+    let mut exact = false;
+    let mut reported = false;
+    for &d in &st.deps {
+        if root_only(d.place) != root { continue; }
+        if (d.place | d.target) & (1 << 52) != 0 { return false; }
+        let temporary = d.place != root && root_kind(d.target) == SC_ROOT_TEMP && d.lifetime() && !d.conditional
+            && read_event(&st.closed, d.target).is_some_and(|closed| {
+                diagnostic_sites::retained_reported(out, d.target, closed)
+            });
+        if d.place == key {
+            if !temporary && (d.conditional || !d.physical() || root_kind(d.target) != SC_ROOT_LOCAL
+                || !st.deps.contains(&Dep { place: root, ..d })) { return false; }
+            exact = true;
+            reported |= temporary;
+            continue;
+        }
+        if !overlap(d.place, key) {
+            reported |= temporary;
+            continue;
+        }
+        if field_tag(d.place) >= field_tag(key) || !st.deps.iter().any(|f| {
+            f.target == d.target && field_tag(f.place) > field_tag(d.place) && overlap(f.place, d.place)
+                && (f.place == key || !overlap(f.place, key)) && *f == Dep { place: f.place, ..d }
+        }) { return false; }
+    }
+    exact && reported
+}

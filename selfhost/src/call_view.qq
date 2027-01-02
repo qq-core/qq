@@ -4,6 +4,7 @@ import tys.*
 import safety_state.*
 import scfg_sum_util.*
 import scfg_temp_view
+import std/vec
 
 pkg struct Candidate: call,argument,owner,fid,slot uint
 
@@ -80,12 +81,20 @@ _valid(sm *Sema,sum const *ScfgSum,v Candidate) bool:
   if !sm.drops.cutover&&drop_plan.temp_action(sm,id)>=sm.fns.len: return false
  true
 
-pkg verify(sm *Sema,sum const *ScfgSum) uses alloc mem io:
+pkg report(sm *Sema,owner uint) uses alloc mem io:
+ e=sm.ctx.exprs[owner]
+ err_code(sm.ctx,"E122",e.file,e.line,e.col,safety_view.TEMP_VIEW)
+
+pkg verify(sm *Sema,sum const *ScfgSum,pending ?*Vec<Candidate> =none) uses alloc mem io:
  for i..sm.drops.call_views.len:
   v=sm.drops.call_views[i]
-  if !_valid(sm,sum,v):
-   e=sm.ctx.exprs[v.owner]
-   err_code(sm.ctx,"E122",e.file,e.line,e.col,safety_view.TEMP_VIEW)
+  if _valid(sm,sum,v): continue
+  // A saved array may get a more precise report with its binding at cleanup.
+  if v.slot==0:
+   if rows=pending:
+    rows.push(v)
+    continue
+  report(sm,v.owner)
 
 pkg finish(fc *chk.FnCtx) uses alloc mem io:
  sm=fc.sm

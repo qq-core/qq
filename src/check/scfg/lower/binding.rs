@@ -40,7 +40,8 @@ impl<'a> Walker<'a> {
         let ty = self.c.ty_of(lhs);
         let view = self.view_target(rhs, ty);
         let moved = !view && mode == AssignOp::Set && self.facts.moves(self.c.ty_of(rhs));
-        let val = self.input(rhs, moved);
+        let discard = matches!(self.expr(lhs), Expr::Ident(name) if name == "_");
+        let val = self.result_input(rhs, moved, false, discard.then_some(ViewUse::Discard));
         let p = if view { self.bind_temp(rhs, val) } else if moved { self.source_place(rhs, val) } else { val };
         let d = self.next_generation(dst, p, moved);
         // A first assignment binds an inferred local for the lifetime of this scope.
@@ -56,7 +57,6 @@ impl<'a> Walker<'a> {
             store.flags = SC_VIEW_STORE;
             store.aux = ty.0;
         }
-        let discard = matches!(self.expr(lhs), Expr::Ident(name) if name == "_");
         if moved && join.is_none() && (discard || !fresh) {
             store.target = if !discard && self.facts.owns(ty) { ty } else { self.c.ty_of(rhs) }.0;
         }

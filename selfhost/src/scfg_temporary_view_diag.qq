@@ -1,11 +1,79 @@
 /// Diagnostic sites for loans of temporaries that expire after a statement.
-import ast: NO
+import ast.*
+import tys.*
+import scfg_temp_receiver
 import safety_util: has_u
 import std/vec
 import scfg_alias: emit_diag
-import scfg_assign: same_site
+import scfg_assign: same_site,identity_fn
 import scfg_ir.*
 import scfg_state.*
+
+// A branch result or composite element needs a stable owner even if the enclosing call reads it immediately.
+pkg implicit_view(sm *Sema,cfg const *Scfg,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
+ id=op.origin_expr
+ parent=op.target
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||parent>=sm.ctx.exprs.len: return
+ kind=sm.ctx.exprs[id].kind
+ ty=sm.einfo[id].ty
+ if kind!=EK_FSTR&&(ty>=sm.tys.len||!is_owns_ty(sm,ty)||sm.vec_buf_elem(ty)==NO): return
+ if !cfg.is_global&&cfg.fn_id<sm.fns.len:
+  f=sm.fns[cfg.fn_id]
+  eff=if f.is_test: f.inf_eff else: f.decl_eff
+  if (eff&EFF_MEM)!=0: return
+ if kind!=EK_FSTR&&scfg_temp_receiver.temporary_root(sm,id,false)==NO: return
+ // Only a direct argument can borrow its elements until the call returns.
+ if kind in EK_CALL,EK_TRY:
+  if idx=sm.drops.view_index.get(parent):
+   if sm.drops.call_views[idx].slot!=0: return
+ site=op.span
+ if sm.ctx.exprs[parent].kind==EK_COALESCE:
+  for i..cfg.ops.len:
+   o=cfg.ops[cfg.ops.len-1-i]
+   if o.kind==SC_EXIT&&o.subkind==SC_BRANCH&&o.origin_expr==parent:
+    site=o.span
+    break
+ emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,root_key(cfg,op.place),site,ScfgSpan{},ScfgSpan{})
+
+// A fallback reports the whole expression. The loan still points to its operand.
+_implicit_owner(cfg const *Scfg,d ScfgDiag,origin ScfgSpan) ?ScfgOp:
+ if d.kind!=SC_DIAG_TEMP_VIEW||d.invalidation.line!=0: return none
+ for op in cfg.ops:
+  if op.kind==SC_BORROW&&op.target2==SC_VIEW_REQUIRES_OWNER&&op.span==origin&&root_key(cfg,op.place)==d.place: return op
+ none
+
+pkg record_array(cfg const *Scfg,d ScfgDiag,rows *Vec<call_view.Candidate>):
+ if rows.len==0: return
+ op=_implicit_owner(cfg,d,d.primary) else return
+ for i..rows.len:
+  if rows[i].argument==op.target&&rows[i].owner==op.origin_expr:
+   rows[i].owner=NO
+   return
+
+// Attach the binding before ordinary escape diagnostics group statements on a line.
+pkg saved_implicit(sm *Sema,cfg const *Scfg,drop_no,key uint,closed ScfgSpan,out *Vec<ScfgDiag>) bool uses alloc:
+ drop=_temporary_drop(cfg,drop_no,key,closed) else return false
+ if _bind_view(out,key,closed): return true
+ // A nested arm can have a higher block index than its join. Replay only this owner's borrow.
+ before=drop_no-1
+ while before>0:
+  before--
+  op=cfg.ops[before]
+  if op.kind!=SC_BORROW||root_key(cfg,op.place)!=key: continue
+  if op.target2==SC_VIEW_ON_SAVE||(op.target2==SC_VIEW_REQUIRES_OWNER&&op.block>drop.block):
+   implicit_view(sm,cfg,op,out)
+   return _bind_view(out,key,closed)
+ false
+
+_bind_view(out *Vec<ScfgDiag>,key uint,closed ScfgSpan) bool:
+ for i..out.len:
+  r=out[i]
+  if r.kind!=SC_DIAG_TEMP_VIEW||r.place!=key||r.invalidation.line!=0: continue
+  if r.origin.line!=0&&r.origin!=closed: continue
+  out[i].origin=closed
+  _remove_expired_reads(out,key,closed,true)
+  return true
+ false
 
 _temporary_drop(cfg const *Scfg,drop_no,key uint,closed ScfgSpan) ?ScfgOp:
  if key_root_kind(key)!=SC_ROOT_TEMP||key_root_only(key)!=key||drop_no==0||drop_no>cfg.ops.len: return none
@@ -122,6 +190,47 @@ _call_expiry(d ScfgDiag,owner uint,closed ScfgSpan) bool:
 pkg retained_reported(out const *Vec<ScfgDiag>,owner uint,closed ScfgSpan) bool:
  for d in *out:
   if _call_expiry(d,owner,closed): return true
+  if d.kind==SC_DIAG_TEMP_VIEW&&d.place==key_root_only(owner)&&d.invalidation.line==0&&closed.line!=0&&d.origin==closed:
+   return true
+ false
+
+// A copied operand starts later than its enclosing read. Following these spans
+// always reaches a retained report, even when the temporary copies form a cycle.
+_copied_read(sm *Sema,cfg const *Scfg,rows const *Vec<ScfgDiag>,d ScfgDiag) bool:
+ key=d.place
+ if d.iteration_read||key_root_kind(key)!=SC_ROOT_TEMP: return false
+ // Trace a returned argument only when the callee returns it unchanged.
+ for i..cfg.ops.len:
+  op=cfg.ops[cfg.ops.len-1-i]
+  if op.subkind!=0||!(op.kind in SC_COPY,SC_CALL)||place_key(cfg,op.dst)!=key: continue
+  if op.kind==SC_CALL:
+   if op.target!=1||identity_fn(sm,op.origin_expr)==NO: return false
+   key=place_key(cfg,cfg.values[op.aux])
+   if key_root_kind(key)!=SC_ROOT_TEMP: return false
+   continue
+  if (op.place!=NO&&op.place!=op.src)||op.span.file!=d.primary.file||op.span.start<=d.primary.start: continue
+  src=place_key(cfg,op.src)
+  if src==key||src==d.place: continue
+  read=d
+  read.place=src
+  read.primary=op.span
+  for r in *rows {if r==read: return true}
+ false
+
+// Group by source only after each cleanup has attached its binding.
+// A deferred body can run on multiple exits with separate temporary keys.
+pkg redundant_view(sm *Sema,cfg const *Scfg,rows const *Vec<ScfgDiag>,kept uint,d ScfgDiag) bool:
+ if d.kind==SC_DIAG_VIEW_MUT: return _copied_read(sm,cfg,rows,d)
+ if d.kind!=SC_DIAG_TEMP_VIEW: return false
+ if d.invalidation.line==0:
+  for i..kept:
+   r=rows[i]
+   if r.kind==d.kind&&r.invalidation.line==0&&r.primary==d.primary&&r.origin==d.origin: return true
+  return false
+ // A call forwarding the same view adds no new information about the producer.
+ for r in *rows:
+  if r.kind!=d.kind||r.invalidation.line!=0||r.place!=key_root_only(d.place): continue
+  if r.primary==d.origin||r.origin==d.invalidation||_implicit_owner(cfg,r,d.origin)!=none: return true
  false
 
 _expiry_read(d ScfgDiag) bool: d.kind==SC_DIAG_ESCAPE&&d.place!=d.owner
@@ -131,11 +240,11 @@ pkg redundant_expiry_read(out const *Vec<ScfgDiag>,d ScfgDiag) bool:
  _expiry_read(d)&&retained_reported(out,d.owner,d.invalidation)
 
 // A join can be replayed before the branch that drops the temporary.
-_remove_expired_reads(out *Vec<ScfgDiag>,owner uint,closed ScfgSpan):
+_remove_expired_reads(out *Vec<ScfgDiag>,owner uint,closed ScfgSpan,projected bool=false):
  n=0
  for i..out.len:
   d=out[i]
-  if _expiry_read(d)&&d.owner==owner&&d.invalidation==closed: continue
+  if _expiry_read(d)&&d.invalidation==closed&&(d.owner==owner||(projected&&key_root_only(d.owner)==owner)): continue
   if i!=n: out[n]=d
   n++
  out.truncate(n)

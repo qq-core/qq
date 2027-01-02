@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import scfg_ir.*
 import scfg_lower_util.*
+import scfg_lower_view
 
 _lvalue(w *LowerWalk,eid uint) uint uses alloc mem io:
  if eid==NO||eid>=w.sm.ctx.exprs.len: return NO
@@ -53,7 +54,10 @@ pkg assign(w *LowerWalk,sid,lhs,rhs,mode uint) uint uses alloc mem io:
  if mode==AO_QQ {done=coalesce_branch(w,sid,dst);mode=AO_SET}
  k=if mode==AO_SET&&rhs<w.sm.einfo.len&&is_move_ty(w.sm,w.sm.einfo[rhs].ty): SC_MOVE else: SC_ASSIGN
  view=lhs<w.sm.einfo.len&&view_target(w.sm,rhs,w.sm.einfo[lhs].ty)
- src=scfg_lower.lower_expr(w,rhs,k==SC_MOVE&&!view);keep=if k==SC_MOVE: src else: NO
+ discard=w.sm.ctx.exprs[lhs].kind==EK_IDENT&&w.sm.ctx.exprs[lhs].s=="_"
+ usage=if discard: scfg_lower_view.VIEW_DISCARD else: 0
+ src=scfg_lower_view.result_input(w,rhs,k==SC_MOVE&&!view,false,usage)
+ keep=if k==SC_MOVE: src else: NO
  if view:
   source=bind_temp(w,rhs,src);dst=next_generation(w,dst,source,false)
   loan=mk_temp(w);expr_op(w,SC_BORROW,0,rhs,loan,src,source,0,0,0,1)
@@ -61,13 +65,13 @@ pkg assign(w *LowerWalk,sid,lhs,rhs,mode uint) uint uses alloc mem io:
  else:
   source=if k==SC_MOVE: source_place(w,rhs,src) else: src;dst=next_generation(w,dst,source,k==SC_MOVE)
   fresh=sid<w.sm.sinfo.len&&w.sm.sinfo[sid].is_new;drop_ty=0
-  if k==SC_MOVE&&done==NO&&(!fresh||w.sm.ctx.exprs[lhs].s=="_"):
-   use_lhs=w.sm.ctx.exprs[lhs].s!="_"&&is_owns_ty(w.sm,w.sm.einfo[lhs].ty)
+  if k==SC_MOVE&&done==NO&&(!fresh||discard):
+   use_lhs=!discard&&is_owns_ty(w.sm,w.sm.einfo[lhs].ty)
    drop_ty=if use_lhs: w.sm.einfo[lhs].ty else: w.sm.einfo[rhs].ty
   stmt_op(w,k as byte,if k==SC_MOVE: 0 else: mode,sid,dst,source,dst,0,drop_ty,0,0)
   if k==SC_MOVE&&fresh:
    w.locals.push(LocalEntry{place=dst ty=w.sm.einfo[rhs].ty stmt=sid})
- if w.sm.ctx.exprs[lhs].kind==EK_IDENT&&w.sm.ctx.exprs[lhs].s=="_": scfg_lower_catch.discard(w,rhs)
+ if discard: scfg_lower_catch.discard(w,rhs)
  if lhs<w.sm.einfo.len: _check_send(w,sid,dst,w.sm.einfo[lhs].ty)
  if done!=NO {coalesce_join(w,sid,done,base,keep);return NO}
  keep

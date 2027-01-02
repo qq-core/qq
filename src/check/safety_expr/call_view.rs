@@ -8,7 +8,7 @@ pub(in crate::check) struct Candidate {
     call: ExprId,
     owner: ExprId,
     pub(in crate::check) fid: Option<FnId>,
-    slot: usize,
+    pub(in crate::check) slot: usize,
 }
 
 impl crate::check::destruction::Destructors {
@@ -63,7 +63,9 @@ impl Checker<'_> {
     }
 }
 
-pub(in crate::check) fn verify(c: &Checked, sum: &Summary, diags: &mut DiagBag, cutover: bool) {
+pub(in crate::check) fn verify(c: &Checked, sum: &Summary, diags: &mut DiagBag,
+    mut pending: Option<&mut Vec<(ExprId, ExprId)>>) {
+    let cutover = pending.is_some();
     let arena = &c.program.arena;
     for (&argument, &Candidate { call, owner, fid, slot }) in &c.drops.call_views {
         let ok = fid.is_some_and(|f| temp_view::accepts(c, sum, call, argument, f, slot, cutover))
@@ -72,14 +74,21 @@ pub(in crate::check) fn verify(c: &Checked, sum: &Summary, diags: &mut DiagBag, 
                 temp_view::producer(c, sum, item, cutover)
                     && (cutover || matches!(c.drops.implicit.temps.get(&item), Some((_, Temp::Pending))))
             }));
-        if !ok { diags.error("E122", arena.get_expr(owner).1, view_coerce::TEMP_VIEW); }
+        if ok { continue; }
+        // A saved array may get a more precise report with its binding at cleanup.
+        if slot == 0 && let Some(rows) = &mut pending { rows.push((argument, owner)); }
+        else { report(c, diags, owner); }
     }
+}
+
+pub(in crate::check) fn report(c: &Checked, diags: &mut DiagBag, owner: ExprId) {
+    diags.error("E122", c.program.arena.get_expr(owner).1, view_coerce::TEMP_VIEW);
 }
 
 pub(in crate::check) fn finish(c: Checked, sm: &SourceMap, diags: &mut DiagBag, cutover: bool) -> Checked {
     if !cutover && !c.drops.call_views.is_empty() && !diags.has_errors() {
         let sum = build_summaries(&c, sm, &Facts::new(&c));
-        verify(&c, &sum, diags, false);
+        verify(&c, &sum, diags, None);
     }
     c
 }

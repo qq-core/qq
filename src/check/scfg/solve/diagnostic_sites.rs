@@ -3,6 +3,64 @@ use super::*;
 
 pub(super) const DIAG_TEMP_VIEW: u8 = 62;
 
+// A branch result or composite element needs a stable owner even if the enclosing call reads it immediately.
+pub(super) fn implicit_view(c: &Checked, cfg: &Scfg, facts: &Facts, op: ScfgOp, out: &mut Vec<Diag>) {
+    let id = ExprId(op.origin_expr);
+    let parent = ExprId(op.target);
+    let Some((expr, _)) = c.program.arena.exprs.get(id.0 as usize) else { return };
+    let ty = c.ty_of(id);
+    if !matches!(expr, Expr::FStr(_))
+        && (ty == crate::check::fx::NO_TY || !facts.owns(ty) || c.vec_buf_elem(ty).is_none()) {
+        return;
+    }
+    if cfg.function(c).is_some_and(|f| {
+        let effects = if f.is_test { f.inferred_effects } else { f.declared_effects };
+        effects.0 & crate::types::Effects::MEM.0 != 0
+    }) { return; }
+    if !matches!(expr, Expr::FStr(_)) && temp_receiver::temporary_root(c, facts, id, false).is_none() { return; }
+    // Only a direct argument can borrow its elements until the call returns.
+    if matches!(expr, Expr::Call { .. } | Expr::Try(_))
+        && c.drops.call_views.get(&parent).is_some_and(|v| v.slot != 0) {
+        return;
+    }
+    let site = if matches!(c.program.arena.get_expr(parent).0, Expr::Coalesce { .. }) {
+        cfg.ops.iter().rev().find(|o| o.kind == SC_EXIT && o.subkind == SC_BRANCH && o.origin_expr == parent.0)
+            .map_or(op.span, |o| o.span)
+    } else { op.span };
+    emit(out, diag(DIAG_TEMP_VIEW, cfg, root_key(cfg, op.place), site, ScfgSpan::default(), ScfgSpan::default()));
+}
+
+impl Diag {
+    // A fallback reports the whole expression. The loan still points to its operand.
+    pub(in crate::check::scfg) fn implicit_owner(&self, cfg: &Scfg, origin: ScfgSpan) -> Option<(ExprId, ExprId)> {
+        if self.kind != DIAG_TEMP_VIEW || self.invalidation.line != 0 { return None; }
+        cfg.ops.iter().find(|op| op.kind == SC_BORROW && op.target2 == SC_VIEW_REQUIRES_OWNER
+            && op.span == origin && root_key(cfg, op.place) == self.place)
+            .map(|op| (ExprId(op.target), ExprId(op.origin_expr)))
+    }
+}
+
+// Attach the binding before ordinary escape diagnostics group statements on a line.
+pub(super) fn saved_implicit(c: &Checked, cfg: &Scfg, facts: &Facts, drop_no: u32, key: u64,
+    closed: ScfgSpan, out: &mut Vec<Diag>) -> bool {
+    let Some((drop, before)) = temporary_drop(cfg, drop_no, key, closed) else { return false; };
+    if bind_view(out, key, closed) { return true; }
+    // A nested arm can have a higher block index than its join. Replay only this owner's borrow.
+    let Some(&op) = before.iter().rev().find(|o| o.kind == SC_BORROW && root_key(cfg, o.place) == key
+        && (o.target2 == SC_VIEW_ON_SAVE || o.target2 == SC_VIEW_REQUIRES_OWNER && o.block > drop.block))
+    else { return false; };
+    implicit_view(c, cfg, facts, op, out);
+    bind_view(out, key, closed)
+}
+
+fn bind_view(out: &mut Vec<Diag>, key: u64, closed: ScfgSpan) -> bool {
+    let Some(view) = out.iter_mut().find(|r| r.kind == DIAG_TEMP_VIEW && r.place == key
+        && r.invalidation.line == 0 && (r.origin.line == 0 || r.origin == closed)) else { return false };
+    view.origin = closed;
+    remove_expired_reads(out, key, closed, true);
+    true
+}
+
 fn temporary_drop(cfg: &Scfg, drop_no: u32, key: u64, closed: ScfgSpan) -> Option<(&ScfgOp, &[ScfgOp])> {
     if root_kind(key) != SC_ROOT_TEMP || root_only(key) != key { return None; }
     let (drop, before) = cfg.ops.get(..drop_no as usize)?.split_last()?;
@@ -30,15 +88,18 @@ pub(super) fn temporary_view(cfg: &Scfg, drop_no: u32, (key, origin): (u64, Scfg
 }
 
 // A returned view must keep each backing owner alive.
-pub(super) fn check_forwarded_view(cfg: &Scfg, st: &State, slot: u32, span: ScfgSpan, out: &mut Vec<Diag>) {
+pub(super) fn check_forwarded_view(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, slot: u32, out: &mut Vec<Diag>) {
     for d in st.source_deps(place_key(cfg, slot)) {
         if !d.lifetime() || root_kind(d.target) != SC_ROOT_TEMP { continue; }
         if let Some(drop) = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 2
             && root_key(cfg, o.place) == root_only(d.target)) {
+            // A constructor packs the loan. Its consumer can finish before statement cleanup.
+            if matches!(super::super::summary::resolved_call(c, op.origin_expr),
+                Some(ExprRes::EnumConstruct(..) | ExprRes::EnumVal(..))) { return; }
             // The format report already explains this backing owner.
             if out.iter().any(|row| matches!(row.kind, DIAG_FORMAT | DIAG_FORMAT_RESULT)
                 && row.primary == d.origin) { continue; }
-            emit(out, diag(DIAG_TEMP_VIEW, cfg, d.target, span, d.origin, drop.span));
+            emit(out, diag(DIAG_TEMP_VIEW, cfg, d.target, op.span, d.origin, drop.span));
             break;
         }
     }
@@ -50,7 +111,7 @@ pub(super) fn retained_temporary(cfg: &Scfg, st: &State, drop_no: u32, loan: Dep
     if root_kind(loan.place) != SC_ROOT_LOCAL { return false; }
     let Some((drop, before)) = temporary_drop(cfg, drop_no, loan.target, closed) else { return false; };
     if out.iter().any(|d| call_expiry(d, loan.target, closed) && d.origin == loan.origin) {
-        remove_expired_reads(out, loan.target, closed);
+        remove_expired_reads(out, loan.target, closed, false);
         return true;
     }
     let Some(producer) = before.iter().rposition(|op| op.dst == drop.place && op.origin_expr == drop.aux)
@@ -66,7 +127,7 @@ pub(super) fn retained_temporary(cfg: &Scfg, st: &State, drop_no: u32, loan: Dep
     }
     let Some(call) = call.or_else(|| lowered_argument(cfg, ops, drop.place, before[producer].span, loan.origin))
         else { return false; };
-    remove_expired_reads(out, loan.target, closed);
+    remove_expired_reads(out, loan.target, closed, false);
     emit(out, diag(DIAG_TEMP_VIEW, cfg, loan.target, call, loan.origin, closed));
     true
 }
@@ -100,7 +161,22 @@ fn call_expiry(d: &Diag, owner: u64, closed: ScfgSpan) -> bool {
 
 // A read can rebind the source span of a copied loan. The temporary key still identifies its owner.
 pub(super) fn retained_reported(out: &[Diag], owner: u64, closed: ScfgSpan) -> bool {
-    out.iter().any(|d| call_expiry(d, owner, closed))
+    out.iter().any(|d| call_expiry(d, owner, closed)
+        || d.kind == DIAG_TEMP_VIEW && d.place == root_only(owner) && d.invalidation.line == 0
+            && closed.line != 0 && d.origin == closed)
+}
+
+// Group by source only after each cleanup has attached its binding.
+// A deferred body can run on multiple exits with separate temporary keys.
+pub(super) fn redundant_view(cfg: &Scfg, rows: &[Diag], kept: usize, d: &Diag) -> bool {
+    if d.kind != DIAG_TEMP_VIEW { return false; }
+    if d.invalidation.line == 0 {
+        return rows[..kept].iter().any(|r| r.kind == d.kind && r.invalidation.line == 0
+            && r.primary == d.primary && r.origin == d.origin);
+    }
+    // A call forwarding the same view adds no new information about the producer.
+    rows.iter().any(|r| r.kind == d.kind && r.invalidation.line == 0 && r.place == root_only(d.place)
+        && (r.primary == d.origin || r.origin == d.invalidation || r.implicit_owner(cfg, d.origin).is_some()))
 }
 
 fn expiry_read(d: &Diag) -> bool { d.kind == DIAG_ESCAPE && d.place != d.owner }
@@ -111,8 +187,9 @@ pub(super) fn redundant_expiry_read(out: &[Diag], d: &Diag) -> bool {
 }
 
 // A join can be replayed before the branch that drops the temporary.
-fn remove_expired_reads(out: &mut Vec<Diag>, owner: u64, closed: ScfgSpan) {
-    out.retain(|d| !(expiry_read(d) && d.owner == owner && d.invalidation == closed));
+fn remove_expired_reads(out: &mut Vec<Diag>, owner: u64, closed: ScfgSpan, projected: bool) {
+    out.retain(|d| !(expiry_read(d) && d.invalidation == closed
+        && (d.owner == owner || projected && root_only(d.owner) == owner)));
 }
 
 pub(super) fn emit(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, false); }
@@ -120,13 +197,14 @@ fn emit_grouped(out: &mut Vec<Diag>, d: Diag, exact: bool) {
     if d.kind == DIAG_TEMP_VIEW {
         let mut at = out.len();
         for (i, row) in out.iter().enumerate() {
-            if *row == d { return; }
-            if d.invalidation.line == 0 || row.kind != d.kind || row.invalidation != d.invalidation { continue; }
-            // Call evaluation and statement cleanup visit operands in opposite orders.
+            if row.kind != d.kind || row.invalidation != d.invalidation { continue; }
+            if row.place == d.place && row.primary == d.primary
+                && (row.origin == d.origin || d.invalidation.line == 0 && d.origin.line == 0) { return; }
+            // Joins and statement cleanup can visit the operands out of source order.
             if at == out.len() && (d.primary.start, d.origin.start) < (row.primary.start, row.origin.start) {
                 at = i;
             }
-            if row.place == d.place && row.origin == d.origin {
+            if d.invalidation.line != 0 && row.place == d.place && row.origin == d.origin {
                 if nested_view(row.primary, d.primary, d.origin) { return; }
                 if nested_view(d.primary, row.primary, d.origin) {
                     out.remove(i);
@@ -177,7 +255,7 @@ fn failed_guard(cfg: &Scfg, earlier: &[ScfgOp], key: u64, d: &Diag, out: &[Diag]
     out.iter().any(|r| r.kind == d.kind && r.invalidation == d.invalidation && r.origin == d.origin && same_site(r.primary, bind.span))
 }
 
-pub(super) fn emit_view_read(cfg: &Scfg, st: &State, key: u64, loan: Dep, mut d: Diag, out: &mut Vec<Diag>) {
+fn emit_view_read(cfg: &Scfg, st: &State, key: u64, loan: Dep, mut d: Diag, out: &mut Vec<Diag>) {
     let current = cfg.ops.get(..st.current_op as usize).and_then(|ops| ops.split_last());
     // The generated cursor read uses the loop header as its source location.
     d.iteration_read = d.kind == DIAG_VIEW_MUT && current.is_some_and(|(read, _)|
@@ -192,3 +270,67 @@ pub(super) fn emit_view_read(cfg: &Scfg, st: &State, key: u64, loan: Dep, mut d:
 }
 
 pub(super) fn emit_exact(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, true); }
+
+pub(super) fn read_event(xs: &[Event], key: u64) -> Option<ScfgSpan> {
+    let root = root_only(key);
+    event(xs, key).or_else(|| (root != key).then(|| event(xs, root)).flatten()).map(|i| xs[i].span)
+}
+
+pub(super) fn check_read_loans(
+    cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<Diag>, field: Option<u64>,
+) {
+    let rk = root_only(key);
+    let exact = key != rk && st.deps.iter().any(|d| d.place == key);
+    for d in &st.deps {
+        if d.place != key && (exact || d.place != rk) { continue; }
+        if let Some(place) = field && !st.deps.contains(&Dep { place, ..*d }) { continue; }
+        if key != rk && !exact && d.place == rk && d.kind == 0 { continue; }
+        if return_drop(cfg, st, *d) { continue; }
+        let tk = d.target;
+        let invalidation = |xs: &[Event]| read_event(xs, tk);
+        // The address records its first invalidation even if the owner closed later.
+        if d.lifetime()
+            && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s))
+                .or_else(|| invalidation(&st.moved).map(|s| (false, s)))
+            && !(closed && root_kind(tk) == SC_ROOT_LOCAL && d.address && d.reset_op != 0
+                && invalidation_span(cfg, st, *d, inv) != inv)
+        {
+            if adjacent_anchor(cfg, st, key, *d) { continue; }
+            let kind = if !closed { DIAG_VIEW_MOVED }
+                else if root_kind(tk) == SC_ROOT_TEMP { DIAG_ESCAPE } else { DIAG_VIEW_CLOSED };
+            if kind == DIAG_ESCAPE {
+                if retained_reported(out, tk, inv) { continue; }
+                if !d.conditional
+                    && temporary_view(cfg, d.reset_op, (tk, d.origin), inv, None, out)
+                {
+                    return;
+                }
+            }
+            let fault = Diag { owner: tk, ..diag(kind, cfg, d.place, span, d.origin, inv) };
+            emit_view_read(cfg, st, key, *d, fault, out);
+            return;
+        }
+        if d.generation != 0 {
+            let d = reach::stale_origin(cfg, st, d);
+            let mut fault = drop_mut::view(cfg, *d, span, invalidation_span(cfg, st, *d, span));
+            if reach::operand_conflict(cfg, st, *d) { fault.kind = DIAG_ALIAS_MUT; }
+            let mut ops = cfg.ops.get(..st.current_op as usize).unwrap_or_default().windows(2);
+            if fault.kind == DIAG_VIEW_MUT && !out.is_empty()
+                && let Some([init, edge]) = ops.by_ref().rev().take_while(|p| p[1].span == span)
+                    .find(|p| p[0].span == span && p[0].kind == SC_CALL && p[0].subkind == 3)
+                && ops.skip(init.aux as usize).any(|p| out.iter().any(|r| {
+                    r.kind == fault.kind && r.primary == p[0].span
+                        && (r.invalidation == fault.invalidation && r.origin == fault.origin
+                            || cfg.ops.get(d.reset_op.wrapping_sub(1) as usize).is_some_and(|reset| {
+                                !solve_run::postorder_from(cfg, reset.block, init.block)
+                                    .contains(&(edge.target as usize))
+                            }))
+                }))
+            {
+                continue;
+            }
+            emit_view_read(cfg, st, key, *d, fault, out);
+            return;
+        }
+    }
+}

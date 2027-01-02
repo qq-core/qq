@@ -210,6 +210,9 @@ pub(super) fn borrow(
         && start.iter().chain(end).any(|idx| alias::index_alias(c, cfg, st, sum, op.place, *base, *idx)) {
         emit(out, diag(DIAG_ALIAS_MUT, cfg, place_key(cfg, op.place), op.span, op.span, op.span));
     }
+    if emit_it && st.trust == 0 && op.target2 == SC_VIEW_REQUIRES_OWNER {
+        diagnostic_sites::implicit_view(c, cfg, facts, op, out);
+    }
     let dk = place_key(cfg, op.dst); let drk = root_key(cfg, op.dst);
     let tk = place_key(cfg, op.place); let trk = root_key(cfg, op.place);
     let storage = storage::references(c, cfg, st, op.place);
@@ -385,7 +388,10 @@ pub(super) fn heap_field(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, d: 
         if super::super::is_uninit_struct(&c.types, &c.program.modules, s))))
 }
 
-pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+pub(super) fn drop_value(
+    (c, facts): (&Checked, &Facts), cfg: &Scfg, st: &mut State, sum: &Summary,
+    op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>,
+) {
     if op.place == SC_NO { return; }
     let k = if op.subkind == 2 { place_key(cfg, op.place) } else { root_key(cfg, op.place) };
     if k != u64::MAX && (op.subkind == 2 || (op.subkind == 0 && root_kind(k) != SC_ROOT_TEMP)) {
@@ -400,7 +406,8 @@ pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary,
             close_transfer::managed_pointer(c, cfg, st, sum, op, emit_it, out);
         }
         if op.subkind == 2 && emit_it && st.trust == 0 && let Some(d) = st.deps.iter().find(|d|
-            d.lifetime() && root_only(d.target) == k && root_kind(d.place) != SC_ROOT_TEMP) {
+            d.lifetime() && root_only(d.target) == k && root_kind(d.place) != SC_ROOT_TEMP)
+            && !diagnostic_sites::saved_implicit(c, cfg, facts, st.current_op, k, op.span, out) {
             call::loans::escape(c, cfg, st, op, Some(ExprId(op.aux)), (k, d.origin), out);
         }
         // Unpack records its whole move separately. Loans from discarded fields still expire here.

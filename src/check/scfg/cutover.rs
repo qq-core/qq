@@ -11,7 +11,7 @@ use super::{Facts, Walker, lower_global};
 use crate::ast::{Decl, Expr, ExprId};
 use crate::check::{
     Checked, ExprRes, FnSig, fx::FxSet, lambda::send_container_args,
-    safety::thread::{cell_generic_elem, is_cell_mod}, safety_util::is_sync_mod,
+    safety::thread::{cell_generic_elem, is_cell_mod}, safety_expr::call_view, safety_util::is_sync_mod,
 };
 use crate::span::{DiagBag, FileId, SourceMap, Span, json_esc};
 use crate::types::{Ty, TyId};
@@ -232,15 +232,19 @@ fn optional_owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
 }
 
 #[derive(Default)]
-struct ConstructorFindings {
+struct Findings {
+    arrays: Vec<(ExprId, ExprId)>,
     reported: FxSet<u32>,
     pending: Vec<(Diag, Span)>,
 }
 
-impl ConstructorFindings {
+impl Findings {
     fn promote(&mut self, (c, facts): (&Checked, &Facts), sm: &SourceMap, diags: &mut DiagBag,
         cfg: &Scfg, solved: &SolveRes, fallback: Span) {
         for d in &solved.diags {
+            if !self.arrays.is_empty() && let Some(pair) = d.implicit_owner(cfg, d.primary) {
+                self.arrays.retain(|row| *row != pair);
+            }
             let site = cell_site(c, cfg, d).or_else(|| chan_site(c, cfg, d));
             if matches!(site, Some(ConstructorSite::Template)) {
                 self.pending.push((d.clone(), fallback));
@@ -256,7 +260,8 @@ impl ConstructorFindings {
         }
     }
 
-    fn finish(self, sm: &SourceMap, diags: &mut DiagBag) {
+    fn finish(self, c: &Checked, sm: &SourceMap, diags: &mut DiagBag) {
+        for (_, owner) in self.arrays { call_view::report(c, diags, owner); }
         // Keep the template diagnostic when no checked caller reported this instance.
         for (d, fallback) in self.pending {
             if !self.reported.contains(&d.fn_id) { promote_diag(sm, diags, &d, fallback, None); }
@@ -271,7 +276,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
     let facts = Facts::new(c);
     let sums = build_summaries(c, sm, &facts);
     let mut inputs = super::solve::Inputs::default();
-    let mut constructors = ConstructorFindings::default();
+    let mut findings = Findings::default();
     let mut rep = CutoverReport {
         legacy_safety_runs: c.legacy_safety_runs,
         frontend_ok: true,
@@ -283,7 +288,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
         diags.error("E122", Span::default(), "Safety CFG summaries did not converge");
         return rep;
     }
-    super::super::safety_expr::call_view::verify(c, &sums, diags, true);
+    call_view::verify(c, &sums, diags, Some(&mut findings.arrays));
     for d in super::summary::erased_findings(c, sm, &sums) {
         promote_diag(sm, diags, &d, Span::default(), None);
     }
@@ -303,7 +308,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.globals_unconverged += 1;
             diags.error("E122", global.span, format!("Safety CFG solver did not converge for global '{}'", global.name));
         }
-        constructors.promote((c, &facts), sm, diags, &cfg, &solved, global.span);
+        findings.promote((c, &facts), sm, diags, &cfg, &solved, global.span);
     }
     for (fid, _, _, _, body) in &c.fn_bodies {
         if c.erased_generated.contains(fid) || c.drops.helpers.contains_key(fid) {
@@ -330,9 +335,9 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             rep.fns_unconverged += 1;
             diags.error("E122", sig.span, format!("Safety CFG solver did not converge for '{}'", sig.display_name(&c.types)));
         }
-        constructors.promote((c, &facts), sm, diags, &cfg, &solved, sig.span);
+        findings.promote((c, &facts), sm, diags, &cfg, &solved, sig.span);
     }
-    constructors.finish(sm, diags);
+    findings.finish(c, sm, diags);
     let coverage_matches = rep.file_coverage.iter().all(|row| row.globals_declared == row.globals_checked);
     if !coverage_matches && rep.globals_failed == 0 {
         diags.error("E122", Span::default(), "Safety CFG global coverage does not match parsed declarations");

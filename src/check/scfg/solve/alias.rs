@@ -11,7 +11,7 @@ mod reservation;
 mod write;
 mod operand;
 mod text;
-pub(super) use key::{expr_key, storage_pointer};
+pub(super) use key::{expr_key, reported_view, storage_pointer};
 use operand::Effects;
 use write::nested_mutations;
 mod slot;

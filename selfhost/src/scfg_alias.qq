@@ -20,12 +20,11 @@ pkg emit_diag(out *Vec<ScfgDiag>,kind byte,fn_id,place uint,primary,origin,inval
   if d.kind!=kind: continue
   if kind==SC_DIAG_TEMP_VIEW:
    if d.invalidation!=inval: continue
-   if d.place==place&&d.primary==primary&&d.origin==origin: return
-   if inval.line==0: continue
-   // Call evaluation and statement cleanup visit operands in opposite orders.
+   if d.place==place&&d.primary==primary&&(d.origin==origin||(inval.line==0&&origin.line==0)): return
+   // Joins and statement cleanup can visit the operands out of source order.
    before=primary.start<d.primary.start||(primary.start==d.primary.start&&origin.start<d.origin.start)
    if at==out.len&&before: at=i
-   if d.place==place&&d.origin==origin:
+   if inval.line!=0&&d.place==place&&d.origin==origin:
     if scfg_alias_proof.nested_view(d.primary,primary,origin): return
     if scfg_alias_proof.nested_view(primary,d.primary,origin):
      stop=i

@@ -9,7 +9,8 @@ impl<'a> Walker<'a> {
             c, sm, facts, sig, source_span, ret, cfg, block: 0, depth: 0, defer_sum: None,
             next_temp: c.program.arena.exprs.len() as u32,
             borrowed_payloads: Vec::new(), defers: Vec::new(), loops: Vec::new(), locals: Vec::new(), bindings: Vec::new(),
-            generations: vec![0; sig.map_or(0, |f| f.params.len())], temp_drops: Vec::new(), temp_base: 0,
+            generations: vec![0; sig.map_or(0, |f| f.params.len())],
+            temp_drops: Vec::new(), temp_base: 0, view_result: None,
         }
     }
 

@@ -1,17 +1,8 @@
 /// Lower typed AST functions into the 12-op Safety CFG IR.
 import scfg_defer; import ast.*; import tys.*; import scfg_ir.*; import scfg_lower_util.*; import scfg_sum_util.*
 import sigs;import safety_util;import drop_plan;import std/vec;import scfg_lower_loop.*
+import scfg_lower_view.*
 import scfg_lower_ast.*;import scfg_alias_read_fields
-
-_init_value(w *LowerWalk, origin, dst, target_ty uint, move bool) uses alloc mem io:
- val=_expr(w,origin,move)
- if view_target(w.sm,origin,target_ty):
-  src_p=bind_temp(w,origin,val); dst=next_generation(w,dst,src_p,false)
-  expr_op(w,SC_BORROW,0,origin,dst,val,src_p,0,0,0,1)
- else:
-  source=if move: source_place(w,origin,val) else: val
-  if move && val!=NO && (source>=w.cfg.places.len || w.cfg.places[source].root_kind==SC_ROOT_TEMP): remove_temp(&w.temp_drops,val)
-  dst=next_generation(w,dst,source,move); expr_op(w,if move: SC_MOVE else: SC_COPY,0,origin,dst,source,NO,0,0,0,0)
 
 _tail_copy(w *LowerWalk, s, n, dst, eid uint, take bool, returning bool=false) uses alloc mem io:
  if n==0: return
@@ -21,7 +12,9 @@ _tail_copy(w *LowerWalk, s, n, dst, eid uint, take bool, returning bool=false) u
  if !w.cfg.blocks[w.block].closed:
   last=w.sm.ctx.ids[s+n-1]; st=w.sm.ctx.stmts[last]
   if st.kind==SK_EXPR && st.a<w.sm.ctx.exprs.len:
-   v=_expr(w,st.a,take,returning); check_returned_closure(w,st.a,v,returning); branch_value(w,eid,st.a,v,dst,take,returning)
+   v=result_input(w,st.a,take,returning,result_use(w,eid))
+   check_returned_closure(w,st.a,v,returning)
+   branch_value(w,eid,st.a,v,dst,take,returning)
   else: _stmt(w,last,dst,eid,take,returning)
  _leave_scope(w,dm,lm)
 
@@ -180,14 +173,16 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
    for i..ex.c:
     lf=w.sm.ctx.lfields[ex.b+i];field=literal_field(w.sm,w.sm.einfo[eid].ty,lf,i)
     fp=proj_place(w,dst,SC_PROJ_FIELD,field.index,eid)
-    _init_value(w,lf.val,fp,field.ty,field.ty!=NO&&is_move_ty(w.sm,field.ty))
+    init_value(w,eid,lf.val,fp,field.ty)
    if eid<w.sm.einfo.len && check_send_decl(w.sm,w.sm.einfo[eid].ty): expr_op(w,SC_CHECK_SEND,2,eid,NO,dst,NO,w.sm.einfo[eid].ty,0,0,0)
    expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,ex.b,ex.c,0,0)
   EK_ARRAY:
    if w.block!=w.cfg.entry: expr_op(w,SC_UNINIT,0,eid,NO,NO,dst,0,0,0,1)
    elem=array_elem(w.sm,w.sm.einfo[eid].ty)
    for i..ex.b:
-    idx=w.sm.ctx.ids[ex.a+i]; fp=proj_place(w,dst,SC_PROJ_FIELD,i,eid); _init_value(w,idx,fp,elem,elem!=NO && is_move_ty(w.sm,elem))
+    idx=w.sm.ctx.ids[ex.a+i]
+    fp=proj_place(w,dst,SC_PROJ_FIELD,i,eid)
+    init_value(w,eid,idx,fp,elem)
    expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,ex.a,ex.b,0,0)
   EK_IF: _if(w,ex.a,eid,dst,eid,take,returning)
   EK_MATCH: _match(w,ex.a,ex.b,ex.c,dst,eid,NO,take,returning)
@@ -207,7 +202,9 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
    yes=new_block(w);no=new_block(w);join=new_block(w)
    expr_op(w,SC_EXIT,SC_BRANCH,eid,NO,a,NO,0,yes,no,0)
    w.block=yes; branch_value(w,eid,ex.a,a,dst,false); expr_goto(w,join,eid)
-   w.block=no; b=_expr(w,ex.b,take); branch_value(w,eid,ex.b,b,dst,take)
+   w.block=no
+   b=result_input(w,ex.b,take,false,result_use(w,eid))
+   branch_value(w,eid,ex.b,b,dst,take)
    expr_goto(w,join,eid); w.block=join
   EK_TRUST:
    expr_op(w,SC_TRUST,SC_TRUST_ENTER,eid,NO,NO,NO,ex.a,ex.b,0,0)
@@ -378,7 +375,7 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
  // Nested statements own only their suffix of the pending temporaries.
  base=w.temp_base; w.temp_base=w.temp_drops.len
  match k:
-  SK_EXPR: _= _expr(w,st.a)
+  SK_EXPR: _=result_input(w,st.a,false,false,VIEW_DISCARD)
   SK_DECL,SK_USE:
    managed=k==SK_USE
    keep_temp=scfg_lower_binding.declare(w,sid,si,if managed: st.a else: st.b,managed)
@@ -457,7 +454,8 @@ _leave_scope(w *LowerWalk, dm,lm uint, line uint=0, col uint=0, cond uint=NO) us
   if w.defers.len>dm: w.defers.truncate(dm)
   if w.locals.len>lm: w.locals.truncate(lm)
 
-pkg lower_expr(w *LowerWalk,eid uint,take bool=false) uint uses alloc mem io: _expr(w,eid,take)
+pkg lower_expr(w *LowerWalk,eid uint,take bool=false,returning bool=false) uint uses alloc mem io:
+ _expr(w,eid,take,returning)
 
 pkg cleanup_scope(w *LowerWalk, skip_p uint=NO) uses alloc mem io:
  sp=w.source; _cleanup(w,0,0,NO,sp.file,sp.line,sp.col,skip_p)

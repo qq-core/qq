@@ -409,7 +409,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         continue;
                     }
                     if emit_it && st.trust == 0 && !owns_return && view_arg(arg) {
-                        diagnostic_sites::check_forwarded_view(cfg, st, arg_place(i), op.span, out);
+                        diagnostic_sites::check_forwarded_view(c, cfg, st, op, arg_place(i), out);
                     }
                     let kind = if slot.ret_a && !slot.ret_b { 3 } else { 0 };
                     // Keep the aggregate loan as well as the field selected by a pattern.

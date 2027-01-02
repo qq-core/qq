@@ -19,6 +19,10 @@ pub const SC_CHECK_CLOSURE_RETURN: u8 = 13;
 
 // The target2 of an explicit address can require a named owner for the call.
 pub const SC_ADDRESS_RESULT_REQUIRES_OWNER: u32 = 1;
+// Implicit views in branch results and composite elements carry the parent expression in target.
+pub const SC_VIEW_REQUIRES_OWNER: u32 = 2;
+// A fallback can borrow until the end of the statement. Check it only if the result survives.
+pub const SC_VIEW_ON_SAVE: u32 = 3;
 
 // SC_ASSIGN stores a borrowed view. Its aux field carries the destination type.
 pub const SC_VIEW_STORE: u8 = 1;

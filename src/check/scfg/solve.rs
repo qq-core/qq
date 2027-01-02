@@ -9,7 +9,7 @@ mod helpers;
 pub(super) use helpers::{place_key, unpack_ty};
 mod diagnostic_sites;
 pub(super) mod diag_timeline;
-use diagnostic_sites::{emit, emit_view_read};
+use diagnostic_sites::{check_read_loans, emit, read_event};
 mod return_globals;
 pub(super) use return_globals::ReturnGlobal;
 mod alias;
@@ -179,61 +179,37 @@ fn diag(kind: u8, cfg: &Scfg, place: u64, primary: ScfgSpan, origin: ScfgSpan, i
     Diag { kind, fn_id: cfg.fn_id, place, owner: place, primary, origin, invalidation, ..Diag::default() }
 }
 fn check_read(cfg: &Scfg, st: &State, pid: u32, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) {
-    check_selected(cfg, st, pid, span, emit_it, out, None);
+    check_selected(cfg, st, pid, span, emit_it, out, (None, None));
 }
-fn check_selected(cfg: &Scfg, st: &State, pid: u32, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>, select: Option<&Checked>) {
+fn check_selected(
+    cfg: &Scfg, st: &State, pid: u32, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>,
+    (select, reported): (Option<&Checked>, Option<u32>),
+) {
     if !emit_it || pid as usize >= cfg.places.len() || st.trust != 0 { return; }
     let key = place_key(cfg, pid); let rk = root_key(cfg, pid);
-    if let Some(i) = event(&st.closed, key).or_else(|| (rk != key).then(|| event(&st.closed, rk)).flatten()) { emit(out, diag(DIAG_CLOSED, cfg, rk, span, ScfgSpan::default(), st.closed[i].span)); return; }
-    if let Some(i) = event(&st.moved, key).or_else(|| (rk != key).then(|| event(&st.moved, rk)).flatten()) { emit(out, diag(DIAG_MOVED, cfg, rk, span, ScfgSpan::default(), st.moved[i].span)); return; }
-    if !copy::sibling_read(select, cfg, st, pid) { check_loans(cfg, st, key, span, out); }
+    if let Some(closed) = read_event(&st.closed, key) {
+        emit(out, diag(DIAG_CLOSED, cfg, rk, span, ScfgSpan::default(), closed));
+        return;
+    }
+    if let Some(moved) = read_event(&st.moved, key) {
+        emit(out, diag(DIAG_MOVED, cfg, rk, span, ScfgSpan::default(), moved));
+        return;
+    }
+    if let Some(field) = reported && field != pid {
+        // Keep the local name and each read's own span, but only for a
+        // record loan mirrored on the selected field.
+        if key == rk && root_kind(key) == SC_ROOT_LOCAL && root_key(cfg, field) == key {
+            check_read_loans(cfg, st, key, span, out, Some(place_key(cfg, field)));
+        }
+    } else if !copy::sibling_read(select, cfg, st, pid) {
+        check_loans(cfg, st, key, span, out);
+    }
     if single_deref(cfg, pid) && let Some(slot) = assign::local_address(&st.deps, rk) {
         check_loans(cfg, st, slot, span, out);
     }
 }
 fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<Diag>) {
-    let rk = root_only(key);
-    let exact = key != rk && st.deps.iter().any(|d| d.place == key);
-    for d in &st.deps {
-        if d.place != key && (exact || d.place != rk) { continue; }
-        if key != rk && !exact && d.place == rk && d.kind == 0 { continue; }
-        if return_drop(cfg, st, *d) { continue; }
-        let tk = d.target; let tr = root_only(tk);
-        let invalidation = |xs: &[Event]| event(xs, tk).or_else(|| (tr != tk).then(|| event(xs, tr)).flatten()).map(|i| xs[i].span);
-        // The address records its first invalidation even if the owner closed later.
-        if d.lifetime()
-            && let Some((closed, inv)) = invalidation(&st.closed).map(|s| (true, s))
-                .or_else(|| invalidation(&st.moved).map(|s| (false, s)))
-            && !(closed && root_kind(tk) == SC_ROOT_LOCAL && d.address && d.reset_op != 0
-                && invalidation_span(cfg, st, *d, inv) != inv)
-        {
-            if adjacent_anchor(cfg, st, key, *d) { continue; }
-            let kind = if !closed { DIAG_VIEW_MOVED } else if root_kind(tk) == SC_ROOT_TEMP { DIAG_ESCAPE } else { DIAG_VIEW_CLOSED };
-            if kind == DIAG_ESCAPE {
-                if diagnostic_sites::retained_reported(out, tk, inv) { continue; }
-                if !d.conditional
-                    && diagnostic_sites::temporary_view(cfg, d.reset_op, (tk, d.origin), inv, None, out)
-                {
-                    return;
-                }
-            }
-            let fault = Diag { owner: tk, ..diag(kind, cfg, d.place, span, d.origin, inv) };
-            emit_view_read(cfg, st, key, *d, fault, out); return;
-        }
-        if d.generation != 0 {
-            let d = reach::stale_origin(cfg, st, d);
-            let mut fault = drop_mut::view(cfg, *d, span, invalidation_span(cfg, st, *d, span));
-            if reach::operand_conflict(cfg, st, *d) { fault.kind = DIAG_ALIAS_MUT; }
-            let mut ops = cfg.ops.get(..st.current_op as usize).unwrap_or_default().windows(2);
-            if fault.kind == DIAG_VIEW_MUT && !out.is_empty() && let Some([init, edge]) = ops.by_ref().rev().take_while(|p| p[1].span == span)
-                .find(|p| p[0].span == span && p[0].kind == SC_CALL && p[0].subkind == 3)
-                && ops.skip(init.aux as usize).any(|p| out.iter().any(|r| r.kind == fault.kind && r.primary == p[0].span
-                    && (r.invalidation == fault.invalidation && r.origin == fault.origin || cfg.ops.get(d.reset_op.wrapping_sub(1) as usize)
-                        .is_some_and(|reset| !solve_run::postorder_from(cfg, reset.block, init.block).contains(&(edge.target as usize)))))) { continue; }
-            emit_view_read(cfg, st, key, *d, fault, out);
-            return;
-        }
-    }
+    check_read_loans(cfg, st, key, span, out, None);
 }
 const DIAG_CONTRACT_PARAM: u8 = 64;
 const DIAG_CONTRACT_LOCAL: u8 = 65;
@@ -336,13 +312,18 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if emit_it && st.trust == 0 { check_loans(cfg, st, place_key(cfg, op.src), op.span, out); }
         }
         SC_COPY => {
+            let reported = if emit_it && st.trust == 0 && !out.is_empty() {
+                alias::reported_view(c, cfg, st, facts, out)
+            } else { None };
             if op.subkind == SC_COPY_RESULT {
                 if emit_it { drop_mut::partial(c, cfg, st, facts, op, out); }
                 drop_mut::result_read(cfg, st, op, emit_it, out);
             } else {
-                check_selected(cfg, st, op.src, op.span, emit_it, out, Some(c));
+                check_selected(cfg, st, op.src, op.span, emit_it, out, (Some(c), reported));
             }
-            if op.place != SC_NO && op.place != op.src { check_read(cfg, st, op.place, op.span, emit_it, out); }
+            if op.place != SC_NO && op.place != op.src {
+                check_selected(cfg, st, op.place, op.span, emit_it, out, (None, reported));
+            }
             if emit_it && st.trust == 0 && op.origin_expr != SC_NO && let Expr::Index { base, idx, .. } = c.program.arena.get_expr(ExprId(op.origin_expr)).0
                 && alias::index_alias(c, cfg, st, sum, op.src, *base, *idx) { emit(out, diag(DIAG_ALIAS_MUT, cfg, place_key(cfg, op.src), op.span, op.span, op.span)); }
 
@@ -458,7 +439,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if op.src != SC_NO { check_read(cfg, st, op.src, op.span, emit_it, out); }
             drop_mut::apply(c, cfg, st, sum, facts, op, emit_it.then_some(out));
             if emit_it && st.trust == 0 { call::close_effects::cleanup(c, cfg, st, sum, op, out); }
-            projection::drop_value(c, cfg, st, sum, op, emit_it, out);
+            projection::drop_value((c, facts), cfg, st, sum, op, emit_it, out);
         }
         SC_UNINIT => uninit::transfer(c, cfg, st, op, emit_it, out),
         SC_CHECK_SEND => if emit_it && st.trust == 0 && let Some(kind) = send::diagnose(c, facts, op) {

@@ -1,5 +1,5 @@
 /// Flat safety CFG records shared by the Selfhost lowering and solver prototypes.
-import reserve;import ast.*;import tys.*;import view_coerce;import safety_flags;import std/vec
+import reserve;import ast.*;import tys.*;import safety_flags;import std/vec
 
 SC_ASSIGN=1; SC_MOVE=2; SC_COPY=3; SC_BORROW=4; SC_SWAP=5; SC_CALL=6
 SC_CLOSE=7; SC_DROP=8; SC_UNINIT=9; SC_CHECK_SEND=10; SC_TRUST=11
@@ -8,6 +8,10 @@ SC_CHECK_CLOSURE_RETURN=13
 
 // The target2 of an explicit address can require a named owner for the call.
 SC_ADDRESS_RESULT_REQUIRES_OWNER=1
+// Implicit views in branch results and composite elements carry the parent expression in target.
+SC_VIEW_REQUIRES_OWNER=2
+// A fallback can borrow until the end of the statement. Check it only if the result survives.
+SC_VIEW_ON_SAVE=3
 
 // The final summary slot covers all remaining arguments.
 pkg slot_bit(slot uint) uint: if slot<63: 1<<slot else: 1<<63
@@ -417,16 +421,6 @@ pkg slice_field_base(sm const *Sema,id,kind uint) uint:
  base=sm.ctx.exprs[id].a
  if base<sm.einfo.len&&sm.einfo[base].rk==RK_LOCAL: base else: NO
 
-pkg view_target(sm *Sema,src,target uint) bool:
- if src>=sm.einfo.len || target>=sm.tys.len: return false
- if view_coerce.borrow_view(sm, src, target): return true
- st=sm.einfo[src].ty
- if st>=sm.tys.len: return false
- from=sm.tys[st]; to=sm.tys[target]
- if to.kind==K_OPT && to.a<sm.tys.len: to=sm.tys[to.a]
- if src<sm.ctx.exprs.len && sm.ctx.exprs[src].kind==EK_FSTR && (to.kind==K_STR || (to.kind==K_SLICE && to.flag && to.a==T_U8)): return true
- from.kind==K_ARRAY && (to.kind in K_STR,K_BYTES,K_SLICE) && sm.can_widen(st,target)
-
 _guard_scalar(sm *Sema,id,ty uint) ?uint:
  if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=ty: return none
  ei=sm.einfo[id];ex=sm.ctx.exprs[id]
@@ -496,14 +490,6 @@ pkg fn_field(sm const *Sema,callee uint) bool:
  if callee>=sm.einfo.len||sm.einfo[callee].rk!=RK_FIELD: return false
  ty=sm.einfo[callee].ty
  ty<sm.tys.len&&sm.tys[ty].kind==K_FNPTR
-
-pkg struct TempDrop: expr, place uint
-
-pkg remove_temp(xs *Vec<TempDrop>, val uint):
- j=0
- while j<xs.len:
-  if xs[j].place==val { last=xs.len-1; xs[j]=xs[last]; xs.truncate(last) }
-  else: j++
 
 Scfg.cover_stmt(kind uint) uses alloc:
  while stmt_seen.len<=kind: stmt_seen.push(0)

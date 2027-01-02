@@ -282,9 +282,10 @@ struct PendingConstructorFinding: diag ScfgDiag,fallback SourceLoc
 
 _promote_solved(
  sm *Sema,cfg const *Scfg,sr const *ScfgSolveRes,fallback SourceLoc,
- pending *Vec<PendingConstructorFinding>,reported *Vec<uint>
+ pending *Vec<PendingConstructorFinding>,reported *Vec<uint>,arrays *Vec<call_view.Candidate>
 ) uses alloc mem io:
  for d in sr.diags:
+  scfg_temporary_view_diag.record_array(cfg,d,arrays)
   site=if d.kind==SC_DIAG_CELL_VIEW: _cell_site(sm,cfg,d) else: _chan_site(sm,cfg,d)
   if site.template:
    pending.push(PendingConstructorFinding{diag=d fallback=fallback})
@@ -322,7 +323,8 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
  if !sum.converged:
   err_code(sm.ctx, "E122", 0, 1, 1, "Safety CFG summaries did not converge")
   return rep
- call_view.verify(sm,&sum)
+ use arrays=vec.new<call_view.Candidate>()
+ call_view.verify(sm,&sum,&arrays)
  if sm.erased.sites.len!=0:
   use findings=vec.new<ScfgDiag>()
   erased_findings(sm,&sum,&findings,NO)
@@ -348,7 +350,7 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
    rep.globals_unconverged++
    msg=pool.join3(&sm.ctx.sp,"Safety CFG solver did not converge for global '",sm.globals[gi].name,"'")
    err_code(sm.ctx,"E122",fallback.file,fallback.line,fallback.col,msg)
-  _promote_solved(sm,&cfg,&sr,fallback,&pending,&reported)
+  _promote_solved(sm,&cfg,&sr,fallback,&pending,&reported,&arrays)
  for fid..sm.fns.len:
   f=sm.fns[fid]
   if f.erased_helper || drop_plan.is_helper(sm, fid): continue
@@ -370,8 +372,10 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
   if !sr.converged:
    rep.fns_unconverged++
    _emit_fn_failure(sm,fid,"Safety CFG solver did not converge for")
-  _promote_solved(sm,&cfg,&sr,SourceLoc{f.file f.line f.col},&pending,&reported)
+  _promote_solved(sm,&cfg,&sr,SourceLoc{f.file f.line f.col},&pending,&reported,&arrays)
   sr.close(); cfg.close()
+ for v in arrays:
+  if v.owner!=NO: call_view.report(sm,v.owner)
  // Keep the template diagnostic when no checked caller reported this instance.
  for row in pending:
   if !safety_util.has_u(&reported,row.diag.fn_id): _promote_diag(sm,row.diag,row.fallback,diag_msg(row.diag.kind))

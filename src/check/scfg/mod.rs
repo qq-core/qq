@@ -130,6 +130,9 @@ struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize, temp_mark
 struct Local { place: u32, ty: TyId, stmt: StmtId, managed: bool }
 struct Defer<'a> { stmt: StmtId, start: usize, locals: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewUse { Element, Discard }
+
 #[derive(Clone, Copy)]
 struct ContractScope<'a> {
     ensures: &'a [ExprId],
@@ -160,6 +163,7 @@ struct Walker<'a> {
     borrowed_payloads: Vec<(u32, u8)>,
     temp_drops: Vec<(ExprId, u32)>,
     temp_base: usize,
+    view_result: Option<(ExprId, ViewUse)>,
 }
 
 impl<'a> Walker<'a> {
@@ -389,12 +393,12 @@ impl<'a> Walker<'a> {
 impl Walker<'_> {
     fn init_value(&mut self, id: ExprId, parent: u32, index: usize, value: ExprId, ty: Option<TyId>) {
         let dst = self.project(parent, SC_PROJ_FIELD, index as u32, id);
-        let val = self.input(value, ty.is_some_and(|t| self.facts.moves(t)));
+        let val = self.result_input(value, ty.is_some_and(|t| self.facts.moves(t)), false, Some(ViewUse::Element));
         let src = self.source_place(value, val);
         if ty.is_some_and(|t| self.view_target(value, t)) {
             let p = self.bind_temp(value, val);
             let d = self.next_generation(dst, p, false);
-            self.expr_op(value, op(SC_BORROW).data(d, val, p).flag(true));
+            self.expr_op(value, op(SC_BORROW).data(d, val, p).flag(true).targets(id.0, SC_VIEW_REQUIRES_OWNER));
         } else {
             let moved = ty.is_some_and(|t| self.facts.moves(t));
             if moved && self.cfg.places.get(src as usize).is_none_or(|p| p.root_kind == SC_ROOT_TEMP) {

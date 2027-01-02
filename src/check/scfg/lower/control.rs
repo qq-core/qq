@@ -110,10 +110,15 @@ impl<'a> Walker<'a> {
         self.c.fns[func.0 as usize].recv.and_then(|s| self.c.types.owned_invoke(s)) == Some(func)
     }
 
+    fn result_source(&self, mut id: ExprId) -> ExprId {
+        while let Expr::Cast { inner, .. } | Expr::Try(inner) = *self.expr(id) { id = inner; }
+        id
+    }
+
     // Calling a projected callback borrows its place. Only a branch supplying
     // the temporary owner of that place takes its selected arm by value.
-    pub(super) fn computed_receiver(&self, mut id: ExprId) -> bool {
-        while let Expr::Cast { inner, .. } | Expr::Try(inner) = *self.expr(id) { id = inner; }
+    pub(super) fn computed_receiver(&self, id: ExprId) -> bool {
+        let id = self.result_source(id);
         matches!(self.expr(id), Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. }
             | Expr::Catch { .. } | Expr::Coalesce { .. }) && self.facts.owns(self.c.ty_of(id))
     }
@@ -193,8 +198,23 @@ impl<'a> Walker<'a> {
         }
     }
 
+    // A branch passes its destination to its result expressions, never its other operands.
+    pub(super) fn view_use(&self, parent: Option<ExprId>) -> Option<ViewUse> {
+        self.view_result.and_then(|(id, usage)| (Some(id) == parent).then_some(usage))
+    }
+
+    pub(in crate::check::scfg) fn result_input(
+        &mut self, id: ExprId, take: bool, returning: bool, usage: Option<ViewUse>,
+    ) -> u32 {
+        let saved = self.view_result;
+        self.view_result = usage.map(|u| (self.result_source(id), u));
+        let value = self.value(id, take, returning, false);
+        self.view_result = saved;
+        value
+    }
+
     pub(super) fn tail_value(&mut self, out: Tail, source: ExprId) {
-        let value = self.value(source, out.take, out.returning, false);
+        let value = self.result_input(source, out.take, out.returning, self.view_use(out.origin));
         if out.returning { self.check_returned_closure(source, value, false); }
         self.branch_value(out, source, value);
     }
@@ -203,7 +223,17 @@ impl<'a> Walker<'a> {
         let target = out.origin.map_or(self.ret, |id| self.c.ty_of(id));
         if self.view_target(source, target) {
             let place = self.bind_temp(source, val);
-            self.expr_op(source, op(SC_BORROW).data(out.dst, val, place).flag(true));
+            let mut borrow = op(SC_BORROW).data(out.dst, val, place).flag(true);
+            let usage = self.view_use(out.origin);
+            if let Some(id) = out.origin && usage != Some(ViewUse::Discard) {
+                borrow = match self.expr(id) {
+                    Expr::Coalesce { .. } if usage != Some(ViewUse::Element) => borrow.targets(id.0, SC_VIEW_ON_SAVE),
+                    Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Catch { .. } | Expr::Coalesce { .. } =>
+                        borrow.targets(id.0, SC_VIEW_REQUIRES_OWNER),
+                    _ => borrow,
+                };
+            }
+            self.expr_op(source, borrow);
         } else {
             if out.take && self.facts.moves(target) && !(out.returning && matches!(self.expr(source), Expr::Field { .. }))
                 && self.move_named(source, val, out.dst).is_some() { return; }
