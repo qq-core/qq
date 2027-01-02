@@ -36,7 +36,7 @@ test "async Waker signals across threads and drains repeated wakeups":
 
 struct _Probe: hits par.Shared<sync.Atomic>, mode uint
 
-_Probe.poll(turn Turn<_Probe>) Step uses io alloc sync:
+_Probe.poll(turn Turn<_Probe>) Step uses io alloc net sync:
  n=hits.as_ref().inc()
  if mode==0 { turn.cancel(turn.id()); return ready() }
  if mode==1: return if n==0: wait_read(-1) else: Step{state=PENDING_IO fd=0 events=net.POLL_ERR}
@@ -183,7 +183,7 @@ test "canceling an async I/O deadline allows its slot to be reused":
 
 struct _Across: hits par.Shared<sync.Atomic>,id uint
 
-_Across.poll(t Turn<_Across>) Step uses alloc sync:
+_Across.poll(t Turn<_Across>) Step uses alloc net sync:
  n=hits.as_ref().inc()
  assert(n==id)
  if id==0:

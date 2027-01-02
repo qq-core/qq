@@ -45,31 +45,74 @@ def reactor_tracer():
             return tool
 
 
-def check_updates(command, trace):
-    # Closing the first waker drops its watch. The replacement reuses its descriptor.
-    # The runtime then rearms a separate waker after a deadline and a notification.
+def check_updates(command, trace, *, remove, failed=False):
+    # The last slot must drop its watch before close can recycle the descriptor.
     calls = []
+    closed = {}
+    fault = 2 if remove else 11
     for line in trace.splitlines():
+        if calls and (match := re.fullmatch(rb"close\((\d+)\)\s+= 0", line)):
+            closed.setdefault(match[1], len(calls))
         if line.startswith(b"epoll_ctl("):
+            status = rb"-1 EIO .*" if failed and len(calls) == fault else b"0"
             call = re.fullmatch(rb"epoll_ctl\((\d+), EPOLL_CTL_(\w+), (\d+), "
-                                rb"(?:NULL|0x[0-9a-f]+|\{events=([^,]+), .*\})\)\s+= 0", line)
+                                rb"(?:NULL|0x[0-9a-f]+|\{events=([^,]+), .*\})\)\s+= " + status, line)
             if not call:
                 raise AssertionError((command, trace))
             calls.append(call.groups())
-    if len(calls) != 8:
+    if len(calls) != (4 + failed if remove else 17):
         raise AssertionError((command, trace))
-    poller, _, fd, _ = calls[0]
-    runtime, _, waker, _ = calls[5]
-    if len({poller, fd, runtime, waker}) != 4 or calls != [
+    poller, op, fd, mask = calls[2]
+    if (op, mask, closed.get(fd)) != (b"DEL", None, 3):
+        raise AssertionError((command, trace))
+    if remove:
+        # The spare socket only needs a second ADD if a failed DEL forced a new queue.
+        spare = calls[0 if calls[1][2] == fd else 1][2]
+        if len({poller, fd, spare}) != 3 or set(calls[:2]) != {
+            (poller, b"ADD", spare, b"EPOLLOUT"),
+            (poller, b"ADD", fd, b"EPOLLIN|EPOLLOUT"),
+        }:
+            raise AssertionError((command, trace))
+        queue = calls[3][0] if failed else poller
+        expected = {(queue, b"ADD", fd, b"EPOLLIN")}
+        if failed:
+            if closed.get(poller) != 3:
+                raise AssertionError((command, trace))
+            expected.add((queue, b"ADD", spare, b"EPOLLOUT"))
+        if set(calls[3:]) != expected:
+            raise AssertionError((command, trace))
+        return
+    if calls[:7] != [
         (poller, b"ADD", fd, b"EPOLLIN"),
         (poller, b"MOD", fd, b"EPOLLOUT"),
+        (poller, b"DEL", fd, None),
         (poller, b"ADD", fd, b"EPOLLIN"),
         (poller, b"MOD", fd, b"EPOLLIN|EPOLLOUT"),
+        (poller, b"MOD", fd, b"EPOLLIN"),
         (poller, b"DEL", fd, None),
-        (runtime, b"ADD", waker, b"EPOLLIN"),
-        (runtime, b"MOD", waker, b"EPOLLIN"),
-        (runtime, b"MOD", waker, b"EPOLLOUT"),
     ]:
+        raise AssertionError((command, trace))
+    # Three peers stop before their next poll. The survivor rearms twice, then finishes.
+    runtime = calls[11][0]
+    waiting, expired, writable = (call[2] for call in calls[11:14])
+    owner = calls[14][2]
+    sockets = [waiting, expired, writable, owner]
+    queue = calls[14][0] if failed else runtime
+    if failed and closed.get(runtime) != 14:
+        raise AssertionError((command, trace))
+    if len({poller, fd, runtime, *sockets}) != 7 or set(calls[7:11]) != {
+        (runtime, b"ADD", waiting, b"EPOLLIN"),
+        (runtime, b"ADD", expired, b"EPOLLIN"),
+        (runtime, b"ADD", writable, b"EPOLLOUT"),
+        (runtime, b"ADD", owner, b"EPOLLIN"),
+    } or calls[11:] != [
+        (runtime, b"DEL", waiting, None),
+        (runtime, b"DEL", expired, None),
+        (runtime, b"DEL", writable, None),
+        (queue, b"ADD" if failed else b"MOD", owner, b"EPOLLIN"),
+        (queue, b"MOD", owner, b"EPOLLOUT"),
+        (queue, b"DEL", owner, None),
+    ] or [closed.get(sock) for sock in sockets] != [12, 13, 14, 17]:
         raise AssertionError((command, trace))
 
 
@@ -88,9 +131,36 @@ def check_recovery(command, trace):
         raise AssertionError((command, trace))
 
 
+def check_batches(command, tracer, run):
+    with tempfile.TemporaryDirectory() as directory:
+        trace = Path(directory) / "batches"
+        calls = "poll,ppoll,epoll_create1,epoll_wait,epoll_pwait"
+        args = [tracer, "-qq", "-o", trace, "-e", f"trace={calls}"]
+
+        def check(mode, widths, queues, minimum, stdin=None):
+            run([*args, *command, mode], stdin=stdin)
+            lines = trace.read_bytes().splitlines()
+            polls = [line for line in lines if line.startswith((b"poll(", b"ppoll("))]
+            waits = sum(line.startswith((b"epoll_wait(", b"epoll_pwait(")) for line in lines)
+            opens = sum(line.startswith(b"epoll_create1(") for line in lines)
+            if opens != queues or waits < minimum or len(polls) != len(widths):
+                raise AssertionError((command, mode, lines))
+            for line, width in zip(polls, widths):
+                if f"], {width}, ".encode() not in line:
+                    raise AssertionError((command, mode, line, width))
+
+        check("mixed", [2, 2, 2], 2, 5)
+        check("retained", [], 1, 3)
+        # Preserve the original pipe watch after the child closes stdin. Only the stale turn needs a full poll.
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb", buffering=0) as sink:
+            sink.write(b"x")
+            check("recover", [2, 2, 67, 2, 2, 3, 3], 2, 3, source)
+
+
 def exercise(command, case, *, cwd=ROOT):
-    def run(args):
-        result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=5)
+    def run(args, *, stdin=None):
+        result = subprocess.run(args, cwd=cwd, stdin=stdin, capture_output=True, timeout=5)
         require_output(case, result.returncode, result.stdout, result.stderr)
 
     if case == "reactor_timer_cancel_signal":
@@ -98,21 +168,27 @@ def exercise(command, case, *, cwd=ROOT):
             interrupt(command, signum)
     elif case in SIGNALS:
         interrupt(command, signal.SIGINT)
-    elif (case in ("reactor_update_linux", "reactor_del_linux")
+    elif (case in ("reactor_update_linux", "reactor_remove_linux", "reactor_del_linux")
           and len(command) == 1 and (tracer := reactor_tracer())):
         # Keep the trace separate from the program's own output.
         with tempfile.TemporaryDirectory() as directory:
             trace = Path(directory) / "epoll"
-            updates = case == "reactor_update_linux"
-            calls = "epoll_ctl" if updates else "epoll_create1,epoll_wait,epoll_pwait,poll,ppoll"
-            run([tracer, "-qq", "-X", "abbrev", "-e", f"trace={calls}", "-o", trace, *command])
+            updates = case != "reactor_del_linux"
+            calls = "epoll_ctl,close" if updates else "epoll_create1,epoll_wait,epoll_pwait,poll,ppoll"
+            args = [tracer, "-qq", "-X", "abbrev", "-e", f"trace={calls}", "-o", trace]
+            run([*args, *command])
             if updates:
-                check_updates(command, trace.read_bytes())
+                remove = case == "reactor_remove_linux"
+                check_updates(command, trace.read_bytes(), remove=remove)
+                fault = 3 if remove else 12
+                run([*args, "-e", f"inject=epoll_ctl:error=EIO:when={fault}", *command])
+                check_updates(command, trace.read_bytes(), remove=remove, failed=True)
             else:
                 check_recovery(command, trace.read_bytes())
     else:
         run(command)
         if case == "reactor_batches_linux" and len(command) == 1 and (tracer := reactor_tracer()):
+            check_batches(command, tracer, run)
             # Interrupt each write once, then fail alternate writes to test recovery.
             for fault, args in (("error=EINTR", []), ("error=EIO", ["wake-write"]), ("retval=1", ["wake-write"])):
                 run([tracer, "-qq", "-o", os.devnull, "-e", "trace=write", "-e",

@@ -7,7 +7,7 @@ const _FIRST_DUE=10
 
 struct _Job: manager,armed bool, deadline,tag uint, ids TaskId[_TIMERS], hits par.Shared<sync.Atomic>
 
-_Job.poll(turn Turn<_Job>) Step uses alloc sync:
+_Job.poll(turn Turn<_Job>) Step uses alloc net sync:
  if manager:
   if !armed:
    armed=true

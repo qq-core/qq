@@ -79,7 +79,7 @@ Client.service(w *Worker,body *str.Buf) Turn uses alloc io net sync:
   if reader.conn().buffered()==0: return .wait
  .again
 
-Client.watch(p *net.Poller,slot uint) uses alloc:
+Client.watch(p *net.Poller,slot uint) uses alloc net:
  fd=reader.conn().fd()
  events=reader.events()
  if !p.set(slot,fd,events): p.add(fd,events)
@@ -130,7 +130,7 @@ Pool.wait(limit_ms int=-1) bool!net uses alloc net io:
  expire()
  incoming
 
-Pool.remove(i uint) uses alloc io:
+Pool.remove(i uint) uses alloc io net:
  last=clients.len-1
  if i!=last:
   // The moved socket may still be waiting for this turn or already queued for the next.

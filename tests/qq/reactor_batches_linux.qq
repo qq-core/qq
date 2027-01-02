@@ -1,5 +1,7 @@
 import std/async
 import std/net
+import std/par
+import std/sync
 import std/vec
 
 // Fail the first write of each pair. The next request must still reach the waiter.
@@ -16,9 +18,115 @@ _wake_write() int!net uses alloc io net sync:
  if a.wake()||p.wait(0)?!=0||!a.wake()||p.wait(0)?!=1: return 3
  0
 
+// A yielding task must not run before an earlier slot from a second native batch.
+struct _Batch:
+ fd int
+ waiting bool
+ next par.Shared<sync.Atomic>
+ id uint
+
+_Batch.poll(turn async.Turn<_Batch>) async.Step uses sync:
+ if !waiting:
+  waiting=true
+  if fd<0: return async.ready()
+  return async.wait_read(fd)
+ assert(next.as_ref().inc()==id)
+ async.done()
+
+_schedule(w *vec.Vec<async.Waker>,file int) uses alloc io net sync:
+ use rt=async.runtime<_Batch>()
+ next=par.shared(sync.atomic(0))
+ _=rt.spawn(_Batch{fd=file next=next.clone()})
+ for i..65: _=rt.spawn(_Batch{fd=w[i].fd() id=i+1 next=next.clone()})
+ _=rt.spawn(_Batch{fd=-1 id=66 next=next.clone()})
+ rt.run()?
+ assert(next.as_ref().load()==67)
+
+// The ready slots span two native batches. Only the file needs poll.
+_mixed() int!net uses alloc net io sync:
+ file=open_fd("/dev/null",0,0)
+ if file<0: return 1
+ defer: _=close_fd(file as uint)
+ use w=vec.with_cap<async.Waker>(128)
+ p,t=net.poller_with_waker()?
+ defer p.close()
+ defer t.close()
+ p.add(file,net.POLL_IN)
+ for i..128:
+  w.push(async.waker()?)
+  p.add(w[i].fd(),net.POLL_IN)
+ p.add(w[63].fd(),net.POLL_IN)
+ if p.wait(0)?!=1||p.ready_at(0)!=0||!t.wake(): return 2
+ for i..65:
+  if !w[64-i].wake(): return 3
+ if p.wait(50)?!=67||!p.woken()||p.ready_at(66)!=129||p.ready_at(67)!=none: return 4
+ for i..66:
+  if p.ready_at(i)!=i||p.revents(i)!=net.POLL_IN: return 5
+ for i in 65..128:
+  if p.revents(i+1)!=0: return 6
+ if p.revents(129)!=net.POLL_IN: return 7
+ _schedule(&w,file)?
+ // Remove the file, then narrow a retained watch while its descriptor remains readable.
+ for i..65: w[i].drain()
+ if !p.set(0,-1,0)||p.wait(0)?!=0||p.woken(): return 8
+ if !p.set(1,w[0].fd(),0)||!w[0].wake()||!w[63].wake(): return 9
+ if p.wait(0)?!=2||p.revents(1)!=0||p.ready_at(0)!=64||p.ready_at(1)!=129: return 10
+ 0
+
+// The caller keeps the read end of stdin open. Its watch can outlive this process's descriptor.
+_recover() int!net uses alloc io net sync:
+ a=open_fd("/dev/null",0,0)
+ if a<0: return 1
+ defer: _=close_fd(a as uint)
+ b=open_fd("/dev/null",0,0)
+ if b<0: return 2
+ defer: _=close_fd(b as uint)
+ use w=vec.with_cap<async.Waker>(64)
+ p,t=net.poller_with_waker()?
+ defer p.close()
+ defer t.close()
+ p.add(a,net.POLL_IN)
+ for i..64:
+  w.push(async.waker()?)
+  p.add(w[i].fd(),net.POLL_IN)
+ p.add(0,net.POLL_IN)
+ if p.wait(0)?!=2||p.ready_at(0)!=0||p.ready_at(1)!=65: return 3
+ if close_fd(0)!=0||!p.set(65,-1,0)||!t.wake(): return 4
+ if p.wait(0)?!=1||!p.woken()||p.ready_at(0)!=0: return 5
+ for _..2:
+  if p.wait(0)?!=1||p.woken()||p.revents(65)!=0: return 6
+ if !p.set(65,b,net.POLL_IN)||!w[13].wake(): return 7
+ if p.wait(50)?!=3||p.ready_at(0)!=0||p.ready_at(1)!=14||p.ready_at(2)!=65: return 8
+ w[13].drain()
+ if p.wait(0)?!=2||p.ready_at(1)!=65: return 9
+ 0
+
+// A full page of retained watches can be readable only in directions no slot wants.
+_retained() int!net uses alloc io net sync:
+ use w=vec.with_cap<async.Waker>(65)
+ use p=net.poller()
+ for i..65:
+  w.push(async.waker()?)
+  p.add(w[i].fd(),net.POLL_IN)
+ if p.wait(0)?!=0: return 1
+ for i..64:
+  if !p.set(i,w[i].fd(),0)||!w[i].wake(): return 2
+ if !w[64].wake()||p.wait(0)?!=1||p.ready_at(0)!=64: return 3
+ // Rearm a middle entry, then the group that took its place in the poll list.
+ for i in [32,0,1]:
+  if !p.set(i,w[i].fd(),net.POLL_IN): return 4
+ if p.wait(0)?!=4: return 5
+ order uint[4]=[0,1,32,64]
+ for i..4:
+  if p.ready_at(i)!=order[i]: return 6
+ 0
+
 // One more event than a single kernel batch. Repeated notifications count once.
 main() int uses alloc io mem net sync:
  if arg(1)=="wake-write": return _wake_write()?
+ if arg(1)=="mixed": return _mixed()?
+ if arg(1)=="recover": return _recover()?
+ if arg(1)=="retained": return _retained()?
  seen bool[65]
  fd int[1];ev uint[1]=[net.POLL_IN];rev uint[1]
  use w=vec.with_cap<async.Waker>(seen.len)

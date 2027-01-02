@@ -1,13 +1,14 @@
 /// Persistent I/O registrations used by net.Poller. One kernel watch per descriptor.
 import std/vec
+import std/_reactor_mixed as mixed
 import std/map
 import std/_reactor_order as order
 import std/_reactor_io as ops
 
-const _BATCH=64
 const _IN=order.IN
 const _OUT=order.OUT
 const _RETRY=-2
+const _DISARMED=-2
 
 pkg struct Queue:
  _fds vec.Vec<int>
@@ -20,7 +21,7 @@ pkg struct Queue:
  // A positive handle is fd+1. A failed queue or internal watch uses poll until clear.
  _handle,_signal_fd,_wake_fd int
  _reset,_fallback,_signal,_wake_registered,_wake_once,_interrupted,_woken bool
- _blocked order.Mixed
+ _blocked mixed.Mixed
 
 pkg queue() Queue: Queue{_index=map.u64_new_fast() _signal_fd=-1 _wake_fd=-1}
 
@@ -37,22 +38,14 @@ pkg Queue.arm_wake(fd int,once bool):
  _wake_fd=fd;_wake_once=once
 
 // Remove a descriptor including pending replacements that have no index entry yet.
-pkg Queue.remove_fd(fd int) uint:
+pkg Queue.remove_fd(fd int) uint uses net:
  if fd<0||(_staged.first==0&&!_index.has(fd as uint)): return 0
  for i.._fds.len:
   if _fds[i]==fd: return _compact(fd)
  0
 
-// A set can clear a result while its index is still in the last batch.
-// Keep only live masks in delivery order. Store their one-based positions in the slots.
-Queue._compact(fd int) uint:
- n=0
- for j.._count:
-  i=_ready[j]
-  if _fds[i]==fd||_results[i]==0: continue
-  _ready[n]=_results[i];n++
-  _results[i]=n
- _count=n
+Queue._compact(fd int) uint uses net:
+ _count=order.compact_ready(_ready[.._count],_results[..],_fds[..],fd)
  k=0
  for i.._fds.len:
   if _fds[i]==fd {remove(i);continue}
@@ -72,6 +65,7 @@ Queue._compact(fd int) uint:
 
 Queue._change(g uint):
  if _groups[g].dirty: return
+ if _groups[g].blocked: _blocked.remove(&_groups,g)
  _groups[g].dirty=true
  _groups[g].next=_pending
  _pending=g+1
@@ -90,29 +84,32 @@ Queue._insert(i uint,fd int,events uint) uses alloc:
  _index.set(fd as uint,id)
  _pending=id+1;_links[i]=order.Link{group=id}
 
-pkg Queue.remove(i uint): _unlink(i,false)
+// A canceled task may already be ready for its next poll.
+pkg Queue.remove(i uint) uses net:
+ if i>=_fds.len||_fds[i]==-1: return
+ if _fds[i]>=0: _unlink(i,false)
+ _fds[i]=-1
+ link=_links[i]
+ if !link.retire(_groups[..],_handle-1,_signal_fd,_wake_fd): _reset=true
 
-// A task often waits on the same descriptor again. A replaced watch retries with ADD.
-pkg Queue.disarm(i uint): _unlink(i,true)
+// Keep the watch until the task rearms, changes descriptors or stops.
+pkg Queue.disarm(i uint) {_unlink(i,true);_fds[i]=_DISARMED}
 
 Queue._unlink(i uint,may_rearm bool):
- if i<_fds.len&&_fds[i]>=0:
-  _detach(i,may_rearm)
-  _fds[i]=-1;_masks[i]=0
-
-Queue._detach(i uint,may_rearm bool):
  g=_staged.detach(&_links,&_groups,i,_masks[i],may_rearm)
  if g!=order.STAGED: _change(g)
- _results[i]=0
+ _masks[i]=0;_results[i]=0
 
-Queue._append(fd int,events uint) uses alloc:
+pkg Queue.add(fd int,events uint) uses alloc:
+ if fd<0 {fd=-1;events=0}
  _add_row(fd,events)
  if _fds.len>_links.len: _links.push(order.Link{group=order.STAGED})
+ if fd>=0: _register(_fds.len-1,fd,events,order.STAGED)
 
-pkg Queue.set(i uint,fd int,events uint) uses alloc:
+pkg Queue.set(i uint,fd int,events uint) uses alloc net:
  g=order.STAGED
  if i<_fds.len:
-  if fd<0 {_unlink(i,false);return}
+  if fd<0 {remove(i);return}
   g=_links[i].group
   if _fds[i]==fd&&g!=order.STAGED:
    _results[i]=0
@@ -131,20 +128,22 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
     if !group.dirty&&_handle!=-1: _change(g)
     _masks[i]=events
     return
-  if _fds[i]>=0: _detach(i,false)
+  if _fds[i]>=0||(_fds[i]==_DISARMED&&(g>=_groups.len||_groups[g].fd!=fd)): remove(i)
   _fds[i]=fd;_masks[i]=events
  elif i-_fds.len<4:
-  while _fds.len<i: _append(-1,0)
-  if fd<0 {_append(-1,0);return}
-  _append(fd,events)
+  while _fds.len<i: add(-1,0)
+  add(fd,events)
+  return
  else:
   n=i+1;if n==0: vec.oom()
   _fds.grow_fill(n,-1);_masks.grow_zeros(n);_results.grow_zeros(n)
   _links.grow_fill(n,order.Link{group=order.STAGED})
   if fd<0: return
   _fds[i]=fd;_masks[i]=events
- idle=(events&3)==0
- if idle||fd>0x7fff_ffff: _fallback=true
+ _register(i,fd,events,g)
+
+Queue._register(i uint,fd int,events,g uint) uses alloc:
+ if (events&3)==0||fd>0x7fff_ffff: _fallback=true
  // A disabled slot may have an old link, even from before clear.
  // Reuse its group only if it is pending for this descriptor.
  if g==order.STAGED: g=_pending-1
@@ -165,24 +164,23 @@ pkg Queue.clear():
 
 Queue._forget():
  _staged=order.Staged{}
- _pending=0
- _free=0
- _count=0
- _serial=0
- _blocked=order.Mixed{}
- _interrupted=false
- _woken=false
+ _pending=0;_free=0
+ _count=0;_serial=0
+ _blocked.clear()
+ _interrupted=false;_woken=false
  _fallback=false
 
 Queue._release() uses io:
  if _handle>0: _=close_fd((_handle-1) as uint)
  _handle=0;_signal=false;_wake_registered=false
+ // A failed deletion must leave the other tags usable until this queue closes.
+ if _reset&&_serial!=0: _invalidate()
 
 pkg Queue.close() uses io alloc:
  _release()
  _fds.close();_masks.close();_results.close();_ready.close()
  _links.close();_groups.close();_index.close()
- _events.close()
+ _events.close();_blocked.close()
  _forget()
  _wake_fd=-1
  _reset=false
@@ -191,12 +189,13 @@ pkg Queue.close() uses io alloc:
 // drop the old queue and register only current descriptors on the next wait.
 Queue._repair() uses io:
  _release()
+ _invalidate()
+
+Queue._invalidate():
  _serial=0
- _blocked=order.Mixed{}
+ _blocked.clear()
  for g.._groups.len:
-  _groups[g].armed=false
-  _groups[g].tag=0
-  _groups[g].blocked=false
+  _groups[g].invalidate()
   if _groups[g].first!=0: _change(g)
 
 pkg shutdown_write(fd int)!net uses net: ops.control(ops.SHUTDOWN_WRITE,-1,0,fd)==0 else net
@@ -234,18 +233,15 @@ Queue._flush(need_poll bool) uses net io:
  repair=false
  while _pending!=0:
   g=_pending-1
-  if _groups[g].blocked: _blocked.remove(g)
   item=&_groups[g]
   _pending=item.next
   item.dirty=false
   item.blocked=false
   if item.first==0:
-   // A failed kqueue change may still have installed one filter.
-   // A closed descriptor may now be the signal pipe we just registered.
-   if item.tag!=0&&q>=0&&item.fd!=_signal_fd&&ops.control(ops.DEL,q,0,item.fd)<0: repair=true
-   item.armed=false
    item.next=_free
-   _=_index.remove(item.fd as uint)
+   fd=item.fd
+   if !item.retire(q,_signal_fd,_wake_fd): repair=true
+   _=_index.remove(fd as uint)
    _free=g+1
   elif item.fd==q:
    // Release the queue before poll checks this slot for a closed descriptor.
@@ -255,7 +251,7 @@ Queue._flush(need_poll bool) uses net io:
   elif q>=0&&!repair:
    _serial++
    item.watch(q,(_serial<<32)|(g+1),_links[item.first-1].prev!=0)
-   if _groups[g].blocked: _blocked.add(g)
+   if _groups[g].blocked: _blocked.add(&_groups,g)
  if repair&&q>=0: _repair()
  // Retry on change if the new queue accepted no watches.
  elif _blocked.count!=0&&_blocked.count==_serial&&q>=0&&!_signal&&!_wake_registered:
@@ -264,14 +260,15 @@ Queue._flush(need_poll bool) uses net io:
  _fallback=repair||_handle<0||_blocked.count!=0
 
 // Decode a native word when p is zero. Return 0 for a stale tag, 1 for a replay and 2 for new readiness.
-Queue._deliver(p,bits uint) uint:
+Queue._deliver(p,bits uint) uint uses io:
  if p==0:
   tag=bits>>4
   if tag==0 {_interrupted=true;return 1}
   if tag==ops.WAKE_TAG&&_wake_registered {_woken=true;return 1}
   p=order.watched(_groups[..],tag)
-  if p==0: return 0
+  if p==0 {_repair();return 0}
   bits&=15
+ while (bits&order.FAIL)!=0&&_links[p-1].prev!=0: p=_links[p-1].prev
  if _ready.len<_fds.len: _ready.grow_zeros(_fds.len)
  status=1
  while p!=0:
@@ -301,19 +298,14 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
   end=users;rows=users+extra
   if packed:
    end=_index.len;rows=end+extra
-   size=2*rows+(if end!=_groups.len: end else: 0)
-   if _ready.len<size: _ready.grow_zeros(size)
-   if users<rows: _results.grow_zeros(rows)
-   order.pack(_ready[..],_fds[..],_links[..],_groups[..],rows,end,_signal_fd,_wake_fd)
+   order.pack(&_ready,&_results,_fds[..],_links[..],_groups[..],rows,end,_signal_fd,_wake_fd)
   else:
    if sig: _add_row(_signal_fd,_IN)
    if wake: _add_row(_wake_fd,_IN)
   clock_failed=false
   while true:
-   r=trust:
-    fds *int;masks *uint
-    if packed {fds=_ready.ptr as *int;masks=_ready.ptr+rows*uint.size} else {fds=_fds.ptr;masks=_masks.ptr}
-    poll_fds(fds,masks,_results.ptr,rows,ms)
+   if packed: r=order.poll_packed(_ready[..],_results[..rows],ms)
+   else: r=trust {poll_fds(_fds.ptr,_masks.ptr,_results.ptr,rows,ms)}
    if r!=0||ms==0||batch: break
    // A raw poll can cap the wait. Keep the original budget until a slot is ready.
    if ms>0:
@@ -325,10 +317,7 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
   elif r==0&&extra==0: return 0
   if r>0&&_ready.len<users: _ready.grow_zeros(users)
   if packed:
-   if r>0: _count=order.unpack(_ready[..],_results[..],_masks[..],_fds[..],_links[..],_groups[..],end,rows)
-   elif r<0:
-    for i..rows: _results[i]=0
-   if rows>users: _results.truncate(users)
+   _count=order.unpack(_ready[..],&_results,_masks[..],_fds[..],_links[..],_groups[..],end,rows,r)
   elif extra!=0:
    _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
   if r>=0: break
@@ -338,53 +327,46 @@ Queue._poll(ms,timeout int,start_ns uint,batch bool) uint!net uses net io:
   if ms>0: ms=ops.remaining_ms(start_ns,timeout)?
   packed=true
  if _woken: drain_wake(_wake_fd,_wake_once)
- if r>0&&!packed:
-  limit=r as uint;n=0
-  for i..users:
-   if _results[i]!=0 {_ready[n]=i;n++;if n==limit: break}
-  _count=n
+ if r>0&&!packed: _count=order.scan(_ready[..],_results[..],r as uint)
  _count
+
+Queue._clear_ready():
+ order.clear_ready(&_results,_ready[.._count])
+ _count=0;_interrupted=false;_woken=false
 
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  previous=_count
- if _count!=0:
-  if _count==1: _results[_ready[0]]=0
-  elif _count>_results.len/4: _results.reset_zeros(_results.len)
-  else:
-   for i.._count: _results[_ready[i]]=0
-  _count=0
- _interrupted=false
- _woken=false
+ if previous==1: _results[_ready[0]]=0
+ elif previous!=0: order.clear_ready(&_results,_ready[..previous])
+ _count=0;_interrupted=false;_woken=false
  if _reset {_release();_reset=false}
  if _signal_fd<0: _signal_fd max=signal_wait_fd()
  // Poll one direction directly. Mixed interests use separate filters on kqueue.
  // Keep the change pending so a second descriptor registers both.
  internal=_wake_fd>=0||_signal_fd>=0
- if batch&&timeout!=0&&!internal&&_handle==0&&!_fallback:
-  if _staged.first==0&&_index.len==1&&_pending!=0:
-   group=_groups[_pending-1]
-   events=group.events()
-   if group.first!=0&&events!=(_IN|_OUT):
-    bits=poll_one(group.fd,events,timeout)?
-    if bits!=0: _=_deliver(group.first,bits)
-    return _count
+ if batch&&timeout!=0&&!internal&&_handle==0&&!_fallback&&_staged.first==0&&_index.len==1&&_pending!=0:
+  first,bits=_groups[_pending-1].single(timeout)?
+  if first!=0:
+   if bits!=0: _=_deliver(first,bits)
+   return _count
  // Disabled slots keep their indices. Apply pending removals before checking for live groups.
  if timeout==0&&!internal:
   if _pending!=0: _sync(false)
   if _index.len==0: return 0
  else: _sync(true)
- start=if timeout>0&&(!_fallback||!batch||_index.len!=_fds.len): ops.now_ns()? else: 0
- if _fallback:
-  if previous<=1&&timeout==0&&!batch&&_handle>0&&_blocked.count==1&&_index.len>=_BATCH:
-   last=if previous==0: 0 else: _ready[0]+1
-   first,bits,wake=_blocked.sample(_handle-1,_groups[..],_links[..],_index.len,last,_signal_fd>=0,_wake_fd>=0)
-   if first!=0:
-    if wake {_woken=true;drain_wake(_wake_fd,_wake_once)}
-    if bits!=0: _=_deliver(first,bits)
-    return _count
-  return _poll(timeout,timeout,start,batch)?
- if _events.len==0: _events.grow_zeros(_BATCH*2)
  ms=timeout
+ if _fallback:
+  probe=_blocked.probe(_handle-1,&_groups,_index.len,previous,_signal,_wake_registered,ms)
+  start=if ms>0: probe.start(batch&&_index.len==_fds.len)? else: 0
+  if probe.rows!=0:
+   ok=probe.poll(&_blocked,_handle-1,ms,&_groups)&&_sample(probe)
+   if ok&&(ms==0||batch||_count!=0||_woken): return _count
+   if !ok: _clear_ready()
+   if ms>0: ms=ops.remaining_ms(start,timeout)?
+   if ok&&ms==0: return 0
+  return _poll(ms,timeout,start,batch)?
+ start=if ms>0: ops.now_ns()? else: 0
+ if _events.len==0: _events.grow_zeros(order.BATCH*2)
  while true:
   n=ops.wait(_handle-1,_events[..],ms)
   if n==0: break
@@ -392,23 +374,41 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
    if ms>0: ms=ops.remaining_ms(start,timeout)?
    if ms==0: break
    continue
-  if n<0||n as uint>_BATCH:
-   for i.._count: _results[_ready[i]]=0
-   _count=0
-   fail net
-  progress=false
-  for j..n as uint:
-   status=_deliver(0,_events[j])
-   if status==2: progress=true
-   elif status==0:
-    for i.._count: _results[_ready[i]]=0
-    _repair();_count=0
-    if ms>0: ms=ops.remaining_ms(start,timeout)?
-    return _poll(ms,timeout,start,batch)?
-  if batch||n as uint<_BATCH||!progress: break
+  if n<0||n as uint>order.BATCH {_clear_ready();fail net}
+  progress=if n==1: _deliver(0,_events[0]) else: _collect(n as uint)
+  if progress==0:
+   _clear_ready()
+   if ms>0: ms=ops.remaining_ms(start,timeout)?
+   return _poll(ms,timeout,start,batch)?
+  if n as uint<order.BATCH||batch||progress==1: break
   ms=0
  if _woken: drain_wake(_wake_fd,_wake_once)
  _count
+
+Queue._collect(n uint) uint uses io:
+ status=1
+ for i..n:
+  r=_deliver(0,_events[i])
+  if r==0: return 0
+  status max=r
+ status
+
+// Collect all mixed batches before the scheduler handles timers or cancellations.
+Queue._sample(p mixed.Probe) bool uses io net:
+ while p.queued:
+  if _events.len==0: _events.grow_zeros(order.BATCH*2)
+  n=ops.wait(_handle-1,_events[..],0)
+  if n<0||n as uint>order.BATCH: return false
+  progress=_collect(n as uint)
+  if progress==0||_interrupted: return false
+  if n as uint<order.BATCH||progress==1&&!mixed.unseen(_groups[..],_events[..order.BATCH]): break
+ if !ops.fits(_handle-1,p.rows): return false
+ for i..p.polled:
+  bits=_blocked.slots[p.polled+i]
+  if bits!=0: _=_deliver(_groups[_blocked.slots[i]].first,bits)
+ if _count>1: order.ordered(_ready[..],_results[..],_count)
+ if _woken: drain_wake(_wake_fd,_wake_once)
+ true
 
 pkg pair() (int,int) uses net: ops.pair()
 pkg write_wake(fd int,shared bool) bool uses io: ops.write_wake(fd,shared)

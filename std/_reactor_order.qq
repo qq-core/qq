@@ -5,6 +5,7 @@ import std/vec
 import std/_reactor_io as ops
 
 const _ARMED=4
+pkg const BATCH=64
 // Both interpreters bound the number of entries in one poll_fds call.
 pkg const POLL_CAP=256
 pkg const FAIL=12
@@ -22,6 +23,12 @@ pkg struct Group:
  rejected,bits,armed_mask byte
 
 pkg Group.events() uint: (if reads>0: IN else: 0)|(if writes>0: OUT else: 0)
+
+// The pending list can start with a retired group even when one descriptor is live.
+pkg Group.single(ms int) (uint,uint)!net uses net:
+ mask=events()
+ if first==0||mask==(IN|OUT): return (0,0)
+ (first,ops.poll_one(fd,mask,ms)?)
 
 // Before the first wait or after repair, every live group is pending.
 // Skip opening an empty queue unless the caller needs a timeout or an internal watch.
@@ -52,16 +59,23 @@ pkg Group.watch(q int,serial uint,idle bool) uses net:
  rejected=if armed: 0 else: mask as byte
  blocked=!armed
 
-// The XOR is the remaining group index when exactly one group needs poll.
-pkg struct Mixed: count,index uint
+// A failed kqueue change can install one filter. Use the tag even if the watch is unarmed.
+// A closed descriptor may now belong to an internal wake or signal pipe.
+pkg Group.retire(q,signal_fd,wake_fd int) bool uses net:
+ detached=true
+ armed=false
+ if tag==0: return true
+ tag=0
+ q<0||fd==signal_fd||fd==wake_fd||ops.control(ops.DEL,q,0,fd)==0
 
-pkg Mixed.add(g uint):
- count++
- index^=g
+pkg Group.invalidate():
+ armed=false
+ tag=0
+ blocked=false
 
-pkg Mixed.remove(g uint):
- count--
- index^=g
+// A wider retained mask could wake a blocking wait with no current interest.
+pkg Group.covers(ms int) bool:
+ ms==0&&armed_mask!=0&&(events()&~(armed_mask as uint))==0
 
 // A queued event can outlive the registration that produced it.
 pkg watched(groups const []Group,tag uint) uint:
@@ -71,54 +85,40 @@ pkg watched(groups const []Group,tag uint) uint:
  if !groups[g].armed||groups[g].tag!=tag: return 0
  groups[g].first
 
-// The retained watch covers every current interest. Accept at most one ready
-// user slot, so no ordering is needed. A full result buffer always needs poll.
-Group._covered(q int,groups const []Group,links const []Link,mask uint,wake bool) (uint,uint,bool) uses net:
- words uint[6]
- n=ops.wait(q,words[..],0)
- if n<0||n>2: return (0,0,false)
- slot=first;result=0;woken=false
- for i..n as uint:
-  word=words[i];key=word>>4
-  if key==ops.WAKE_TAG&&wake {woken=true;continue}
-  if key==tag:
-   // The old mask may include a direction no slot wants anymore.
-   ready=word&(mask|FAIL)
-   if ready==0: continue
-   if result!=0||(links[first-1].prev!=0&&(ready&FAIL)!=0): return (0,0,false)
-   result=ready
-  else:
-   if result!=0: return (0,0,false)
-   slot=watched(groups,key)
-   if slot==0||(links[slot-1].prev|links[slot-1].next)!=0: return (0,0,false)
-   result=word&15
- (slot,result,woken)
-
-// A shorter wait must preserve the descriptor limit for the packed fallback.
-pkg Mixed.sample(q int,groups const []Group,links const []Link,groups_n,last uint,signal,wake bool) (uint,uint,bool) uses net:
- group=groups[index];p=group.first
- link=links[p-1]
- if !group.armed&&last!=0&&(last!=p||(link.prev|link.next)!=0): return (0,0,false)
- mask=group.events()
- // A retained watch only covers the same descriptor with unchanged or narrower interests.
- if group.armed&&(group.armed_mask==0||link.next!=0||(mask&~(group.armed_mask as uint))!=0): return (0,0,false)
- // Poll adds its own signal descriptor after the queue's explicit signal slot.
- rows=groups_n+2*(signal as uint)+(wake as uint)
- if !ops.fits(q,rows): return (0,0,false)
- bits=0;woken=false
- if group.armed:
-  p,bits,woken=group._covered(q,groups,links,mask,wake)
-  if p==0: return (0,0,false)
+pkg clear_ready(results *vec.Vec<uint>,ready const []uint):
+ if ready.len>results.len/4: results.reset_zeros(results.len)
  else:
-  fds int[2]=[group.fd,q]
-  masks uint[2]=[mask,IN]
-  rev uint[2]=[0,0]
-  r=trust {poll_fds(fds.ptr,masks.ptr,rev.ptr,2,0)}
-  if r<0||rev[1]!=0||(rev[0]!=0&&(link.prev|link.next)!=0): return (0,0,false)
-  bits=rev[0]
- // Recheck the packed count in case the limit changed during the wait.
- if !ops.fits(q,rows): return (0,0,false)
- (p,bits,woken)
+  for i..ready.len: (*results)[ready[i]]=0
+
+// A set can clear a result while its index is still in the last batch.
+// Keep only live masks in delivery order. Store their one-based positions in the slots.
+pkg compact_ready(ready,results []uint,fds const []int,fd int) uint:
+ n=0
+ for j..ready.len:
+  i=ready[j]
+  if fds[i]==fd||results[i]==0: continue
+  ready[n]=results[i];n++
+  results[i]=n
+ n
+
+// The first column has one descriptor per result. The second holds the masks.
+pkg poll_packed(cols,results []uint,ms int) int uses net req results.len<=cols.len/2:
+ trust {poll_fds(cols.ptr as *int,cols.ptr+results.len*uint.size,results.ptr,results.len,ms)}
+
+pkg scan(ready []uint,results const []uint,limit uint) uint:
+ n=0
+ for i..results.len:
+  if results[i]!=0 {ready[n]=i;n++;if n==limit: break}
+ n
+
+// Preserve poll order across native batches.
+// The tail bitmap must not overlap the unsorted indices.
+pkg ordered(ready []uint,results const []uint,n uint):
+ if n<=16 {sort.insertion(ready[..n]);return}
+ if n>results.len/2: _=scan(ready,results,n)
+ else:
+  off,used=_start(ready,results.len,n,0,n)
+  _=_finish(ready,off,used)
 
 pkg Group.subtract(events uint):
  if (events&IN)!=0: reads--
@@ -136,6 +136,13 @@ pkg Group.shift(i,next uint,idle bool) bool:
 
 // Both neighbors are one-based slot indices, with zero for no neighbor.
 pkg struct Link: prev,next,group uint
+
+// After unlinking, prev holds the watch tag instead of a neighbor.
+// A wait can recycle the group before the scheduler releases this slot.
+pkg Link.retire(groups []Group,q,signal_fd,wake_fd int) bool uses net:
+ if group>=groups.len: return true
+ item=&groups[group]
+ item.first!=0||item.tag!=prev||item.retire(q,signal_fd,wake_fd)
 
 pkg const STAGED=0xffff_ffff_ffff_ffff
 pkg struct Staged: first,last uint
@@ -172,6 +179,7 @@ pkg Staged.detach(links *vec.Vec<Link>,groups *vec.Vec<Group>,i,events uint,may_
     group.armed_mask=0
     if !may_rearm: group.detached=true
   group.subtract(events)
+  (*links)[i].prev=group.tag
  g
 
 // Insert between the idle prefix and the first active slot.
@@ -309,8 +317,13 @@ _sparse(ready,results []uint,masks const []uint,links const []Link,rows const []
 
 // Ready holds descriptors and masks. A third column maps packed rows back
 // to groups when retired descriptors leave holes. Keep the native tags intact.
-pkg pack(ready []uint,fds const []int,links const []Link,groups const []Group,n,live uint,signal_fd,wake_fd int):
+pkg pack(scratch,results *vec.Vec<uint>,fds const []int,links const []Link,
+ groups const []Group,n,live uint,signal_fd,wake_fd int):
  holes=live!=groups.len
+ size=2*n+(if holes: live else: 0)
+ if scratch.len<size: scratch.grow_zeros(size)
+ if results.len<n: results.grow_zeros(n)
+ ready=(*scratch)[..]
  if holes&&live!=0:
   k=0
   if groups.len>fds.len:
@@ -332,7 +345,13 @@ pkg pack(ready []uint,fds const []int,links const []Link,groups const []Group,n,
  if wake_fd>=0:
   ready[j]=wake_fd as uint;ready[n+j]=IN
 
-pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const []Link,groups []Group,live,n uint) uint:
+pkg unpack(ready []uint,out *vec.Vec<uint>,masks const []uint,fds const []int,links const []Link,
+ groups []Group,live,n uint,r int) uint:
+ if r<0:
+  for i..n: (*out)[i]=0
+ if n>fds.len: out.truncate(fds.len)
+ if r<=0: return 0
+ results=(*out)[..]
  users=fds.len
  holes=live!=groups.len
  hits=0;weight=0;common=results[0]
@@ -348,50 +367,6 @@ pkg unpack(ready,results []uint,masks const []uint,fds const []int,links const [
   ready[hits]=g;hits++
  if weight<=users/4: return _sparse(ready,results,masks,links,groups,hits,weight)
  _dense(ready,results,masks,fds,links,groups,hits,common)
-
-test "a retained watch reports only current interests and one ordered slot":
- q=ops.control(ops.OPEN,-1,0,0)
- if q<0: return
- defer: _=close_fd(q as uint)
- if !ops.fits(q,3): return
- a,b=ops.pair()
- defer: ops.close_pair(a,b)
- c,d=ops.pair()
- defer: ops.close_pair(c,d)
- r,w=ops.pair()
- defer: ops.close_pair(r,w)
- assert(a>=0&&c>=0&&r>=0)
- assert(ops.control(ops.SET,q,(ops.WAKE_TAG<<4)|IN,r)==0)
- groups Group[2]
- links Link[3]
- links[1].group=1
- groups[0]=Group{fd=a first=1 reads=1}
- groups[1]=Group{fd=c first=2 reads=1}
- groups[0].watch(q,(1<<32)|1,false)
- groups[1].watch(q,(2<<32)|2,false)
- assert(groups[0].armed&&groups[1].armed)
- // Keep the read watch while the first slot is idle.
- groups[0].subtract(IN)
- groups[0].watch(q,(3<<32)|1,false)
- mixed=Mixed{count=1}
- assert(ops.write_wake(b,a==b))
- idle,bits,_=mixed.sample(q,groups[..],links[..],2,0,false,true)
- assert(idle==1&&bits==0)
- assert(ops.write_wake(d,c==d))
- other,ready,_=mixed.sample(q,groups[..],links[..],2,0,false,true)
- assert(other==2&&ready==IN)
- // Two current reads need ordering. An internal wake takes no user slot.
- attach(links[..],groups[..],2,0,IN,true)
- both,_,_=mixed.sample(q,groups[..],links[..],2,2,false,true)
- assert(both==0)
- ops.drain_wake(c,c==d)
- assert(ops.write_wake(w,r==w))
- slot,mask,woke=mixed.sample(q,groups[..],links[..],2,0,false,true)
- assert(slot==3&&mask==IN&&woke)
- // The retained read watch cannot tell whether a write would succeed.
- groups[0].writes++
- missing,_,_=mixed.sample(q,groups[..],links[..],2,3,false,true)
- assert(missing==0)
 
 test "a watch keeps its tag only while at least one registration stays live":
  q=ops.control(ops.OPEN,-1,0,0)
@@ -419,9 +394,10 @@ test "a watch keeps its tag only while at least one registration stays live":
  _=staged.detach(&links,&groups,1,IN,true)
  attach(links[..],groups[..],1,0,0,true)
  groups[0].watch(q,(4<<32)|1,false)
- mixed=Mixed{count=1}
- slot,_,_=mixed.sample(q,groups[..],links[..],1,0,false,false)
- assert(slot==0)
+ assert(!groups[0].covers(0))
  groups[0].reads=1
  groups[0].watch(q,(5<<32)|1,false)
  assert(groups[0].armed&&groups[0].tag!=first)
+ assert(groups[0].covers(0)&&!groups[0].covers(5))
+ groups[0].writes=1
+ assert(!groups[0].covers(0))

@@ -52,7 +52,7 @@ frame_length(data str) uint!badhttp:
  length>0 else badhttp
  stop+4+length
 
-Client.send(data str,poll *net.Poller,slot uint)!net uses io alloc:
+Client.send(data str,poll *net.Poller,slot uint)!net uses io alloc net:
  while sent<data.len:
   n=stream.try_write_some(data[sent..]) !wouldblock:
    poll.set(slot,stream.fd,net.POLL_OUT) else net
@@ -61,7 +61,7 @@ Client.send(data str,poll *net.Poller,slot uint)!net uses io alloc:
   sent+=n
  poll.set(slot,stream.fd,net.POLL_IN) else net
 
-Client.start(ticket,slot uint,wires const *vec.Vec<str.Buf>,poll *net.Poller,h *History)!net uses io alloc:
+Client.start(ticket,slot uint,wires const *vec.Vec<str.Buf>,poll *net.Poller,h *History)!net uses io alloc net:
  entry=(ticket+ticket/wires.len)%wires.len
  sent=0
  want=0

@@ -9,20 +9,30 @@ _wake(s *net.UdpSocket) bool uses io net:
  n=s.try_send_to("x",addr) !_: return false
  n==1
 
-struct _Rearm: w net.UdpSocket,n uint
+struct _Rearm: w net.UdpSocket,n,role uint,peers async.TaskId[3]
 
-_Rearm.poll(_ async.Turn<_Rearm>) async.Step uses io net:
+_Rearm.poll(turn async.Turn<_Rearm>) async.Step uses alloc io net:
  n++
- if n==1: return async.wait_read_until(w.fd(),0)
- if n==2:
+ if role==1: return async.wait_read(w.fd())
+ if role==2: return async.wait_read_until(w.fd(),0)
+ if role==3: return async.wait_write(w.fd())
+ if n==1:
+  for i..3:
+   socket=_socket() !_: return async.done()
+   peers[i]=turn.spawn(_Rearm{w=socket role=i+1})
+  return async.ready()
+ if n==2: return async.wait_read_until(w.fd(),0)
+ if n==3:
+  // The first peer is waiting, the second expired and the third is writable.
+  for id in peers: turn.cancel(id)
   woke=_wake(&w)
   assert(woke)
   return async.wait_read(w.fd())
- if n==3: return async.wait_write(w.fd())
+ if n==4: return async.wait_write(w.fd())
  async.done()
 
 _Rearm.close() uses io:
- assert(n==4)
+ assert(n==(if role==0: 5 else: 1))
  w.close()
 
 main() int uses alloc io net sync:
@@ -41,13 +51,14 @@ main() int uses alloc io net sync:
  old.close()
  use replacement=_socket()?
  if replacement.fd()!=fd: return 4
- // Reuse the number before the intervening deletion has reached the kernel.
+ // Reuse the descriptor number before the next wait.
  if !p.set(0,fd,net.POLL_IN)||p.wait(0)?!=0||p.revents(0)!=0: return 5
  if !_wake(&replacement)||p.wait(1000)?!=1||p.revents(0)!=net.POLL_IN: return 6
  if !p.set(1,fd,net.POLL_IN): return 12
  if !p.set(0,fd,net.POLL_OUT)||p.wait(0)?!=2: return 7
  if p.revents(0)!=net.POLL_OUT||p.revents(1)!=net.POLL_IN: return 8
- if !p.set(0,-1,0)||!p.set(1,-1,0)||p.wait(0)?!=0: return 9
+ if !p.set(0,-1,0)||p.wait(0)?!=1||p.revents(1)!=net.POLL_IN: return 9
+ if !p.set(1,spare.fd(),net.POLL_OUT)||!p.set(1,-1,0)||p.wait(0)?!=0: return 13
  // Rearm after both a deadline and an I/O notification.
  use rt=async.runtime<_Rearm>()
  _=rt.spawn(_Rearm{w=_socket()?})

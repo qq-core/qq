@@ -223,13 +223,11 @@ Runtime<T>._enqueue(id uint) uses alloc:
  slot.state=READY;slot.link=_turn
  _ready.add(_turn,id)
 
-Runtime<T>._finish(id uint):
+Runtime<T>._finish(id uint) uses net:
  state=_slots[id].state
  if state==READY: _ready.remove(_slots[id].link,id)
- elif state==PENDING_TIMER: _remove(&_timers,&_slots,id)
- elif state==PENDING_IO: _poller.remove(id)
- elif state==PENDING_IO_TIMER:
-  _poller.remove(id);_remove(&_timers,&_slots,id)
+ elif state==PENDING_TIMER||state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
+ _poller.remove(id)
  _slots[id].state=DONE
  _slots[id].gen=0
  _slots[id].link=_free
@@ -237,7 +235,7 @@ Runtime<T>._finish(id uint):
  _active--
 
 /// Drop a waiting task now or a running task when its poll returns. Ignore expired and foreign handles.
-Runtime<T>.cancel(task TaskId):
+Runtime<T>.cancel(task TaskId) uses net:
  id=task._slot
  if task._origin!=_origin||id>=_slots.len||_slots[id].gen!=task._gen: return
  _finish(id)
@@ -248,7 +246,7 @@ Turn<T>.id() TaskId: _id
 /// Schedule a task for the next turn, even if a canceled task left an empty slot.
 Turn<T>.spawn(task T) TaskId uses alloc: _rt.spawn(task)
 /// Cancel a task, including the current one.
-Turn<T>.cancel(id TaskId): _rt.cancel(id)
+Turn<T>.cancel(id TaskId) uses net: _rt.cancel(id)
 
 /// Count runnable tasks and tasks waiting for I/O or a timer.
 Runtime<T>.active_count() uint: _active
@@ -260,12 +258,13 @@ Runtime<T>._poll_one(id uint) uses alloc io net sync:
  gen=current.gen
  task=current.task.replace(none) else {assert(false);return}
  ns=task.poll(Turn<T>{_rt=self _id=TaskId{=_origin _slot=id _gen=gen}})
- slot=_slots.ref_mut(id)
- if slot.gen!=gen: return
+ if _slots[id].gen!=gen: return
  state=ns.state
  if (state>=DONE&&state!=PENDING_IO_TIMER)||((state==PENDING_IO||state==PENDING_IO_TIMER)&&!ns._valid_io()):
   _finish(id)
   return
+ if state==READY||state==PENDING_TIMER: _poller.remove(id)
+ slot=_slots.ref_mut(id)
  slot.task.set(task)
  slot.state=state
  if state==READY:

@@ -237,6 +237,7 @@ def reactor_inputs(root):
     child = root / "rearm"
     for replace in ("none", "poller", "runtime"):
         child.write_text(f"""#!{sys.executable}
+import errno
 import os
 import select
 def modify(queue, mask, name):
@@ -250,16 +251,39 @@ fd, writer = os.pipe()
 poller = select.epoll()
 poller.register(fd, select.EPOLLIN)
 modify(poller, select.EPOLLOUT, "poller")
+poller.unregister(fd)
 os.close(fd)
 fd, writer = os.pipe()
 poller.register(fd, select.EPOLLIN)
 poller.modify(fd, select.EPOLLIN | select.EPOLLOUT)
+poller.modify(fd, select.EPOLLIN)
 poller.unregister(fd)
-fd, writer = os.pipe()
+
 runtime = select.epoll()
+peers = [os.pipe()[0] for _ in range(3)]
+for peer, mask in zip(peers, (select.EPOLLIN, select.EPOLLIN, select.EPOLLOUT)):
+    runtime.register(peer, mask)
+fd, writer = os.pipe()
 runtime.register(fd, select.EPOLLIN)
-modify(runtime, select.EPOLLIN, "runtime")
+# A failed deletion retires the queue after the three canceled peers close.
+rebuild = False
+for peer in peers:
+    try:
+        runtime.unregister(peer)
+    except OSError as error:
+        if error.errno != errno.EIO:
+            raise
+        rebuild = True
+    os.close(peer)
+if rebuild:
+    runtime.close()
+    runtime = select.epoll()
+    runtime.register(fd, select.EPOLLIN)
+else:
+    modify(runtime, select.EPOLLIN, "runtime")
 runtime.modify(fd, select.EPOLLOUT)
+runtime.unregister(fd)
+os.close(fd)
 """)
         child.chmod(0o700)
         try:

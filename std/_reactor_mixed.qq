@@ -1,0 +1,89 @@
+/// Small polls beside a native readiness queue.
+import std/vec
+import std/_reactor_order as order
+import std/_reactor_io as ops
+
+// Group indices precede their poll results. Keep descriptors and masks across waits.
+pkg struct Mixed:
+ count uint
+ slots,cols vec.Vec<uint>
+ packed bool
+
+pkg Mixed.clear() {count=0;packed=false}
+pkg Mixed.close() uses alloc {clear();slots.close();cols.close()}
+
+// A clean blocked group uses its pending link as the position in this list.
+// Remove it before queuing any change, including a pending deletion.
+pkg Mixed.add(groups *vec.Vec<order.Group>,g uint):
+ if slots.len==count: slots.push(g)
+ else: slots[count]=g
+ (*groups)[g].next=count
+ count++;packed=false
+
+pkg Mixed.remove(groups *vec.Vec<order.Group>,g uint):
+ pos=(*groups)[g].next
+ count--;packed=false
+ moved=slots[count]
+ slots[pos]=moved
+ (*groups)[moved].next=pos
+ (*groups)[g].blocked=false
+
+pkg struct Probe:
+ rows,polled uint
+ queued bool
+
+// A dense previous turn favors one full poll over repeated native waits.
+pkg Mixed.probe(q int,groups *vec.Vec<order.Group>,live,previous uint,sig,wake bool,ms int) Probe uses net:
+ if q<0||live<order.BATCH||count==0||count>=live||previous>live/3: return Probe{}
+ // Poll adds its own signal descriptor after the queue's explicit signal slot.
+ rows=live+2*(sig as uint)+(wake as uint)
+ if !ops.fits(q,rows): return Probe{}
+ // A pending change removes the group before its mask or descriptor can be reused.
+ if packed: return Probe{=rows polled=count}
+ polled=0
+ for i..count:
+  group=&(*groups)[slots[i]]
+  if !group.armed {polled=count;continue}
+  if !group.covers(ms): return Probe{}
+  group.bits=0
+ Probe{=rows =polled queued=polled==0}
+
+// A single scheduler poll with no duplicate slots did not need a retry clock.
+// Keep that path when the extra clock read for a shorter wait fails.
+pkg Probe.start(single bool) uint!net uses io net:
+ if !single: return ops.now_ns()?
+ if rows==0: return 0
+ ops.now_ns() !net {rows=0;return 0}
+
+pkg Probe.poll(m *Mixed,q,ms int,groups const *vec.Vec<order.Group>) bool uses net:
+ if queued: return true
+ n=polled+1
+ base=polled+n
+ if !m.packed:
+  if m.slots.len<base: m.slots.grow_zeros(base)
+  if m.cols.len<2*n: m.cols.grow_zeros(2*n)
+  // Retained watches need a fresh coverage check on each wait.
+  m.packed=true
+  for i..polled:
+   group=&(*groups)[m.slots[i]]
+   if group.armed: m.packed=false
+   m.cols[i]=group.fd as uint
+   m.cols[n+i]=group.events()
+  m.cols[polled]=q as uint
+  m.cols[n+polled]=order.IN
+ if order.poll_packed(m.cols[..],m.slots[polled..base],ms)<0: return false
+ bits=m.slots[base-1]
+ queued=bits==order.IN
+ bits==0||queued
+
+// A full batch of retained watches can be readable only in directions
+// the user has dropped. Give each such watch one chance to advance the batch.
+pkg unseen(groups []order.Group,words const []uint) bool:
+ found=false
+ for word in words:
+  tag=word>>4
+  if tag<=ops.WAKE_TAG: continue
+  // The caller has already checked the tag and its generation.
+  group=&groups[(tag&0xffff_ffff)-1]
+  if group.blocked&&group.bits==0 {group.bits=1;found=true}
+ found
