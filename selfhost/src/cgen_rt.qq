@@ -192,25 +192,17 @@ static uint64_t qq_cpu_count(void){
  return n>0?(uint64_t)n:1ULL;
 }
 ")
- if mu:
-  // One TLS identity across split units. Count condition waiters under their mutex.
-  w(g, "#include <stdatomic.h>\n")
-  w(g, "typedef struct{pthread_mutex_t m;_Atomic uint64_t owner;unsigned sleepers;}qq_mu;\n")
-  w(g, "QQ_SHARED _Thread_local uint8_t qq_tid_key;\n")
-  w(g, "static inline uint64_t qq_tid(void){return(uint64_t)(uintptr_t)&qq_tid_key;}\n")
-  w(g, "static inline uint64_t qq_mu_ld(qq_mu *p){return atomic_load_explicit(&p->owner,memory_order_acquire);}\n")
-  w(g, "static inline void qq_mu_st(qq_mu *p,uint64_t v){atomic_store_explicit(&p->owner,v,memory_order_release);}\n")
-  w(g, "static inline int qq_mu_release(qq_mu *p){qq_mu_st(p,0);return pthread_mutex_unlock(&p->m)==0;}\n")
- if has(g, BI_MU_NEW): w(g, "static uint64_t qq_mnew(void){qq_mu *m=(qq_mu*)malloc(sizeof(*m));if(QQ_UNLIKELY(!m))qq_trap(0x12);if(QQ_UNLIKELY(pthread_mutex_init(&m->m,NULL)!=0)){free(m);qq_trap(0x12);}atomic_init(&m->owner,0);m->sleepers=0;return(uint64_t)(uintptr_t)m;}\n")
- if has(g, BI_MU_FREE): w(g, "static void qq_mfree(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t o=qq_mu_ld(p);if(o?o!=qq_tid():pthread_mutex_trylock(&p->m)!=0)return;unsigned busy=p->sleepers;if(qq_mu_release(p)&&!busy&&pthread_mutex_destroy(&p->m)==0)free(p);}\n")
- if has(g, BI_MU_LOCK): w(g, "static inline void qq_mlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(!pthread_mutex_lock(&p->m))qq_mu_st(p,qq_tid());}\n")
- if has(g, BI_MU_UNLOCK): w(g, "static inline void qq_munlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(qq_mu_ld(p)==qq_tid())qq_mu_release(p);}\n")
- if has(g,BI_CV_NEW)||has(g,BI_CV_WAIT_TIMEOUT):
+ if mu||has(g,BI_CV_NEW):
+  if mu: w(g,"#define QQ_MUTEX 1\n")
+  if has(g,BI_MU_NEW): w(g,"#define QQ_MUTEX_NEW 1\n")
+  if has(g,BI_MU_FREE): w(g,"#define QQ_MUTEX_FREE 1\n")
+  if has(g,BI_MU_LOCK): w(g,"#define QQ_MUTEX_LOCK 1\n")
+  if has(g,BI_MU_UNLOCK): w(g,"#define QQ_MUTEX_UNLOCK 1\n")
   if has(g,BI_CV_NEW): w(g,"#define QQ_COND_NEW 1\n")
+  if has(g,BI_CV_WAIT): w(g,"#define QQ_COND_WAIT 1\n")
   if has(g,BI_CV_WAIT_TIMEOUT): w(g,"#define QQ_COND_WAIT_TIMEOUT 1\n")
   cgen_cond.emit(g)
  if has(g, BI_CV_FREE): w(g, "static void qq_cfree(uint64_t c){if(!c)return;pthread_cond_t *p=(pthread_cond_t*)(uintptr_t)c;if(!pthread_cond_destroy(p))free(p);}\n")
- if has(g, BI_CV_WAIT): w(g, "static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n")
  if has(g, BI_CV_SIG): w(g, "static inline void qq_csig(uint64_t c){if(c)pthread_cond_signal((pthread_cond_t*)(uintptr_t)c);}\n")
  if has(g, BI_CV_BCAST): w(g, "static inline void qq_cbcast(uint64_t c){if(c)pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c);}\n")
  if has(g,BI_TCP_PORT): cgen_tcp_port.emit(g)

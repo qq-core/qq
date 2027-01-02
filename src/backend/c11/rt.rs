@@ -277,17 +277,6 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         ]);
         s.push_str("#undef QQ_AT_FAST\n");
     }
-    if mu {
-        s.push_str(
-            "#include <stdatomic.h>\n\
-             typedef struct{pthread_mutex_t m;_Atomic uint64_t owner;unsigned sleepers;}qq_mu;\n\
-             QQ_SHARED _Thread_local uint8_t qq_tid_key;\n\
-             static inline uint64_t qq_tid(void){return(uint64_t)(uintptr_t)&qq_tid_key;}\n\
-             static inline uint64_t qq_mu_ld(qq_mu *p){return atomic_load_explicit(&p->owner,memory_order_acquire);}\n\
-             static inline void qq_mu_st(qq_mu *p,uint64_t v){atomic_store_explicit(&p->owner,v,memory_order_release);}\n\
-             static inline int qq_mu_release(qq_mu *p){qq_mu_st(p,0);return pthread_mutex_unlock(&p->m)==0;}\n",
-        ); if u.has(CondWait) { s.push_str("static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n"); }
-    }
     let spawn = u.has(ThreadSpawn);
     let join = u.has(ThreadJoin);
     if spawn || join {
@@ -298,13 +287,15 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
     emit_table(s, &[
         (u.has(SleepNs), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_sleep.qq"))),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
-        (u.has(MutexNew), "static uint64_t qq_mnew(void){qq_mu *m=(qq_mu*)malloc(sizeof(*m));if(QQ_UNLIKELY(!m))qq_trap(0x12);if(QQ_UNLIKELY(pthread_mutex_init(&m->m,NULL)!=0)){free(m);qq_trap(0x12);}atomic_init(&m->owner,0);m->sleepers=0;return(uint64_t)(uintptr_t)m;}\n"),
-        (u.has(MutexFree), "static void qq_mfree(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t o=qq_mu_ld(p);if(o?o!=qq_tid():pthread_mutex_trylock(&p->m)!=0)return;unsigned busy=p->sleepers;if(qq_mu_release(p)&&!busy&&pthread_mutex_destroy(&p->m)==0)free(p);}\n"),
-        (u.has(MutexLock), "static inline void qq_mlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(!pthread_mutex_lock(&p->m))qq_mu_st(p,qq_tid());}\n"),
-        (u.has(MutexUnlock), "static inline void qq_munlock(uint64_t m){if(!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;if(qq_mu_ld(p)==qq_tid())qq_mu_release(p);}\n"),
+        (mu, "#define QQ_MUTEX 1\n"),
+        (u.has(MutexNew), "#define QQ_MUTEX_NEW 1\n"),
+        (u.has(MutexFree), "#define QQ_MUTEX_FREE 1\n"),
+        (u.has(MutexLock), "#define QQ_MUTEX_LOCK 1\n"),
+        (u.has(MutexUnlock), "#define QQ_MUTEX_UNLOCK 1\n"),
         (u.has(CondNew), "#define QQ_COND_NEW 1\n"),
+        (u.has(CondWait), "#define QQ_COND_WAIT 1\n"),
         (u.has(CondWaitTimeout), "#define QQ_COND_WAIT_TIMEOUT 1\n"),
-        (u.any(&[CondNew, CondWaitTimeout]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_cond.qq"))),
+        (mu || u.has(CondNew), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_cond.qq"))),
         (u.has(CondFree), "static void qq_cfree(uint64_t c) { if (!c) return; pthread_cond_t *p = (pthread_cond_t*)(uintptr_t)c; if (!pthread_cond_destroy(p)) free(p); }\n"),
         (u.has(CondSignal), "static inline void qq_csig(uint64_t c) { if (c) pthread_cond_signal((pthread_cond_t*)(uintptr_t)c); }\n"),
         (u.has(CondBroadcast), "static inline void qq_cbcast(uint64_t c) { if (c) pthread_cond_broadcast((pthread_cond_t*)(uintptr_t)c); }\n"),

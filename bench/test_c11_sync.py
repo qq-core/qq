@@ -13,8 +13,14 @@ PROGRAM = """
 import std/par
 extern reject_starts(on uint) uint uses mem
 extern watch_release(m uint) uint uses mem
+extern lock_checkpoint(step uint) uint uses mem
 extern check_atomic_gate() int uses sync
 struct Job: mu,cv,phase,n uint
+
+_queued(m uint) uses sync mem:
+ _=lock_checkpoint(1)
+ mutex_lock(m)
+ mutex_unlock(m)
 
 _worker(p uint) uses sync mem:
  j=p as *Job
@@ -40,6 +46,14 @@ main() int uses sync mem alloc panic:
  if !_rejected_start(true)||reject_starts(0)!=2: return 13
  j=Job{mu=mutex_new() cv=cond_new()}
  _=watch_release(j.mu)
+ // Pause a locker at the native lock call, after enrollment but before acquisition.
+ mutex_lock(j.mu)
+ pending=thread_spawn(_queued,j.mu)
+ if pending==0: return 14
+ _=lock_checkpoint(2)
+ mutex_free(j.mu)
+ _=lock_checkpoint(3)
+ if thread_join(pending)!=0: return 15
  h=thread_spawn(_worker,(&j) as uint)
  if h==0: return 1
  while atomic_load(&j.phase)==0: _=0
@@ -79,6 +93,34 @@ static void checked_free(void *p){
     free(p);
 }
 #define free checked_free
+
+static _Thread_local int pause_locker;
+static int lock_step;
+uint64_t lock_checkpoint(uint64_t step){
+    if(step==1){pause_locker=1;return 0;}
+    if(pthread_mutex_lock(&observed_mu))abort();
+    if(step==3){
+        lock_step=2;
+        if(pthread_cond_signal(&observed_cv))abort();
+    }else{
+        while(!lock_step)if(pthread_cond_wait(&observed_cv,&observed_mu))abort();
+    }
+    if(pthread_mutex_unlock(&observed_mu))abort();
+    return 0;
+}
+static int checked_lock(pthread_mutex_t *mu){
+    if(pause_locker){
+        pause_locker=0;
+        if(pthread_mutex_lock(&observed_mu))abort();
+        lock_step=1;
+        if(pthread_cond_signal(&observed_cv))abort();
+        while(lock_step==1)if(pthread_cond_wait(&observed_cv,&observed_mu))abort();
+        if(pthread_mutex_unlock(&observed_mu))abort();
+    }
+    return pthread_mutex_lock(mu);
+}
+#undef pthread_mutex_lock
+#define pthread_mutex_lock checked_lock
 """
 
 
@@ -192,7 +234,7 @@ def check(cc, compiler, tmp):
         subprocess.run([cc, "-std=c11", "-O2", "-pthread", "-Werror=address-of-packed-member",
                         out, "-lm", "-o", exe], check=True, timeout=30)
         subprocess.run([exe], check=True, timeout=10)
-        print("PASS", compiler, label, "owner, condition, atomic gate and rejected starts")
+        print("PASS", compiler, label, "queued lock, owner, condition, atomic gate and rejected starts")
 
 
 def affinity(cc, compiler, tmp):

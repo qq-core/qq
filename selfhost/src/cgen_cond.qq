@@ -1,8 +1,222 @@
-/// Stage 0 and Selfhost share condition initialization and timed waits.
+/// Stage 0 and Selfhost share mutex ownership, condition waits and timeouts.
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"#ifdef QQ_COND_NEW
+ w(g,r"#ifdef QQ_MUTEX
+#include <stdatomic.h>
+/* Recheck at unlock because the owner can start the first worker. */
+#if defined(__GLIBC__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2,32)
+#include <sys/single_threaded.h>
+#define QQ_MU_SOLO __libc_single_threaded
+#endif
+#endif
+#ifndef QQ_MU_SOLO
+#define QQ_MU_SOLO 0
+#endif
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t turn;
+    _Atomic uint64_t owner;
+    atomic_uint users;
+    int parked; /* -1 until the first internal wait initializes turn */
+} qq_mu;
+
+/* All split units use the same thread identity. */
+QQ_SHARED _Thread_local uint8_t qq_tid_key;
+static inline uint64_t qq_tid(void){return (uint64_t)(uintptr_t)&qq_tid_key;}
+
+static inline uint64_t qq_mu_ld(qq_mu *p){
+    return atomic_load_explicit(&p->owner,memory_order_acquire);
+}
+
+static inline void qq_mu_st(qq_mu *p,uint64_t v){
+    atomic_store_explicit(&p->owner,v,memory_order_release);
+}
+
+#ifdef QQ_MUTEX_NEW
+static uint64_t qq_mnew(void){
+    qq_mu *p=(qq_mu*)malloc(sizeof(*p));
+    if(QQ_UNLIKELY(!p))qq_trap(0x12);
+    if(QQ_UNLIKELY(pthread_mutex_init(&p->m,NULL))){
+        free(p);
+        qq_trap(0x12);
+    }
+    p->parked=-1;
+    atomic_init(&p->owner,0);
+    atomic_init(&p->users,0);
+    return (uint64_t)(uintptr_t)p;
+}
+#undef QQ_MUTEX_NEW
+#endif
+
+static inline void qq_mu_enter(qq_mu *p){
+    if(pthread_mutex_lock(&p->m))abort();
+}
+
+static inline void qq_mu_leave(qq_mu *p){
+    if(pthread_mutex_unlock(&p->m))abort();
+}
+
+/* HELD is the lock. WAKE requests a signal on turn. GATE means the
+   owner kept m or a condition waiter is handing m to the next owner.
+   Each queued locker and condition waiter adds one WAITER until it
+   acquires HELD. Only zero or a sole hold can become RETIRED. */
+enum { QQ_MU_HELD=1, QQ_MU_WAKE=2, QQ_MU_GATE=4, QQ_MU_WAITER=8 };
+#define QQ_MU_RETIRED (~0u)
+#if defined(QQ_MUTEX_LOCK) || defined(QQ_COND_WAIT) || defined(QQ_COND_WAIT_TIMEOUT)
+/* The gate protects turn and parked. Arm a wake before sleeping. Once
+   signaled, rearm on behalf of any remaining sleepers. */
+static void qq_mu_take(qq_mu *p){
+    unsigned n=atomic_load_explicit(&p->users,memory_order_relaxed);
+    for(;;){
+        if(!(n&QQ_MU_HELD)){
+            unsigned next=(n&~(QQ_MU_GATE|QQ_MU_WAKE))-QQ_MU_WAITER+QQ_MU_HELD;
+            if(p->parked>0)next|=QQ_MU_WAKE;
+            /* Keep m only with another reference. Its owner must cross
+               m before dropping it, so m outlives the native unlock. */
+            if(next>=QQ_MU_WAITER)next|=QQ_MU_GATE;
+            if(atomic_compare_exchange_weak_explicit(
+                    &p->users,&n,next,memory_order_acquire,memory_order_relaxed)){
+                if(!(next&QQ_MU_GATE))qq_mu_leave(p);
+                return;
+            }
+            continue;
+        }
+        if(!(n&QQ_MU_WAKE) && !atomic_compare_exchange_weak_explicit(
+               &p->users,&n,n+QQ_MU_WAKE,memory_order_relaxed,memory_order_relaxed))continue;
+        if(p->parked<0){
+            if(pthread_cond_init(&p->turn,NULL))abort();
+            p->parked=0;
+        }
+        ++p->parked;
+        /* Keep lock acquisition free of deferred cancellation points. */
+        int cancel;
+        if(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel) ||
+           pthread_cond_wait(&p->turn,&p->m) ||
+           pthread_setcancelstate(cancel,&cancel))abort();
+        --p->parked;
+        n=atomic_load_explicit(&p->users,memory_order_relaxed);
+    }
+}
+#endif
+
+static inline void qq_mu_signal(qq_mu *p){
+    if(pthread_cond_signal(&p->turn))abort();
+}
+
+#ifdef QQ_MUTEX_LOCK
+static inline void qq_mlock(uint64_t m){
+    if(!m)return;
+    qq_mu *p=(qq_mu*)(uintptr_t)m;
+    unsigned n=atomic_load_explicit(&p->users,memory_order_relaxed);
+    if(QQ_MU_SOLO && !n){
+        atomic_store_explicit(&p->users,QQ_MU_HELD,memory_order_relaxed);
+    }else{
+        for(;;){
+            /* Leave a spare count for the owner to enter a condition wait. */
+            if(n>=QQ_MU_RETIRED-2*QQ_MU_WAITER)abort();
+            unsigned busy=n&(QQ_MU_HELD|QQ_MU_GATE);
+            unsigned next=n+(busy?QQ_MU_WAITER:QQ_MU_HELD);
+            if(!atomic_compare_exchange_weak_explicit(
+                    &p->users,&n,next,memory_order_acquire,memory_order_relaxed))continue;
+            if(busy){
+                qq_mu_enter(p);
+                qq_mu_take(p);
+            }
+            break;
+        }
+    }
+    qq_mu_st(p,qq_tid());
+}
+#undef QQ_MUTEX_LOCK
+#endif
+
+#if defined(QQ_MUTEX_FREE) || defined(QQ_MUTEX_UNLOCK)
+static inline void qq_mu_release(qq_mu *p){
+    qq_mu_st(p,0);
+    unsigned n=atomic_load_explicit(&p->users,memory_order_relaxed);
+    if(QQ_MU_SOLO && n==QQ_MU_HELD){
+        atomic_store_explicit(&p->users,0,memory_order_release);
+        return;
+    }
+    do{
+        if(n&(QQ_MU_WAKE|QQ_MU_GATE)){
+            if(!(n&QQ_MU_GATE))qq_mu_enter(p);
+            atomic_fetch_and_explicit(&p->users,~(QQ_MU_HELD|QQ_MU_WAKE|QQ_MU_GATE),memory_order_release);
+            if(n&QQ_MU_WAKE)qq_mu_signal(p);
+            qq_mu_leave(p);
+            return;
+        }
+    }while(!atomic_compare_exchange_weak_explicit(
+            &p->users,&n,n-QQ_MU_HELD,memory_order_release,memory_order_relaxed));
+}
+
+#ifdef QQ_MUTEX_UNLOCK
+static inline void qq_munlock(uint64_t m){
+    if(!m)return;
+    qq_mu *p=(qq_mu*)(uintptr_t)m;
+    if(qq_mu_ld(p)==qq_tid())qq_mu_release(p);
+}
+#undef QQ_MUTEX_UNLOCK
+#endif
+#ifdef QQ_MUTEX_FREE
+static void qq_mfree(uint64_t m){
+    if(!m)return;
+    qq_mu *p=(qq_mu*)(uintptr_t)m;
+    uint64_t owner=qq_mu_ld(p);
+    if(owner && owner!=qq_tid())return;
+    /* Retire only an idle mutex or our own sole hold. On a busy close
+       keep the handle usable and release only the calling thread's hold. */
+    unsigned users=owner?QQ_MU_HELD:0;
+    if(!atomic_compare_exchange_strong_explicit(
+            &p->users,&users,QQ_MU_RETIRED,memory_order_acquire,memory_order_relaxed)){
+        if(owner)qq_mu_release(p);
+        return;
+    }
+    if((p->parked>=0 && pthread_cond_destroy(&p->turn))||pthread_mutex_destroy(&p->m))abort();
+    free(p);
+}
+#undef QQ_MUTEX_FREE
+#endif
+#endif
+
+#if defined(QQ_COND_WAIT) || defined(QQ_COND_WAIT_TIMEOUT)
+static inline void qq_mu_sleep(qq_mu *p){
+    unsigned delta=QQ_MU_WAITER-QQ_MU_HELD;
+    if(!(atomic_load_explicit(&p->users,memory_order_relaxed)&QQ_MU_GATE)){
+        qq_mu_enter(p);
+        delta+=QQ_MU_GATE;
+    }
+    qq_mu_st(p,0);
+    /* A locker must cross the gate until cond_wait releases it. A signal
+       from the next owner then cannot precede the native wait. */
+    unsigned prior=atomic_fetch_add_explicit(&p->users,delta,memory_order_release);
+    if(prior&QQ_MU_WAKE)qq_mu_signal(p);
+}
+
+static inline void qq_mu_resume(qq_mu *p,uint64_t me){
+    qq_mu_take(p);
+    qq_mu_st(p,me);
+}
+#endif
+#ifdef QQ_COND_WAIT
+static inline void qq_cwait(uint64_t c,uint64_t m){
+    if(!c || !m)return;
+    qq_mu *p=(qq_mu*)(uintptr_t)m;
+    uint64_t me=qq_tid();
+    if(qq_mu_ld(p)!=me)return;
+    qq_mu_sleep(p);
+    if(pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m))abort();
+    qq_mu_resume(p,me);
+}
+#undef QQ_COND_WAIT
+#endif
+#undef QQ_MU_RETIRED
+#undef QQ_MU_SOLO
+#undef QQ_MUTEX
+#endif
+#ifdef QQ_COND_NEW
 static uint64_t qq_cnew(void) {
     pthread_cond_t *c=(pthread_cond_t*)malloc(sizeof(*c));
     if(QQ_UNLIKELY(!c)) qq_trap(0x12);
@@ -49,8 +263,7 @@ static inline uint64_t qq_cwait_timeout(uint64_t c,uint64_t m,uint64_t ms) {
     }
 #endif
 #endif
-    p->sleepers++;
-    qq_mu_st(p,0);
+    qq_mu_sleep(p);
     int rc;
 #if defined(_WIN32)
     /* WinPthreads reserves the largest DWORD timeout for an indefinite wait. */
@@ -68,8 +281,7 @@ static inline uint64_t qq_cwait_timeout(uint64_t c,uint64_t m,uint64_t ms) {
 #else
     rc=pthread_cond_timedwait(cv,&p->m,&ts);
 #endif
-    qq_mu_st(p,me);
-    p->sleepers--;
+    qq_mu_resume(p,me);
     if(rc==0) return 1;
     if(rc==ETIMEDOUT) return 0;
     qq_trap(0x12);
