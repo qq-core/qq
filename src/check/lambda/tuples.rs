@@ -154,7 +154,7 @@ impl Checker<'_> {
         st.intra.remove(&u32::MAX).is_some_and(|ib| ib.locals.iter().any(|l| l.own == v))
     }
 
-    // Match the key assigned to a fresh tuple binding. Captures also use the high bit.
+    // Match the key assigned to a fresh unpack binding. Captures also use the high bit.
     pub(in crate::check) const UNPACK_SLOT: u32 = 1 << 31;
 
     pub(in crate::check) fn unpack_declaration(
@@ -165,7 +165,7 @@ impl Checker<'_> {
         if names.get(i)? != name || site.end <= site.start { return None; }
         let ty = *self.expr_ty.get(value.0 as usize)?;
         if ty == NO_TY { return None; }
-        let sid = self.tuple_sid(ty)?;
+        let Ty::Struct(sid) = *self.types.get(ty) else { return None };
         let fields = &self.types.structs[sid.0 as usize].fields;
         if fields.len() != names.len() { return None; }
         Some((fields[i].ty, *site))

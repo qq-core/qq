@@ -4,6 +4,7 @@ use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxMap, FxSet, NO_TY, PendingMono};
 use super::*;
 
+mod fields;
 mod references;
 
 const INVOKE: &str = "__invoke$";
@@ -16,6 +17,7 @@ fn walk_calls(callees: &[Vec<usize>], todo: &mut Vec<usize>, seen: &mut [bool], 
 
 #[derive(Default)]
 pub(super) struct Owned {
+    pub(super) field_reads: Vec<(FnId, TyId, TyId)>,
     immutable: FxSet<(StructId, usize)>,
     pub(super) invoked: FxMap<(usize, StructId), Effects>,
     shapes: FxMap<ExprId, Vec<StructId>>,
@@ -441,5 +443,6 @@ impl Checker<'_> {
             self.expr_res.insert(id, res);
         }
         self.materialize_erased(arena);
+        self.materialize_fields(arena);
     }
 }

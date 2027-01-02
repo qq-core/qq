@@ -1,0 +1,212 @@
+/// Transfer projected record fields into independent locals after type checking.
+import ast.*
+import tys.*
+import reach
+import typed
+import local_use
+import drop_plan
+import safety_flags
+import scfg_ir.*
+import scfg_lower
+import scfg_lower_ast
+import chk
+import std/vec
+import std/map
+import owned
+
+// Record direct reads while the typed receiver is available. Ownership
+// is known only after the aggregate type flags have converged.
+pkg struct Read: fid,base,ty uint
+struct Binding: fid,sid uint
+
+// A whole-record use or a second path to the binding requires the original place.
+_project(sm const *Sema,id,lid,rid uint) bool:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ e=&sm.einfo[id]
+ base=sm.ctx.exprs[id].a
+ if e.rk!=RK_FIELD||e.r1!=rid||e.r3!=0||base>=sm.einfo.len: return false
+ b=&sm.einfo[base]
+ b.rk==RK_LOCAL&&b.r1==lid&&b.ty<sm.tys.len&&sm.tys[b.ty].kind==K_STRUCT&&sm.tys[b.ty].a==rid
+
+// Keep the original place when two fields could share a borrowed view.
+_eligible(sm *Sema,bind Binding,types *Vec<byte>) bool uses alloc:
+ st=sm.ctx.stmts[bind.sid]
+ si=sm.sinfo[bind.sid]
+ ty=si.var_ty
+ if ty>=sm.tys.len||si.var_id>=sm.fns[bind.fid].nlocals||!is_owns_ty(sm,ty)||sm.tys[ty].kind!=K_STRUCT: return false
+ if st.implicit: return false
+ if st.kind==SK_ASSIGN&&!si.is_new: return false
+ if st.kind==SK_DECL&&(st.a==NO||st.b==NO): return false
+ if st.kind==SK_WHILE:
+  if !st.flag||st.f!=0: return false
+ // A postcondition may refer to a body local outside the statement suffix.
+ elif sm.fns[bind.fid].ens_n!=0||!(st.kind in SK_DECL,SK_ASSIGN): return false
+ source=scfg_lower_ast.stmt_origin(sm,bind.sid)
+ if source>=sm.einfo.len||(st.kind!=SK_WHILE&&sm.einfo[source].ty!=ty): return false
+ if sm.ctx.exprs[source].kind in EK_FIELD,EK_DEREF,EK_INDEX: return false
+ rid=sm.tys[ty].a
+ r=sm.structs[rid]
+ if r.f_n==0||sm.fns[bind.fid].nlocals+r.f_n>SC_ROOT_LIMIT: return false
+ _structural(sm,ty,types)
+
+_structural(sm *Sema,ty uint,types *Vec<byte>) bool uses alloc:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ if types.len<=ty: types.grow_zeros(sm.tys.len)
+ if (*types)[ty]==0:
+  rid=sm.tys[ty].a
+  r=sm.structs[rid]
+  structural=!r.is_packed&&!r.is_opaque&&r.invoke_plus_one==0&&!safety_flags.is_uninit_struct(sm,rid)
+  // A discard spelling cannot denote a synthetic local on assignment.
+  for i..r.f_n: if sm.sfields[r.f_s+i].name=="_": structural=false
+  (*types)[ty]=if structural&&!drop_plan.explicit_close(sm,ty)&&safety_flags.is_view_free_ty0(sm,ty): 1 else: 2
+ (*types)[ty]==1
+
+// A borrowed optional can also carry the binding flag. Only the owned
+// payload move records its type and transfers responsibility for cleanup.
+_transfers(sm *Sema,cfg const *Scfg,source,lid,ty uint,payload bool) bool:
+ bound=false
+ taken=false
+ for i..cfg.ops.len:
+  o=&cfg.ops[i]
+  // Moving fields to separate locals can change their relative addresses.
+  // A loan or a receiver can observe that layout, even after the first move.
+  if o.kind in SC_BORROW,SC_CALL,SC_CLOSE&&o.place<cfg.places.len:
+   p=&cfg.places[o.place]
+   if p.root_kind==SC_ROOT_LOCAL&&p.root==lid: return false
+  if o.kind==SC_MOVE&&o.subkind==0&&o.origin_expr==source&&o.dst<cfg.places.len:
+   if payload:
+    if o.flags!=SC_BIND_PAYLOAD||o.aux!=ty: continue
+   elif o.flags!=0: continue
+   p=cfg.places[o.dst]
+   if p.root_kind==SC_ROOT_LOCAL&&p.root==lid&&p.projection_n==0: bound=true
+  if bound&&o.kind==SC_COPY&&o.flags==SC_TAKE_FIELD:
+   if _project(sm,o.origin_expr,lid,sm.tys[ty].a)&&is_owns_ty(sm,sm.einfo[o.origin_expr].ty): taken=true
+ taken
+
+_split(sm *Sema,cfg const *Scfg,bind Binding,values,stmts *Vec<uint>) uses alloc:
+ fid=bind.fid
+ sid=bind.sid
+ ctx=sm.ctx
+ st=ctx.stmts[sid]
+ si=sm.sinfo[sid]
+ loop=st.kind==SK_WHILE
+ source=scfg_lower_ast.stmt_origin(sm,sid)
+ lid=si.var_id
+ ty=si.var_ty
+ if !_transfers(sm,cfg,source,lid,ty,loop): return
+ rid=sm.tys[ty].a
+ for other in *stmts:
+  a=&ctx.stmts[other]
+  b=&sm.sinfo[other]
+  if a.kind in SK_DEFER,SK_WITH,SK_USE: return
+  if a.kind==SK_UNPACK&&b.var_id!=NO:
+   for i..b.extra: if sm.tids[b.var_id+i]==lid: return
+ refs=0
+ fields=0
+ for id in *values:
+  if id>=sm.einfo.len: return
+  ex=&ctx.exprs[id]
+  ei=&sm.einfo[id]
+  if ei.rk in RK_CLOSURE,RK_CAPTURE: return
+  if ei.rk==RK_LOCAL&&ei.r1==lid&&!(st.kind==SK_ASSIGN&&id==st.a): refs++
+  // An indexed receiver may have been lowered through a temporary.
+  receiver=ex.kind==EK_FIELD&&ei.rk in RK_METHOD,RK_IFACE_CALL,RK_SLICE_PTR
+  if (receiver||ex.kind in EK_ADDROF,EK_SLICE)&&local_use.expr(sm,ex.a,lid): return
+  if _project(sm,id,lid,rid): fields++
+ if fields==0||fields!=refs: return
+ _unpack(sm,bind,values,source)
+
+_name(ctx *Ctx,name str) uses alloc: ctx.strs.push(name)
+
+_unpack(sm *Sema,bind Binding,values *Vec<uint>,source uint) uses alloc:
+ fid=bind.fid
+ sid=bind.sid
+ lid=sm.sinfo[sid].var_id
+ ty=sm.sinfo[sid].var_ty
+ rid=sm.tys[ty].a
+ first=sm.structs[rid].f_s
+ n=sm.structs[rid].f_n
+ start=sm.fns[fid].nlocals
+ offset=sm.tids.len
+ sm.fns[fid].nlocals+=n
+ for i..n: sm.tids.push(start+i)
+ names=sm.ctx.strs.len
+ for i..n: _name(sm.ctx,sm.sfields[first+i].name)
+ // Each fresh-binding mask covers a full word of fields.
+ for _..((n-1)>>6): sm.tids.push(~0)
+ for id in *values:
+  if !_project(sm,id,lid,rid): continue
+  sm.ctx.save_expr(id)
+  field=sm.einfo[id].r2
+  sm.ctx.exprs[id].kind=EK_IDENT
+  sm.ctx.exprs[id].a=0
+  sm.einfo[id].rk=RK_LOCAL
+  sm.einfo[id].r1=start+field
+  sm.einfo[id].r2=0
+ info=StmtInfo{var_id=offset var2_id=~0 var_ty=ty extra=n is_new=true}
+ if sid<sm.ctx.parsed_stmts: sm.ctx.saved_stmts.push(stmt_shape(sid,sm.ctx.stmts[sid]))
+ if sm.ctx.stmts[sid].kind!=SK_WHILE:
+  dst=&sm.ctx.stmts[sid]
+  dst.kind=SK_UNPACK
+  dst.a=names
+  dst.b=n
+  dst.c=source
+  dst.flag=true
+  sm.sinfo[sid]=info
+  return
+ src=typed.local(sm,lid,ty,"")
+ file=sm.ctx.stmts[sid].file
+ line=sm.ctx.stmts[sid].line
+ col=sm.ctx.stmts[sid].col
+ sm.ctx.exprs[src].file=file
+ sm.ctx.exprs[src].line=line
+ sm.ctx.exprs[src].col=col
+ unpack=typed.stmt(sm,Stmt{kind=SK_UNPACK implicit=true =file =line =col a=names b=n c=src flag=true},info)
+ body=sm.ctx.stmts[sid].b
+ count=sm.ctx.stmts[sid].c
+ sm.ctx.stmts[sid].b=sm.ctx.ids.len
+ sm.ctx.stmts[sid].c++
+ sm.ctx.ids.push(unpack)
+ for i..count: sm.ctx.ids.push(sm.ctx.ids[body+i])
+
+_takes_field(cfg const *Scfg) bool:
+ for i..cfg.ops.len:
+  o=&cfg.ops[i]
+  if o.kind==SC_COPY&&o.flags==SC_TAKE_FIELD: return true
+ false
+
+_scan(sm *Sema,fid uint,values,stmts *Vec<uint>) uses alloc:
+ stmts.clear()
+ values.clear()
+ use work=vec.new<uint>()
+ use empty=reach.Reach{}
+ w=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
+  wl=&work stmt_ids=stmts value_ids=values current=fid+1}
+ f=&sm.fns[fid]
+ reach.walk_body(&w,f.body_s,f.body_n)
+
+pkg materialize(fc *chk.FnCtx,first,end uint) uses alloc mem io:
+ if fc.field_reads.len==0||fc.sm.ctx.errs!=0: return
+ use visited=map.u64_new()
+ use types=vec.new<byte>()
+ use stmts=vec.new<uint>()
+ use values=vec.new<uint>()
+ sm=fc.sm
+ for i..fc.field_reads.len:
+  r=fc.field_reads[i]
+  fid=r.fid
+  if fid<first||fid>=end||!is_owns_ty(sm,r.ty)||r.base>=sm.einfo.len||visited.has(fid): continue
+  base=sm.einfo[r.base]
+  if base.rk!=RK_LOCAL||base.r1<sm.fns[fid].par_n||!is_owns_ty(sm,base.ty)||owned.retired(sm,fid): continue
+  if !_structural(sm,base.ty,&types): continue
+  visited.set(fid,1)
+  use cfg=scfg_lower.lower_fn(sm,fid,offsets=false)
+  if cfg.failed: continue
+  if !_takes_field(&cfg): continue
+  _scan(sm,fid,&values,&stmts)
+  for j..stmts.len:
+   sid=stmts[j]
+   if sid>=sm.sinfo.len||!(sm.ctx.stmts[sid].kind in SK_DECL,SK_ASSIGN,SK_WHILE): continue
+   b=Binding{=fid =sid}
+   if _eligible(sm,b,&types): _split(sm,&cfg,b,&values,&stmts)
+ fc.field_reads.clear()

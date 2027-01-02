@@ -46,6 +46,7 @@ collect(found vec.Vec<Entry>) uses alloc:
 Entry.finish() str.Buf uses alloc:
  _=self.full.len
  full
+Entry.close() uses alloc: full.close()
 """
 
 STORED_VIEW = """import std/str

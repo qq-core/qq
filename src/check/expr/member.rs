@@ -62,7 +62,15 @@ impl Checker<'_> {
             if let Some(idx) = self.types.structs[s.0 as usize].field_index(name) {
                 let ft = self.types.structs[s.0 as usize].fields[idx].ty;
                 self.check_field_access(ctx, s, idx, ft, id, span);
-                if ctx.report { self.expr_res.insert(id, ExprRes::FieldAccess(s, idx)); }
+                if ctx.report {
+                    self.expr_res.insert(id, ExprRes::FieldAccess(s, idx));
+                    if !ctx.in_probe && let Some(fid) = ctx.fn_id
+                        && ft != NO_TY && matches!(self.types.get(ft), Ty::Struct(_) | Ty::Enum(_) | Ty::Opt(_) | Ty::Array { .. })
+                        && matches!(self.types.get(bt), Ty::Struct(_)) && self.is_local_expr(base)
+                    {
+                        self.owned.field_reads.push((fid, bt, ft));
+                    }
+                }
                 return Some(ft);
             }
             self.lookup_method(arena, s, name, &[], span, ctx.report)

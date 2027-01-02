@@ -276,6 +276,9 @@ _recheck_body(fc chk.FnCtx,base *chk.Baseline,mk SemaMark,old_fns const *Vec<_Ol
  for i..fids.len:
   if saw_diag[i] != 0: _ = chk.check_fn(&fc, fids[i])
  if !_tables_unchanged(fc.sm, mk) || _has_new_fnval(fc.sm, mk.einfo): return false
+ // A new destructuring can add locals and change the cleanup frame.
+ for i..fc.field_reads.len:
+  if scfg_ir.is_owns_ty(fc.sm,fc.field_reads[i].ty): return false
  // 5. Verify post-typecheck external invariants.
  for i..fids.len:
   fid = fids[i]; f = fc.sm.fns[fid]; old = old_fns[i]

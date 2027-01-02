@@ -2,6 +2,7 @@
 
 import ast.*; import safety_util.*; import tys.*; import receiver_field_diag
 import err_payload
+import owned_fields
 struct ArmRes: ty uint, af byte, div bool
 
 // Mark the producing temporary. For a named view the safety walk records
@@ -325,13 +326,19 @@ pkg check_field_privacy(fc *chk.FnCtx,sid,idx,file,ln,col uint,id uint=NO) bool 
  sm.ctx.fields[sm.ctx.decls[si.decl_idx].c+idx].readonly
 
 pkg check_field_access(fc *chk.FnCtx,sid,idx,fty,id uint) uses alloc mem io:
- ex=fc.sm.ctx.exprs[id]
  sm=fc.sm
- if check_field_privacy(fc,sid,idx,ex.file,ex.line,ex.col,id): sm.einfo[id].mem_ops|=MEM_READONLY
+ ex=&sm.ctx.exprs[id]
+ if fty>T_BYTES&&fc.report&&!fc.in_probe&&ex.kind==EK_FIELD&&ex.a<sm.einfo.len:
+  b=&sm.einfo[ex.a]
+  if b.rk==RK_LOCAL&&b.ty<sm.tys.len&&sm.tys[b.ty].kind==K_STRUCT:
+   fc.field_reads.push(owned_fields.Read{fc.fn_id ex.a fty})
+ readonly=check_field_privacy(fc,sid,idx,ex.file,ex.line,ex.col,id)
+ sm=fc.sm
+ if readonly: sm.einfo[id].mem_ops|=MEM_READONLY
  else: sm.einfo[id].mem_ops&=~MEM_READONLY
- if sid >= sm.structs.len || (!sm.is_ptr(fty) && !safety_flags.is_uninit_struct(sm, sid) && !safety_flags.is_interior_mut_struct(sm, sid)): return
- smod = sm.structs[sid].module
- if smod != fc.module && is_std_mod(sm.ctx, smod): fc.eff |= EFF_MEM
+ smod=sm.structs[sid].module
+ if smod==fc.module||!is_std_mod(sm.ctx,smod): return
+ if sm.is_ptr(fty)||safety_flags.is_uninit_struct(sm,sid)||safety_flags.is_interior_mut_struct(sm,sid): fc.eff|=EFF_MEM
 
 check_foreign_struct_lit(fc *chk.FnCtx, sid uint, ex Expr) uses alloc mem:
  sm = fc.sm

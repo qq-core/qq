@@ -1,4 +1,5 @@
 /// Solve interprocedural summaries in call order, revisiting callers of changed functions.
+import owned_fields
 import ast.*; import safety_util.*; import tys.*; import safety_sum.*
 
 empty_sum() SafetySum uses alloc mem:
@@ -158,7 +159,7 @@ eval_fn(indirect_close bool, fl *FlowCtx, fi uint, is_esc bool, need_za, need_zd
  fl.mut_p|=fl.close_mut
  FnFlowRes{skip=false =rm ra only rg=fl.glob rc=closed rcp=fl.close_p rmp=fl.mut_p ram=fl.ar_m rbm=fl.backing_m}
 
-compute_summaries_into(fc *chk.FnCtx, from uint, out *SafetySum) uses alloc mem:
+compute_summaries_into(fc *chk.FnCtx,from uint,out *SafetySum) uses alloc mem io:
  clear_sum(out)
  sm = fc.sm; ns = sm.structs.len; ne = sm.enums.len; nf = sm.fns.len
  out.owning.reserve(ns + ne)
@@ -175,6 +176,8 @@ compute_summaries_into(fc *chk.FnCtx, from uint, out *SafetySum) uses alloc mem:
  for i..ns: out.owning.push(if drop_plan.explicit_close_recv(sm, i): 1 else: 0)
  for i..ne: out.owning.push(if drop_plan.explicit_close_recv(sm, RECV_ENUM | i): 1 else: 0)
  safety_flags.propagate(sm, &out.owning, &out.has_ar)
+ owned_fields.materialize(fc,from,nf)
+ sm=fc.sm
  ord = vec.zeros<uint>(nf); todo = vec.zeros<byte>(nf)
  call_graph.topo_order(&fc.cg_head, &fc.cg_edges, &ord, &todo)
  use er = vec.with_cap<byte>(nf); use fpc = safety_arena.init_fnptr_cache(sm)
@@ -197,7 +200,7 @@ compute_summaries_into(fc *chk.FnCtx, from uint, out *SafetySum) uses alloc mem:
   for fi..nf:
    if sm.fns[fi].name=="close" && (out.globals.fn_mut_mask(fi)!=0 || (safety_util.fn_eff(sm.fns[fi]) & tys.EFF_STATE) != 0) { fc.global_close=true; break }
 
-compute_summaries_cg(fc *chk.FnCtx, from uint) SafetySum uses alloc mem:
+compute_summaries_cg(fc *chk.FnCtx,from uint) SafetySum uses alloc mem io:
  out = empty_sum(); compute_summaries_into(fc, from, &out); out
 
 _wake_callers(fc *chk.FnCtx, fi uint, todo *Vec<byte>, wl *Vec<uint>, recheck *Vec<byte>, any_cap *bool) uses alloc:
