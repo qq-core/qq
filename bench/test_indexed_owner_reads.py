@@ -378,6 +378,26 @@ inspect(rows *Pair[2],i uint) uses panic:
             ("dynamic_sibling", "pass", "[i].b.read()"),
         )
     ],
+    *[
+        Case("row_take_" + name, "temporal", "check", expected,
+             """import std/vec
+struct Row: cells vec.Vec<vec.Vec<uint>>
+main() uses alloc:
+ rows=vec.new<Row>()
+ cells=vec.new<vec.Vec<uint>>()
+ cells.push(vec.new<uint>())
+ rows.push(Row{cells})
+ row=rows.ref_mut(0)
+ for i..row.cells.len:
+  _=row.cells.ref_mut(i).take()
+""" + change + """
+ _=row.cells.len
+""", selfhost_strict=True)
+        for name, expected, change in (
+            ("reuse", "pass", ""),
+            ("grow", "err:E130", " rows.push(Row{vec.new<vec.Vec<uint>>()})"),
+        )
+    ],
 ]
 
 
