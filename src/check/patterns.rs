@@ -233,11 +233,17 @@ impl Checker<'_> {
     ) -> TyId {
         let before = self.diags.items.len();
         let st0 = self.check_expr(arena, ctx, scrut, None);
-        let arm_mark = self.diags.items.len();
         let st = match *self.types.get(st0) {
+            Ty::Void => {
+                if ctx.report && !self.diags.items[before..].iter().any(|d| d.level == Level::Error) {
+                    self.diags.error("E116", arena.get_expr(scrut).1, "match requires a value, got 'void'");
+                }
+                self.types.error
+            }
             Ty::Ptr { inner, .. } if matches!(self.types.get(inner), Ty::Enum(_)) => inner,
             _ => st0,
         };
+        let arm_mark = self.diags.items.len();
         let req_c = is_expr || tail_exp.is_some_and(|t| t != self.types.void) || ctx.in_inf_ret_tail;
         let strict_void = is_expr || tail_exp.is_some_and(|t| t != self.types.void);
         let mut best = 0;

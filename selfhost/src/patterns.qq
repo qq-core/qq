@@ -89,7 +89,12 @@ pkg check_guard_exit(fc *chk.FnCtx, st Stmt, tail_exp uint) uint uses alloc mem 
 pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uint uses alloc mem io:
  ctx=fc.sm.ctx; before=ctx.errs
  st=cexpr.check_expr(fc,scrut,NO)
- if st != NO && st != T_ERR && fc.sm.is_ptr(st) && fc.sm.tys[fc.sm.tys[st].a].kind == K_ENUM: st = fc.sm.tys[st].a
+ if st==T_VOID:
+  if fc.report&&fc.sm.ctx.errs==before:
+   e=fc.sm.ctx.exprs[scrut]
+   err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,"match requires a value, got 'void'")
+  st=T_ERR
+ elif st!=NO&&st!=T_ERR&&fc.sm.is_ptr(st)&&fc.sm.tys[fc.sm.tys[st].a].kind==K_ENUM: st=fc.sm.tys[st].a
  sv = is_expr || (tail_exp != NO && tail_exp != T_VOID); rc = sv || fc.in_inf_ret_tail
  mark=ctx.diags.len
  // Terminal output waits for match arm hints that need the checked types.

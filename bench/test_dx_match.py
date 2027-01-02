@@ -40,6 +40,11 @@ def statement(source):
 
 
 def cases():
+    tick = "tick() {}\n"
+    yield "void_input_block", tick + "main(): match tick() { _ {} }\n", [("E116", 2, 15)]
+    yield "void_input_value", tick + "main() int: match tick() { _: 7 }\n", [("E116", 2, 19)]
+    yield "void_input_nested", tick + "main(): match (match true { _: tick() }) { _ {} }\n", [("E116", 2, 16)]
+    yield "bad_input_call", tick + "main(): match tick(1) { true {} _ {} }\n", [("E111", 2, 15)]
     yield "continued_alternatives", """keyword(s str) bool:
  match s:
   "workflow" | "var"
@@ -235,13 +240,14 @@ EMPTY_ARM_HINTS = {"bare_underscore", "braced_underscore", "arrow_underscore", "
                    "nested_match_underscore"}
 
 
-def check_empty_arm_output(exe, source, sites, message, env):
+def check_plain_errors(exe, source, sites, message, env):
     expected = [f"{source.name}:{line}:{col}: error[{code}]: {message}" for code, line, col in sites]
     for cmd in (["check"], ["check", "--safety-cfg-cutover"], ["build"]):
         result = subprocess.run([exe, *cmd, source.name], cwd=source.parent,
                                 env=env, capture_output=True, text=True, timeout=20)
-        lines = [line for line in (result.stderr + result.stdout).splitlines() if ": error[E108]: " in line]
-        assert result.returncode == 1 and lines == expected, (exe, cmd, result)
+        lines = [line for line in (result.stderr + result.stdout).splitlines() if ": error[" in line]
+        if result.returncode != 1 or lines != expected:
+            raise AssertionError((exe, cmd, result))
 
 
 def braced_record_cases():
@@ -367,7 +373,12 @@ def main():
                     if name in EMPTY_ARM_HINTS:
                         message += " (replace the whole arm body with '{}' on the header line)"
                     assert all(row["msg"] == message for row in rows), (exe, name, rows)
-                    check_empty_arm_output(exe, source, sites, message, env)
+                    check_plain_errors(exe, source, sites, message, env)
+                if name.startswith("void_input_"):
+                    message = "match requires a value, got 'void'"
+                    if len(rows) != 1 or rows[0]["msg"] != message:
+                        raise AssertionError((exe, name, rows))
+                    check_plain_errors(exe, source, sites, message, env)
                 if wildcard_edit:
                     row, = rows
                     assert row["msg"] == "use '_' for the catch-all match arm", (exe, name, row)
