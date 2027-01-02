@@ -254,14 +254,10 @@ pkg sh_extract(sh_hs str,want_group half) ?(str,str):
 
 // RFC 9846 §4.7.1. Unknown ticket extensions are opaque, even when the client discards every ticket.
 pkg ticket_extensions(ext str) bool:
- if !exts_ok(ext,0,ext.len): return false
- pos=0
- while pos<ext.len:
-  id=read_u16_be(ext,pos);n=read_u16_be(ext,pos+2)
-  if id==loc.EARLY_DATA: if !loc.early_data_ok(n,loc.NST): return false
-  elif !loc.allowed(id,loc.NST): return false
-  pos+=4+n
+ check_ticket(ext) !_: return false
  true
+pkg check_ticket(ext str)!badframe|badparam:
+ !loc.ticket_overlap(ext)?||exts_ok(ext,0,ext.len) else badparam
 
 /// Parses an RFC 8446 §4.4.2 `Certificate` handshake carrying a raw 32-byte Ed25519 public key.
 pkg parse_cert_pk(msg str) ?str:

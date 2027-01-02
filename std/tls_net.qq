@@ -112,8 +112,8 @@ pkg TlsStream.drain(buf bytes) uint: _tls_stream.drain(&rbuf,&roff,buf)
 pkg TlsStream.prepare_io()!net uses net: conn.set_nonblock(true)?
 pkg TlsStream.try_wire_read(buf bytes) uint!net|wouldblock uses io: conn.try_read_into(buf)?
 pkg TlsStream.try_wire_write(data str) uint!net|wouldblock uses io: conn.try_write_some(data)?
-pkg TlsStream.accept_wire(wire *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
- _reader.accept(&rx,wire.as_str(),&peer_eof,&rbuf)?
+pkg TlsStream.accept_wire(wire *str.Buf,can_alert bool) bool!badrec|badtag|badlen|seqovf|badtls uses io alloc:
+ _reader.accept_wire(&conn,&rx,&tx,wire.as_str(),&peer_eof,&rbuf,can_alert)?
 pkg TlsStream.seal_update(wire bytes) uint!badrec|badlen|seqovf uses alloc: _tls_stream.seal_update(&tx,wire)?
 pkg TlsStream.seal_application(data str,wire bytes) (uint,uint)!badlen|seqovf uses alloc:
  _tls_stream.seal_application(&tx,data,wire)?

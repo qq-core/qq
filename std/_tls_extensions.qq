@@ -35,11 +35,24 @@ pkg early_data_ok(n,place uint) bool:
 
 // RFC 9846 §4.3 distinguishes misplaced extensions from unsolicited responses.
 pkg entry_misplaced(msg str,pos,end uint) bool!badframe:
- misplaced=false
+ _overlap(msg,pos,end,CT) !badparam: return true
+ false
+
+// If two IDs share a bit, let the caller distinguish aliases from duplicates.
+_overlap(ext str,pos,end,place uint) bool!badframe|badparam:
+ seen uint=0;overlap=false;wrong=false
  while pos<end:
   if end-pos<4: fail badframe
-  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
+  id=read_u16_be(ext,pos);n=read_u16_be(ext,pos+2);pos+=4
   if n>end-pos: fail badframe
-  if !allowed(id,CT): misplaced=true
+  if !allowed(id,place): wrong=true
+  elif id==EARLY_DATA&&!early_data_ok(n,place): fail badframe
   pos+=n
- misplaced
+  if place==CT: continue
+  flag=(1 as uint)<<(id&63)
+  if seen&flag!=0: overlap=true
+  seen|=flag
+ !wrong else badparam
+ overlap
+
+pkg ticket_overlap(ext str) bool!badframe|badparam: _overlap(ext,0,ext.len,NST)?

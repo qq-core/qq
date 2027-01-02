@@ -128,14 +128,22 @@ _ticket_part(sender *TlsStream,part str)!net|badlen|seqovf uses alloc io net pan
  n=tls13.encrypt_record_str(&sender.tx,tls13.CT_HANDSHAKE,part,wire[..])?
  assert(sender.conn.write_str(wire[..n] as str)?==n)
 
-test "TLS servers reject client tickets before publishing application data":
+_fatal(peer *TlsStream,want byte)!net|timeout|eof|badrec|badtag|badlen|seqovf uses io net alloc panic:
+ wire byte[5+2+1+tls13.TAG_BYTES];alert byte[2]
+ dl=net.deadline_after(5000)?
+ peer.conn.read_exact_deadline(wire[..],dl)?
+ kind,n=tls13.decrypt_record(&peer.rx,wire[..],alert[..])?
+ assert(kind==tls13.CT_ALERT&&n==2&&alert[0]==2&&alert[1]==want)
+ assert(peer.conn.read_into_deadline(alert[..],dl)?==0)
+
+test "TLS servers reject client tickets without changing the output buffer":
  client,server=_ticket_pair()?
  _ticket_part(&client,"\x04\0\0\x0e\0\0\0\x01\0\0\0\0\0\0\x01X\0\0")?
- client.write_all("next")?
  use out=str.buf_from("kept")
  rejected=false
  _=server.read_record_timeout(&out,5000) !badtls {rejected=true;0}
  assert(rejected&&server.fd()<0&&out.as_str()=="kept")
+ _fatal(&client,10)?
 
 test "TLS clients check split ticket lengths and extension IDs across records":
  for i..3:
@@ -145,9 +153,12 @@ test "TLS clients check split ticket lengths and extension IDs across records":
   last=if i==1: "\0\x40" else: "\x01\0"
   for part in ["\x04\0\0\x17\0\0\0\x01\0\0\0\0\x01N\0","\x01X\0",size,"\0\x40\0\0",last,"\0\0"]:
    _ticket_part(&server,part)?
-  server.write_all("ok")?
+   if i==0&&part==size: break
+  if i==2: server.write_all("ok")?
   use out=str.buf_new()
   rejected=false
   n=client.read_record_timeout(&out,5000) !badtls {rejected=true;0}
-  if i<2: assert(rejected&&client.fd()<0&&n==0&&out.len==0)
+  if i<2:
+   assert(rejected&&client.fd()<0&&n==0&&out.len==0)
+   _fatal(&server,if i==0: 50 else: 47)?
   else: assert(n==2&&out.as_str()=="ok")

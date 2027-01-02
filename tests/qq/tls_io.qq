@@ -193,6 +193,33 @@ test "TLS shutdown and KeyUpdate can cross at the last outgoing record":
   server.shutdown()
   assert(_read(&stream,buf[..])?==0&&stream.eof())
 
+_rejected(stream *tls_io.Stream)!ReadErr uses alloc io net sync panic:
+ probe byte[1]=[7]
+ failed=false
+ _=_read(stream,probe) !badtls {failed=true;0}
+ assert(failed&&stream.fd()<0&&stream.buffered()==0)
+
+test "a malformed KeyUpdate receives one alert only while polling can still write":
+ for mode in 0..3:
+  client,server=_pair()?
+  if mode==2: client.tx.seq=1<<24
+  use stream=tls_io.stream(client)?
+  dl=net.deadline_after(5000)?
+  if mode==1:
+   _shutdown(&stream,dl)?
+   use got=str.buf_new()
+   assert(server.read_record_deadline(&got,dl)?==0&&server.peer_eof)
+  wire byte[64]
+  n=tls13.encrypt_record_str(&server.tx,tls13.CT_HANDSHAKE,"\x18\0\0\x01\x02",wire[..])?
+  assert(server.conn.write_str_deadline(wire[..n] as str,dl)?==n)
+  _rejected(&stream)?
+  buf byte[2]
+  if mode==0:
+   server.conn.read_exact_deadline(wire[..24],dl)?
+   kind,size=tls13.decrypt_record(&server.rx,wire[..24],buf[..])?
+   assert(kind==tls13.CT_ALERT&&size==2&&buf[0]==2&&buf[1]==47)
+  assert(server.conn.read_into_deadline(buf[..],dl)?==0)
+
 test "TLS cannot send a close or KeyUpdate reply past the outgoing limit":
  for reply in [false,true]:
   client,server=_pair()?

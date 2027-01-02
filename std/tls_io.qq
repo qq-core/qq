@@ -70,7 +70,7 @@ Stream._receive()!net|eof|badrec|badlen|badtag|seqovf|badtls uses alloc io:
   append_zeroes(&_incoming,size-_received)
  _received+=_read(&_tls,_incoming[_received..])?
  if _received<_incoming.len: return
- answer=_tls.accept_wire(&_incoming)?
+ answer=_tls.accept_wire(&_incoming,!_closing&&_outgoing.len==0)?
  _incoming.clear();_received=0
  if answer&&!_closing:
   wire byte[64]
