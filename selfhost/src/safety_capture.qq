@@ -120,9 +120,10 @@ _outer_view(sc *SCtx,fid,ci uint) SourceLoc uses alloc mem:
   if ci!=NO: continue
   nlocals=sm.fns[fid].nlocals
   if cp.outer_lid>=nlocals: break
-  use frame=SCtx{sm=sm lid_name=vec.filled<safety_names.LocalName>(nlocals,safety_names.LocalName{})}
-  safety_names.build(&frame,fid)
-  local=frame.lid_name[cp.outer_lid]
+  use names=vec.filled<safety_names.LocalName>(nlocals,safety_names.LocalName{})
+  use scopes=map.u64_new()
+  safety_names.read_locals(sm,fid,&names,&scopes)
+  local=names[cp.outer_lid]
   if local.name==cp.name: return local.binding
   break
  SourceLoc{}

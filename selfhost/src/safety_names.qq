@@ -174,7 +174,6 @@ pkg label_slot(sc const *SCtx,vid uint) uint:
  vid
 
 _Walk._capture(cv uint,name str): labels[cv].name=name
-
 _Walk._walk(sm const *Sema,fid,nloc uint) uses alloc:
  f const *FnInfo=&sm.fns[fid]
  if record:
@@ -187,6 +186,9 @@ _Walk._walk(sm const *Sema,fid,nloc uint) uses alloc:
  if f.ens_n!=0:
   _bind(f.ret_lid,"ret")
   _items(sm,f.ens_s,f.ens_n)
+
+pkg read_locals(sm const *Sema,fid uint,labels *Vec<LocalName>,scopes *map.U64Map) uses alloc:
+ _Walk{=labels =scopes active=NO}._walk(sm,fid,0)
 
 build(sc *SCtx,fid uint) uses alloc:
  sc.scope_at.clear()
