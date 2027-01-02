@@ -152,6 +152,13 @@ Index._resolve(data Sources,key *Buf,pi uint,fp,path str,implicit bool=false) ui
    if hit!=NO: return hit
  if implicit: NO else: _peer(data,key,pi,fp,path)
 
+pkg Index.info_source(sp *Pool,data Sources,pi uint,fp,path str,peer bool) (uint,str,str) uses alloc mem io:
+ use key=str.buf_new()
+ id=if peer: _peer(data,&key,pi,fp,path) else: _resolve(data,&key,pi,fp,path)
+ if id==NO: return (NO,"","")
+ s=_sources[id]
+ (s.pi,sp.dup(s.fp),sp.dup(_dirs[s.pi]))
+
 pkg Index.related(data Sources,id uint,path str,implicit bool) uint uses alloc mem io:
  use key=str.buf_new()
  use origin=str.buf_from(_sources[id].fp)

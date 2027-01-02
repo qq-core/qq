@@ -2,13 +2,16 @@
 import ast.*
 import tys: Sema,scalar_by_name,ConstInfo,T_BOOL,T_STR,T_U64,RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR
 
+pkg hidden_module(name str) bool:
+ pool.is_priv(name)||str.contains(name,"/_")
+
 _public_import(sm const *Sema,mi,owner uint,name str) bool uses mem:
- if sm.exports.owner(mi,name)==owner: return !pool.is_priv(str.path_stem(sm.ctx.mods[mi].name))
+ if sm.exports.owner(mi,name)==owner: return !hidden_module(sm.ctx.mods[mi].name)
  m=sm.ctx.mods[mi]
  for i in m.imp_s..m.imp_s+m.imp_n:
   imp=sm.ctx.imports[i]
   target=imports.resolve_imp_mod(sm,imp)
-  if target==NO||pool.is_priv(str.path_stem(sm.ctx.mods[target].name)): continue
+  if target==NO||hidden_module(sm.ctx.mods[target].name): continue
   if sm.exports.owner(target,name)!=owner: continue
   if imp.kind==IK_ALL: return true
   if imp.kind==IK_LIST:
@@ -27,7 +30,7 @@ _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo us
  if !pool.is_priv(name)&&!m.pkg_item(sm.ctx,name):
   if member.len==0&&_public_import(sm,mi,owner,name): return none
   scope=if member.len>0: sm.lookup_mod(mi,base) else: owner
-  if scope>=sm.ctx.mods.len||!pool.is_priv(str.path_stem(sm.ctx.mods[scope].name)): return none
+  if scope>=sm.ctx.mods.len||!hidden_module(sm.ctx.mods[scope].name): return none
  use key=pool.LookupKey{}
  k=key.make(owner,name)
  if length:
@@ -269,7 +272,7 @@ pkg Refs.dependencies(ctx const *Ctx,mi uint,d Decl) uses alloc mem:
   _type(ctx,mi,d.ty)
  else: _fields(ctx,mi,d)
 
-pkg Refs.collect(ctx const *Ctx) uses alloc mem:
+pkg Refs.collect(ctx const *Ctx,initializers bool=false) uses alloc mem:
  with ctx
  for mi..mods.len:
   m=mods[mi]
@@ -302,5 +305,7 @@ pkg Refs.collect(ctx const *Ctx) uses alloc mem:
       f=imethods[d.a+j]
       _signature(ctx,mi,f.par_s,f.par_n,f.ret)
     DK_STRUCT,DK_ENUM: _fields(ctx,mi,d)
-    DK_CONST,DK_GLOBAL: _type(ctx,mi,d.ty)
+    DK_CONST,DK_GLOBAL:
+     _type(ctx,mi,d.ty)
+     if initializers&&d.kind==DK_CONST: _expr(ctx,mi,d.val)
     _: {}

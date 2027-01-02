@@ -1,0 +1,103 @@
+/// Bind public package signatures to the lock graph and trusted SDK.
+import ast.*
+import pool.*
+
+pkg name(path,dir str) str:
+ rel=if dir==".": path else: str.strip_prefix(path[dir.len..],"/")
+ str.strip_suffix(rel,".qq")
+
+pkg struct Routes:
+ graph *pkg_forward.Index
+ data pkg_forward.Sources
+ files const *Vec<File>
+ dir,sdk str
+ tried bool
+ source,ids map.StrMap
+ owners Vec<uint>
+ origins Vec<source_path.Origin>
+ external Vec<uint>
+ paths Pool
+ win bool
+
+pkg routes(graph *pkg_forward.Index,data pkg_forward.Sources,files const *Vec<File>,dir str) Routes uses alloc:
+ r=Routes{=graph =data =files =dir paths=pool_new()
+  source=map.str_new() ids=map.str_new()}
+ for i,f in *files: r.source.set(f.path,i)
+ r
+
+pkg Routes.release(ctx const *Ctx) uses alloc mem:
+ for fi in external: pkg_cache.free_str(ctx.files[fi].src)
+
+Routes.close() uses alloc:
+ external.close();owners.close();origins.close()
+ ids.close();source.close();paths.close()
+
+Routes._record(ctx *Ctx,pi uint,base str="") uses alloc mem io:
+ mi=owners.len
+ fp=paths.dup(ctx.files[mi].path)
+ owners.push(pi)
+ ids.set(key_mi(&paths,pi,fp),mi)
+ sd=pi==NO
+ folder=paths.dup(source_path.parent(fp,source_path.volume(fp)!=0))
+ base_dir=paths.dup(if pi==graph.current: dir elif pi==NO: sdk else: base)
+ ctx.mods[mi].origin=source_path.origin(&paths,&origins,folder,base_dir,sd,pi)
+ ctx.mods[mi].is_std=sd
+ shown=ctx.sp.dup(name(fp,base_dir))
+ ctx.mods[mi].name=shown
+
+pkg Routes.root(ctx *Ctx,i uint) uses alloc mem io:
+ f=files[i]
+ fi=ctx.files.len
+ path=ctx.sp.dup(f.path)
+ src=ctx.sp.dup(f.src)
+ ctx.files.push(File{=path =src})
+ toks=lex.lex_vec(ctx,fi,src)
+ _=prs.parse_module(ctx,str.path_stem(path),fi,toks)
+ _record(ctx,graph.current)
+
+Routes._fetch(ctx *Ctx,pi uint,fp str,base str="") uint uses alloc mem io:
+ if fp.len==0: return NO
+ if mi=ids.get(key_mi(&paths,pi,fp)): return mi
+ mi=owners.len
+ if pi==graph.current:
+  i=source.get(fp) else return NO
+  root(ctx,i)
+ else:
+  if !find_reexports.import_source(ctx,fp,none) {ctx.silent=true;return NO}
+  external.push(mi)
+  _record(ctx,pi,base)
+ mi
+
+// Explicit imports prefer a pinned child. Implicit module references try
+// the sibling and SDK before the child, just like the program loader.
+pkg Routes.target(ctx *Ctx,mi uint,label str,implicit bool) uint uses alloc mem io:
+ path=paths.dup(label)
+ _target(ctx,mi,path,implicit)
+
+Routes._target(ctx *Ctx,mi uint,label str,implicit bool) uint uses alloc mem io:
+ pi=owners[mi]
+ fp=ctx.files[mi].path
+ if pi!=NO&&!str.starts_with(label,"std/"):
+  child,path,base=graph.info_source(&paths,data,pi,fp,label,implicit)
+  if path.len>0||!implicit: return _fetch(ctx,child,path,base)
+ if !tried:
+  tried=true
+  trusted=load.find_trusted_std_dir(&paths)
+  if trusted.len>0: sdk=pkg_cache.canon(&paths,trusted)
+  win=source_path.on_windows()||source_path.volume(sdk)!=0
+ folder=if pi==NO: source_path.parent(fp,win) else: sdk
+ path=find_reexports.sdk_target(&paths,sdk,folder,label,win)
+ if path.len!=0||pi==NO||!implicit: return _fetch(ctx,NO,path)
+ child,dep,base=graph.info_source(&paths,data,pi,fp,label,false)
+ _fetch(ctx,child,dep,base)
+
+pkg Routes.exports(ctx *Ctx) uses alloc mem io:
+ mi=0
+ while mi<ctx.mods.len:
+  m=ctx.mods[mi]
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   if !ctx.imports[i].reexport: continue
+   label=paths.dup(ctx.imports[i].path)
+   id=target(ctx,mi,label,false)
+   ctx.imports[i].target=id
+  mi++

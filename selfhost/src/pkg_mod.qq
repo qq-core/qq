@@ -314,16 +314,18 @@ _cmd_info(sp *Pool,root str,pos *Vec<str>,module str,as_json bool) int uses io a
  data=pkg_forward.Sources{pins=&pkgs cache_root=root}
  use graph=pkg_forward.index(pkgs.len)
  if checked_effects(sp,&graph,data,pi,&err,&selection).len==0: return _print_err(err,as_json)
- if module.len>0&&!selection.found: return _print_err(join2(sp,"module_not_found:",module),as_json)
+ if module.len>0&&selection.selected.len==0: return _print_err(join2(sp,"module_not_found:",module),as_json)
+ use sigs=pkg_info.signatures(&selection,sp,&graph,data)
+ if graph.failure.len>0: return _print_err(graph.failure,as_json)
  sb=str.buf_new()
  if as_json:
-  push_pkg_json(&sb,p,true,&selection.sigs)
+  push_pkg_json(&sb,p,true,&sigs)
   io.println(sb.as_str())
  else:
   sb.push(f"{p.name}@{p.ver} sha={p.sha[..12]} uses={p.effects}")
   if p.deps.len > 0 {sb.push(" deps=");for i..p.deps.len {if i > 0: sb.push_byte(',');sb.push(p.deps[i])}}
   io.println(sb.as_str())
-  for s in selection.sigs: io.println(s)
+  for s in sigs: io.println(s)
  0
 
 _cmd_why(sp *Pool,root,project str,pos *Vec<str>,as_json bool) int uses io alloc mem:

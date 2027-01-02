@@ -1,41 +1,60 @@
-/// Public signatures from the same parsed modules used for the package audit.
+/// Public signatures from the verified sources used for the package audit.
 import ast.*
 
 pkg const USAGE="usage: info <name> [--module MODULE]"
 const FUNCTION_LIMIT=40
 
 pkg struct Selection:
- module str
- found bool
- sigs Vec<str>
+ module,dir str
+ files Vec<File>
+ selected Vec<uint>
 
-pkg Selection.collect(sp *pool.Pool,ctx const *Ctx,md Mod,src str) uses alloc mem:
- path=ctx.files[md.file].path
- rel=if src==".": path else: str.strip_prefix(path[src.len..],"/")
- name=str.strip_suffix(rel,".qq")
- if name.len==0||str.starts_with(name,"_")||str.contains(name,"/_"): return
- if module.len>0&&module!=name: return
- found=true
+// The audit reuses its input buffer and parser. Keep source bytes only for
+// info, including peers that can contribute to a public signature.
+pkg Selection.collect(sp *pool.Pool,ctx const *Ctx,md Mod,root str) uses alloc:
+ dir=root
+ f=ctx.files[md.file]
+ path=sp.dup(f.path)
+ name=pkg_info_routes.name(path,root)
+ if name.len>0&&!doc_values.hidden_module(name)&&(module.len==0||module==name): selected.push(files.len)
+ files.push(File{=path src=sp.dup(f.src)})
+
+pkg signatures(s const *Selection,sp *pool.Pool,graph *pkg_forward.Index,
+ data pkg_forward.Sources) Vec<str> uses alloc mem io:
+ with s
+ sigs=vec.new<str>()
+ if selected.len==0: return sigs
+ use ctx=ctx_new()
+ ctx.silent=true;ctx.scoped_imports=true
+ use routes=pkg_info_routes.routes(graph,data,&files,dir)
+ defer routes.release(&ctx)
+ for i..selected.len: routes.root(&ctx,selected[i])
+ routes.exports(&ctx)
+ use sm=tys.sema_new(&ctx)
+ find_reexports.package_rows(sp,&sm,&routes,selected.len,module.len==0,&sigs)
+ sigs
+
+pkg rows(sp *pool.Pool,sm *tys.Sema,mi uint,aliases const *find.ErrAliases,
+ overview bool,sigs *Vec<str>) uses alloc mem:
+ ctx=sm.ctx
+ name=ctx.mods[mi].name
+ use entries=doc_exports.entries(sm,mi)
  count=0
- if module.len==0&&md.decl_n>FUNCTION_LIMIT:
-  for di..md.decl_n:
-   dl=ctx.decls[md.decl_s+di]
-   if dl.kind==DK_FN&&doc.pub_fn(ctx,md,ctx.fndecls[dl.a]): count++
+ if overview&&entries.len>FUNCTION_LIMIT:
+  for e in entries: if ctx.decls[e.decl].kind==DK_FN: count++
  if count>FUNCTION_LIMIT:
   summary=f"{name}.* ({count} functions, --module {name})"
   sigs.push(sp.take(&summary))
- for di..md.decl_n:
-  dl=ctx.decls[md.decl_s+di]
+ for e in entries:
+  dl=ctx.decls[e.decl]
   sb=str.buf_new()
   if dl.kind==DK_FN:
    if count>FUNCTION_LIMIT: continue
-   fd=ctx.fndecls[dl.a]
-   if !doc.pub_fn(ctx,md,fd): continue
    sb.push(name)
    sb.push_byte('.')
-   doc.fmt_ast_fn_to(ctx,fd,&sb)
-  elif (dl.kind in DK_STRUCT,DK_ENUM,DK_EXTERN,DK_CONST,DK_ERRALIAS,DK_IFACE)&&doc.pub_decl(dl):
+   doc.fmt_ast_fn_to(ctx,ctx.fndecls[dl.a],&sb,al=aliases)
+  elif dl.kind!=DK_GLOBAL:
    dl.name=pool.join3(sp,name,".",dl.name)
-   if !doc.fmt_ast_decl_to(ctx,dl,true,&sb): continue
+   if !doc.fmt_ast_decl_to(ctx,dl,true,&sb,aliases): continue
   else: continue
   sigs.push(sp.take(&sb))

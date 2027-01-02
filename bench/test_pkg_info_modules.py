@@ -21,9 +21,12 @@ def check(qq: Path, root: Path) -> None:
     (src / "_internal/log.qq").write_text('emit() uses io: puts("hi")\n')
     (src / "v2/_trace.qq").write_text("probe() int: 0\n")
     data = "const LIMIT=9\ntype Failure=missing\n"
-    for version, count in (("v1", 40), ("v2", 41)):
-        code = "_hidden() int: 1\npkg helper() int: 2\n"
-        code += "".join(f"route{i}() int: {i}\n" for i in range(count))
+    data += "const _N=4\ntype _Fault=short(byte[_N])\nread(n uint=_N, k uint=LIMIT) uint!_Fault: n+k\n"
+    # Both read and the forwarded send count toward the 40-function limit.
+    for version, count, n in (("v1", 40, 11), ("v2", 41, 22)):
+        (src / version / "_leaf.qq").write_text(f"const _N={n}\nsend(n uint=_N) uint: n\nother() int: 1\n")
+        code = "pub import _leaf: send\n_hidden() int: 1\npkg helper() int: 2\n"
+        code += "".join(f"route{i}() int: {i}\n" for i in range(count - 2))
         (src / version / "routes.qq").write_text(code + data)
     settings = dict(QQ_CACHE=str(root / "cache"), QQ_HOME=str(root / "home"), QQ_STD=str(ROOT / "std"))
 
@@ -44,18 +47,29 @@ def check(qq: Path, root: Path) -> None:
     overview = meta.pop("sigs")
 
     def signatures(path, count):
-        functions = [f"{path}.route{i}() int" for i in range(count)]
+        functions = [f"{path}.route{i}() int" for i in range(count - 2)]
         return functions + [f"const {path}.LIMIT=9", f"type {path}.Failure=missing"]
+
+    def check_rows(rows, expected, path, n):
+        names = (f"{path}.read(", f"{path}.send(")
+        projected = [row for row in rows if row.startswith(names)]
+        expect(sorted("".join(row.split()) for row in projected), [
+            f"{path}.read(n=4,k=LIMIT)uint!short(byte[4])", f"{path}.send(n={n})uint",
+        ])
+        expect([row for row in rows if row not in projected], expected)
 
     small = signatures("v1/routes", 40)
     full = signatures("v2/routes", 41)
     summary = "v2/routes.* (41 functions, --module v2/routes)"
-    expect(overview, small + [summary] + full[-2:])
+    check_rows(overview, small + [summary] + full[-2:], "v1/routes", 11)
     expect(run("info", "fixture").splitlines()[1:], overview)
-    for path, rows in (("v1/routes", small), ("v2/routes", full)):
-        expect(info("--module", path), dict(meta, sigs=rows))
+    for path, expected, n in (("v1/routes", small, 11), ("v2/routes", full, 22)):
+        selected = info("--module", path)
+        rows = selected.pop("sigs")
+        expect(selected, meta)
+        check_rows(rows, expected, path, n)
         expect(run("info", "--module", path, "fixture").splitlines()[1:], rows)
-    for path in ("routes", "_internal/log", "v2/_trace"):
+    for path in ("routes", "_internal/log", "v2/_trace", "v1/_leaf"):
         expect(info("--module", path, code=1), {"ok": False, "err": f"module_not_found:{path}"})
     expect(lock.read_text(), original)
 

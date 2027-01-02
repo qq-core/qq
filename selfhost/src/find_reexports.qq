@@ -52,6 +52,10 @@ Watch._scope(scope source_path.Origin) uses alloc:
 
 struct _Resolver: dc load.DirCache,tmp Pool,win bool
 
+pkg sdk_target(sp *Pool,root,dir,name str,win bool) str uses alloc mem io:
+ use r=_Resolver{tmp=pool_new() =win}
+ sp.dup(r.target(root,dir,name))
+
 // Only a missing file permits a fallback to the SDK root. A rejected
 // candidate shadows the root even when the latter has a valid module.
 _Resolver.probe(root,dir,rel str) ?str uses alloc mem io:
@@ -302,7 +306,7 @@ _Links.edges(ctx const *Ctx,ref doc_values.Ref,source doc_values.Name,
  false
 
 // A broken helper must not discard values in the other requested modules.
-_import(ctx *Ctx,path str,watch ?*Watch) bool uses alloc mem io:
+pkg import_source(ctx *Ctx,path str,watch ?*Watch) bool uses alloc mem io:
  fi=ctx.files.len
  mark=query_cache.checkpoint(ctx)
  fp=ctx.sp.dup(path)
@@ -335,7 +339,7 @@ _Sources.start(ctx const *Ctx) bool uses alloc mem io:
 _Sources.fetch(ctx *Ctx,target str,watch ?*Watch) uint uses alloc mem io:
  if target.len==0: return NO
  id=ids.get(target) else {
-  if !_import(ctx,target,watch) {ctx.silent=true;return NO}
+  if !import_source(ctx,target,watch) {ctx.silent=true;return NO}
   fp=paths.dup(target)
   n=dirs.len
   ids.set(fp,n);dirs.push(source_path.parent(fp,win))
@@ -359,7 +363,8 @@ _Sources.scopes(ctx *Ctx,sp *Pool,sdk str,watch ?*Watch) uses alloc mem io:
   }
   if id!=NO: ctx.mods[mi].origin=id as word
 
-_Links.trace(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) bool uses alloc mem io:
+_Links.trace(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs,
+ packages ?*pkg_info_routes.Routes=none) bool uses alloc mem io:
  win=source_path.on_windows()||source_path.volume(sdir)!=0
  use src=_Sources{=win paths=pool_new()}
  use resolver=_Resolver{tmp=pool_new() =win}
@@ -378,7 +383,7 @@ _Links.trace(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) bool uses al
   name=ref.name(ctx) else continue
   alias=edges(ctx,ref,name,&refs,rows,&imports_used)
   if imports_used.len==0: continue
-  if sdk.len==0:
+  if packages==none&&sdk.len==0:
    sdk=pkg_cache.canon(&scopes,sdir)
    if sdk.len==0||!src.start(ctx): return false
   peer=if imports_used[0]==NO: names.dup(name.base) else: ""
@@ -394,10 +399,12 @@ _Links.trace(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) bool uses al
     if id==NO&&src.tried.has(i): continue
    if id==NO:
     label=if i==NO: peer else: names.dup(ctx.imports[i].path)
-    dir=src.dirs[ref.mi]
-    target=resolver.target(sdk,dir,label)
-    if w=watch: w._bind(dir,label,target)
-    id=src.fetch(ctx,target,watch)
+    if p=packages: id=p.target(ctx,ref.mi,label,i==NO)
+    else:
+     dir=src.dirs[ref.mi]
+     target=resolver.target(sdk,dir,label)
+     if w=watch: w._bind(dir,label,target)
+     id=src.fetch(ctx,target,watch)
     if i==NO:
      if id!=NO: src.implicit.push(pkg_route.Alias{from=ref.mi target=id name=peer})
      src.peers.set(key,id)
@@ -471,3 +478,12 @@ pkg resolve_values(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) find.E
  if !links.trace(ctx,sdir,watch,rows): return find.empty_err_aliases()
  use sm=tys.sema_new(ctx)
  _check(&sm,&links.order,rows,if links.aliases.len>0: rows.roots else: 0)
+
+pkg package_rows(sp *Pool,sm *tys.Sema,routes *pkg_info_routes.Routes,roots uint,overview bool,
+ out *Vec<str>) uses alloc mem io:
+ use rows=doc_values.Refs{roots=sm.ctx.mods.len}
+ rows.collect(sm.ctx,true)
+ use links=_Links{names=pool_new()}
+ _=links.trace(sm.ctx,"",none,&rows,routes)
+ use aliases=_check(sm,&links.order,&rows,rows.roots)
+ for mi..roots: pkg_info.rows(sp,sm,mi,&aliases,overview,out)

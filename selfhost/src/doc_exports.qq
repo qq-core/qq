@@ -17,29 +17,48 @@ _has_method(ctx const *Ctx,entries const []Entry,name,recv str) bool:
   if e.recv==recv&&ctx.decls[e.decl].name==name: return true
  false
 
+struct _Link: entry Entry,next uint
+
 pkg entries(sm *Sema,mi uint,include_reexports bool=true) Vec<Entry> uses alloc:
  ctx=sm.ctx
  m=ctx.mods[mi]
  entries=vec.with_cap<Entry>(m.decl_n)
  for di in m.decl_s..m.decl_s+m.decl_n:
   if e=_entry(ctx,mi,di): entries.push(e)
- if !include_reexports: return entries
+ if !include_reexports||m.imp_n==0: return entries
  locals=entries.len
- use seen=map.str_new()
+ // Give each imported name a slot in source order. Scan an owner once even
+ // when a facade selects many of its names or reaches it by multiple paths.
+ use slots=map.str_new()
+ use owners=map.u64_new()
+ use heads=vec.new<uint>()
  for ii in m.imp_s..m.imp_s+m.imp_n:
   imp=ctx.imports[ii]
   if !imp.reexport||imp.kind!=IK_LIST: continue
   for j in imp.item_s..imp.item_s+imp.item_n:
    name=ctx.imp_items[j].name
    owner=sm.exports.owner(mi,name)
-   if owner==mi||owner>=ctx.mods.len||seen.has(name): continue
-   seen.set(name,1)
-   origin=ctx.mods[owner]
-   for di in origin.decl_s..origin.decl_s+origin.decl_n:
-    e=_entry(ctx,owner,di) else continue
-    symbol=ctx.decls[di].name
-    if e.recv.len==0:
-     if symbol!=name: continue
-    elif e.recv!=name||_has_method(ctx,entries[..locals],symbol,e.recv): continue
-    entries.push(e)
+   if owner==mi||owner>=ctx.mods.len||slots.has(name): continue
+   slots.set(name,heads.len)
+   heads.push(NO)
+   owners.set(owner,1)
+ use links=vec.new<_Link>()
+ for owner,_ in owners.iter():
+  origin=ctx.mods[owner]
+  di=origin.decl_s+origin.decl_n
+  while di>origin.decl_s:
+   di--
+   e=_entry(ctx,owner,di) else continue
+   symbol=ctx.decls[di].name
+   name=if e.recv.len==0: symbol else: e.recv
+   slot=slots.get(name) else continue
+   if sm.exports.owner(mi,name)!=owner: continue
+   if e.recv.len>0&&_has_method(ctx,entries[..locals],symbol,e.recv): continue
+   links.push(_Link{e heads[slot]})
+   heads[slot]=links.len-1
+ for head in heads:
+  i=head
+  while i!=NO:
+   entries.push(links[i].entry)
+   i=links[i].next
  entries
