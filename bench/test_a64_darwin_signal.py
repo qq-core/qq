@@ -11,9 +11,10 @@ import tempfile
 
 from unicorn import UC_HOOK_CODE, arm64_const as arm
 
-from direct_host import direct_runner, matches_target
+from direct_host import matches_target
+from direct_linux import build_host_probe
 from test_a64_darwin_udp import ERRNO, MASK, RET, ROOT, STACK, STACK_TOP, STUBS, load_image, require
-from verify_receipts import build_probe, replay_receipt
+from verify_receipts import replay_receipt
 
 SOURCE = """\
 import std/signal
@@ -250,7 +251,7 @@ def main():
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq-darwin-signal-") as tmp:
         work = Path(tmp).resolve()
-        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, settings)
         source = work / "sequence.qq"
         source.write_text(SOURCE, encoding="utf-8")
         for release in (False, True):

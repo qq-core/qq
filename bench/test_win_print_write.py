@@ -10,10 +10,11 @@ import tempfile
 
 from unicorn import UC_HOOK_BLOCK, x86_const as reg
 
-from direct_host import direct_runner, matches_target
+from direct_host import matches_target
+from direct_linux import build_host_probe
 from test_direct_print_write import EXPECTED, SOURCE
 from test_win_sleep import ROOT, run_with_stubs
-from verify_receipts import build_probe, replay_receipt
+from verify_receipts import replay_receipt
 
 TARGET = "x86_64-windows"
 LIMITS = """main() uses io:
@@ -161,7 +162,7 @@ def main():
     )
     with tempfile.TemporaryDirectory(prefix="qq-win-print-") as tmp:
         work = Path(tmp).resolve()
-        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, settings)
         for name, text, expected in cases:
             source = work / f"{name}.qq"
             source.write_text(text, encoding="utf-8")

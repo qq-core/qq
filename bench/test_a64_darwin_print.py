@@ -9,10 +9,11 @@ import tempfile
 
 from unicorn import UC_HOOK_CODE, arm64_const as arm64
 
-from direct_host import direct_runner, matches_target
+from direct_host import matches_target
+from direct_linux import build_host_probe
 from test_a64_darwin_udp import ARGS, ERRNO, MASK, ROOT, STACK, STACK_TOP, STUBS, load_image, require
 from test_direct_print_write import EXPECTED, SOURCE
-from verify_receipts import build_probe, replay_receipt
+from verify_receipts import replay_receipt
 
 EINTR, EPIPE, EAGAIN = 4, 32, 35
 TRAP = (b"", b"qq trap 0x04\n")
@@ -127,7 +128,7 @@ def main():
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq-darwin-print-") as tmp:
         work = Path(tmp).resolve()
-        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, settings)
         for name, text, expected in (("output", SOURCE, EXPECTED), ("trap", "main() uses panic: trap()\n", TRAP)):
             source = work / f"{name}.qq"
             source.write_text(text, encoding="utf-8")

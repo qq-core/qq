@@ -9,9 +9,8 @@ import tempfile
 from unittest.mock import patch
 
 import emu_smoke
-from direct_host import direct_runner
+from direct_linux import build_host_probe
 from test_verify_programs import verify
-from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "bench/fixtures/x64_win_stack_probe.qq"
@@ -82,8 +81,7 @@ def run_guarded(binary):
 
 
 def check(qq, work):
-    direct = direct_runner("x86_64-linux", ROOT) == ()
-    probe = build_probe(qq, ROOT, work, os.environ, direct=direct)
+    probe = build_host_probe(qq, work, os.environ)
     template = SOURCE.read_text(encoding="utf-8")
     marker = f"byte[{FRAMES[0][0]}]"
     if template.count(marker) != 1:
