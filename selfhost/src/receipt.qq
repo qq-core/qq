@@ -73,6 +73,26 @@ _build_destination(file str,win bool) bool uses io:
  if head[4]==1: return bytes.read_u32_le(head[..],24)!=0
  head[4]==2&&bytes.read_u64_le(head[..],24)!=0
 
+// Only an explicit project entry should inherit the package executable name.
+// Also allow main.qq at the package root when there is no configured or default entry.
+pkg explicit_project(sp *Pool,src str) load.Manifest uses io alloc mem:
+ mf=load.discover_manifest(sp,".")
+ if !mf.found: return load.Manifest{}
+ entry=mf.entry
+ kind=fs.path_kind(entry)
+ if kind==fs.PK_MISSING:
+  entry=pkg_cache.join_raw(sp,mf.root,"main.qq")
+  if fs.path_kind(entry)!=fs.PK_FILE: return load.Manifest{}
+ elif kind!=fs.PK_FILE: return load.Manifest{}
+ canonical=pkg_cache.canon(sp,entry)
+ if canonical.len==0||canonical!=pkg_cache.canon(sp,src): return load.Manifest{}
+ if kind==fs.PK_MISSING:
+  err=""
+  paths=pkg_manifest.project_paths(sp,mf.text,&err)
+  if err.len>0||paths.entry.len>0: return load.Manifest{}
+ elif pkg_workspace.implicit_nested_entry(sp,entry,mf.root,mf.text): return load.Manifest{}
+ mf
+
 pkg build_output(sp *Pool,manifest str,win bool) ?str uses io alloc mem:
  fallback=if win: "a.exe" else: "a.out"
  if manifest.len==0: return fallback

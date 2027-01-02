@@ -203,6 +203,26 @@ fn executable_header(mut file: fs::File) -> std::io::Result<bool> {
     })
 }
 
+// Match the selfhost rule for an explicit project entry or a root-level main.qq.
+pub(super) fn explicit_project(src: &Path) -> Option<String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let cwd = env::current_dir().ok()?;
+    let (mf, text) = Manifest::nearest_with_text(&cwd, None, false).ok()??;
+    let entry = match fs::symlink_metadata(&mf.entry) {
+        Ok(info) if info.is_file() => {
+            if !mf.explicit_entry && nested_package(mf.entry.parent()?, &mf.root) { return None; }
+            mf.entry
+        }
+        Err(e) if !mf.explicit_entry && matches!(e.kind(), NotFound | NotADirectory) => {
+            let flat = mf.root.join("main.qq");
+            if !fs::symlink_metadata(&flat).ok()?.is_file() { return None; }
+            flat
+        }
+        _ => return None,
+    };
+    (src.canonicalize().ok()? == entry.canonicalize().ok()?).then_some(text)
+}
+
 pub(super) fn build_output(mut name: String) -> Result<PathBuf, String> {
     if cfg!(windows) { name.push_str(".exe"); }
     let usable = !(cfg!(windows) && is_win_dev_seg(&name)) && match fs::symlink_metadata(&name) {

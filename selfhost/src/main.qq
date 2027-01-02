@@ -301,6 +301,8 @@ _cmd_compile(cmd str,st,n uint) int:
  if fl.files.len==0:
   fl.files.push(resolve_entry(&paths,&manifest))
   if fl.files[0].len==0: return 2
+ elif cmd=="build"&&!fl.has_out&&fl.files.len==1&&(fl.target=="native"||receipt.is_native(fl.target)):
+  manifest=receipt.explicit_project(&paths,fl.files[0])
  if cmd=="build":
   if !receipt.check_build_target(&fl,_is_clib(fl.target)): return 2
   out=(if fl.has_out: fl.out else: _def_out(&paths,fl.target,fl.files[0],manifest.text)) else return 2

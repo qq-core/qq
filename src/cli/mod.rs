@@ -320,18 +320,22 @@ fn load_entry(
         2
     })?;
     let mut files = std::mem::take(&mut f.files);
-    if files.is_empty() {
-        let report = |e: String| {
-            eprintln!("qqc {cmd}: {e}");
-            2
-        };
+    let report = |e: String| {
+        eprintln!("qqc {cmd}: {e}");
+        2
+    };
+    let named = cmd == "build" && f.target == Target::Native && f.out.is_none();
+    let project = if files.is_empty() {
         let (mf, text) = loader::entry_project().map_err(report)?;
-        if cmd == "build" && f.target == Target::Native && f.out.is_none()
-            && let Some(name) = pkg_lock::build_name(&text)
-        {
-            f.out = Some(project::build_output(name).map_err(report)?);
-        }
         files.push(mf.entry);
+        Some(text)
+    } else if named && files.len() == 1 {
+        project::explicit_project(&files[0])
+    } else {
+        None
+    };
+    if named && let Some(name) = project.as_deref().and_then(pkg_lock::build_name) {
+        f.out = Some(project::build_output(name).map_err(report)?);
     }
     let mut tm = Timings::default();
     let co = CompileOpts {

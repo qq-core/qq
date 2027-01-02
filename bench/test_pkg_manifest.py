@@ -235,9 +235,24 @@ def build_name(qq: Path, root: Path) -> None:
         if p.returncode != (2 if error else 0) or error not in p.stderr:
             raise AssertionError(p)
 
-    build("--release")
-    if not binary.is_file() or (root / "a.out").exists() or (root / "a.exe").exists():
-        raise AssertionError(list(root.iterdir()))
+    source = src / "main.qq"
+    flat = root / "main.qq"
+    fallback = root / ("a.exe" if os.name == "nt" else "a.out")
+    # Explicit inputs can name the package entry or an independent program.
+    source.rename(flat)
+    build("--release", "main.qq")
+    expect(subprocess.check_output([binary], cwd=root, text=True, timeout=10), "built\n")
+    flat.rename(source)
+    flat.write_text('main() uses io: puts("other")\n')
+    build("main.qq")
+    expect(subprocess.check_output([fallback], cwd=root, text=True, timeout=10), "other\n")
+    expect(subprocess.check_output([binary], cwd=root, text=True, timeout=10), "built\n")
+    fallback.unlink()
+    for args in (("--release",), ("./src/main.qq",)):
+        binary.unlink()
+        build(*args)
+        if not binary.is_file() or fallback.exists():
+            raise AssertionError(list(root.iterdir()))
     (src / "main.qq").write_text('main() uses io: puts("rebuilt")\n')
     build()
     expect(subprocess.check_output([binary], cwd=root, text=True, timeout=10), "rebuilt\n")
@@ -249,7 +264,8 @@ def build_name(qq: Path, root: Path) -> None:
         expect(binary.read_bytes(), library)
     binary.write_bytes(b"MZ notes\n")
     build(error="Choose a path with -o")
-    build("-o", "other.exe")
+    build("src/main.qq", error="Choose a path with -o")
+    build("-o", "other.exe", "src/main.qq")
     expect(binary.read_bytes(), b"MZ notes\n")
     if not (root / "other.exe").is_file():
         raise AssertionError("explicit output missing")
