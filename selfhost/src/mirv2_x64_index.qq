@@ -48,14 +48,14 @@ _leaf(sm *Sema,element uint,site ir.SourceLoc) bool uses alloc mem:
  plan=mir2_index_leaf.select(&caller,&table,1,&layouts) else: return false
  plan.index==1&&plan.view==0&&plan.loc==site&&plan.element==tag
 
-_receiver(sm *Sema,id uint,write bool=false) bool:
+_receiver(sm *Sema,id uint,write bool=false,copy bool=false) bool:
  obj=sm.ctx.exprs[id]
  info=sm.einfo[id]
- if sm.is_ptr(info.ty)&&sm.is_const_ptr(info.ty)==write: return false
+ if !copy&&sm.is_ptr(info.ty)&&sm.is_const_ptr(info.ty)==write: return false
  if obj.kind==EK_IDENT: return info.rk==RK_LOCAL
  if obj.kind!=EK_FIELD||info.rk!=RK_FIELD||write&&sm.is_ptr(info.ty): return false
  if sm.ctx.exprs[obj.a].kind!=EK_IDENT||sm.einfo[obj.a].rk!=RK_LOCAL: return false
- info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)!=write
+ copy||info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)!=write
 
 // A local descriptor stays in its frame slot. A pinned pointer survives a
 // call in the index, but a block expression can reassign its local. Capture
@@ -133,8 +133,21 @@ pkg read(g *XGen,id,ty uint) bool uses alloc mem:
 pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if ci.rk==RK_LOCAL: return mirv2_x64_callee.emit(g,eid,ex,ei,ci)
  if !g.mir_checks: return false
- if ex.ival==1: return _access(g,eid,ex.a,ex.d,ei,ci,NO,0)
- if ex.ival!=2||g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
+ if g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
+ if ex.ival==1:
+  if g.sm.is_const_ptr(ei.ty): return _access(g,eid,ex.a,ex.d,ei,ci,NO,0)
+  read=mirv2_x64_get.plan(g.sm,eid,ex,ei,ci) else: return false
+  if !_receiver(g.sm,read.recv,copy=true): return false
+  root,off=_base(g,read.recv,read.index)
+  k,base=_index(g,read.index,root)
+  _check(g,base,off,k,ir.TRAP_ASSERT,read.check)
+  _data(g,base,off,RCX)
+  shift=ctz64(read.width)
+  if read.signed: g.a.load_s_idx(RAX,RCX,k,shift,0,read.width)
+  else: g.a.load_idx(RAX,RCX,k,shift,0,read.width)
+  note(g)
+  return true
+ if ex.ival!=2: return false
  p=mirv2_x64_store.plan(g.sm,eid,ex,ei,ci) else: return false
  if !_receiver(g.sm,p.recv,write=true): return false
  root,off=_base(g,p.recv,p.index)
@@ -247,6 +260,7 @@ _accessor(sm *Sema,fid uint) bool:
  if f.recv>=sm.structs.len||sm.structs[f.recv].module!=f.module||!sm.structs[f.recv].is_mono: return false
  element=sm.vec_buf_record(f.recv)
  if element==NO: return false
+ if f.name=="get": return mirv2_x64_get.method(sm,fid,element)
  if f.name=="set": return mirv2_x64_store.method(sm,fid,element)
  if !sm.is_ptr(f.ret)||sm.elem_ty(f.ret)!=element: return false
  mirv2_bridge_borrow.index_id(sm,fid,element)!=none
@@ -278,7 +292,7 @@ pkg unused(g *XGen,entry uint,ends,starts,stops const []uint,
   _references(refs[..],b.fixes[..])
  omit=vec.new<bool>()
  // A forwarded ref may be the last caller of ref_mut.
- for name in ["ref","ref_mut","set"]:
+ for name in ["ref","ref_mut","set","get"]:
   for i..n:
    if refs[i]!=0||g.fn_pos[i]==ends[i]||g.sm.fns[i].name!=name: continue
    if !_accessor(g.sm,i): continue

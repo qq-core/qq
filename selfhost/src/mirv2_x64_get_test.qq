@@ -1,0 +1,47 @@
+import ast
+
+// The assertion and the index must agree about the receiver, the bound and
+// the exact parameter value. Even a tighter assertion has a distinct exit.
+test "MirV2 only folds a checked copy of the requested vector element":
+ for i,op in ["assert(i<len);self[i]","assert(i<=len);self[i]","assert(i<cap);self[i]",
+  "assert(i<len);self[i+1]","assert(i+1<len);self[i]","assert(i<len);self[i]+1","self[i]"]:
+  use src=str.buf_from(r"struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.get(i uint) T:
+ ")
+  src.push(op)
+  src.push(r"
+main() uses io:
+ rows=Vec<uint>{}
+ print_u(rows.get(arg(1).len))
+")
+  _check(src.as_str(),i==0)
+
+test "a copied scalar permits a vector field behind either receiver pointer":
+ for ty in ["*State","const *State"]:
+  use src=str.buf_from(r"struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.get(i uint) T {assert(i<len);self[i]}
+struct State: pad uint,rows Vec<i16>
+main() uses io:
+ s=State{}
+ p ")
+  src.push(ty)
+  src.push(r"=&s
+ print_u(p.rows.get(arg(1).len) as uint)
+")
+  _check(src.as_str(),true)
+
+_check(src str,valid bool) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mid=mirv2_bridge_fixture.parse_module(&ctx,"vec",ast.File{path="vec.qq" sdk_name="std/vec.qq" =src})
+ ctx.mods[mid].is_std=true
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  hash=str.hash(direct.data.as_str())
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+  expected=valid&&release
+  assert(count==(expected as uint))
+  assert((hash!=str.hash(out.data.as_str()))==expected)

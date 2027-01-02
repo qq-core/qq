@@ -1,0 +1,87 @@
+/// Lower the assertion and the scalar copy together. A vector read reports
+/// the assertion in the method even when indexing would trap at another site.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/signatures: VIEW_SHARED,BY_VALUE
+import mir2/mir2_index_leaf
+import mirv2_bridge_expr: location,scalar
+
+pkg struct Plan: recv,index,check,width uint,signed bool
+
+_clean(sm *Sema,id uint) bool:
+ !sm.einfo[id].fallible&&!drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+_parameter(sm *Sema,id uint) bool: bk_util.is_local(sm,id,0)&&sm.einfo[id].ty==T_U64
+
+pkg method(sm *Sema,fid,element uint) bool:
+ f=sm.fns[fid]
+ if f.name!="get"||f.is_priv||f.fallible||f.par_n!=1||f.nlocals!=1||f.body_n!=2: return false
+ if f.ret!=element||f.inf_eff!=0||f.decl_eff!=0||!mirv2_bridge_calls.eligible(sm,fid,false,method=true): return false
+ if !types.integer_or_bool(scalar(element))||sm.fparams[f.par_s].ty!=T_U64: return false
+ sm.sfields[sm.structs[f.recv].f_s+1].ty==T_U64
+
+// Map the method's implicit self to one shared view. Only the same index
+// parameter can flow across the successful edge to the element load.
+_lower(sm *Sema,fid,element uint) ?uint uses alloc:
+ f=sm.fns[fid]
+ first=sm.ctx.ids[f.body_s]
+ last=sm.ctx.ids[f.body_s+1]
+ if drop_plan.stmt_acts(sm,first).1!=0||drop_plan.stmt_acts(sm,last).1!=0: return none
+ check=sm.ctx.stmts[first]
+ read=sm.ctx.stmts[last]
+ if check.kind!=SK_EXPR||read.kind!=SK_EXPR: return none
+ ex=sm.ctx.exprs[check.a]
+ if ex.kind!=EK_CALL||ex.ival!=1||sm.einfo[ex.a].rk!=RK_BUILTIN||sm.einfo[ex.a].r1!=BI_ASSERT: return none
+ arg=sm.ctx.cargs[ex.d].val
+ cond=sm.ctx.exprs[arg]
+ if cond.kind!=EK_BINARY||cond.a!=BO_LT||!_parameter(sm,cond.b): return none
+ n=sm.einfo[cond.c]
+ if sm.ctx.exprs[cond.c].kind!=EK_IDENT||n.rk!=RK_SELF_FIELD||n.r1!=f.recv||n.r2!=1||n.ty!=T_U64: return none
+ ix=sm.ctx.exprs[read.a]
+ if ix.kind!=EK_INDEX||ix.flag||sm.einfo[read.a].ty!=element||!_parameter(sm,ix.b): return none
+ if sm.ctx.exprs[ix.a].kind!=EK_IDENT||sm.einfo[ix.a].rk!=RK_SELF: return none
+ for id in [check.a,arg,cond.b,cond.c,read.a,ix.a,ix.b]:
+  if !_clean(sm,id): return none
+ tag=scalar(element)
+ use table=signatures.new(1)
+ if !table.define_borrows(0,[tag as uint,types.U64],[VIEW_SHARED,BY_VALUE],tag): return none
+ use m=ir.Mir{result=tag}
+ view=ir.View{element=tag formal=true read_only=true}
+ entry=m.start([types.U64])
+ at=location(ex.file,ex.line,ex.col)
+ loc=location(ix.file,ix.line,ix.col)
+ if at.line==0||loc.line==0: return none
+ receiver=m.view(ir.VIEW_ARG,view,at)
+ len=m.add(ir.Inst{op=ir.VIEW_LEN ty=types.U64 x=receiver loc=at})
+ ok=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=len loc=location(cond.file,cond.line,cond.col)})
+ yes=m.edge(2,[0])
+ no=m.edge(1,[])
+ m.finish(entry,ir.Term{kind=ir.BRANCH value=ok =yes =no loc=at})
+ miss=m.start([])
+ m.finish(miss,ir.Term{kind=ir.TRAP value=ir.TRAP_ASSERT loc=at})
+ hit=m.start([types.U64])
+ base=m.view(ir.VIEW_ARG,view,loc)
+ p=ir.Place{ty=tag =base item=m.blocks[hit].first formal=true read_only=true}
+ addr=m.place(ir.PLACE_INDEX,p,loc)
+ value=m.add(ir.Inst{op=ir.LOAD ty=tag x=addr =loc})
+ m.finish(hit,ir.Term{kind=ir.RET =value =loc})
+ selected=mir2_index_leaf.read(&m,&table,0) else: return none
+ if selected.view!=0||selected.index!=1||selected.element!=tag||selected.loc!=at: return none
+ check.a
+
+pkg plan(sm *Sema,eid uint,ex Expr,ei,ci ExprInfo) ?Plan uses alloc:
+ if ci.rk!=RK_METHOD||ci.r2!=0||ei.rk!=RK_NONE||ei.ord_n!=1||ci.r1>=sm.fns.len: return none
+ target=sm.ctx.exprs[ex.a]
+ if target.kind!=EK_FIELD||target.s!="get"||sm.arg_slot(ei.ord_s,1,0)!=0: return none
+ recv=target.a
+ f=sm.fns[ci.r1]
+ if f.recv>=sm.structs.len||f.module!=sm.structs[f.recv].module||!sm.structs[f.recv].is_mono: return none
+ if sm.struct_of(sm.einfo[recv].ty)!=f.recv: return none
+ element=sm.vec_buf_record(f.recv)
+ if element==NO||element!=ei.ty||!method(sm,ci.r1,element): return none
+ index=sm.ctx.cargs[ex.d].val
+ if sm.einfo[index].ty!=T_U64||!_clean(sm,eid)||!_clean(sm,recv)||!_clean(sm,index): return none
+ check=_lower(sm,ci.r1,element) else: return none
+ Plan{=recv =index =check width=sm.ty_size(element) signed=sm.is_signed(element)}
