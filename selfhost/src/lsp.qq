@@ -383,7 +383,7 @@ Docs.workspace_symbols(query str,extended bool,problem *str) Buf uses io alloc m
   if sm.ctx.files.len==0:
    *problem="cannot discover the project source directory"
    return Buf{}
- lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,extended,problem)
+ lsp_symbols.search(sm.ctx,&entries,&roots,win,query,extended,problem)
 
 run_lsp() int uses io alloc mem:
  left=ctx_new()
