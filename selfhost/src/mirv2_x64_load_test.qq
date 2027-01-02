@@ -16,6 +16,20 @@ chain(s str,o uint) uint:
  v=(v<<8)|(s[o+1] as uint)
  v=(v<<8)|(s[o+2] as uint)
  (v<<8)|(s[o+3] as uint)
+inclusive(s str,o uint) uint:
+ if o>=s.len||s.len-o<=2: return 0
+ ((s[o] as uint)<<16)|((s[o+1] as uint)<<8)|(s[o+2] as uint)
+positive(o uint,s const []byte) uint:
+ if s.len>o&&1<s.len-o: return (s[o] as uint)|((s[o+1] as uint)<<8)
+ 0
+at_end(s str,o uint) uint:
+ if o>s.len: return 0
+ if o>=s.len: return 1
+ if s.len-o<2: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<8)
+extra(s str,o uint) uint:
+ if o>=s.len||s.len-o<=2: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<8)
 collide(s str,o uint) uint:
  if o>s.len||s.len-o<3: return 0
  ((s[o] as uint)<<16)|((s[o+1] as uint)<<16)|(s[o+2] as uint)
@@ -42,11 +56,12 @@ main() uses io: print_u(big(arg(1),0))
  checked=0
  for i in 0..sm.fns.len:
   name=sm.fns[i].name
-  if !(name in "little","big","chain","collide","wrap","short","gap","overlap"): continue
+  accept=name in "little","big","chain","inclusive","positive"
+  if !accept&&!(name in "collide","wrap","short","gap","overlap","at_end","extra"): continue
   checked++
   text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
   bound=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=8}
-  if !(name in "little","big","chain"):
+  if !accept:
    assert(mirv2_x64.select(&sm,&c,i,text,[bound])==none)
    continue
   // The checked big-endian read fits in 40 bytes with one shift.
@@ -54,4 +69,4 @@ main() uses io: print_u(big(arg(1),0))
   use out=mirv2_x64.select(&sm,&c,i,text,[bound]) else: trap()
   assert(out.fixes.len==0&&out.code.len<=limit)
   assert(mirv2_x64.select(&sm,&c,i,text[..out.code.len],[])==none)
- assert(checked==8)
+ assert(checked==12)

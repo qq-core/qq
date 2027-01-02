@@ -1,15 +1,17 @@
 /// Prove a complete guarded word read on a shared byte view.
-/// Follow all three ranges of the offset through the verified SSA edges.
+/// Follow each range of the offset through the verified SSA edges.
 import mir2/ir
 import mir2/types: U64,U8,BOOL
 import mir2/signatures: Signatures
 import mir2/verify
 import x64_asm.*
 
-// Either offset > length, or the nonwrapping difference is below the width or at least the width.
+// Separate offset == length from a positive remainder below the
+// width. Two successive guards may return different values there.
 const PAST=0
-const SHORT=1
-const FITS=2
+const END=1
+const SHORT=2
+const FITS=3
 
 const NUMBER=1
 const OFFSET=2
@@ -29,7 +31,9 @@ Path.compare(op byte,x,y Value) ?Value:
  if op in ir.GT,ir.LE: x,y=(y,x)
  less=false
  if x.kind==LENGTH&&y.kind==OFFSET&&y.n==0: less=range==PAST
- elif x.kind==LEFT&&y.kind==NUMBER&&y.n==width: less=range==SHORT
+ elif x.kind==OFFSET&&x.n==0&&y.kind==LENGTH: less=range>END
+ elif x.kind==LEFT&&y.kind==NUMBER&&y.n==width: less=range in END,SHORT
+ elif x.kind==NUMBER&&x.n==width-1&&y.kind==LEFT: less=range==FITS
  else: return none
  Value{kind=NUMBER n=(less==(op in ir.LT,ir.GT)) as uint}
 
