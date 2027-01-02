@@ -1,6 +1,6 @@
 """Programs for the extended runtime comparisons."""
 
-PAR_MIX_QQ = """\
+PAR_QQ_WORK = """\
 import std/par
 import std/str
 
@@ -13,6 +13,11 @@ _work(lo,hi uint,out const *par.Shared<sync.Atomic>) uses sync:
   acc+=x^(x>>31)
  _=out.as_ref().add(acc)
 
+"""
+
+
+def par_qq_main(loop):
+    return f"""\
 main() int uses io alloc sync:
  n=1800000000+(args_len()>>20)
  if args_len()<2: return 2
@@ -20,10 +25,11 @@ main() int uses io alloc sync:
  if nw==0||nw > 4096: return 2
  p=sync.pool_new(nw) !_: return 1
  acc=par.shared(sync.atomic(0))
- par.for_each(&p,n,acc.clone(),_work)
+{loop}
  print_u(acc.as_ref().load())
  0
 """
+
 
 PAR_RS = """\
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,8 +82,20 @@ PAR_C_FINISH = """\
 
 PARALLEL = {
     "par_mix": {
-        "desc": "1.8B iterations, qq dynamic par.for_each vs static splits in C/Rust/Go",
-        "qq": PAR_MIX_QQ,
+        "desc": "1.8B iterations, one fixed range per requested worker. The first ranges get any extra iterations",
+        "qq": PAR_QQ_WORK + """\
+struct Split: width,extra uint,out par.Shared<sync.Atomic>
+
+_split(lo,hi uint,s const *Split) uses sync:
+ start=lo*s.width+(if lo<s.extra: lo else: s.extra)
+ for i in lo..hi:
+  end=start+s.width+((i<s.extra) as uint)
+  _work(start,end,&s.out)
+  start=end
+
+""" + par_qq_main("""\
+ ranges=Split{width=n/nw extra=n%nw out=acc.clone()}
+ par.for_each(&p,nw,ranges,_split)"""),
         "rs": PAR_RS + """\
     let out = AtomicU64::new(0);
     let base = n / nw;
@@ -153,8 +171,9 @@ int main(int argc, char **argv) {
 """ + PAR_C_FINISH,
     },
     "par_mix_dyn": {
-        "desc": "1.8B iterations, dynamic chunks, one range for a single worker, runtime-specific reduction",
-        "qq": PAR_MIX_QQ,
+        "desc": "1.8B iterations, one chunk with one worker, otherwise dynamic. qq sums per chunk, others per worker",
+        "qq": PAR_QQ_WORK + par_qq_main("""\
+ par.for_each(&p,n,acc.clone(),_work)"""),
         "rs": PAR_RS + """\
     let mut chunk = n / (nw * 16);
     if nw == 1 || chunk < 4096 { chunk = (n - 1) / nw + 1; }
