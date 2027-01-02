@@ -36,18 +36,18 @@ def vectors():
                 ct = AESGCM(key).encrypt(nonce, plain, aad)
                 yield 0, (key, nonce, aad, plain, ct[:-16], ct[-16:])
 
+    def spki(sk):
+        return sk.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
     def signed(kind, sk, msg, method):
-        spki = sk.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         sig = sk.sign(msg, *method)
-        wrong = sig[:-1] + bytes([sig[-1] ^ 1])
-        return kind, (spki, msg, sig, wrong, b"", b"")
+        return kind, (spki(sk), msg, sig, sig[:-1] + bytes([sig[-1] ^ 1]), b"", b"")
 
     def framed(scheme, sig):
         body = scheme.to_bytes(2, "big") + len(sig).to_bytes(2, "big") + sig
         return b"\x0f" + len(body).to_bytes(3, "big") + body
 
     def certificate_verify(sk, scheme, digest, transcript):
-        spki = sk.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         payload = b" " * 64 + b"TLS 1.3, server CertificateVerify\0" + transcript
 
         def frame(mgf, salt):
@@ -56,7 +56,7 @@ def vectors():
 
         n = digest.digest_size
         wrong = hashes.SHA384() if n == 32 else hashes.SHA256()
-        return 8, (spki, transcript, frame(digest, n), frame(wrong, n), frame(digest, n - 1), frame(digest, n + 1))
+        return 8, (spki(sk), transcript, frame(digest, n), frame(wrong, n), frame(digest, n - 1), frame(digest, n + 1))
 
     sha = hashes.SHA256()
     pss = padding.PSS(mgf=padding.MGF1(sha), salt_length=32)
@@ -74,18 +74,17 @@ def vectors():
         sk = ec.generate_private_key(curve)
         for length in (0, 130, 146, 1024):
             yield signed(kind, sk, rand(length), (ec.ECDSA(digest),))
-        if kind in (3, 4):
-            # CertificateVerify binds each key to a curve and digest, unlike X.509.
-            scheme, other = (0x0403, 0x0503) if kind == 3 else (0x0503, 0x0403)
-            wrong = hashes.SHA384() if kind == 3 else sha
-            spki = sk.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-            for width in (32, 48):
-                transcript = rand(width)
-                msg = b" " * 64 + b"TLS 1.3, server CertificateVerify\0" + transcript
-                sig = sk.sign(msg, ec.ECDSA(digest))
-                cross = sk.sign(msg, ec.ECDSA(wrong))
-                yield 8, (spki, transcript, framed(scheme, sig), framed(other, cross),
-                          framed(scheme, cross), framed(other, sig))
+    # TLS 1.3 binds each ECDSA scheme to a curve and a digest, unlike X.509.
+    for curve, scheme, digest in [(ec.SECP256R1(), 0x0403, sha), (ec.SECP384R1(), 0x0503, hashes.SHA384()),
+                                  (ec.SECP521R1(), 0x0603, hashes.SHA512())]:
+        sk = ec.generate_private_key(curve)
+        other, wrong = (0x0503, hashes.SHA384()) if scheme == 0x0403 else (0x0403, sha)
+        for width in (32, 48):
+            transcript = rand(width)
+            msg = b" " * 64 + b"TLS 1.3, server CertificateVerify\0" + transcript
+            sig, cross = (sk.sign(msg, ec.ECDSA(h)) for h in (digest, wrong))
+            yield 8, (spki(sk), transcript, framed(scheme, sig), framed(other, cross),
+                      framed(scheme, cross), framed(other, sig))
 
 
 def check_vectors(tmp, build):
@@ -127,7 +126,7 @@ def sign(name, issuer, usage, digest, pss=False, zero=False, csr=None):
 def certificates(*, large=False):
     ca = "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign"
     ee = "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n"
-    for name, curve in (("rsa", None), ("p256", "prime256v1"), ("p384", "secp384r1")):
+    for name, curve in (("rsa", None), ("p256", "prime256v1"), ("p384", "secp384r1"), ("p521", "secp521r1")):
         keypair(name, curve)
         sign(name, None, ca, "sha256")
     for name in ("ed", "other-ed"):
@@ -135,9 +134,6 @@ def certificates(*, large=False):
         sign(name, None, ca, None)
     # During a CA rollover both roots can have the same subject. Try the signing key second.
     Path("rollover.pem").write_bytes(Path("other-ed.pem").read_bytes() + Path("ed.pem").read_bytes())
-    keypair("ed-leaf", "ed25519")
-    sign("ed-leaf", "ed", ee + "subjectAltName=IP:" + IP, None)
-    openssl("verify", "-purpose", "sslserver", "-CAfile", "ed.pem", "-verify_ip", IP, "ed-leaf.pem")
     # Older locally distributed trust anchors may have a zero serial. Peer leaves may not.
     keypair("legacy", "prime256v1")
     sign("legacy", None, ca, "sha256", zero=True)
@@ -155,14 +151,16 @@ def certificates(*, large=False):
         sign("large", "rsa", ip_leaf + "\n" + padding, "sha256", pss=True)
     keypair("ec-leaf", "prime256v1")
     sign("ec-leaf", "p256", ee + "subjectAltName=DNS:localhost,IP:" + IP6, "sha256")
-    keypair("cross-curve", "prime256v1")
-    sign("cross-curve", "p384", ee + "subjectAltName=IP:" + IP, "sha256")
-    openssl("verify", "-purpose", "sslserver", "-CAfile", "p384.pem", "-verify_ip", IP, "cross-curve.pem")
-    keypair("p384-leaf", "secp384r1")
-    sign("p384-leaf", "p384", ee + "subjectAltName=IP:" + IP, "sha384")
+    for name, curve, ca_name, digest in [
+        ("ed-leaf", "ed25519", "ed", None), ("p384-leaf", "secp384r1", "p384", "sha384"),
+        ("cross-curve", "prime256v1", "p384", "sha256"), ("wide-leaf", "prime256v1", "p384", "sha512"),
+        ("p521-leaf", "secp521r1", "p521", "sha512"),
+        ("sha384", "prime256v1", "rsa", "sha384"), ("sha512", "prime256v1", "rsa", "sha512"),
+    ]:
+        keypair(name, curve)
+        sign(name, ca_name, ee + "subjectAltName=IP:" + IP, digest)
+        openssl("verify", "-purpose", "sslserver", "-CAfile", ca_name + ".pem", "-verify_ip", IP, name + ".pem")
     for digest in ("sha384", "sha512"):
-        keypair(digest, "prime256v1")
-        sign(digest, "rsa", ee + "subjectAltName=IP:" + IP, digest)
         name = "pss-" + digest
         keypair(name)
         sign(name, "rsa", ee + "subjectAltName=IP:" + IP + ",DNS:*.edge.example", digest, pss=True)
@@ -447,6 +445,8 @@ def main():
             (AES128, "scrambled", "p256.pem", IP, "reject"),
             (AES128, "limited", "p384.pem", IP, "reject"),
             (AES256, "rsa-leaf", "roots", IP, "accept"),
+            (AES128, "wide-leaf", "p384.pem", IP, "accept"),
+            (AES256, "p521-leaf", "p521.pem", IP, "accept", "P-256"),
             (AES256, "cross-curve", "p384.pem", IP, "accept"),
             (AES128, "current-leaf", "legacy.pem", IP, "accept"),
             (AES128, "zero-leaf", "legacy.pem", IP, "reject"),

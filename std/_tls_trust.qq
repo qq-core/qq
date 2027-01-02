@@ -1,5 +1,5 @@
 /// X.509 server-chain validation and PEM trust-bundle loading.
-/// Supports RSA SHA-256/384/512, RSA-PSS, Ed25519, and ECDSA P-256/P-384 with SHA-256/384/512.
+/// Supports RSA SHA-256/384/512, RSA-PSS, Ed25519, and ECDSA P-256/P-384/P-521 with SHA-256/384/512.
 
 import std/encoding
 import std/fs
@@ -12,6 +12,7 @@ import std/_tls_name
 import std/_tls_constraints as nc
 import std/_tls_ecdsa
 import std/_tls_p384
+import std/_tls_p521
 import std/_tls_rsa
 import std/_tls_x509
 
@@ -41,7 +42,8 @@ _verify_signature(child,issuer _tls_x509.Certificate) bool:
  elif child.signature_alg==_ECDSA_SHA512_ALG: size=64
  elif child.signature_alg!=_ECDSA_SHA256_ALG: return false
  _tls_ecdsa.verify_signature(issuer.spki,child.tbs,child.signature,size)||
-  _tls_p384.verify_signature(issuer.spki,child.tbs,child.signature,size)
+  _tls_p384.verify_signature(issuer.spki,child.tbs,child.signature,size)||
+  _tls_p521.verify_signature(issuer.spki,child.tbs,child.signature,size)
 
 _ca_ok(c _tls_x509.Certificate,now int) bool:
  c.valid_at(now)&&c.has_basic_constraints&&c.is_ca&&(!c.has_key_usage||c.key_cert_sign)&&(!c.has_eku||c.server_auth)

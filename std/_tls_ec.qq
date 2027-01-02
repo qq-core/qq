@@ -1,6 +1,7 @@
-/// ECDSA verification for P-256 and P-384. All scalar inputs here are public.
+/// ECDSA verification for P-256, P-384 and P-521. All scalar inputs here are public.
 /// Field elements use little-endian 64-bit limbs and Montgomery products.
 
+import std/bytes: read_u64_be
 import std/_tls_der
 import std/_tls_cv: sha2
 
@@ -8,6 +9,7 @@ const _OID_EC="\x2a\x86\x48\xce\x3d\x02\x01"
 
 struct U256: limb uint[4]
 struct U384: limb uint[6]
+pkg struct U521: limb uint[9]
 
 // Join pairs of public P-256 words, rejecting any high bits.
 pkg from_words(words const []uint) ?U256:
@@ -25,23 +27,32 @@ pkg struct Mod<T>:
 
 struct _Point<T>: x,y,z T
 
+// SEC 1 §2.3.5 uses the field width rounded up to bytes, without limb padding.
+_width<T>() uint: if T.size==U521.size: 66 else: T.size
+
 pkg from_be<T>(s str) ?T:
+ if s.len!=_width<T>(): return none
+ _unsigned<T>(s)
+
+_unsigned<T>(s str) ?T:
  out T
- if s.len!=out.limb.len*8: return none
- for i..s.len:
-  j=s.len-1-i; out.limb[j>>3]|=(s[i] as uint)<<((j&7)<<3)
+ if s.len>T.size: return none
+ whole=s.len>>3
+ for i..whole: out.limb[i]=read_u64_be(s,s.len-8*(i+1))
+ n=s.len&7
+ if n!=0:
+  top=0
+  for c in s[..n]: top=(top<<8)|c as uint
+  out.limb[whole]=top
  out
 
 // ECDSA uses the leftmost order bits of a long hash. A shorter hash
 // denotes the same unsigned integer with leading zero bytes.
 pkg digest<T>(message str,size uint) ?T:
- scalar T
- width=scalar.limb.len*8
  buf byte[64]
- if size>buf.len||width>buf.len: return none
- start=if size<width: width-size else: 0
- if !sha2(message,buf[start..start+size]): return none
- from_be<T>(buf[..width] as str)
+ if size>buf.len||!sha2(message,buf[..size]): return none
+ size min=T.size
+ _unsigned<T>(buf[..size] as str)
 
 _ge<T>(a,b T) bool:
  i=a.limb.len
@@ -50,33 +61,29 @@ _ge<T>(a,b T) bool:
   if a.limb[i]!=b.limb[i]: return a.limb[i]>b.limb[i]
  true
 
-_zero<T>(a T) bool:
- for v in a.limb: if v!=0: return false
- true
-
 // Returns the low limbs and the carry or borrow.
-_sum<T>(a,b T) (T,uint):
+_sum<T>(a,b const *T) (T,uint):
  out T; carry=0
- for i..a.limb.len:
+ for i..out.limb.len:
   x=a.limb[i]; y=x+b.limb[i]; z=y+carry
-  out.limb[i]=z; carry=((y<x||z<y) as uint)
+  out.limb[i]=z;carry=((y<x) as uint)|((z<y) as uint)
  (out,carry)
 
-_diff<T>(a,b T) (T,uint):
+_diff<T>(a,b const *T) (T,uint):
  out T; borrow=0
- for i..a.limb.len:
+ for i..out.limb.len:
   x=a.limb[i]; y=x-b.limb[i]; z=y-borrow
-  out.limb[i]=z; borrow=((y>x||z>y) as uint)
+  out.limb[i]=z;borrow=((y>x) as uint)|((z>y) as uint)
  (out,borrow)
 
 _add<T>(a,b T,c const *Mod<T>) T:
- d,carry=_sum(a,b)
- if carry>0||_ge(d,c.modulus): return _diff(d,c.modulus).0
+ d,carry=_sum(&a,&b)
+ if carry>0||_ge(d,c.modulus): return _diff(&d,&c.modulus).0
  d
 
 _sub<T>(a,b T,c const *Mod<T>) T:
- d,borrow=_diff(a,b)
- if borrow>0: return _sum(d,c.modulus).0
+ d,borrow=_diff(&a,&b)
+ if borrow>0: return _sum(&d,&c.modulus).0
  d
 
 // Coarsely integrated operand scanning. Each pass adds one product row,
@@ -97,7 +104,7 @@ _mul<T>(a,b T,c const *Mod<T>) T:
    carry=umulh(x,m)+((d<p) as uint)+((v<d) as uint)
    t.limb[j-1]=v
   t.limb[n-1]=hi+carry; top+=((t.limb[n-1]<hi) as uint)
- if top>0||_ge(t,c.modulus): return _diff(t,c.modulus).0
+ if top>0||_ge(t,c.modulus): return _diff(&t,&c.modulus).0
  t
 
 _to_mont<T>(a T,c const *Mod<T>) T: _mul(a,c.r2,c)
@@ -113,16 +120,17 @@ pkg modulus<T>(m,r2 str,inv uint) Mod<T>:
  c
 
 _shift_one<T>(x T,carry uint=0) T:
- out T; i=x.limb.len
+ i=x.limb.len
  while i>0:
   i--
-  out.limb[i]=(carry<<63)|(x.limb[i]>>1)
-  carry=x.limb[i]&1
- out
+  w=x.limb[i]
+  x.limb[i]=(carry<<63)|(w>>1)
+  carry=w&1
+ x
 
 _half_mod<T>(x T,c const *Mod<T>) T:
  if (x.limb[0]&1)==0: return _shift_one(x)
- sum,top=_sum(x,c.modulus)
+ sum,top=_sum(&x,&c.modulus)
  _shift_one(sum,top)
 
 // Binary extended GCD for the public signature scalar. Coefficients stay
@@ -139,9 +147,9 @@ _inverse_public<T>(s T,c const *Mod<T>) ?T:
   elif (v.limb[0]&1)==0:
    v=_shift_one(v); b=_half_mod(b,c)
   elif _ge(u,v):
-   u=_shift_one(_diff(u,v).0); a=_half_mod(_sub(a,b,c),c)
+   u=_shift_one(_diff(&u,&v).0);a=_half_mod(_sub(a,b,c),c)
   else:
-   v=_shift_one(_diff(v,u).0); b=_half_mod(_sub(b,a,c),c)
+   v=_shift_one(_diff(&v,&u).0);b=_half_mod(_sub(b,a,c),c)
  none
 
 _twice<T>(a T,c const *Mod<T>) T: _add(a,a,c)
@@ -154,58 +162,61 @@ pkg valid_point<T>(x,y T,c const *Mod<T>,b str) bool:
  rhs=_sub(_mul(_mul(u,u,c),u,c),_triple(u,c),c)
  _add(rhs,_to_mont(from_be<T>(b) ??T{},c),c)==_mul(v,v,c)
 
-_double<T>(p _Point<T>,c const *Mod<T>) _Point<T>:
- if _zero(p.z): return p
+_double<T>(p *_Point<T>,c const *Mod<T>):
+ if p.z==T{}: return
  delta=_mul(p.z,p.z,c); gamma=_mul(p.y,p.y,c)
  beta=_quad(_mul(p.x,gamma,c),c)
  alpha=_triple(_mul(_sub(p.x,delta,c),_add(p.x,delta,c),c),c)
  x=_sub(_mul(alpha,alpha,c),_twice(beta,c),c)
  y=_sub(_mul(alpha,_sub(beta,x,c),c),_twice(_quad(_mul(gamma,gamma,c),c),c),c)
  z=_twice(_mul(p.y,p.z,c),c)
- _Point<T>{=x =y =z}
+ *p=_Point<T>{=x =y =z}
 
-_add_affine<T>(p _Point<T>,x,y T,c const *Mod<T>) _Point<T>:
- if _zero(p.z): return _Point<T>{=x =y z=c.one}
+// Both addends now share the same Z coordinate.
+_finish_add<T>(p *_Point<T>,h,r T,c const *Mod<T>):
+ if h==T{}:
+  if r==T{}: _double(p,c)
+  else: *p=_Point<T>{}
+  return
+ hh=_mul(h,h,c);hhh=_mul(h,hh,c);v=_mul(p.x,hh,c)
+ x3=_sub(_sub(_mul(r,r,c),hhh,c),_twice(v,c),c)
+ y3=_sub(_mul(r,_sub(v,x3,c),c),_mul(p.y,hhh,c),c)
+ *p=_Point<T>{x=x3 y=y3 z=_mul(p.z,h,c)}
+
+_add_affine<T>(p *_Point<T>,x,y T,c const *Mod<T>):
+ if p.z==T{}:
+  *p=_Point<T>{=x =y z=c.one}
+  return
  z2=_mul(p.z,p.z,c)
  h=_sub(_mul(x,z2,c),p.x,c)
  r=_sub(_mul(y,_mul(p.z,z2,c),c),p.y,c)
- if _zero(h):
-  if _zero(r): return _double(p,c)
-  return _Point<T>{}
- hh=_mul(h,h,c); hhh=_mul(h,hh,c); v=_mul(p.x,hh,c)
- x3=_sub(_sub(_mul(r,r,c),hhh,c),_twice(v,c),c)
- y3=_sub(_mul(r,_sub(v,x3,c),c),_mul(p.y,hhh,c),c)
- _Point<T>{x=x3 y=y3 z=_mul(p.z,h,c)}
+ _finish_add(p,h,r,c)
 
 // Compare X/Z² modulo the group order without computing a field inverse.
-// Both curves have n < p < 2n, so just r and r+n can represent this x coordinate.
+// All three curves have n < p < 2n, so just r and r+n can represent this x coordinate.
 _matches<T>(p _Point<T>,r,n T,c const *Mod<T>) bool:
- if _zero(p.z): return false
+ if p.z==T{}: return false
  z2=_mul(p.z,p.z,c)
  if p.x==_mul(_to_mont(r,c),z2,c): return true
- other,carry=_sum(r,n)
+ other,carry=_sum(&r,&n)
  carry==0&&!_ge(other,c.modulus)&&p.x==_mul(_to_mont(other,c),z2,c)
 
 _add_projective<T>(p,q _Point<T>,c const *Mod<T>) _Point<T>:
- if _zero(p.z): return q
- if _zero(q.z): return p
+ if p.z==T{}: return q
+ if q.z==T{}: return p
  zp2=_mul(p.z,p.z,c); zq2=_mul(q.z,q.z,c)
  u=_mul(p.x,zq2,c); v=_mul(q.x,zp2,c)
  g=_mul(p.y,_mul(q.z,zq2,c),c); k=_mul(q.y,_mul(p.z,zp2,c),c)
  h=_sub(v,u,c); r=_sub(k,g,c)
- if _zero(h):
-  if _zero(r): return _double(p,c)
-  return _Point<T>{}
- hh=_mul(h,h,c); hhh=_mul(h,hh,c); w=_mul(u,hh,c)
- x=_sub(_sub(_mul(r,r,c),hhh,c),_twice(w,c),c)
- y=_sub(_mul(r,_sub(w,x,c),c),_mul(g,hhh,c),c)
- z=_mul(_mul(p.z,q.z,c),h,c)
- _Point<T>{=x =y =z}
+ scaled=_Point<T>{x=u y=g z=_mul(p.z,q.z,c)}
+ _finish_add(&scaled,h,r,c)
+ scaled
 
 _odd_multiples<T>(points []_Point<T>,x,y T,c const *Mod<T>):
  points[0]=_Point<T>{=x =y z=c.one}
- twice=_double(points[0],c)
- points[1]=_add_affine(twice,x,y,c)
+ twice=points[0];_double(&twice,c)
+ points[1]=twice
+ _add_affine(&points[1],x,y,c)
  for i in 2..4: points[i]=_add_projective(points[i-1],twice,c)
 
 // Turn both rows of odd multiples into affine points with one field inverse.
@@ -216,7 +227,7 @@ _prepare<T>(points []_Point<T>,ax,ay,px,py T,c const *Mod<T>) bool:
  for i in [1,2,3,5,6,7]:
   products[i]=total
   total=_mul(total,points[i].z,c)
- if _zero(total): return false
+ if total==T{}: return false
  inverse=_inverse_public(_from_mont(total,c),c) else return false
  for i in [7,6,5,3,2,1]:
   z=_mul(inverse,products[i],c)
@@ -244,15 +255,14 @@ _recode<T>(scalar T,digits []byte):
   pos+=4
  if carry!=0: digits[width]=1
 
-_accumulate_window<T>(acc _Point<T>,digit byte,points const []_Point<T>,c const *Mod<T>) _Point<T>:
- if digit==0: return acc
- p=points[((digit&7) as uint)-1]
+_accumulate_window<T>(acc *_Point<T>,digit byte,points const []_Point<T>,c const *Mod<T>):
+ p=&points[((digit&7) as uint)-1]
  _add_affine(acc,p.x,if digit<8: p.y else: _sub(T{},p.y,c),c)
 
 pkg verify<T>(qx,qy,z,r,s T,field,order const *Mod<T>,b,gx,gy str) bool:
- if _zero(r)||_zero(s)||_ge(r,order.modulus)||_ge(s,order.modulus): return false
+ if r==T{}||s==T{}||_ge(r,order.modulus)||_ge(s,order.modulus): return false
  if !valid_point(qx,qy,field,b): return false
- if _ge(z,order.modulus): z=_diff(z,order.modulus).0
+ if _ge(z,order.modulus): z=_diff(&z,&order.modulus).0
  w=_inverse_public(s,order) else return false
  // Multiplying by a normal residue also converts the inverse out of Montgomery form.
  u1=_mul(z,w,order); u2=_mul(r,w,order)
@@ -260,54 +270,59 @@ pkg verify<T>(qx,qy,z,r,s T,field,order const *Mod<T>,b,gx,gy str) bool:
  px=_to_mont(qx,field); py=_to_mont(qy,field)
  points _Point<T>[8]
  if !_prepare(points[..],ax,ay,px,py,field): return false
- a byte[385]; q byte[385]
+ a byte[T.size*8+1];q byte[T.size*8+1]
  _recode(u1,a[..]); _recode(u2,q[..])
- acc _Point<T>; i=r.limb.len*64+1
+ acc _Point<T>;i=a.len
  while i>0:
-  i--; acc=_double(acc,field)
-  acc=_accumulate_window(acc,a[i],points[..4],field)
-  acc=_accumulate_window(acc,q[i],points[4..],field)
+  i--;_double(&acc,field)
+  if a[i]!=0: _accumulate_window(&acc,a[i],points[..4],field)
+  if q[i]!=0: _accumulate_window(&acc,q[i],points[4..],field)
  _matches(acc,r,order.modulus,field)
 
 pkg scalar<T>(s str,order T) ?T:
- width=order.limb.len*8
+ width=_width<T>()
  if s.len==0||s.len>width+1||(s[0]&0x80)!=0: return none
  start=0
  if s[0]==0:
   if s.len==1||s[1]<0x80: return none
   start=1
- n=s.len-start
- if n>width||width>48: return none
- tmp byte[48]
- for i..n: tmp[width-n+i]=s[start+i]
- x=from_be<T>(tmp[..width] as str)?
- if _zero(x)||_ge(x,order): return none
+ if s.len-start>width: return none
+ x=_unsigned<T>(s[start..])?
+ if x==T{}||_ge(x,order): return none
  x
 
-pkg signature<T>(sig str,order T) ?(T,T):
+_integers(sig str) ?(str,str):
  seq=_tls_der.read_tlv(sig,0,sig.len)?
  if seq.tag!=0x30||seq.end!=sig.len: return none
  rt=_tls_der.read_tlv(sig,seq.head,seq.end)?
  st=_tls_der.read_tlv(sig,rt.end,seq.end)?
  if rt.tag!=2||st.tag!=2||st.end!=seq.end: return none
- r=scalar(sig[rt.head..rt.end],order)?
- s=scalar(sig[st.head..st.end],order)?
+ (sig[rt.head..rt.end],sig[st.head..st.end])
+
+pkg signature<T>(sig str,order T) ?(T,T):
+ pair=_integers(sig)?
+ r=scalar(pair.0,order)?
+ s=scalar(pair.1,order)?
  (r,s)
 
-pkg point<T>(spki,curve_oid str) ?(T,T):
+_uncompressed(spki,curve_oid str,width uint) ?str:
  root=_tls_der.read_tlv(spki,0,spki.len)?
  if root.tag!=0x30||root.end!=spki.len: return none
  alg=_tls_der.read_tlv(spki,root.head,root.end)?
  bits=_tls_der.read_tlv(spki,alg.end,root.end)?
- if alg.tag!=0x30||bits.tag!=3||bits.end!=root.end||bits.end-bits.head!=2+2*T.size: return none
+ if alg.tag!=0x30||bits.tag!=3||bits.end!=root.end||bits.end-bits.head!=2+2*width: return none
  if spki[bits.head]!=0||spki[bits.head+1]!=4: return none
  oid=_tls_der.read_tlv(spki,alg.head,alg.end)?
  curve=_tls_der.read_tlv(spki,oid.end,alg.end)?
  if !_tls_der.valid_oid(spki,oid)||spki[oid.head..oid.end]!=_OID_EC: return none
  if !_tls_der.valid_oid(spki,curve)||spki[curve.head..curve.end]!=curve_oid||curve.end!=alg.end: return none
- middle=bits.head+2+T.size
- x=from_be<T>(spki[bits.head+2..middle])?
- y=from_be<T>(spki[middle..bits.end])?
+ spki[bits.head+2..bits.end]
+
+pkg point<T>(spki,curve_oid str) ?(T,T):
+ width=_width<T>()
+ coords=_uncompressed(spki,curve_oid,width)?
+ x=from_be<T>(coords[..width])?
+ y=from_be<T>(coords[width..])?
  (x,y)
 
 pkg check_field<T>(c const *Mod<T>,gx,gy,b,order str) bool:
@@ -318,15 +333,15 @@ pkg check_field<T>(c const *Mod<T>,gx,gy,b,order str) bool:
  x=from_be<T>(gx) else return false
  y=from_be<T>(gy) else return false
  one T; one.limb[0]=1
- if !valid_point(x,y,c,b)||valid_point(x,_diff(y,one).0,c,b): return false
- // Exercise carry past the high limb and the second possible x coordinate.
- last=_diff(c.modulus,one).0
- // Halving the odd Montgomery coefficient requires the carry above the field width.
+ if !valid_point(x,y,c,b)||valid_point(x,_diff(&y,&one).0,c,b): return false
+ // Exercise values at the field boundary and the second possible x coordinate.
+ last=_diff(&c.modulus,&one).0
+ // Halving an odd coefficient must retain the carry even at the limb boundary.
  inverse=_inverse_public(last,c) else return false
  if inverse!=_to_mont(last,c): return false
- if _mul(_to_mont(last,c),last,c)!=one||_add(last,last,c)!=_diff(last,one).0: return false
+ if _mul(_to_mont(last,c),last,c)!=one||_add(last,last,c)!=_diff(&last,&one).0: return false
  n=from_be<T>(order) else return false
- p=_Point<T>{x=_to_mont(_sum(n,one).0,c) z=c.one}
+ p=_Point<T>{x=_to_mont(_sum(&n,&one).0,c) z=c.one}
  _matches(p,one,n,c)&&!_matches(p,five,n,c)&&!_matches(p,last,n,c)
 
 _check_recode_carries<T>():
@@ -335,7 +350,7 @@ _check_recode_carries<T>():
  k.limb[0]=0x8000_0000_0000_0000
  k.limb[1]=0x3f
  k.limb[k.limb.len-1]=0xf000_0000_0000_0000
- digits byte[385]
+ digits byte[T.size*8+1]
  _recode(k,digits[..])
  for i..digits.len:
   expected=if i==63||i==top-4: 9 elif i==70||i==top: 1 else: 0
@@ -344,3 +359,4 @@ _check_recode_carries<T>():
 test "ECDSA signed digits keep the cross-limb and high carries":
  _check_recode_carries<U256>()
  _check_recode_carries<U384>()
+ _check_recode_carries<U521>()

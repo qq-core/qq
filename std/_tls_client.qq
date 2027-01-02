@@ -54,8 +54,9 @@ SystemRoots.certificate(msg str,spki *str.Buf)!_tls_cert.ChainErr uses io alloc:
 
 const _SECP256R1 half=tls.GRP_P256
 
-const _SCHEMES half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
+const _SCHEMES half[10]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.P521,cv.ED25519,
  cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
+const _PKCS1 half[3]=[0x0401,0x0501,0x0601]
 
 _set_ciphers(cfg *tls.TlsConfig) uses alloc:
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
@@ -75,7 +76,7 @@ client_hello_config(sni str,group half,webpki bool=false,alpn str="") tls.TlsCon
  // A split caller chooses between a pin and WebPKI after sending ClientHello.
  cfg=tls.client_config(sni,group,true)
  _set_ciphers(&cfg)
- sa half[9]=_SCHEMES
+ sa=_SCHEMES
  es half[8]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_CERT_COMP,tls.EXT_ALPN]
  if webpki:
   algorithms half[1]=[_tls_cert.ZLIB]
@@ -85,12 +86,11 @@ client_hello_config(sni str,group half,webpki bool=false,alpn str="") tls.TlsCon
  count=if alpn.len!=0: es.len else: es.len-1
  cfg.set_ext_order(es[..count])
  // PKCS#1 signatures are advertised for certificates only.
- legacy half[3]=[0x0401,0x0501,0x0601]
- cert_sigs byte[26];n=2*(sa.len+legacy.len)
- write_u16_be(cert_sigs[..],0,n)
+ cert_sigs byte[2+2*(_SCHEMES.len+_PKCS1.len)]
+ write_u16_be(cert_sigs[..],0,cert_sigs.len-2)
  for i..sa.len: write_u16_be(cert_sigs[..],2+2*i,sa[i])
- for i..legacy.len: write_u16_be(cert_sigs[..],2+2*(sa.len+i),legacy[i])
- cfg.add_raw_ext(50,cert_sigs[..2+n] as str)
+ for i.._PKCS1.len: write_u16_be(cert_sigs[..],2+2*(sa.len+i),_PKCS1[i])
+ cfg.add_raw_ext(50,cert_sigs[..] as str)
  cfg
 
 pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl uint,group half,
@@ -383,7 +383,7 @@ test "CertificateVerify distinguishes invalid signatures from unsupported scheme
  assert(_verify_alert(msg.as_str(),true)==47)
 
 test "split and full clients offer all CertificateVerify schemes":
- expected half[9]=[0x0804,0x0805,0x0806,0x0403,0x0503,0x0807,0x0809,0x080a,0x080b]
+ expected half[10]=[0x0804,0x0805,0x0806,0x0403,0x0503,0x0603,0x0807,0x0809,0x080a,0x080b]
  random byte[32];sid byte[32];share byte[32]
  for full in [false,true]:
   use cfg=client_hello_config("localhost.",tls13.GROUP_X25519,full)
@@ -408,8 +408,8 @@ test "split ClientHello honors explicit certificate compression":
  assert(ch.cert_comp.len==1&&ch.cert_comp[0]==_tls_cert.ZLIB)
 
 test "ClientHello adds PKCS#1 only to certificate signature schemes":
- cert_sigs byte[30]=[
-  0x00,0x32,0x00,0x1a,0x00,0x18,0x08,0x04,0x08,0x05,0x08,0x06,0x04,0x03,0x05,0x03,0x08,0x07,
+ cert_sigs byte[32]=[
+  0x00,0x32,0x00,0x1c,0x00,0x1a,0x08,0x04,0x08,0x05,0x08,0x06,0x04,0x03,0x05,0x03,0x06,0x03,0x08,0x07,
   0x08,0x09,0x08,0x0a,0x08,0x0b,0x04,0x01,0x05,0x01,0x06,0x01,
  ]
  random byte[32];sid byte[32];share byte[32]

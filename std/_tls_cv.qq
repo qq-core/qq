@@ -13,6 +13,7 @@ pkg const RSA_PSS_PSS_384 half=0x080a
 pkg const RSA_PSS_PSS_512 half=0x080b
 pkg const P256 half=0x0403
 pkg const P384 half=0x0503
+pkg const P521 half=0x0603
 pkg const ED25519 half=0x0807
 
 // The hash width is determined by the cipher suite, independently of the signature.
