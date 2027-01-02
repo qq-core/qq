@@ -49,17 +49,25 @@ def check(qq, target, out, references):
 def single_maps(qq, directory, target):
     if sys.platform != "linux" or direct_runner(target, ROOT) is None:
         return
-    import resource
-
     command, = programs(qq, directory, ["linux_maps"], targets=(target,))
+    exercise_maps(command, target, directory)
     if len(command) > 1:
-        # The emulator shares the host limit. Exercise the contents and ownership checks.
-        result = subprocess.run(command, input=b"x" * 7, capture_output=True, timeout=30)
-        require_output(target, result.returncode, result.stdout, result.stderr, b"READY\n" * 7 + b"ok\n")
         print(f"{target} single-thread mappings passed under emulation")
+    else:
+        print(f"{target} single-thread mapping limits passed")
+
+
+def exercise_maps(command, target, folder):
+    # The changing address limit measures retention only on native slab targets.
+    # Other runners still check ownership, contents and each of the seven gates.
+    if len(command) > 1 or sys.platform != "linux" or target not in SLAB_TARGETS:
+        result = subprocess.run(command, cwd=folder, input=b"x" * 7, capture_output=True, timeout=30)
+        require_output(target, result.returncode, result.stdout, result.stderr, b"READY\n" * 7 + b"ok\n")
         return
 
-    with started(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+    import resource
+
+    with started(command, cwd=folder, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         soft, hard = resource.prlimit(child.pid, resource.RLIMIT_AS)
 
         def size():
@@ -94,7 +102,6 @@ def single_maps(qq, directory, target):
         resource.prlimit(child.pid, resource.RLIMIT_AS, (cap, hard))
         out, err = child.communicate(b"x", timeout=10)
         require_output("single-thread mappings", child.returncode, out, err, b"ok\n")
-    print(f"{target} single-thread mapping limits passed")
 
 
 def main():

@@ -29,6 +29,7 @@ def runner_aliases():
 
 
 def slab_inputs():
+    from direct_host import OutputMismatch
     from test_linux_slab import limit_heap
 
     slab = Path("tests/qq/linux_slab.qq")
@@ -46,6 +47,27 @@ def slab_inputs():
         expected = [*runner, "program", *args]
         call = invoke.call_args
         if invoke.call_count != 1 or call.args[0] != expected or call.kwargs.get("preexec_fn") is not limit:
+            raise AssertionError((source, target, invoke.call_args_list))
+
+    maps = slab.with_name("linux_maps.qq")
+    for source, target, command, gates in (
+        (maps, "aarch64-linux", ["qemu-aarch64", "program"], 7),
+        (maps, "riscv64-linux", ["program"], 7),
+        (maps, "x86_64-windows", ["program"], 7),
+        (nested.with_name(maps.name), "x86_64-linux", ["program"], 0),
+        (maps, "aarch64-linux", ["qemu-aarch64", "program"], 6),
+    ):
+        result = CompletedProcess(command, 0, b"READY\n" * gates + b"ok\n" if gates else b"", b"")
+        with patch.object(sys, "platform", "linux"), patch("subprocess.run", return_value=result) as invoke:
+            try:
+                tracker.direct_programs.exercise(source, target, command, tracker.ROOT)
+            except OutputMismatch:
+                if gates != 6:
+                    raise
+            else:
+                if gates == 6:
+                    raise AssertionError("accepted an incomplete mapping sequence")
+        if invoke.call_count != 1 or invoke.call_args.kwargs.get("input") != (b"x" * 7 if gates else None):
             raise AssertionError((source, target, invoke.call_args_list))
 
 
@@ -115,7 +137,7 @@ def platform_inputs(qq):
             raise AssertionError(result)
 
 
-def signal_inputs(root, qq):
+def linux_inputs(root, qq):
     programs = tracker.direct_programs
     terminal = Path("tests/qq/signal_accept_terminal_linux.qq")
     connect = Path("tests/qq/signal_connect_timeout_linux.qq")
@@ -129,9 +151,15 @@ def signal_inputs(root, qq):
         if qq:
             target = native_target()
             args = Namespace(bin=qq.resolve(), target=[target], std=tracker.ROOT / "std", wine=None,
-                             suite=["tests"], dev=False, filter=[terminal.name, connect.name])
-            result = tracker.analyze(args)
-            counts = {f"{target}/test program {key}": {"total": 2, "passed": 2} for key in ("builds", "runs")}
+                             suite=["tests"], dev=False, filter=[terminal.name, connect.name, "linux_maps.qq"])
+            import test_linux_slab as slab
+
+            with patch.object(slab, "started", wraps=slab.started) as started:
+                result = tracker.analyze(args)
+            limited = target in slab.SLAB_TARGETS and tracker.direct_runner(target, tracker.ROOT) == ()
+            if started.call_count != int(limited):
+                raise AssertionError((target, started.call_args_list))
+            counts = {f"{target}/test program {key}": {"total": 3, "passed": 3} for key in ("builds", "runs")}
             if result["gaps"] or result["blocked"] or result["build_only"] or result["counts"] != counts:
                 raise AssertionError(result)
         # A clean exit after READY can make Popen silently skip the signal.
@@ -473,7 +501,7 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
         entry_inputs(Path(tmp), args.qq)
-        signal_inputs(Path(tmp), args.qq)
+        linux_inputs(Path(tmp), args.qq)
         if sys.platform == "linux":
             failed_children(Path(tmp))
             reactor_inputs(Path(tmp))

@@ -96,9 +96,10 @@ def exercise(source, target, command, folder):
         import test_reactor
         if tracer := test_reactor.reactor_tracer():
             return test_reactor.check_clock_retry(command, target, tracer, cwd=folder)
-    if name == "linux_slab":
-        from test_linux_slab import exercise as exercise_slab
-        return exercise_slab(command, target, folder)
+    if name in ("linux_slab", "linux_maps"):
+        from test_linux_slab import exercise as exercise_slab, exercise_maps
+        run = exercise_maps if name == "linux_maps" else exercise_slab
+        return run(command, target, folder)
     if name == "poll_file_fds" and target == "x86_64-windows":
         command = [*command, "windows"]
     if name == "net_udp_packet_limits_linux" and canonical_target(target) == "aarch64":
