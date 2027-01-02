@@ -411,8 +411,8 @@ impl Vm<'_> {
                     self.socks.insert(cfd, GuestSock::Stream(s));
                     return Some(cfd as u64);
                 }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return Some(u64::MAX),
+                Err(e) if socket_interrupted(&e) => continue,
+                Err(e) => return Some(socket_result(Err(e))),
             }
         }
     }

@@ -1,7 +1,9 @@
 /// TCP, UDP and polling. See `qq std net_udp` for datagrams. Connected and accepted TCP streams enable TCP_NODELAY.
 
 import std/_reactor as reactor
+import std/_reactor_io: deadline_now
 import std/context
+import std/io
 import std/_net_context as scoped
 import std/cell
 import std/_tcp_fd as tcp
@@ -110,9 +112,9 @@ deadline_after(timeout_ms int) uint!net uses io:
  if span>_UMAX-now: _UMAX else: now+span
 
 /// Returns the rounded-up milliseconds left before `deadline_ns`, or zero after expiry.
-deadline_remaining(deadline_ns uint) int uses io: _deadline_remaining_at(deadline_ns,clock_ns())
+deadline_remaining(deadline_ns uint) int uses io: deadline_remaining_at(deadline_ns,clock_ns())
 
-_deadline_remaining_at(deadline_ns,now uint) int:
+pkg deadline_remaining_at(deadline_ns,now uint) int:
  if now>=deadline_ns: return 0
  diff=deadline_ns-now;ms=(diff-1)/1_000_000+1
  (if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
@@ -126,23 +128,23 @@ TcpStream.read_into_deadline(buf bytes,deadline_ns uint) uint!net|timeout uses i
   fail timeout
  } !net {fail net}
 
-// Reuse a read poll once, passing zero to wait. In exact mode a short count means EOF.
+// Reuse a read poll once if supplied. In exact mode a short count means EOF.
 pkg TcpStream.read_after_poll(buf bytes,deadline_ns,ready uint,exact bool=false) uint!net uses io net:
  _read_before(buf,deadline_ns,ready,exact) !timeout {_reset();fail net} !net {fail net}
 
 pkg TcpStream.wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout uses io net:
- start=clock_ns()
+ start=deadline_now()?
  while true:
-  ms=_deadline_remaining_at(deadline_ns,start)
+  ms=deadline_remaining_at(deadline_ns,start)
   ms>0 else timeout
   if ready!=0: return ready
   rv=poll_events(events,ms)?
   // Poll rounds up to milliseconds and can return after the deadline.
-  now=clock_ns()
+  now=deadline_now()?
+  now>=start else net
   now<deadline_ns else timeout
   if rv!=0: return rv
   // A shutdown wake is omitted from the socket poll result.
-  now>=start else net
   local_wake.check_shutdown()?
   start=now
  0
@@ -152,6 +154,9 @@ TcpStream._read_before(buf bytes,deadline_ns,ready uint,exact bool) uint!net|tim
  if buf.len==0: return 0
  restore=!nonblock
  if restore: set_nonblock(true) !net {_reset();fail net}
+ // Try a nonblocking stream once, retaining any error or hangup flags.
+ // Clear this hint before retrying under the same deadline.
+ else: ready|=POLL_IN
  off=0
  while buf.len>0:
   rv=wait_io_deadline(POLL_IN,deadline_ns,ready) !net {_reset();fail net} !timeout {fail timeout}
@@ -256,8 +261,13 @@ TcpListener.local_port() uint!net uses net: port()?
 /// Accepts one connection and returns a separately owned blocking stream with TCP_NODELAY enabled.
 /// A nonblocking accept returns `net` when no connection is ready.
 TcpListener.accept() TcpStream!net uses net:
+ if child=accept_once()?: return child
+ fail net
+
+pkg TcpListener.accept_once() ?TcpStream!net uses net:
  open&&fd>=0 else net
  c=tcp_accept(fd)
+ if c==io.FD_WOULD_BLOCK: return none
  c>=0 else net
  TcpStream{fd=c open=true}
 

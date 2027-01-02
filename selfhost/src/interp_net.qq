@@ -221,7 +221,7 @@ call_net_bi(vm *Vm, bid, a0, a1, a2, a3, a4, p0, p1, p2 uint) uint uses alloc me
   if !_is_nb(vm, a0) && !_wait_fd_ready(vm, hfd, 1): return -1 as uint
   slot = _alloc_slot(vm); if slot == NO: return 0
   cfd = tcp_accept(hfd)
-  if cfd < 0: return -1 as uint
+  if cfd < 0: return if cfd==-11: cfd as uint else: -1 as uint
   return _store_sock(vm, slot, cfd)
  if bid == BI_FD_NB:
   hfd = sock_get(vm, a0)

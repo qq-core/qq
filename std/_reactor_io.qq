@@ -7,7 +7,8 @@ pkg const DEL=2
 const _WAIT=3
 const _PAIR=4
 pkg const SIGNAL=5
-const _CLOCK=6
+pkg const CLOCK=6
+pkg const DEADLINE_CLOCK=1
 pkg const SHUTDOWN_WRITE=7
 const _POLL_LIMIT=8
 pkg const WAKE_TAG=1
@@ -35,12 +36,21 @@ pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
  r>=0 else net
  if r==0: 0 else: rev[0]
 
-// The clock operation writes seconds and nanoseconds on success.
-pkg now_ns() uint!net uses io net:
+// Application deadlines use the same clock as time.now(). Kernel retry
+// budgets always use real elapsed time, including under a test clock.
+pkg deadline_now() uint!net uses io net: _now_ns(DEADLINE_CLOCK)?
+pkg now_ns() uint!net uses io net: _now_ns(0)?
+
+const _LAST_SEC=0xffff_ffff_ffff_ffff/1_000_000_000
+const _LAST_NS=0xffff_ffff_ffff_ffff%1_000_000_000
+
+_now_ns(source uint) uint!net uses io net:
  t uint[2]
- status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
+ status=trust {sys_reactor(CLOCK,-1,t.ptr,source,0)}
  if status==-1||status==-3: return clock_ns() // Runtime without reactor clock support.
- status==0 else net
+ status==0&&t[1]<1_000_000_000 else net
+ // Split the last representable instant once, outside the clock path.
+ t[0]<_LAST_SEC||(t[0]==_LAST_SEC&&t[1]<=_LAST_NS) else net
  t[0]*1_000_000_000+t[1]
 
 pkg remaining_ms(start uint,timeout int) int!net uses io net:

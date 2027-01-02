@@ -255,7 +255,8 @@ _emit_tcp_accept(a *Asm,imps *Vec<str>,state uint) uint:
  a.sxtw(19,0);ok=a.reserve()
  if checked==ast.NO:
   cmp_eintr(a,imps)
-  a.mov_reg(0,20);a.b_cc(CC_EQ,(retry as int)-(a.pos() as int))
+  a.csel(0,20,0,CC_EQ);a.b_cc(CC_EQ,(retry as int)-(a.pos() as int))
+  a64_macos_accept.accept_error(a,19,0)
  j_bad = a.reserve()
  a.patch_tbz_here(ok, 19, 63)
  _set_cloexec(a, imps, 19); a.cmp32(0, 31); bad_cloexec = a.reserve()

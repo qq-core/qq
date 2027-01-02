@@ -1,17 +1,86 @@
 import std/net
+import std/async
+import std/context
+import std/time
 
-_zero_wait() int!net uses alloc io net sync:
+struct _Timer: armed bool
+
+_Timer.poll(_ async.Turn<_Timer>) async.Step uses io:
+ if armed: return async.done()
+ armed=true
+ async.wait_ns(8_000_000)
+
+_timer() int uses alloc io net sync:
+ use rt=async.runtime<_Timer>()
+ _=rt.spawn(_Timer{})
+ use ctx=context.with_timeout(none,time.from_ms(15))
+ rt.run_context(&ctx) !deadline {return 11} !_: return 12
+ assert(rt.active_count()==0)
+ 0
+
+_poll_timeout() int uses alloc io net sync:
+ use q=net.poller()
+ use parent=context.with_cancel(none)
+ use ctx=context.with_timeout(&parent,time.from_ms(20))
+ n=q.wait_context(18,&ctx) !deadline {return 11} !_: return 12
+ assert(n==0&&!q.woken()&&!q.interrupted())
+ 0
+
+_zero_wait(timed bool) int!net uses alloc io net sync:
  p,w=net.poller_with_waker()?
  defer p.close()
  defer w.close()
  if !w.wake(): return 1
+ if timed:
+  // The deadline arrives while the poll consumes the wake.
+  use ctx=context.with_timeout(none,time.from_ms(1))
+  _=p.wait_context(0,&ctx) !deadline {return 0} !_: return 12
+  return 13
  if p.wait(0)?!=0||p.woken()||p.interrupted(): return 2
  if p.wait(0)?!=0||!p.woken()||p.interrupted(): return 3
  if p.wait(0)?!=0||p.woken()||p.interrupted(): return 4
  0
 
+_wake_clock() int!net uses alloc io net sync:
+ p,w=net.poller_with_waker()?
+ defer p.close()
+ defer w.close()
+ assert(w.wake())
+ use ctx=context.with_deadline(none,time.Instant{ns=41_000_000_000})
+ _=p.wait_context(60,&ctx) !net {
+  assert(p.wait(0)?==0&&p.woken())
+  return 0
+ } !_: return 1
+ 2
+
+_read_clock() int!net uses io net:
+ use ln=net.listen("127.0.0.1",0)?
+ use tx=net.connect("127.0.0.1",ln.port()?)?
+ use rx=ln.accept()?
+ rx.set_nonblock(true)?
+ assert(tx.write_some("x")?==1)
+ buf byte[1]=['z']
+ _=rx.read_into_deadline(buf[..],41_000_000_000) !net {
+  assert(buf[0]=='z'&&!rx.open)
+  return 0
+ } !_: return 1
+ 2
+
+_slice_backwards() int uses alloc io net sync:
+ use p=net.poller()
+ use ctx=context.with_cancel(none)
+ _=p.wait_context(25,&ctx) !net {return 0} !_: return 1
+ 2
+
 main() int uses alloc io net sync:
- if arg(1)=="zero-wake": return _zero_wait()?
+ if arg(1)=="wake-clock": return _wake_clock()?
+ if arg(1)=="read-clock": return _read_clock()?
+ if arg(1)=="slice-backwards": return _slice_backwards()
+ if arg(1)=="timer-clock": return if _timer()==12: 0 else: 1
+ if arg(1)=="poll-timeout": return _poll_timeout()
+ if arg(1)=="task-timer": return _timer()
+ if arg(1)=="zero-wake": return _zero_wait(false)?
+ if arg(1)=="zero-deadline": return _zero_wait(true)?
  q=net.poller()
  defer q.close()
  q.add(-1,net.POLL_IN)

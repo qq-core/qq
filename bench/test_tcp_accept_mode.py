@@ -19,16 +19,18 @@ main() int uses alloc io net sync:
 {signal_install}
  use listener=net.listen("127.0.0.1",0)?
  listener.set_nonblock(true)?
- if tcp_accept(-1)>=0||tcp_accept(listener.fd)>=0: return 11
+ if tcp_accept(-1)!=-1||tcp_accept(listener.fd)!=-11: return 11
  port=listener.port()?
  io.println(f"{{port}}")
  if !listener.poll_read(5000): return 12
  use stream=listener.accept()?
- if stream.nonblock||tcp_accept(listener.fd)>=0: return 13
+ if stream.nonblock||tcp_accept(listener.fd)!=-11: return 13
  io.println("accepted")
  data byte[1]
  n=stream.read_into(data[..]) !net {{ return 14 }}
  if n!=1||data[0]!='x': return 15
+ stream.set_nonblock(true)?
+ if tcp_accept(stream.fd)!=-1: return 16
  io.println("read")
  0
 """

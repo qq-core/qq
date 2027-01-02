@@ -1,5 +1,6 @@
 /// Test-only call targets for the checked SDK effects.
 import std/mock
+import std/_reactor_io as reactor
 import std/sync
 import std/vec
 import std/fs
@@ -329,6 +330,15 @@ _raw_rmdir(p str) int uses state sync io alloc:
   return rc
  _unlock()
  sys_rmdir(p)
+
+_sys_reactor(op uint,q int,out *uint,value uint,arg int) int uses state sync net mem:
+ if op==reactor.CLOCK&&value==reactor.DEADLINE_CLOCK:
+  _lock()
+  guarded=_current(true)!=none
+  _unlock()
+  // Use the SDK clock_ns fallback so even a virtual zero is a valid instant.
+  if guarded: return -3
+ sys_reactor(op,q,out,value,arg)
 
 _clock_ns() uint uses state sync io:
  _lock()

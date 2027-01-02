@@ -2,6 +2,7 @@ import std/net
 import std/context
 import std/time
 import std/par
+import std/mock
 
 _cancel(c context.Context) uses io sync:
  sleep_ns(15_000_000)
@@ -65,3 +66,28 @@ test "an idle accept that expires can be retried in the original mode":
   use live=context.with_timeout(none,time.Dur{ns=3_000_000_000})
   use rx=ln.accept_context(&live)?
   assert(rx.open&&!rx.nonblock&&ln.nonblock==nb)
+
+test "cancellation and expiry take precedence over a closed listener":
+ use ln=net.TcpListener{fd=-1 nonblock=true}
+ use late=context.with_deadline(none,time.Instant{ns=0})
+ use stop=context.with_cancel(&late)
+ stop.cancel()
+ _expect_stop(&ln,&stop,true)?
+ _expect_stop(&ln,&late,false)?
+ use live=context.with_timeout(none,time.Dur{ns=5_000_000_000})
+ failed=false
+ _expect_stop(&ln,&live,false) !net {failed=true}
+ assert(failed)
+
+test "poller and context agree at the start of a virtual clock":
+ for start in [0,1]:
+  use _clock=mock.clock_guard(0,start)
+  use ctx=context.with_timeout(none,time.from_ms(10))
+  use p=net.poller()
+  assert(!ctx.is_expired())
+  assert(p.wait_context(0,&ctx)?==0)
+  sleep_ns(10_000_000)
+  assert(ctx.is_expired())
+  expired=false
+  _=p.wait_context(0,&ctx) !deadline {expired=true;0} !_: trap()
+  assert(expired)

@@ -37,6 +37,11 @@ _retry(a *Asm,ws *Vec<str>,again uint):
  call_ws(a,ws,"WSAGetLastError");a.mov_rr32(RAX,RAX)
  a.cmp_i(RAX,10004);a.jcc_pos(CC_E,again) // WSAEINTR
 
+_io_error(a *Asm,ws *Vec<str>,again uint):
+ _retry(a,ws,again)
+ a.cmp_i(RAX,10035) // WSAEWOULDBLOCK
+ a.mov_ri64(RAX,U64_MAX);a.mov_ri64(RCX,-11 as uint);a.cmovcc(CC_E,RAX,RCX)
+
 /// Dispatch a tagged descriptor before the standard file path.
 io(a *Asm,ws *Vec<str>,name str) uint uses alloc:
  if ws.len==0: return ast.NO
@@ -49,9 +54,7 @@ io(a *Asm,ws *Vec<str>,name str) uint uses alloc:
   a.mov_rr(R8,RDI);a.xor32(R9,R9)
   call_ws(a,ws,name);a.movsx32(RAX,RAX)
   a.cmp_i(RAX,-1);ok=a.jcc_rel32(CC_NE)
-  _retry(a,ws,again)
-  a.cmp_i(RAX,10035) // WSAEWOULDBLOCK
-  a.mov_ri64(RAX,U64_MAX);a.mov_ri64(RCX,-11 as uint);a.cmovcc(CC_E,RAX,RCX)
+  _io_error(a,ws,again)
   a.patch_here(ok);a.patch_here(empty)
  else:
   call_ws(a,ws,name);a.movsx32(RAX,RAX)
@@ -91,7 +94,7 @@ _accept(a *Asm,imps,ws *Vec<str>) uint:
  again=a.pos();a.mov_rr(RCX,RBX)
  a.xor32(RDX,RDX);a.xor32(R8,R8)
  call_ws(a,ws,"accept");a.cmp_i(RAX,-1);accepted=a.jcc_rel32(CC_NE)
- _retry(a,ws,again);failed=a.jmp_rel32()
+ _io_error(a,ws,again);failed=a.jmp_rel32()
  // Configure the child independently of the listener.
  a.patch_here(accepted);a.mov_rr(RBX,RAX)
  a.mov_rr(RCX,RBX);a.mov_ri64(RDX,1);a.xor32(R8,R8)
@@ -101,10 +104,9 @@ _accept(a *Asm,imps,ws *Vec<str>) uint:
  _nodelay(a,ws);a.test32_i(RAX,0xffffffff);ready=a.jcc_rel32(CC_E)
  a.patch_here(flags);a.patch_here(mode)
  a.mov_rr(RCX,RBX);call_ws(a,ws,"closesocket")
- a.patch_here(bad);a.patch_here(failed)
- a.mov_ri64(RAX,U64_MAX);closed=a.jmp_rel32()
+ a.patch_here(bad);a.mov_ri64(RAX,U64_MAX);closed=a.jmp_rel32()
  a.patch_here(ready);a.mov_rr(RAX,RBX);tag(a,ws)
- a.patch_here(closed);epilog(a,1,RBX,0,0)
+ a.patch_here(failed);a.patch_here(closed);epilog(a,1,RBX,0,0)
  p
 
 pkg fionbio(a *Asm,ws *Vec<str>,off int):

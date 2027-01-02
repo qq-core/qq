@@ -364,13 +364,30 @@ _ioctl_nonblock(a *Asm,mode,slot uint):
  else: a.lea(RDX,RSP,slot as int)
  a.store(RDX,0,mode,4);a.mov_ri64(RSI,FIONBIO);sys(a,16) // ioctl
 
+_accept_retry(a *Asm):
+ a.mov_ri64(RSI,0)
+ a.mov_ri64(RDX,0)
+ a.mov_ri64(R10,_CLOEXEC)
+ _retry(a,_ACCEPT4)
+ a.test_(RAX,RAX)
+ failed=a.jcc_rel32(CC_S)
+ a.mov_rr(R12,RAX)
+ _nodelay(a,R12)
+ a.mov_rr(RAX,R12)
+ done=a.jmp_rel32()
+ a.patch_here(failed)
+ a.cmp_i(RAX,-11)
+ a.mov_ri64(RCX,U64_MAX)
+ a.cmovcc(CC_NE,RAX,RCX)
+ a.patch_here(done)
+
 _accept(a *Asm,signal_off,wait,gate_acquire,gate_release uint) uint:
  p=a.pos(); a.cmp_i(RDI,0x7fffffff); fd_ok=a.jcc_rel32(CC_BE); a.mov_ri64(RAX,U64_MAX); a.ret_(); a.patch_here(fd_ok)
  if signal_off==NO:
   _=prolog(a,1,R12,0,0,16)
-  a.mov_ri64(RSI,0); a.mov_ri64(RDX,0); a.mov_ri64(R10,_CLOEXEC); _retry(a,_ACCEPT4)
-  norm_sys(a,false); a.test_(RAX,RAX); bad=a.jcc_rel32(CC_S)
-  a.mov_rr(R12,RAX); _nodelay(a,R12); a.mov_rr(RAX,R12); a.patch_here(bad); epilog(a,1,R12,0,0); return p
+  _accept_retry(a)
+  epilog(a,1,R12,0,0)
+  return p
  _=prolog(a,3,R12,R13,R14,64)
  a.mov_rr(R12,RDI)
  a.mov_rr(RDI,R12); a.call_pos(gate_acquire); a.cmp_i(RAX,-1); no_gate=a.jcc_rel32(CC_E); a.mov_rr(R14,RAX)
@@ -401,12 +418,7 @@ _accept(a *Asm,signal_off,wait,gate_acquire,gate_release uint) uint:
  a.patch_here(get_bad); a.mov_ri64(RAX,U64_MAX); a.store(RSP,24,RAX,8); release_get=a.jmp_rel32()
  a.patch_here(nonblocking)
  a.mov_rr(RDI,R12)
- a.mov_ri64(RSI,0)
- a.mov_ri64(RDX,0)
- a.mov_ri64(R10,_CLOEXEC)
- _retry(a,_ACCEPT4)
- norm_sys(a,false)
- a.test_(RAX,RAX); fast_bad=a.jcc_rel32(CC_S); a.mov_rr(R12,RAX); _nodelay(a,R12); a.mov_rr(RAX,R12); a.patch_here(fast_bad)
+ _accept_retry(a)
  a.store(RSP,24,RAX,8); fast_done=a.jmp_rel32()
  a.patch_here(restore_result);a.load(RDI,RSP,16,8);a.xor32(RAX,RAX);_ioctl_nonblock(a,RAX,32)
  a.test_(RAX,RAX); restore_bad=a.jcc_rel32(CC_S); a.load(RAX,RSP,24,8); restored=a.jmp_rel32()

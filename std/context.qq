@@ -325,7 +325,7 @@ Context.is_canceled() bool uses sync:
 
 /// Return true only if a deadline is set and has been reached.
 Context.is_expired() bool uses io:
- if left=remaining(): return left.is_zero()
+ if dl=deadline(): return time.now().ns>=dl.ns
  false
 
 /// Check cancellation or deadline expiry.

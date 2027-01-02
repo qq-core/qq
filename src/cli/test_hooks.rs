@@ -35,6 +35,7 @@ fn builtin_target(b: Builtin, callee: &Expr, arity: usize) -> Option<&'static st
         Builtin::RealPath => "_raw_real_path",
         Builtin::Rt(rt) => match rt {
             Rt::ClockNs => "_clock_ns",
+            Rt::Reactor => "_sys_reactor",
             Rt::UnixMs => "_sys_unix_ms",
             Rt::ClockMs => "_sys_clock_ms",
             Rt::SleepNs => "_sleep_ns",

@@ -7,6 +7,7 @@ import std/context
 import std/_net_context as scoped
 import std/net
 import std/_reactor as reactor
+import std/_reactor_io: deadline_now
 
 READY=0;PENDING_IO=1;PENDING_TIMER=2;DONE=3
 const _UMAX=0xffff_ffff_ffff_ffff
@@ -309,23 +310,25 @@ Runtime<T>._expire_due(now uint) uses alloc:
    i=(i-1)>>2
    _expire(i,now)
 
-Runtime<T>._wake(ctx ?const *context.Context)!canceled|deadline|net uses alloc io net sync:
- timeout int=if _ready.head[_turn]!=0: 0 else:-1
- if _timers.len!=0&&timeout<0:
+Runtime<T>._idle_timeout(ctx ?const *context.Context) int!net|canceled|deadline uses io net sync:
+ if _timers.len!=0:
   due=_slots[_timers[0]].wake_ns
-  now=clock_ns()
-  if due<=now: timeout=0
-  else:
-   ms=((due-now-1)/1_000_000)+1
-   timeout=(if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
- if c=ctx: timeout=scoped.limit(c,timeout)?
+  if c=ctx: return scoped.timer_limit(c,due)?
+  return net.deadline_remaining_at(due,deadline_now()?)
+ if c=ctx: return scoped.limit(c,-1)?
+ -1
+
+Runtime<T>._wake(ctx ?const *context.Context)!canceled|deadline|net uses alloc io net sync:
+ timeout int=0
+ if _ready.head[_turn]==0: timeout=_idle_timeout(ctx)?
+ elif c=ctx: scoped.check(c)?
  // Poll again on the next turn if the target capped this wait before the deadline.
  n=_poller.wait(timeout,true)?
  for i..n:
   id=_poller.ready(i);_poller.disarm(id)
   if _timers.len!=0&&_slots[id].state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
   _enqueue(id)
- if _timers.len!=0: _expire_due(clock_ns())
+ if _timers.len!=0: _expire_due(deadline_now()?)
 
 /// Poll each runnable task once per turn, including I/O alongside a yielding task.
 /// A shutdown signal returns control with outstanding tasks still owned by the runtime.
@@ -339,7 +342,7 @@ Runtime<T>.run_context(ctx const *context.Context)!net|deadline|canceled uses al
 
 Runtime<T>._run(ctx ?const *context.Context)!net|deadline|canceled uses alloc io net sync:
  while _active>0:
-  if c=ctx: c.err()?
+  if c=ctx: scoped.check(c)?
   through=_turn
   _turn^=1
   while _ready.head[through]!=0:

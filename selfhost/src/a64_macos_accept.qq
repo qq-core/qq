@@ -20,6 +20,10 @@ _leave(a *Asm) uses alloc:
  a.ldp_off(19,20,SP,16);a.ldp_off(21,22,SP,32);a.ldp_off(23,24,SP,48)
  a.ldp_off(FP,LR,SP,64);a.add_imm(SP,SP,80);a.ret()
 
+// Darwin EAGAIN is 35. Keep setup failures and signal exits separate.
+pkg accept_error(a *Asm,result,code uint):
+ a.cmp_imm(code,35);a.movn(9,10,0);a.csel(result,9,result,CC_EQ)
+
 // Never hold the lock across poll. A competing accept may drain a ready
 // listener, so retry EAGAIN only if the caller expects a blocking socket.
 pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
@@ -72,6 +76,7 @@ pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
  a.b((failed as int)-(a.pos() as int))
  a.patch_tbnz_here(unchanged,20,2);finished=a.reserve()
  a.cmp_imm(22,4);a.b_cc(CC_EQ,(attempt as int)-(a.pos() as int))
+ accept_error(a,21,22)
  a.patch_tbz_here(finished,21,63);gate(a,imps,state,false)
  a.patch_tbz_here(success,21,63);a.mov_reg(0,21);_leave(a)
  p

@@ -31,12 +31,14 @@ test "read deadline preserves socket mode and queued bytes across expiry":
   assert(reader.read_into_deadline(buf[..],net.deadline_after(1000)?)? ==0)
   assert(reader.open&&reader.fd==fd&&reader.nonblock==nonblock)
 
-test "legacy deadline closes after an exact read consumes part of its buffer":
- use listener=net.listen("127.0.0.1",0)?
- use writer=net.connect("127.0.0.1",listener.port()?)?
- use reader=listener.accept()?
- assert(writer.write_str("a")? ==1&&reader.poll_read(1000))
- buf byte[2]=['x','y']
- expired=false
- reader.read_exact_deadline(buf[..],net.deadline_after(250)?) !net {expired=true} !eof {assert(false)}
- assert(expired&&!reader.open&&reader.fd < 0&&buf[..] as str=="ay")
+test "deadline closes after an exact read consumes part of its buffer":
+ for nonblock in [false,true]:
+  use listener=net.listen("127.0.0.1",0)?
+  use writer=net.connect("127.0.0.1",listener.port()?)?
+  use reader=listener.accept()?
+  reader.set_nonblock(nonblock)?
+  assert(writer.write_str("a")? ==1&&reader.poll_read(1000))
+  buf byte[2]=['x','y']
+  expired=false
+  reader.read_exact_deadline(buf[..],net.deadline_after(250)?) !net {expired=true} !eof {assert(false)}
+  assert(expired&&!reader.open&&!reader.nonblock&&reader.fd < 0&&buf[..] as str=="ay")

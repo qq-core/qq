@@ -282,7 +282,7 @@ main() uses net panic:
  port = tcp_local_port(ln)
  assert(port > (0 as int))
  assert(fd_set_nonblock(ln, true) == (0 as int))
- assert(tcp_accept(ln) == (-1 as int))
+ assert(tcp_accept(ln) == (-11 as int))
  cli = tcp_connect("127.0.0.1", port as uint)
  fds int[3] = [ln, 150 as int, -1 as int]
  ev uint[3] = [1, 1, 1]
