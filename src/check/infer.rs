@@ -261,11 +261,14 @@ impl Checker<'_> {
         {
             self.callbacks.contextual_calls.insert(call.id, max);
         }
+        let mut probed = None;
         if has_deferred && !pending {
             let inp = InferInput {
                 arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
             };
-            let mut inputs = self.infer_bindings(ctx, &inp, preset, call.literal_hint, &named_fns);
+            let bindings = self.infer_bindings(ctx, &inp, preset, call.literal_hint, &named_fns);
+            let mut inputs = bindings.inputs.clone();
+            probed = Some(bindings);
             if has_inputs { self.provisional_inputs(&inp, &mut inputs); }
             if !inputs.is_empty() { inputs.extend(preset.clone()); }
             let hints = if inputs.is_empty() { &*preset } else { &inputs };
@@ -296,7 +299,12 @@ impl Checker<'_> {
             arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
         };
         let defaults = if !pending || !named_wait.is_empty() {
-            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns, has_inputs || has_deferred)
+            let mut bindings = if let Some(b) = probed {
+                self.bind_deferred(&inp, preset, deferred, &b);
+                b
+            } else { self.infer_bindings(ctx, &inp, preset, call.literal_hint, &named_fns) };
+            if has_inputs || has_deferred { self.bind_results(&inp, preset, &mut bindings); }
+            bindings.inputs
         } else { FxMap::default() };
         if let Some(partial) = named::missing_payload(&named_wait, tparams, preset)
             .or_else(|| self.missing_named_args(&inp, preset))
@@ -446,9 +454,9 @@ impl Checker<'_> {
     fn infer_bindings(
         &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
         literal_hint: bool, named_fns: &[Option<FnId>],
-    ) -> FxMap<String, TyId> {
+    ) -> unify::Bindings {
         let context = literal_hint && inp.ret_exp.is_some();
-        let mut inputs = FxMap::default();
+        let mut bindings = unify::Bindings::default();
         let mut callbacks = false;
         let mut delayed = false;
         for literals in [false, true] {
@@ -458,34 +466,33 @@ impl Checker<'_> {
                 callbacks |= matches!(expr, Expr::Lambda { .. });
                 let lit = matches!(expr, Expr::Int(_) | Expr::Float(_) | Expr::None);
                 if lit && !literals { delayed = true; continue; }
-                let hintable = context && (matches!(self.types.get(at), Ty::Closure { .. })
-                    || match expr {
-                        Expr::Ident(_) | Expr::Field { .. } | Expr::Unary { op: UnOp::Neg, .. } =>
-                            matches!(self.rank(inp.arena, ctx, a.value), super::numeric::Rank::Positive | super::numeric::Rank::Negative | super::numeric::Rank::Float),
-                        Expr::Binary { .. } => self.rank(inp.arena, ctx, a.value) == super::numeric::Rank::Float,
-                        _ => false,
-                    });
-                if literals && !lit && !hintable { continue; }
+                if literals && !lit && !context { continue; }
                 let Some(pt) = param_type(inp.params, a, i) else { continue };
+                let complete = literals || !self.contains_void(at);
+                let (hintable, number) = self.numeric_hint(ctx, inp, i, pt, context, literals);
                 if context && (lit || hintable) && self.infer_hint(inp, pt, at, out, literals) {
                     delayed = true;
+                } else if !literals && complete && (number || !bindings.inputs.is_empty())
+                    && self.bind_numeric(inp, pt, at, number, out, &mut bindings.inputs) {
+                    continue;
                 } else if lit == literals {
                     let named = named_fns.get(i).copied().flatten();
                     // A bare T must include the optional when its argument is none.
                     let payload = matches!(expr, Expr::None) && matches!(pt, TypeExpr::Opt(_));
                     if callbacks && (payload || matches!(expr, Expr::Int(_))) {
-                        self.match_type_expr(inp.tparams, unify::input_type(pt, expr), at, &mut inputs);
-                    } else if !self.contains_void(at) {
-                        self.match_pattern(inp.tparams, pt, at, Some((inp.arena, expr)), out);
+                        self.match_type_expr(inp.tparams, unify::input_type(pt, expr), at, &mut bindings.inputs);
+                    } else if complete {
+                        self.match_pattern(inp.tparams, pt, at, Some((inp.arena, expr)), out, Some(&bindings.inputs));
                     }
                     if let Some(fid) = named && let Some(pat) = unify::named_payload_pattern(pt) {
                         self.match_error_payloads(inp.tparams, pat, &self.fns[fid.0 as usize].errs, out);
                     }
                 }
             }
+            if !literals && !bindings.inputs.is_empty() { self.commit_numeric_inputs(inp, out, &mut bindings, callbacks); }
         }
         if let Some((rte, exp)) = inp.ret_exp { self.match_type_expr(inp.tparams, rte, exp, out); }
-        inputs
+        bindings
     }
 }
 

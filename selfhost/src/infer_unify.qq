@@ -6,7 +6,7 @@ _explicit(ctx const *Ctx,lam,i uint) bool:
  e=ctx.exprs[lam]
  i<e.b&&ctx.lam_params[e.a+i].ty!=NO
 
-pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO):
+pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO,numbers ?*Vec<uint> =none):
  if at==NO||at==T_ERR: return
  te=sm.ctx.tys[te_id];ty=sm.tys[at]
  if te.kind==TE_CLOSURE&&te.flag:
@@ -20,7 +20,7 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO):
     if i>=f.par_n: break
     if !_explicit(sm.ctx,lam,i): continue
     unify_type(sm,sm.ctx.ids[te.a+i],sm.fparams[f.par_s+i].ty,tp_s,tp_n,out)
-   if te.c!=NO&&f.ret!=T_VOID&&!_defer_result(sm,lam,te.c,f.ret): unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
+   if te.c!=NO&&f.ret!=T_VOID&&!_defer_result(sm,lam,te.c,f.ret,tp_s,numbers): unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
    if te.error_contract!=0: unify_named_errors(sm,te.error_contract,fid,tp_s,tp_n,out)
    return
   ty=sm.tys[sig]
@@ -38,7 +38,7 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO):
   for i..n:
    if _explicit(sm.ctx,lam,i): unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[ty.a+i],tp_s,tp_n,out)
   rt=if ty.kind==K_CLOSURE: clos_ret(ty) else: ty.c
-  if te.c!=NO&&!_defer_result(sm,lam,te.c,rt): unify_type(sm,te.c,rt,tp_s,tp_n,out)
+  if te.c!=NO&&!_defer_result(sm,lam,te.c,rt,tp_s,numbers): unify_type(sm,te.c,rt,tp_s,tp_n,out)
   if te.error_contract!=0: _unify_callable_errors(sm,te.error_contract,at,tp_s,tp_n,out)
  elif te.kind==TE_GENERIC&&ty.kind==K_STRUCT:
   si=sm.structs[ty.a]
@@ -61,8 +61,9 @@ _none_tail(ctx const *Ctx,lam uint) bool:
  st=ctx.stmts[ctx.ids[e.c]]
  (st.kind in SK_EXPR,SK_RETURN)&&st.a!=NO&&ctx.exprs[st.a].kind==EK_NONE
 
-_defer_result(sm *Sema,lam,ret,ty uint) bool:
+_defer_result(sm *Sema,lam,ret,ty,ts uint,numbers ?*Vec<uint>) bool:
  if lam==NO||ty==NO: return false
+ if ty==T_F32&&infer_numeric.wide_input(sm.ctx,ret,ts,numbers): return true
  sm.is_int(ty)||sm.ctx.tys[ret].kind==TE_OPT&&sm.is_opt(ty)&&_none_tail(sm.ctx,lam)
 
 pkg input_type(ctx const *Ctx,pt,k uint) uint:
@@ -234,9 +235,14 @@ _callback_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool)
  // Final argument checking rejects an incompatible typed value.
  (candidate,direct)
 
-pkg bind_results(sm *Sema,ex *Expr,fd *FnDecl,narg uint,variant bool,targs,inputs *Vec<uint>,hints bool=false) uses alloc:
+pkg bind_results(sm *Sema,ex *Expr,fd *FnDecl,narg uint,variant bool,targs,inputs *Vec<uint>,hints bool=false,defaults ?*Vec<uint> =none) uses alloc:
  for i..fd.tp_n:
   if targs[i]!=NO: continue
+  if nums=defaults:
+   if nums.len!=0&&nums[i]!=NO:
+    peer,_=_callback_result(sm,ex,fd,i,narg,variant,false)
+    targs[i]=infer_numeric.peer(sm,nums[i],peer)
+    continue
   ty,direct=_callback_result(sm,ex,fd,i,narg,variant,hints)
   if direct: targs[i]=ty
   elif ty!=NO:

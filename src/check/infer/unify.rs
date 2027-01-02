@@ -1,6 +1,12 @@
 use super::*;
 use crate::ast::visit::Visit;
 
+#[derive(Default)]
+pub(super) struct Bindings {
+    pub(super) inputs: FxMap<String, TyId>,
+    numbers: FxMap<String, TyId>,
+}
+
 pub(in crate::check) fn param_type<'a>(params: &'a [Param], arg: &CallArg, i: usize) -> Option<&'a TypeExpr> {
     let slot = arg.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
     Some(&params.get(slot)?.ty)
@@ -149,11 +155,12 @@ impl Checker<'_> {
     pub(super) fn match_type_expr(
         &self, tparams: &[String], pat: &TypeExpr, actual: TyId, out: &mut FxMap<String, TyId>,
     ) {
-        self.match_pattern(tparams, pat, actual, None, out);
+        self.match_pattern(tparams, pat, actual, None, out, None);
     }
 
     pub(super) fn match_pattern(
-        &self, tparams: &[String], pat: &TypeExpr, actual: TyId, probe: Option<(&Arena, &Expr)>, out: &mut FxMap<String, TyId>,
+        &self, tparams: &[String], pat: &TypeExpr, actual: TyId, probe: Option<(&Arena, &Expr)>,
+        out: &mut FxMap<String, TyId>, numbers: Option<&FxMap<String, TyId>>,
     ) {
         if actual == NO_TY || actual == self.types.error { return; }
         // Inferred parameters repeat the input hint. Only annotations constrain the call.
@@ -163,6 +170,8 @@ impl Checker<'_> {
         });
         let explicit = |i: usize| lambda.is_none_or(|(_, ps, _)| ps.get(i).is_some_and(|p| p.ty.is_some()));
         let defer = |p: &TypeExpr, ty| ty != NO_TY && lambda.is_some_and(|(a, _, b)| self.types.is_int(ty)
+            || ty == self.types.f32_ && matches!(p, TypeExpr::Named(n)
+                if numbers.and_then(|v| v.get(n)) == Some(&self.types.f64_))
             || matches!(p, TypeExpr::Opt(_)) && self.types.is_opt(ty) && none_tail(a, b));
         let concrete = actual;
         let actual = if let TypeExpr::Closure { owned: true, params, ret, err_set, .. } = pat {
@@ -297,26 +306,88 @@ impl Checker<'_> {
         Some((ty, direct))
     }
 
+    pub(super) fn numeric_hint(
+        &self, ctx: &FnCtx, inp: &InferInput<'_>, i: usize, pt: &TypeExpr, context: bool, literals: bool,
+    ) -> (bool, bool) {
+        use super::super::numeric::Rank;
+        let at = inp.arg_tys[i];
+        let id = inp.args[i].value;
+        let expr = inp.arena.get_expr(id).0;
+        let peer = !literals && inp.args.len() > 1 && matches!(pt, TypeExpr::Named(_))
+            && [self.types.u64_, self.types.i64_, self.types.f64_].contains(&at);
+        let flexible = (context || peer) && matches!(expr, Expr::Ident(_) | Expr::Field { .. } | Expr::Unary { op: UnOp::Neg, .. })
+            && matches!(self.rank(inp.arena, ctx, id), Rank::Positive | Rank::Negative | Rank::Float);
+        let hint = flexible || context && (matches!(self.types.get(at), Ty::Closure { .. })
+            || matches!(expr, Expr::Binary { .. }) && self.rank(inp.arena, ctx, id) == Rank::Float);
+        (hint, flexible && peer)
+    }
+
+    // Only a bare numeric argument can widen. A nested type is an exact constraint.
+    pub(super) fn bind_numeric(
+        &self, inp: &InferInput<'_>, pt: &TypeExpr, at: TyId, flexible: bool,
+        out: &mut FxMap<String, TyId>, inputs: &mut FxMap<String, TyId>,
+    ) -> bool {
+        let TypeExpr::Named(n) = pt else { return false };
+        if out.contains_key(n) || at == self.types.error { return false; }
+        if flexible {
+            self.match_type_expr(inp.tparams, pt, at, inputs);
+        } else if let Some(&fallback) = inputs.get(n) {
+            out.insert(n.clone(), self.numeric_peer(fallback, Some(at)));
+        } else { return false; }
+        true
+    }
+
+    // An integer result may itself be an untyped constant. Preserve the sign and floating inputs.
+    fn numeric_peer(&self, fallback: TyId, peer: Option<TyId>) -> TyId {
+        let Some(t) = peer else { return fallback };
+        if self.types.can_widen(t, fallback) { return fallback; }
+        if self.types.is_int(t) && (fallback == self.types.f64_ || fallback == self.types.i64_ && !self.types.is_signed(t)) {
+            return fallback;
+        }
+        t
+    }
+
+    pub(super) fn commit_numeric_inputs(&self, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>, b: &mut Bindings, wait: bool) {
+        b.inputs.retain(|name, &mut fallback| {
+            if out.contains_key(name) { return false; }
+            if wait && !inp.ret_exp.is_some_and(|(ret, _)| super::super::mono::mentions(ret, name)) {
+                b.numbers.insert(name.clone(), fallback);
+                return true;
+            }
+            out.insert(name.clone(), fallback);
+            false
+        });
+    }
+
     pub(super) fn provisional_inputs(&self, inp: &InferInput<'_>, inputs: &mut FxMap<String, TyId>) {
         for name in inp.tparams {
             if let Some((ty, _)) = self.infer_callback_result(inp, name, true) { inputs.insert(name.clone(), ty); }
         }
     }
 
-    pub(super) fn infer_type_args(
-        &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
-        literal_hint: bool, named_fns: &[Option<FnId>], has_lambda: bool,
-    ) -> FxMap<String, TyId> {
-        // Literal inputs can supply missing parameter types without fixing a callback's result.
-        let mut inputs = self.infer_bindings(ctx, inp, out, literal_hint, named_fns);
-        if !has_lambda { return inputs; }
+    // The initial pass already bound every other input. Replaying them here
+    // would let an earlier callback displace a provisional numeric default.
+    pub(super) fn bind_deferred(&self, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>, deferred: impl Fn(ExprId) -> bool, pending: &Bindings) {
+        for (i, (a, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
+            if !deferred(a.value) || self.contains_void(ty) { continue; }
+            if let Some(pt) = param_type(inp.params, a, i) {
+                self.match_pattern(inp.tparams, pt, ty, Some((inp.arena, inp.arena.get_expr(a.value).0)), out, Some(&pending.numbers));
+            }
+        }
+    }
+
+    pub(super) fn bind_results(&self, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>, b: &mut Bindings) {
         for name in inp.tparams {
             if out.contains_key(name) { continue; }
+            if let Some(&fallback) = b.numbers.get(name) {
+                let peer = self.infer_callback_result(inp, name, false).map(|p| p.0);
+                out.insert(name.clone(), self.numeric_peer(fallback, peer));
+                continue;
+            }
             let Some((ty, direct)) = self.infer_callback_result(inp, name, false) else { continue };
             if direct { out.insert(name.clone(), ty); }
-            else { inputs.insert(name.clone(), ty); }
+            else { b.inputs.insert(name.clone(), ty); }
         }
-        inputs
     }
 
     // Keep an already compatible default. Otherwise let typed arguments bind

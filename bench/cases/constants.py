@@ -450,6 +450,13 @@ main() uses panic:
         "generic_literal_context", "arith", "run", "pass",
         """const K=7
 const ALL=18446744073709551615
+const NEG= -2
+via<T>(x T,f Fn() T) T: x
+own<T>(x T,y OwnedFn(byte) T) T { _=y(1); x }
+other<A,B>(x A,y B,z Fn() B) A:x
+nest<T>(x T,y Box<T>) T: x
+lift<T>(x T,y ?T) T: x
+feed<T>(x T,y Fn(T) T) T: x
 struct Box<T>: n T
 id<T>(x T) T:x
 first<T>(x,y T) T:x
@@ -461,7 +468,7 @@ take(x byte) byte:x
 low() byte:id(256)&255
 branch(b byte,c bool) uint { r=if c:b else:id(256); r }
 matcharm(b byte,c bool) uint { r=match c {true:b,false:id(256)}; r }
-main():
+main() uses alloc:
  b byte=id(9)
  i i8=id(-128)
  f f32=id(16777216)
@@ -482,17 +489,39 @@ main():
  v=first(K,b)
  a=[b,id(256)]
  assert(size(v)==8 && size(first(-1,i))==8 && first(ALL,b)==ALL)
+ assert(size(first(K,i))==1 && size(first(y=i,x=K))==1)
+ assert(size(first(-1,f))==4 && size(first(y=f,x=NEG))==4)
+ assert(first(K,i)==7 && first(NEG,f)== -2 && first(-K,f)== -7)
+ assert(size(via(K,|| i))==1 && size(via(-1,|| f))==4)
+ assert(size(via(K,|| b))==8 && size(via(-1,|| i))==8)
+ assert(size(via(f=|| f,x=-1.5))==8)
+ n64=own(-1.0000000001,move |v byte| { f })
+ assert(n64< -1.0 && size(n64)==8)
+ item i8=other(i,-1,|| f)
+ assert(item==i)
+ assert(size(nest(K,rec))==1 && size(lift(K,opt))==1)
+ assert(size(feed(K,|t byte| t))==1 && size(feed(-1.5,|t f32| t))==4)
+ assert(via(-1,|| K)== -1 && via(-1.5,|| -1)== -1.5)
  assert(a[1]==256 && size(a[0])==8)
  assert(branch(b,false)==256 && matcharm(b,false)==256)
  assert(low()==0 && take(width(7)&255)==8)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    _check("generic_unknown_peer", "const K=7\npick<T>(x,y,z T) T:x\nprobe(i i8): _=pick(K,missing,i)", "err:E108"),
+    _check("generic_void_peer", """pick<T,E>(x,y T,z Fn() uint!bad(E)) T:x
+source() uint: fail bad(1)
+noop(): _=true
+outer():pick(-1,[(noop(),true)],source)
+main() int:outer()""", "err:E116", must_contain=("expression must produce a value",), must_not_contain_re=r":5:\d+: error"),
     *[_check("generic_"+name, "id<T>(x T) T:x\nfirst<T>(x,y T) T:x\n"+code, "err:E116") for name, code in (
         ("typed", "const K uint=7\nf() byte:id(K)"),
         ("value", "f(x uint) byte:id(x)"),
         ("cast", "f() byte:id(7 as uint)"),
         ("wide", "f(x uint) byte:first(1,x)"),
         ("wide_alias", "const K=7\nf(x uint) byte:first(K,x)"),
+        ("fixed_peer", "const K uint=7\nf(i i8): _=first(K,i)"),
+        ("range_peer", "const K=128\nf(i i8): _=first(K,i)"),
+        ("precision_peer", "f(x f32): _=first(-16777217,x)"),
         ("overflow", "f() byte:id(256)"),
         ("unsigned", "f() byte:id(-1)"),
         ("negative", "f() i8:id(-129)"),

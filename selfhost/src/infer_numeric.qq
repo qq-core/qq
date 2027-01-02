@@ -1,0 +1,42 @@
+import ast.*;import chk.*;import tys.*
+
+// A bare numeric argument can widen. The same type inside a record,
+// optional or named function signature is an exact constraint.
+pkg bind(sm *Sema,fd *FnDecl,pt,at uint,flexible bool,args,inputs *Vec<uint>) bool uses alloc:
+ if at==NO||at==T_ERR||sm.ctx.tys[pt].kind!=TE_NAMED: return false
+ for i..fd.tp_n:
+  if args[i]!=NO||sm.ctx.strs[fd.tp_s+i]!=sm.ctx.tys[pt].s: continue
+  if flexible:
+   inputs.grow_fill(fd.tp_n,NO)
+   if inputs[i]==NO: inputs[i]=at
+  elif inputs.len!=0&&inputs[i]!=NO: args[i]=peer(sm,inputs[i],at)
+  else: return false
+  return true
+ false
+
+// An integer result may itself be an untyped constant. Preserve the sign and floating inputs.
+pkg peer(sm *Sema,fallback,actual uint) uint:
+ if actual==NO||sm.can_widen(actual,fallback): return fallback
+ if sm.is_int(actual)&&(fallback==T_F64||fallback==T_I64&&!sm.is_signed(actual)): return fallback
+ actual
+
+// An f32 callback result can widen to the earlier f64 argument.
+pkg wide_input(ctx const *Ctx,ret,ts uint,numbers ?*Vec<uint>) bool:
+ ns=numbers else return false
+ if ctx.tys[ret].kind!=TE_NAMED: return false
+ for i..ns.len:
+  if ns[i]==T_F64&&ctx.strs[ts+i]==ctx.tys[ret].s: return true
+ false
+
+// A result hint for another type parameter cannot settle this input.
+pkg commit(ctx const *Ctx,ts,ret uint,args,inputs,defaults *Vec<uint>,wait bool) uses alloc:
+ for i..inputs.len:
+  if inputs[i]==NO: continue
+  if args[i]==NO:
+   if wait&&(ret==NO||!mono_closure.mentions(ctx,ret,ctx.strs[ts+i])):
+    defaults.grow_fill(inputs.len,NO)
+    defaults[i]=inputs[i]
+    continue
+   args[i]=inputs[i]
+  inputs[i]=NO
+ if defaults.len==0: inputs.clear()

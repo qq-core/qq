@@ -265,6 +265,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  ret,want=infer_unify.result_shape(fc.sm,fd.ret,exp)
  context=literal_hint&&ret!=NO
  use inputs=Vec<uint>{}
+ use numbers=Vec<uint>{}
  has_inputs=false
  fc.report=false;fc.in_probe=true;lambdas=0;delayed=false;pending=false
  for pass..2:
@@ -277,9 +278,7 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    lit=k in EK_INT,EK_FLOAT,EK_NONE
    if lit&&!lit_pass {delayed=true;continue}
    pt=param_type(ctx,fd,ca,i,variant)
-   rk=if context&&(k in EK_IDENT,EK_FIELD,EK_UNARY,EK_BINARY): numeric.rank(fc,ca.val) else: numeric.FIXED
-   hintable=context&&((k in EK_IDENT,EK_FIELD,EK_UNARY)&&(rk in numeric.POS,numeric.NEG,numeric.FLOAT)||
-    (k==EK_BINARY&&rk==numeric.FLOAT))
+   if lit_pass&&!lit&&!context: continue
    at=NO;named=NO;pattern word=0
    if !lit_pass:
     if pt!=NO&&(k in EK_IDENT,EK_FIELD,EK_GENERIC_REF): pattern=named_payload_pattern(fc.sm.ctx,pt)
@@ -295,23 +294,26 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
     if named!=NO&&defer_named_errors(fc,named): waiting.push(pattern)
    elif k==EK_NONE: at=fc.sm.mk_opt(T_U64)
    else: at=if k==EK_INT: T_U64 elif k==EK_FLOAT: T_F64 else: fc.sm.einfo[ca.val].ty
-   sm=fc.sm
-   if context&&at!=NO&&sm.tys[at].kind==K_CLOSURE: hintable=true
-   if lit_pass&&!lit&&!hintable: continue
    if !lit_pass&&contains_void(fc.sm,at):
     pending=true
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
     continue
    if pt==NO: continue
    if !lit_pass&&infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
+   peer=!lit_pass&&narg>1&&fc.sm.ctx.tys[pt].kind==TE_NAMED&&(at in T_U64,T_I64,T_F64)
+   flexible=(context||peer)&&(k in EK_IDENT,EK_FIELD,EK_UNARY)&&(numeric.rank(fc,ca.val) in numeric.POS,numeric.NEG,numeric.FLOAT)
+   hintable=flexible||context&&(at!=NO&&fc.sm.tys[at].kind==K_CLOSURE||k==EK_BINARY&&numeric.rank(fc,ca.val)==numeric.FLOAT)
    if context&&(lit||hintable)&&_infer_hint(fc.sm,fd,pt,at,ret,want,&targs,lit_pass): delayed=true
+   elif !lit_pass&&(peer&&flexible||inputs.len!=0)&&infer_numeric.bind(fc.sm,fd,pt,at,peer&&flexible,&targs,&inputs): continue
    // A bare T must include the optional when its argument is none.
    elif (has_inputs||lambdas!=0)&&(k==EK_INT||k==EK_NONE&&fc.sm.ctx.tys[pt].kind==TE_OPT):
     inputs.grow_fill(tn,NO)
     unify_type(fc.sm,infer_unify.input_type(fc.sm.ctx,pt,k),at,ts,tn,&inputs)
    elif lit==lit_pass:
-    unify_type(fc.sm,pt,at,ts,tn,&targs,if k==EK_LAMBDA: ca.val else: NO)
+    unify_type(fc.sm,pt,at,ts,tn,&targs,if k==EK_LAMBDA: ca.val else: NO,&inputs)
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
+  if !lit_pass&&inputs.len!=0:
+   infer_numeric.commit(fc.sm.ctx,ts,ret,&targs,&inputs,&numbers,has_inputs||lambdas!=0)
  if ret!=NO: unify_type(fc.sm,ret,want,ts,tn,&targs)
  if lambdas!=0&&!pending:
   // A parameter hint must not survive as the result of an inconclusive probe.
@@ -327,8 +329,8 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc,&hints) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
    if at==T_VOID||infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
-   if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs,ca.val)
- if (has_inputs||lambdas!=0)&&(!pending||waiting.len!=0): infer_unify.bind_results(fc.sm,ex,fd,narg,variant,&targs,&inputs)
+   if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs,ca.val,&numbers)
+ if (has_inputs||lambdas!=0)&&(!pending||waiting.len!=0): infer_unify.bind_results(fc.sm,ex,fd,narg,variant,&targs,&inputs,defaults=&numbers)
  fc.report=sr;fc.in_probe=sp;fc.eff=se;fc.raised.len=srl
  fc.lambda_probe_errors=probe_errors
  if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id]=seh
