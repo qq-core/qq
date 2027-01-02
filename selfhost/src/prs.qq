@@ -403,6 +403,53 @@ Parser.try_targs() ?Span uses alloc mem io:
 
 enum TypePosition: ordinary, callable_return, declaration_return
 
+Parser._type_list(kind uint,named bool,position TypePosition) uint uses alloc mem io:
+ owned=kind==TE_CLOSURE&&toks[pos].text=="OwnedFn"
+ pos++
+ if kind!=TE_TUPLE: _=expect(TK_LPAREN,"`(`")
+ m=sc.ids.len
+ while !at(TK_RPAREN)&&!at_stmt_end():
+  bef=pos;ty=parse_ty()
+  sc.ids.push(ty);_=eat(TK_COMMA)
+  if pos==bef: _=bump()
+ _=expect(TK_RPAREN,"`)`")
+ declaration=position==.declaration_return
+ rt=0
+ if kind!=TE_TUPLE: rt=parse_opt_ret(named,if declaration: position else: .callable_return)
+ elif sc.ids.len==m+1 {ty=sc.ids[m];sc.ids.truncate(m);return ty}
+ sp=commit_ids(m)
+ te=TyExpr{=kind a=sp.s b=sp.n c=rt flag=owned}
+ if kind!=TE_TUPLE&&position==.ordinary&&at(TK_BANG):
+  bang=bump()
+  errors=err_syntax.CallableErrors{}
+  if at_id()&&!(cur().ws&&(at_clause_kw("req",true)||at_clause_kw("ens",true))):
+   errors=err_syntax.parse_set(self,stop_before_closure_block=true)
+  elif at(TK_LBRACE)&&peek_kind(1)==TK_RBRACE {pos+=2;errors.closed=true}
+  ctx.callable_errors.push(errors)
+  ctx.has_callable_type=true
+  te.error_contract=ctx.callable_errors.len as word
+  loc=SourceLoc{file bang.line bang.col}
+  ctx.callable_sites.push(err_syntax.CallableSite{index=ctx.callable_errors.len-1 at=loc})
+ if kind==TE_CLOSURE&&!(declaration&&peffects.starts_forwarded_list(self)): te.s=_callable_effects(named)
+ add_te(ctx,te)
+
+Parser._callable_effects(named bool) str uses alloc mem io:
+ if !eat(TK_USES): return ""
+ sb=str.buf_new()
+ has_entry=false
+ while true:
+  if at(TK_DOTDOT):
+   if !peffects.recover_unsupported_forward(self,true,named): break
+  else:
+   if !peffects.at_effect_name(self)||(named&&peffects.at_parameter_after_effect(self,has_entry)): break
+   if sb.len>0: sb.push_byte(' ')
+   sb.push(bump_str())
+  has_entry=true
+  if at(TK_COMMA)&&peek_kind(1)!=TK_DOTDOT:
+   if peek_kind(1)!=TK_IDENT||tys.eff_bit(peek(1).text)==0||starts_ty_at(pos+1): break
+  _=eat(TK_COMMA)
+ ctx.sp.take(&sb)
+
 Parser.parse_ty(named bool=false, position TypePosition=.ordinary) uint uses alloc mem io:
  if depth_hit || depth >= MAX_NEST { if !enter(): return add_te(ctx, TyExpr{kind=TE_NAMED s="uint"}) }
  else: depth++
@@ -425,18 +472,11 @@ Parser.parse_ty(named bool=false, position TypePosition=.ordinary) uint uses all
      pos++; child = parse_ty(named,position); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
     TK_QLBRACK:
      pos++; child = parse_brack_ty(named,position); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
-    TK_FN:
-     pos++; r = prs_closure.parse(self,false,named,false,position)
-    TK_LPAREN:
-     pos++;m=sc.ids.len
-     while !at(TK_RPAREN) && !at_stmt_end() { bef = pos; ty = parse_ty(); sc.ids.push(ty); _=eat(TK_COMMA); if pos == bef: _=bump() }
-     _=expect(TK_RPAREN, "`)`")
-     if sc.ids.len == m + 1 { r = sc.ids[m]; sc.ids.truncate(m) }
-     else { sp = commit_ids(m); r = add_te(ctx, TyExpr{kind=TE_TUPLE a=sp.s b=sp.n}) }
+    TK_FN: r=_type_list(TE_FNPTR,named,position)
+    TK_LPAREN: r=_type_list(TE_TUPLE,named,position)
     _: _ = 0
   elif (toks.ptr[pos].text in "Fn", "OwnedFn") && pos + 1 < toks.len && toks.ptr[pos + 1].kind == TK_LPAREN:
-   owned = toks.ptr[pos].text == "OwnedFn"
-   pos++; r = prs_closure.parse(self,true,named,owned,position)
+   r=_type_list(TE_CLOSURE,named,position)
  if r == NO:
   first = expect_id("type name")
   md = ""; nm = first
