@@ -760,7 +760,7 @@ Save `answer() uint ens ret==42: 42` as `answer.qq`. Run `qq verify --snapshot a
 
 - `qq build [-t TARGET] [-o OUT] [-g|--debug] [--profile] [--strip-traps] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME]... [--emit-header[=out.h]] [--emit-def[=out.def]] [--verify-output] [--receipt PATH|-] [-L DIR] [-l LIB] [--no-installed-sdk] [--timings] [files...]`
 - `qq run [-t TARGET] [-g|--debug] [--profile] [--strip-traps] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [--no-installed-sdk] [--timings] [files...] [-- args...]`
-- `qq test|t|d [-t TARGET] [-g|--debug] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--verify-output] [--wasm-simd] [--unchecked] [--freestanding] [--warn-leaks] [-L DIR] [-l LIB] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr] [--allow-empty] [paths...]`
+- `qq test|t|d [-t TARGET] [-O0|-O1|-O2|-O3|-Os|-Oz] [-g|--debug] [--timings] [--release] [--cpu=ISA|--cpu=host] [--verify-output] [--wasm-simd] [--unchecked] [--freestanding] [--warn-leaks] [-L DIR] [-l LIB] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr] [--allow-empty] [paths...]`
 - `qq test --doc [-t interp] [--json] [paths...]`
 - `qq test [-t native|interp] --coverage [--min-coverage N] [--lcov path] [--json] [paths...]`
 
