@@ -92,7 +92,7 @@ _chain(ty byte,k,bits uint,s Chain) Mir uses alloc:
  factor=if s.shared==LIT&&s.reverse: m.add(m.code[first]) else: first
  p=m.add(Inst{op=MUL =ty x=if s.flip: factor else: x y=if s.flip: x else: factor})
  amount=m.add(Inst{op=LIT =ty x=bits})
- q=m.add(Inst{op=s.shift =ty x=p y=amount})
+ q=if s.op==MUL: amount else: m.add(Inst{op=s.shift =ty x=p y=amount})
  value=m.add(Inst{op=s.op =ty x=if s.reverse: q else: p y=if s.reverse: p else: q})
  if s.shared!=0:
   // Place an equal literal on either side of the product.
@@ -111,7 +111,14 @@ _compare(ty byte,k,bits uint,s Chain,fold bool) uses alloc panic:
  if s.shared!=0:
   assert(root.op==BIT_XOR)
   root=m.code[root.x]
- assert(root.op==(if fold: MUL else: s.op))
+ if s.op==MUL&&bits>2&&popcnt(bits)==1:
+  assert(!fold&&root.op==SHL&&m.code[root.x].op==MUL)
+  assert(m.code[root.y].op==LIT&&m.code[root.y].x==ctz(bits))
+ else:
+  assert(root.op==(if fold: MUL else: s.op))
+  if s.op==MUL:
+   assert((m.code[root.x].op!=MUL&&m.code[root.y].op!=MUL)==fold)
+   if fold: assert(m.code[root.y].op==LIT&&m.code[root.y].x==k*bits)
  mask=(~(0 as uint))>>(64-width(ty))
  for x in [0,1,mask,mask>>1,(mask>>1)+1]:
   for d in [0,3]:
@@ -136,3 +143,16 @@ test "keep shared products, cheap scales, other widths and right shifts":
  _compare(I32,137,2,plus,false)
  for k in [9,28,0-16]: _compare(U64,k,2,plus,false)
  _compare(U64,137,31,plus,false)
+
+test "combine adjacent word multipliers without extending a shared product":
+ for ty in [U64,I64]:
+  for side in [true,false]:
+   both=Chain{op=MUL reverse=side flip=!side checked=true}
+   _compare(ty,23,59,both,true)
+   _compare(ty,0-23,59,both,true)
+   _compare(ty,0x8000_0000_0000_0017,58,both,true)
+   _compare(ty,101,4,both,false)
+   _compare(ty,3,5,both,false)
+   _compare(ty,0x4000_0001,23,both,false)
+   for shared in [MUL,LIT]: _compare(ty,23,59,Chain{op=MUL =shared reverse=side},false)
+ _compare(U32,23,59,Chain{op=MUL},false)

@@ -174,14 +174,14 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      need(n,id)
      if op==CALL: after=id+1
      continue
-    ADD,SUB,BIT_XOR,BIT_OR:
+    ADD,SUB,BIT_XOR,BIT_OR,MUL:
      if !eligible||id<after+2: continue
     _: continue
    if v.x<after||v.y<after||v.x==v.y||!(v.ty in I64,U64): continue
    a=&m.code[v.x]
    c=&m.code[v.y]
    literal=0 as uint
-   pair=if (op in ADD,SUB)&&(a.op==SHL||c.op==SHL):
+   pair=if op==MUL||(op in ADD,SUB)&&(a.op==SHL||c.op==SHL):
     scale=mir2_factor.scaled(m,id,v) else: continue
     literal=n.local[scale.literal]
     Pair{op=MUL x=scale.base y=scale.factor}
@@ -220,9 +220,9 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      if n.local[j]!=j: owners[n.local[j]]+=owners[j]
     counted=true
    if pair.op==MUL:
-    // Both children feed the root and the product feeds the shift.
+    // Only a shifted product also feeds its sibling.
     // A shared coefficient would need a second literal in the loop.
-    if owners[v.x]+owners[v.y]!=3||owners[literal]!=1: continue
+    if owners[v.x]+owners[v.y]!=(if op==MUL: 2 else: 3)||owners[literal]!=1: continue
    elif owners[v.x]!=1||owners[v.y]!=1: continue
    if pair.op==SHR&&!mir2_sign.unshared(m,n,owners[..],b,a,c): continue
    // A field replaces its own shift. Other pairs can disturb the count register.
