@@ -314,13 +314,15 @@ cty(g *CGen, id uint) str uses alloc mem:
  if id < g.ctys.len && g.ctys[id].len > 0: return g.ctys[id]
  res = _cty_raw(g, id); if id < g.ctys.len { g.ctys[id] = res }; res
 
+pkg uint_cty(bits uint) str: match bits {8: "uint8_t",16: "uint16_t",32: "uint32_t",_: "uint64_t"}
+
 _cty_raw(g *CGen, id uint) str:
  if g.sm.is_str_like(id): return "qqt_str"
  t = g.sm.tys[id]
  match t.kind:
   K_BOOL: "bool"
   K_INT:
-   if !t.flag: match t.a { 8: "uint8_t", 16: "uint16_t", 32: "uint32_t", _: "uint64_t" }
+   if !t.flag: uint_cty(t.a)
    else: match t.a { 8: "int8_t", 16: "int16_t", 32: "int32_t", _: "int64_t" }
   K_FLOAT: if t.a == 32: "float" else: "double"
   K_PTR:
@@ -332,7 +334,7 @@ _cty_raw(g *CGen, id uint) str:
   K_STRUCT: join_u(&g.sm.ctx.sp, "qqs_", t.a)
   K_ENUM:
    if g.sm.enums[t.a].is_tagged: join_u(&g.sm.ctx.sp,"qqe_",t.a)
-   elif g.debug: dap_enum.storage(g,t.a)
+   elif g.debug: cgen_types.enum_tag_name(g.sm,t.a)
    else: "uint32_t"
   K_FNPTR: join_u(&g.sm.ctx.sp, "qqfn_", id)
   K_IFACE: "qqi_fat"

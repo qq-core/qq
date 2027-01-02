@@ -171,7 +171,7 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
   if g.sm.structs[sid].is_opaque: cgen_extern.declare_opaque(g,sid)
   else { w(g, "typedef struct qqs_"); wu(g, sid); w(g, " qqs_"); wu(g, sid); w(g, ";\n") }
  for eid..names.enums.len:
-  if g.debug&&names.enums[eid]: dap_enum.declare(g,eid)
+  if g.debug&&names.enums[eid]: _declare_enum(g.sm,&g.out,eid)
   if names.enums[eid]&&g.sm.enums[eid].is_tagged:
    w(g,"typedef union qqe_")
    wu(g,eid)
@@ -337,6 +337,28 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
 
  if si.is_packed: w(g,c_hdr_guard.PACK_POP)
 
+pkg enum_tag_name(sm *Sema,eid uint) str uses alloc mem:
+ e=sm.enums[eid];sp=&sm.ctx.sp
+ pool.join3(sp,pool.join_u(sp,"qqet_",eid),"_",if e.is_mono: e.orig_name else: e.name)
+
+_declare_enum(sm *Sema,b *Buf,eid uint) uses alloc mem:
+ ty=enum_tag_name(sm,eid)
+ e=sm.enums[eid];base=uint_cty(e.tag_size()*8)
+ if e.v_n>0:
+  b.push("#if defined(__GNUC__) || defined(__clang__)\ntypedef enum ")
+  if e.tag_size()<4: b.push("QQ_PACKED ")
+  b.push("{\n")
+  // The same ID on the type and its constants keeps modules and generic instances distinct.
+  for i..e.v_n:
+   b.push("qqev_");bf_u(b,eid);bf_b(b,'_')
+   b.push(sm.evars[e.v_s+i].name);b.push(",\n")
+  raw=pool.join_u(&sm.ctx.sp,"qqev_t",eid)
+  // Keep the original integer on targets where C chooses a different enum representation.
+  for part in ["} ",raw,";\ntypedef __typeof__(_Generic((",raw,")0,",base,":(",raw,")0,default:(",base,
+   ")0)) ",ty,";\n#else\n"]: b.push(part)
+ for part in ["typedef ",base," ",ty,";\n"]: b.push(part)
+ if e.v_n>0: b.push("#endif\n")
+
 _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
  ei = g.sm.enums[eid]
  if !ei.is_tagged || evis[eid] != 0: return
@@ -344,7 +366,8 @@ _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
  for i..ei.v_n:
   v = g.sm.evars[ei.v_s + i]
   for j..v.f_n: _dfs_ty(g, g.sm.vfields[v.f_s + j].ty, svis, evis, tvis)
- tsz=ei.tag_size();tct=if g.debug: dap_enum.storage(g,eid) else: cty(g,ei.tag_ty())
+ tsz=g.sm.enums[eid].tag_size();sm=g.sm
+ tct=if g.debug: enum_tag_name(sm,eid) else: uint_cty(tsz*8)
  al = if ei.align < tsz: tsz else: ei.align
  w(g, "union qqe_"); wu(g, eid); w(g, " { ")
  _storage(g,ei.size,al)

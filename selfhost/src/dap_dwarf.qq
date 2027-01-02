@@ -271,7 +271,7 @@ _Types._pointer(b *Buf,to uint,constant bool) uint uses alloc:
 
 _Types._enum(sm *Sema,b *Buf,ty,eid uint) uses alloc mem:
  tag=b.len
- _named(b,14,dap_enum.tag_name(sm,eid))
+ _named(b,14,cgen_types.enum_tag_name(sm,eid))
  en=sm.enums[eid]
  b.push_byte(en.tag_size() as byte)
  _ref(b,en.tag_ty())
