@@ -240,12 +240,14 @@ _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses a
  if explicit:
   pos++;begin=pos;_flow_ws()?
   if pos>begin&&pos<src.len&&src[pos] in ',',']','}': return (0,0,d._new_node(Kind.null)?)
+ key_start=pos
  ka=if pos<src.len&&src[pos]=='&': _flow_anchor(d)? else: none
  if pos>=src.len||src[pos] in ',',']','}': fail bad_yaml
  kst=pos;kc=src[pos]
  empty=kc==':'&&yi.flow_colon_sep(src,pos)
  if empty&&ka!=none: fail bad_yaml
  ko,kl=if empty: (0,0) else: _flow_key(d,depth)?
+ if !explicit&&!yi.flow_pair_key(src,key_start,pos): fail bad_yaml
  _flow_ws()?
  if idx=ka {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(ka,key)}
  // Keep adjacent alias values when the colon is on the alias's line.

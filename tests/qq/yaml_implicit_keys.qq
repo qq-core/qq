@@ -58,3 +58,55 @@ test "YAML implicit sequence pairs count the whole key spelling up to the colon"
    explicit=f"[? {plain}: x]"
    d=yaml.parse(explicit.as_str())?
    assert(d.as_str(d.get(d.at(d.root(),0) ??999,plain.as_str()) ??999)=="x")
+
+test "YAML flow mappings bound implicit keys and allow explicit keys":
+ for n in [1024,1025]:
+  for c in ["a","é","😀"]:
+   plain=str.repeat(c,n)
+   implicit=str.buf_new()
+   implicit.push("{");implicit.push(plain.as_str());implicit.push(": v}")
+   ok=true;_=yaml.parse(implicit.as_str()) !bad_yaml {ok=false}
+   assert(ok==(n==1024))
+   explicit=str.buf_new()
+   explicit.push("{? ");explicit.push(plain.as_str());explicit.push(": v}")
+   d=yaml.parse(explicit.as_str())?
+   assert(d.as_str(d.get(d.root(),plain.as_str()) ??999)=="v")
+   anchored=str.repeat("a",n-4)
+   implicit.clear()
+   implicit.push("{&k ");implicit.push(anchored.as_str());implicit.push(" : v}")
+   ok=true;_=yaml.parse(implicit.as_str()) !bad_yaml {ok=false}
+   assert(ok==(n==1024))
+   quoted=str.buf_new();quoted.push_byte('"')
+   for _..n-2: quoted.push_byte('a')
+   quoted.push_byte('"')
+   key=str.repeat("a",n-2)
+   implicit.clear()
+   implicit.push("{");implicit.push(quoted.as_str());implicit.push(": v}")
+   ok=true;_=yaml.parse(implicit.as_str()) !bad_yaml {ok=false}
+   assert(ok==(n==1024))
+   explicit.clear()
+   explicit.push("{? ");explicit.push(quoted.as_str());explicit.push(": v}")
+   d=yaml.parse(explicit.as_str())?
+   assert(d.as_str(d.get(d.root(),key.as_str()) ??999)=="v")
+   escaped=str.buf_new();escaped.push_byte('"')
+   for _..255: escaped.push("\\x61")
+   for _..n-1022: escaped.push_byte('a')
+   escaped.push_byte('"')
+   key=str.repeat("a",255+n-1022)
+   implicit.clear()
+   implicit.push("{");implicit.push(escaped.as_str());implicit.push(": v}")
+   ok=true;_=yaml.parse(implicit.as_str()) !bad_yaml {ok=false}
+   assert(ok==(n==1024))
+   explicit.clear()
+   explicit.push("{? ");explicit.push(escaped.as_str());explicit.push(": v}")
+   d=yaml.parse(explicit.as_str())?
+   assert(d.as_str(d.get(d.root(),key.as_str()) ??999)=="v")
+ for nl in ["\n","\r","\r\n"]:
+  for quote in ["","'","\""]:
+   spelling=str.join([quote,"a",nl," b",quote],"")
+   implicit=str.join(["{",spelling,": v}"],"")
+   rejected=false;_=yaml.parse(implicit.as_str()) !bad_yaml {rejected=true}
+   assert(rejected)
+   explicit=str.join(["{? ",spelling,": v}"],"")
+   d=yaml.parse(explicit.as_str())?
+   assert(d.len(d.root())==1)
