@@ -159,24 +159,35 @@ def write_sources(tmp, tag, sources):
 
 
 def bench_wasm_v8(wasm_path, runs=7, warmup=2):
-    js = (
-        f"const fs=require('fs'),m=new WebAssembly.Module(fs.readFileSync({wasm_path!r}));"
-        "const times=[];let out='';"
-        f"for(let k=0;k<{runs+warmup};k++){{"
-        "let o='';const i=new WebAssembly.Instance(m,{env:{"
-        "trap(c){throw new Error('trap '+c)},exit(){},args_len(){return 0;},arg_ptr(){return 0;},arg_len(){return 0;},"
-        "clock_ns(){return 0n;},print_str(){},eprint_str(){},print_i64(){},print_f64(){},"
-        "print_u64(v){o=BigInt.asUintN(64,v).toString();},"
-        "write_fd(){return -1;},read_fd(){return -1;},open_fd(){return -1;},close_fd(){return -1;},"
-        "file_size(){return -1n;},file_exists(){return 0;},remove_file(){return -1;},mkdir(){return -1;},"
-        "chmod_exec(){return -1;},run_proc(){return -1;},getenv(){return 0;}}});"
-        "if(i.exports.__qq_init)i.exports.__qq_init();"
-        "const t=performance.now();i.exports.main();const d=performance.now()-t;"
-        "if(k && o!==out)throw new Error('inconsistent WASM output');"
-        f"out=o;if(k>={warmup})times.push(d);}}"
-        "console.log(JSON.stringify({times,out}));"
-    )
-    data = json.loads(run(["node", "-e", js]).stdout)
+    # Both kernels take no inputs and must print one unsigned checksum per call.
+    js = """
+const [path, runs, warmup] = process.argv.slice(1)
+const program = new WebAssembly.Module(require("fs").readFileSync(path))
+const times = []
+let out
+for (let k = -Number(warmup); k < Number(runs); k++) {
+    let value
+    const {exports} = new WebAssembly.Instance(program, {env: {
+        args_len() { return 0 },
+        trap(code) { throw new Error("Wasm trap " + code) },
+        print_u64(v) {
+            if (value !== null) throw new Error("Unexpected Wasm output")
+            value = BigInt.asUintN(64, v).toString()
+        }
+    }})
+    if (exports.__qq_init) exports.__qq_init()
+    value = null
+    const start = performance.now()
+    const status = exports.main()
+    const elapsed = performance.now() - start
+    if (status !== undefined && status !== 0 && status !== 0n) throw new Error("Wasm exit " + status)
+    if (value === null || (out !== undefined && value !== out)) throw new Error("Missing or inconsistent Wasm checksum")
+    out = value
+    if (k >= 0) times.push(elapsed)
+}
+console.log(JSON.stringify({times, out}))
+"""
+    data = json.loads(run(["node", "-e", js, wasm_path, str(runs), str(warmup)]).stdout)
     return statistics.median(data["times"]), min(data["times"]), data["out"]
 
 
