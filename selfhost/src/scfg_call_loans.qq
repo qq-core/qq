@@ -77,8 +77,9 @@ pkg escape(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, src,key ui
  if op.kind==SC_DROP:
   for d in st.deps:
    if dep_lifetime(d) && key_root_only(d.target)==key && key_root_kind(d.place)!=SC_ROOT_TEMP:
-    if d.target==key&&d.origin==origin&&(d.flags&2)==0:
-     if scfg_temporary_view_diag.report(cfg,st.current_op,key,origin,op.span,out,d.place): return
+    if d.target==key&&d.origin==origin:
+     if (d.flags&2)==0&&scfg_temporary_view_diag.report(cfg,st.current_op,key,origin,op.span,out,d.place): return
+     // A conditional store can still have a unique evaluated argument.
      if scfg_temporary_view_diag.retained(cfg,st,st.current_op,d,op.span,out): return
     break
  emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, key, op.span, origin, op.span)

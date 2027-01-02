@@ -148,13 +148,15 @@ pkg retained(cfg const *Scfg,st const *ScfgState,drop_no uint,loan ScfgDep,close
    if key==loan.place: continue
    for d in st.deps:
     if d.place==key&&d.target==loan.target&&d.origin==loan.origin&&dep_lifetime(d):
+     if (loan.flags&d.flags&2)!=0: return false
      matched=true
      break
    if matched: break
   if matched:
    if call!=none: return false
    call=op.span
- if call==none: call=_lowered_argument(cfg,producer+1,drop_no-1,drop.place,first.span,loan.origin)
+ // Without the evaluated operand, a conditional loan can also come from a branch in the argument.
+ if call==none&&(loan.flags&2)==0: call=_lowered_argument(cfg,producer+1,drop_no-1,drop.place,first.span,loan.origin)
  site=call else return false
  _remove_expired_reads(out,loan.target,closed)
  emit_diag(out,SC_DIAG_TEMP_VIEW as byte,cfg.fn_id,loan.target,site,loan.origin,closed)
