@@ -142,17 +142,19 @@ _tag_end(s str,i uint,scope ?*xd.Entities) uint!bad_xml:
  fail bad_xml
 
 _validate_tags(s str,max_depth uint) uint!bad_xml:
- xn.check_chars(s) else bad_xml
- bom=_bom_len(s)
- start=_validate_from(s,bom,max_depth,none)?
+ i=_bom_len(s)
+ standalone=false;ascii_only=false
+ if s.len-i>5&&s[i..i+5]=="<?xml"&&xn.is_ws(s[i+5]):
+  end=str.find(s[i+5..],"?>") else bad_xml
+  standalone,ascii_only=xd.validate(s[i+5..i+5+end])?
+  i+=end+7
+ // The encoding applies to every byte, including any BOM.
+ xn.check_chars(s,ascii_only) else bad_xml
+ start=_validate_from(s,i,max_depth,none)?
  if start==0: return 0
- _validate_doctype(s,bom,start,max_depth)?
+ _validate_doctype(s,start,max_depth,standalone)?
 
-_validate_doctype(s str,bom,i,max_depth uint) uint!bad_xml:
- standalone=false
- if s.len-bom>5&&s[bom..bom+5]=="<?xml"&&xn.is_ws(s[bom+5]):
-  end=str.find(s[bom+5..],"?>") else bad_xml
-  standalone=xd.validate(s[bom+5..bom+5+end])?
+_validate_doctype(s str,i,max_depth uint,standalone bool) uint!bad_xml:
  use scope=xd.entities(s,standalone)
  start=xd.skip_doctype(s,i,&scope)?
  _=_validate_from(s,start,max_depth,&scope)?
@@ -239,9 +241,7 @@ Scanner.next() Tok!bad_xml uses alloc:
    body=s[ne..ne+end]
    if body.len > 0&&!xn.is_ws(body[0]): fail bad_xml
    pname=s[ns..ne]
-   if str.eq_ignore_ascii(pname,"xml"):
-    if start!=_bom_len(s)||pname!="xml"||body.len==0: fail bad_xml
-    _=xd.validate(body)?
+   if str.eq_ignore_ascii(pname,"xml")&&(start!=_bom_len(s)||pname!="xml"||body.len==0): fail bad_xml
    bs=xn.skip_ws(body,0)
    pos=ne+end+2
    return Tok{kind=TokKind.pi name=pname raw=s[start..pos] attrs=body[bs..]}
@@ -302,7 +302,7 @@ _decode_into(s str,out *Buf,norm_eol,attr bool)!bad_xml uses alloc:
  i=0;n=s.len
  while i < n:
   amp_off=0
-  if !xn.check_chars(s[i..],&amp_off) {out.truncate(saved);fail bad_xml}
+  if !xn.until_amp(s[i..],&amp_off) {out.truncate(saved);fail bad_xml}
   if amp_off==n-i:
    if norm_eol: xd.push_norm_chunk(s[i..],out,attr) else: out.push(s[i..])
    return

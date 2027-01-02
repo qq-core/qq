@@ -8,8 +8,6 @@ _is_alpha(c byte) bool: ('A'<=c<='Z')||('a'<=c<='z')
 
 _is_digit(c byte) bool: '0'<=c<='9'
 
-_is_enc_char(c byte) bool: _is_alpha(c)||_is_digit(c)||c in '.','_','-'
-
 _quoted(s str,pos *uint) str!bad_xml:
  if *pos>=s.len||!(s[*pos] in '\"','\''): fail bad_xml
  q=s[*pos];*pos=*pos+1;start=*pos
@@ -39,9 +37,10 @@ _eq(s str,pos *uint)!bad_xml:
  *pos=xn.skip_ws(s,i+1)
 
 /// Validates the body of an XML declaration after the `xml` target.
-/// Returns true for standalone="yes". The caller has removed `<?xml` and `?>`.
-pkg validate(body str) bool!bad_xml:
- standalone=false
+/// Returns whether the declaration requests standalone and whether the source must be ASCII.
+/// The caller has removed `<?xml` and `?>`.
+pkg validate(body str) (bool,bool)!bad_xml:
+ standalone=false;ascii_only=false
  if body.len==0||!xn.is_ws(body[0]): fail bad_xml
  i=xn.skip_ws(body,0)
  if !_word(body,i,"version"): fail bad_xml
@@ -57,8 +56,10 @@ pkg validate(body str) bool!bad_xml:
    else:
     i+=8;_eq(body,&i)?
     enc=_quoted(body,&i)?
-    if enc.len==0||!_is_alpha(enc[0]): fail bad_xml
-    for c in enc[1..]: if !_is_enc_char(c): fail bad_xml
+    if !str.eq_ignore_ascii(enc,"UTF-8"):
+     // Both encodings agree with UTF-8 on ASCII bytes.
+     if !str.eq_ignore_ascii(enc,"US-ASCII")&&!str.eq_ignore_ascii(enc,"ISO-8859-1"): fail bad_xml
+     ascii_only=true
     if i<body.len:
      if !xn.is_ws(body[i]): fail bad_xml
      i=xn.skip_ws(body,i)
@@ -72,7 +73,7 @@ pkg validate(body str) bool!bad_xml:
  if i<body.len&&!xn.is_ws(body[i]): fail bad_xml
  if i<body.len: i=xn.skip_ws(body,i)
  if i!=body.len: fail bad_xml
- standalone
+ (standalone,ascii_only)
 
 _is_pubid_char(c byte,q byte) bool:
  if c==q: return false

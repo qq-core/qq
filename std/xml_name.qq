@@ -99,18 +99,22 @@ pkg reference(s str,i uint) (uint,uint)!bad_xml:
  if i==start||i==s.len||!is_xml_char(cp): fail bad_xml
  (i+1,cp)
 
-pkg check_chars(s str,amp_at ?*uint=none) bool:
- if p=amp_at: *p=s.len
+pkg check_chars(s str,ascii_only bool=false) bool: _check_chars(s,ascii_only)
+pkg until_amp(s str,pos *uint) bool: _check_chars(s,pos)
+
+_check_chars<A>(s str,mode A) bool:
+ if A.kind=="ptr": *mode=s.len
  i=0;while i<s.len:
   while s.len-i>=8:
    w=ss.u64_at(s,i);m=(w|(w-0x2020_2020_2020_2020))&0x8080_8080_8080_8080
-   if p=amp_at {a=mh.swar_eq(w,0x2626_2626_2626_2626);if a!=0&&(m==0||ctz(a)<ctz(m)) {*p=i+(ctz(a)>>3);return true}}
+   if A.kind=="ptr" {a=mh.swar_eq(w,0x2626_2626_2626_2626);if a!=0&&(m==0||ctz(a)<ctz(m)) {*mode=i+(ctz(a)>>3);return true}}
    if m!=0 {i+=ctz(m)>>3;break}
    i+=8
   if i==s.len: return true
   c=s[i]
-  if p=amp_at {if c=='&' {*p=i;return true}}
+  if A.kind=="ptr" {if c=='&' {*mode=i;return true}}
   if c<0x80 {if !is_xml_ascii(c): return false;i++;continue}
+  if A.kind=="bool"&&mode: return false
   cp=unicode.next(s,&i) !badutf8: return false
   if !is_xml_char(cp ??0): return false
  true

@@ -31,6 +31,23 @@ test "XML declarations use the XML 1.0 grammar":
  ]
  for s in bad: assert(!_accepts(s))
 
+test "XML declarations must agree with the bytes the scanner borrows":
+ for doc in [
+  "\xef\xbb\xbf<?xml version='1.0' encoding='uTf-8'?><r>café</r>",
+  "<?xml version='1.0' encoding='Us-Ascii'?><r>&#233;</r>",
+  "<?xml version='1.0' encoding='ISO-8859-1' standalone='yes'?><!DOCTYPE r><r/>"
+ ]: assert(_accepts(doc))
+ for doc in [
+  "<?xml version='1.0' encoding='UTF-16'?><r/>",
+  "<?xml version='1.0' encoding='x-unknown'?><r/>",
+  "<?xml version='1.0' encoding='iso-8859-1'?><r>café</r>",
+  "<?xml version='1.0' encoding='US-ASCII'?><!DOCTYPE r><r a='é'/>",
+  "\xef\xbb\xbf<?xml version='1.0' encoding='ISO-8859-1'?><r/>"
+ ]:
+  sc=xml.scanner(doc)
+  _=sc.next() !bad_xml: continue
+  assert(false)
+
 test "XML 1.0 Fifth Edition name ranges apply to tags, attributes and PI targets":
  for cp in [0x370,0x37f,0x200c,0x2070,0x218f,0x2c00,0x3001,0xd7ff,0xf900,0xfdcf,0xfdf0,0xfffd,0x10000,0xeffff]:
   b=str.buf_new(); unicode.push(&b,cp)?; name=b.as_str()
