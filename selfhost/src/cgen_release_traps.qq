@@ -32,7 +32,7 @@ pkg declare(g *CGen,name str):
 
 // C11 split compilation includes the preamble in every translation unit.
 // Only the primary one owns the table and the cold reporter.
-pkg emit(g *CGen) uses alloc mem:
+pkg emit(g *CGen,framed bool) uses alloc mem:
  if g.traps.sites.len==0: return
  w(g,"#if defined(__GNUC__) || defined(__clang__)\n#define QQ_CHECK __attribute__((always_inline))\n")
  w(g,"#else\n#define QQ_CHECK\n#endif\n")
@@ -53,7 +53,7 @@ pkg emit(g *CGen) uses alloc mem:
   if heads[s.code]!=0: continue
   heads[s.code]=names.len+1
   last max=s.code
-  trap_table.header(s.code,&names)
+  trap_table.header(s.code,&names,framed)
   names.push_byte(0)
  reason_ty=if names.len<=256: "uint8_t" else: "uint16_t"
  for s in g.traps.sites:

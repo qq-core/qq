@@ -85,7 +85,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  raw_hdr = g.a.words.len; raw_fx = g.a.fixups.len; nf = sm.fns.len
  use fn_fxs = vec.with_cap<uint>(nf); use fn_fxe = vec.with_cap<uint>(nf)
  use fn_trs = vec.with_cap<uint>(nf); use fn_tre = vec.with_cap<uint>(nf); use fn_el = vec.with_cap<byte>(nf)
- g.a.bt.compact=compact;g.a.bt.symbols=debug
+ g.a.bt.compact=compact;g.a.bt.symbols=debug;g.a.bt.frame_traps=sm.frame_traps
  for fid..nf:
   if trace||compact: a64_trap.begin(&g,fid)
   if g.release && r.fn_live[fid]: g.a.align16()

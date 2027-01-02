@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Keep incomplete runs, unchecked artifacts and host substitutions out of the pass count."""
 import argparse
-from functools import partial
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
 from test_verify_receipts import verified_receipt
+import direct_trap_checks
 
 
 def reports(work):
@@ -108,6 +108,14 @@ def reports(work):
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     submit(1, last, b"  qq trap 0x01\n")
     if report.result()["clusters"] != {"incomplete test report": 1, "test failure": 1}:
+        raise AssertionError(report.gaps)
+
+    # A per-case detail has no pipe or individual exit status. Only the compiler's record explains a trap.
+    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    prefix = "x" * 4096
+    rows = [dict(one, ok=False, detail=prefix + "\x1eqq trap 0x01\n"), dict(two, detail="qq trap 0x05\n")]
+    submit(1, dict(blocked, cases=rows), b"\x1eQQ_FRAME_TRAPS\n\x1eqq trap 0x10\n")
+    if [gap["cluster"] for gap in report.gaps] != ["trap/0x01", "test failure"]:
         raise AssertionError(report.gaps)
 
     # A diagnostic can come from a child, the failed driver or a test name
@@ -414,80 +422,8 @@ def smoke(qq, work):
     if tracker.has_main(qq, source, os.environ):
         raise AssertionError
 
-    # Each child shares its output stream with all other children and the compiler.
-    source.write_text('const N=1test "legend": puts("error[verify-output]: bad branch at offset 0x4")\n'
-                      'test "works": assert(N==1)\n', encoding="utf-8")
     target = "x86_64-linux"
-    report = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    tracker.run_tests(report, target, "tests", [source], os.environ)
-    if report.counts[target + "/tests"] != {"total": 2, "passed": 2}:
-        raise AssertionError(report.result())
-    source.write_text(source.read_text(encoding="utf-8") + 'test "failed assertion": assert(false)\n'
-                      'test "out of bounds":\n a byte[2]=[1,2]\n print_u(a[args_len()+2] as uint)\n'
-                      'test "division":\n x=args_len()\n print_u(9/(x-x))\n', encoding="utf-8")
-    tracker.run_tests(report, target, "tests", [source], os.environ)
-    if report.result()["clusters"] != {"trap/0x01": 1, "trap/0x05": 1, "trap/0x10": 1}:
-        raise AssertionError(report.result())
-
-    if any(gap["detail"].count("qq trap") != 1 for gap in report.gaps):
-        raise AssertionError(report.gaps)
-    source.write_text('test "quoted":\n puts("error[verify-output]: bad branch")\n puts("' + "z" * 860 +
-                      '")\n puts("timeout")\n assert(false)\n'
-                      'test "message":\n eputs("not a qq trap 0x05")\n exit(7)\n'
-                      'test "sample":\n puts("error[verify-output]: sample")\n exit(7)\n', encoding="utf-8")
-    noisy = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    tracker.run_tests(noisy, target, "tests", [source], os.environ)
-    expected = {"trap/0x01": 1, "test failure": 2}
-    if noisy.result()["clusters"] != expected or "qq trap 0x01" not in noisy.gaps[0]["detail"]:
-        raise AssertionError(noisy.result())
-
-    # Quoted diagnostics and a non-trap exit must not outrank the real runtime trap.
-    loud = 'main() uses io:\n puts("error[verify-output]: sample")\n puts("timeout")\n'
-    code = loud + ' eputs("qq trap 0x05")\n assert(false)\n'
-    missing = loud + ' puts("qq trap 0x05")\n'
-    wrong_exit = loud + ' eputs("qq trap 0x05")\n exit(7)\n'
-    quoted = loud + ' eputs("qq trap 0x05")\n eputs("not a qq trap 0x05")\n exit(1)\n'
-    decimal = loud + ' eputs("qq trap 5")\n exit(1)\n'
-    carriage = loud + ' eputs("example\\rqq trap 0x05")\n exit(1)\n'
-    short_hex = loud + ' eputs("qq trap 0x5")\n exit(1)\n'
-    raw = loud + ' puts("\\x80")\n eputs("\\xff")\n assert(false)\n'
-    trailing = loud + ' eputs("qq trap 0x05 (bounds) at demo.qq:1 trailing")\n exit(1)\n'
-    loader = "qemu-aarch64: Could not open '/lib/ld-linux.so': No such file or directory"
-    example = loud + f' eputs("{loader}")\n exit(7)\n'
-    oracle = partial(tracker.direct_programs.exercise, source, target)
-    programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    for text in (code, missing, wrong_exit, quoted, short_hex, carriage):
-        source.write_text(text, encoding="utf-8")
-        tracker.run_binary(programs, target, "program", str(source), oracle, os.environ)
-    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 5}:
-        raise AssertionError(programs.result())
-    matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    fixtures = (
-        ("unexpected", "pass", code, "trap/0x01"),
-        ("wrong", "trap:0x05", code, "trap/0x01"),
-        ("matched", "trap:0x01", code, ""),
-        ("raw", "trap:0x01", raw, ""),
-        ("carriage", "trap:0x05", carriage, "safety runtime"),
-        ("short_hex", "trap:0x05", short_hex, "safety runtime"),
-        ("missing", "trap:0x05", missing, "safety runtime"),
-        ("quoted", "trap:0x05", quoted, "safety runtime"),
-        ("decimal", "trap:0x05", decimal, "safety runtime"),
-        ("trailing", "trap:0x05", trailing, "safety runtime"),
-        ("wrong_exit", "trap:0x05", wrong_exit, "trap exit status"),
-        ("exit", "pass", wrong_exit, "safety runtime"),
-        ("loader_example", "pass", example, "safety runtime"),
-    )
-    cases = [tracker.matrix.Case(name, "runtime", "run", want, text, tracker.matrix.ALL_RT_INTERP_PROFILES)
-             for name, want, text, _ in fixtures]
-    tracker.run_matrix(matrix, cases, os.environ, str(work))
-    expected = [(kind, name + suffix, cluster) for name, _, _, cluster in fixtures if cluster
-                for kind, suffix in (("interp", ""), (target, " / dev"), (target, " / --release"))]
-    if [(g["target"], g["name"], g["cluster"]) for g in matrix.gaps] != expected:
-        raise AssertionError(matrix.result())
-
-    trace = "qq trap 0x01 (assert)\r\n" + "  in f (demo (test).qq:3)\r\n" * 64 + "  ... (stack truncated)\r\n"
-    if tracker.matrix._parse_trap(trace) != 1 or tracker.matrix._parse_trap(trace + "example\n") is not None:
-        raise AssertionError("only a final stack trace explains a runtime trap")
+    direct_trap_checks.smoke(qq, work, source, target)
 
     # Filtering for "short" also selects "shorter". The first assertion
     # belongs only to the latter and cannot explain both failures.
@@ -549,6 +485,7 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
+        direct_trap_checks.protocol()
         reports(Path(tmp))
         artifacts(Path(tmp))
         profiles(Path(tmp))

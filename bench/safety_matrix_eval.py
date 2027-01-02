@@ -19,16 +19,19 @@ else:
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Only the final diagnostic can explain the exit. A program may quote earlier traps.
+# A compiler that acknowledges framing separates runtime diagnostics even after partial lines.
+# Older compilers only supply text. A quotation on a line of its own can look identical.
+FRAME_ACK = re.compile(r"^\x1eQQ_FRAME_TRAPS\r?\n", re.MULTILINE)
 TRAP_RE = re.compile(
-    r"(?:^qq trap (0x[0-9a-fA-F]{1,2}|[1-9][0-9]{0,2}(?= \())"
+    r"(\x1e|^)(?:qq trap (0x[0-9a-fA-F]{1,2}|[1-9][0-9]{0,2}(?= \())"
     r"(?: \([a-z0-9_]+\)(?: at [^\r\n]+:[0-9]+)?"
     r"(?:\r?\n  (?:index [0-9]+ >= len|lo [0-9]+ > hi|hi [0-9]+ > len) [0-9]+)?"
     # A name or path can contain parentheses. Check the separator without splitting each frame.
     r"(?:\r?\n  in (?=[^\r\n]+ \()[^\r\n]+(?::[0-9]+|\(<unknown>)\))*"
     r"(?:\r?\n  \.\.\. \(stack truncated\))?)?"
-    r"|^qqc \[[^]\r\n]+\]: trapped with code (0x[0-9a-fA-F]{2})"
-    r"|\x1eQQ_TRAP ([1-9][0-9]{0,2}))(?:\r?\n)?\Z",
+    r"|qqc \[interp\]: trapped with code (0x[0-9a-fA-F]{2})"
+    r"|qq trap (0x[0-9a-fA-F]{8})"
+    r"|QQ_TRAP ([1-9][0-9]{0,2}))(?:\r?\n)?\Z",
     re.MULTILINE,
 )
 DIAG_RE = re.compile(r"\b(E\d{3})\b")
@@ -51,19 +54,46 @@ def _fmt_rc(rc: int) -> str:
     return f"rc={rc}"
 
 
-def _parse_trap(stderr: str, *, profile: str = "") -> Optional[int]:
-    match = TRAP_RE.search(stderr)
+def runtime_env(env, *, driver=False):
+    # Test drivers already use --no-cache. Their children must be able to exercise private caches.
+    result = dict(env, QQ_FRAME_TRAPS="1")
+    if not driver:
+        result["QQ_NO_CACHE"] = "1"
+    return result
+
+
+def runtime_stderr(raw):
+    text = raw.decode(errors="replace") if isinstance(raw, bytes) else raw
+    diagnostic, count = FRAME_ACK.subn("", text, count=1)
+    return diagnostic, bool(count)
+
+
+def _parse_trap(stderr: str, *, profile: str = "", status: int | None = None, framed: bool = False) -> Optional[int]:
+    if framed:
+        # A quoted path or frame may run straight into the final record.
+        start = stderr.rfind("\x1e")
+        match = TRAP_RE.fullmatch(stderr, start) if start >= 0 else None
+    else:
+        match = TRAP_RE.search(stderr)
     if not match:
         return None
-    # Only the C backend emits unpadded hex. Decimal codes and qqc reports belong to the interpreter.
-    code = match[1] or ""
-    if profile == "direct" and not re.fullmatch(r"0x[0-9a-fA-F]{2}", code):
+    marker, code, seed, wasi, report = match.groups()
+    # Only an acknowledged compiler can prefix a human diagnostic with a separator.
+    if bool(marker) != (framed or report is not None):
         return None
-    if profile == "interp" and not (code.isdecimal() or match[0].startswith("qqc [interp]:")):
+    if report:
+        # A machine report encodes the low six code bits in the exit status.
+        trap = int(report)
+        return trap if status in (None, 128 + (trap & 63)) else None
+    if status not in (None, 1):
         return None
-    if profile == "native" and not code.startswith("0x"):
-        return None
-    return int(code or match[2] or match[3], 0)
+    if wasi:
+        return int(wasi, 16) if profile in ("", "wasm32-wasi") else None
+    if seed or code.isdecimal():
+        return int(seed or code, 0) if profile in ("", "interp") else None
+    if profile in ("", "native") or (profile == "direct" and len(code) == 4):
+        return int(code, 16)
+    return None
 
 
 def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT, *,
@@ -193,6 +223,8 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
     failures: list[str] = []
     details: list[str] = []
     ran = 0
+    # Interpreter and standalone fixtures must see the same settings.
+    env = runtime_env(env)
     for orig_pname, orig_flags in case.profiles:
         # An explicit direct target must never switch to the host profile or lose an extern case.
         resolved = ((orig_pname, orig_flags, runner_override) if runner_override is not None
@@ -206,18 +238,20 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
             profile = "interp"
             try:
                 rp = _run_cmd([qq_bin, "run", *flags, src], env, timeout=15.0, cwd=out_dir, runtime=True)
+                diagnostic, framed = runtime_stderr(rp.stderr)
             except subprocess.TimeoutExpired:
                 failures.append("interp:r-timeout")
                 details.append("[interp] run timeout")
                 continue
         else:
-            profile = "native" if flags[:2] == ("-t", "native") else "direct"
+            profile = flags[1] if flags[:2] in (("-t", "native"), ("-t", "wasm32-wasi")) else "direct"
             out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
             verify = runner_override is not None and "--verify-output" in flags
             proof = ["--receipt", "-"] if verify else []
             bcmd = [qq_bin, "build", *flags, *proof, "-o", out_bin, src]
             try:
                 bp = _run_cmd(bcmd, env, cwd=out_dir if case.clear_qq_std else ROOT)
+                _, framed = runtime_stderr(bp.stderr)
             except subprocess.TimeoutExpired:
                 failures.append(f"{pname}:b-timeout")
                 details.append(f"[{pname}] build timeout")
@@ -239,6 +273,7 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                         details.append(f"[{pname}] invalid build receipt: {e}")
                         continue
                 rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir, runtime=True)
+                diagnostic = rp.stderr
             except subprocess.TimeoutExpired:
                 failures.append(f"{pname}:r-timeout")
                 details.append(f"[{pname}] run timeout")
@@ -249,8 +284,8 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 except OSError:
                     pass
 
-        rout = (rp.stdout + "\n" + rp.stderr).strip()
-        tc = _parse_trap(rp.stderr, profile=profile) if rp.returncode == 1 else None
+        rout = (rp.stdout + "\n" + diagnostic).strip()
+        tc = _parse_trap(diagnostic, profile=profile, status=rp.returncode, framed=framed)
         if want_trap is None:
             if rp.returncode != 0:
                 tag = f"trap:0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
@@ -260,7 +295,7 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
             if rp.returncode == 0:
                 failures.append(f"{pname}:exit0")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got exit 0:\n{rout}")
-            elif rp.returncode != 1:
+            elif rp.returncode != 1 and tc is None:
                 tag = _fmt_rc(rp.returncode)
                 failures.append(f"{pname}:trap-exit({tag})")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x} with exit 1, got {tag}:\n{rout}")

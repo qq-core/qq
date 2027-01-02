@@ -18,8 +18,19 @@ pkg append_clean(b *Buf,name str) uses alloc:
   start=i
  b.push(name[start..])
 
-pkg header(code uint,b *Buf) uses alloc:
- b.push(f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)}) at ")
+// Acknowledge only uncached builds. Older compilers use unframed diagnostics.
+pkg request_frames(no_cache bool) bool uses io:
+ if os.env_or("QQ_FRAME_TRAPS","")!="1"||!check_cache.disabled(no_cache): return false
+ io.eprintln("\x1eQQ_FRAME_TRAPS")
+ true
+
+// Program output can end mid-line.
+pkg prefix(framed bool) str: if framed: "\x1eqq trap " else: "qq trap "
+
+pkg oom(framed bool) str: if framed: "\x1eqq trap 0x12\n" else: "qq trap 0x12\n"
+
+pkg header(code uint,b *Buf,framed bool) uses alloc:
+ b.push(f"{prefix(framed)}0x{code:02x} ({diff_trace.trap_name(code)}) at ")
 
 pkg struct Options:
  trace,strip,profile,x64_opt_reuse bool
@@ -84,7 +95,7 @@ pkg Table.record(sm const *tys.Sema,ro *Buf,id,pc uint) uint uses alloc:
  if p=text.get(k): prefix=p
  else:
   tmp.clear()
-  header(k & 255,&tmp)
+  header(k & 255,&tmp,sm.frame_traps)
   labels.write(sm,k>>8,&tmp)
   tmp.push_byte(':')
   _align(ro)

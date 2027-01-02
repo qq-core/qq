@@ -22,14 +22,14 @@ if __package__:
     from .cases import Case
     from .direct_host import matches_target, unique_fields, verified_artifact
     from .safety_cfg_cutover import ROOT, fixture_cases
-    from .safety_matrix import _host_profile, _parse_trap
+    from .safety_matrix_eval import _host_profile, _parse_trap, runtime_env, runtime_stderr
     from .scfg_cutover_evidence import runtime_manifest, sdk_digest, sdk_identity
     from .scfg_cutover_report import GateError, check_report
 else:
     from cases import Case
     from direct_host import matches_target, unique_fields, verified_artifact
     from safety_cfg_cutover import ROOT, fixture_cases
-    from safety_matrix import _host_profile, _parse_trap
+    from safety_matrix_eval import _host_profile, _parse_trap, runtime_env, runtime_stderr
     from scfg_cutover_evidence import runtime_manifest, sdk_digest, sdk_identity
     from scfg_cutover_report import GateError, check_report
 
@@ -146,15 +146,18 @@ def run_mode(row, profile, binary, case, work, sdk, cutover, timeout):
     cache.mkdir()
     temp.mkdir()
     env = dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1", QQ_CACHE_DIR=str(cache), TMPDIR=str(temp))
+    env = runtime_env(env)
     if profile.target == "interp":
         step, result = invoke(row, "run", [binary, "run", *mode, *profile.flags, source], directory, env, timeout)
         step["checker"], stderr = codegen_receipt(result.stderr, profile.stage, cutover)
+        diagnostic, framed = runtime_stderr(stderr)
     else:
         artifact = work / "program"
         verify = "--verify-output" in profile.flags
         proof = ["--receipt", "-"] if verify else []
         cmd = [binary, "build", *mode, *profile.flags, *proof, "-o", artifact, source]
         step, result = invoke(row, "build", cmd, directory, env, timeout)
+        _, framed = runtime_stderr(result.stderr)
         try:
             step["checker"], _ = codegen_receipt(result.stderr, profile.stage, cutover,
                                                  validate=result.returncode == 0)
@@ -174,7 +177,9 @@ def run_mode(row, profile, binary, case, work, sdk, cutover, timeout):
         require(digest(artifact) == step["artifact_sha256"], "artifact changed during execution")
         artifact.unlink()
         stderr = result.stderr
-    trap = _parse_trap(decode(stderr))
+        diagnostic = decode(stderr)
+    kind = profile.target if profile.target in ("native", "interp", "wasm32-wasi") else "direct"
+    trap = _parse_trap(diagnostic, profile=kind, status=result.returncode, framed=framed)
     want = int(case.expected.split(":", 1)[1], 0) if case.expected.startswith("trap:") else None
     row["outcome"] = {"exit": result.returncode, "trap": trap,
                       "stdout_sha256": hashlib.sha256(normalize_output(result.stdout, work)).hexdigest(),

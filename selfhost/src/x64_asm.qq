@@ -50,7 +50,7 @@ struct Asm:
  tmp_code Buf
  noff, lv_in, lv_out, lv_rd, lv_wr Vec<uint>
  disps Vec<int>
- is_tgt Vec<byte>;need_lock_range,need_udp bool
+ is_tgt Vec<byte>;need_lock_range,need_udp,frame_traps bool
 
 asm_new() Asm uses alloc:
  Asm{code=str.buf_with_cap(4096) fixes=vec.with_cap<Fix>(512) last_patch=0xffffffffffffffff overflow=false in_fn=false fn_raw_rbp=false fn_p=0 fn_nres=0 fn_sf=0 rec_end=0 ins=vec.with_cap<XInsn>(256) tmp_code=str.buf_with_cap(1024) noff=vec.with_cap<uint>(256) lv_in=vec.with_cap<uint>(256) lv_out=vec.with_cap<uint>(256) lv_rd=vec.with_cap<uint>(256) lv_wr=vec.with_cap<uint>(256) disps=vec.with_cap<int>(128) is_tgt=vec.with_cap<byte>(256)}

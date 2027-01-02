@@ -241,6 +241,7 @@ set_err(g *RGen, msg str) { if g.err.len == 0: g.err = msg }
 is_addr(g *RGen, eid uint) bool { ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.sm.einfo[eid]; if k == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty { return is_addr(g, ex.b) }; !(ei.rk == RK_CONST_STR || (ei.rk == RK_CAPTURE && ei.r2 != 0)) && (k == EK_IDENT || k == EK_FIELD || (k == EK_INDEX && !ex.flag) || k == EK_DEREF) }
 
 layout_module(g *RGen, r *reach.Reach) bool uses alloc:
+ g.a.bt.frame_traps=g.sm.frame_traps
  bk_packed.collect(g.sm,&g.packed_refs)
  goff=if g.a.rv64&&!g.is_raw: 8 else: 0;need_init=false // RV64 Linux reserves the first word for page reuse.
  for gi..g.sm.globals.len:

@@ -14,7 +14,7 @@ struct Site: fid, file, line, code, detail uint
 
 pkg struct Debug:
  arg_ranges eh_frame.ArgRanges
- active,compact,bare,has_trap,bounds,symbols,oom bool
+ active,compact,bare,has_trap,bounds,symbols,oom,frame_traps bool
  here SourceLoc
  fid, fmt uint
  sites Vec<Site>
@@ -102,9 +102,9 @@ _text(ro, b *Buf) uint uses alloc:
  _align(ro)
  off = ro.len; put32(ro, b.len); ro.push(b.as_str()); off
 
-_header(s Site, ro, b *Buf) uint uses alloc:
+_header(s Site,ro,b *Buf,framed bool) uint uses alloc:
  b.clear()
- b.push(f"qq trap 0x{s.code:02x} ({diff_trace.trap_name(s.code)})\n")
+ b.push(f"{trap_table.prefix(framed)}0x{s.code:02x} ({diff_trace.trap_name(s.code)})\n")
  if s.detail == INDEX: b.push("  index ")
  elif s.detail == LO: b.push("  lo ")
  elif s.detail == HI: b.push("  hi ")
@@ -208,7 +208,7 @@ pkg emit_runtime(g *RGen) uses alloc:
   if fx.kind != SITE: continue
   s = g.a.bt.sites[fx.a]
   key = s.code * 4 + s.detail
-  if s.code != 0 && headers[key] == 0: headers[key] = 1 + _header(s, &g.ro, &b)
+  if s.code!=0&&headers[key]==0: headers[key]=1+_header(s,&g.ro,&b,g.sm.frame_traps)
   put32(&records, fx.idx * 4)
   put32(&records, if s.code != 0: headers[key] - 1 else: 0)
   put32(&records, _frame(g, s, &b)); put32(&records, s.detail)

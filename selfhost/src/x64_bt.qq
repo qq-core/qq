@@ -67,9 +67,9 @@ _prefix(g *XGen,s Site,names *Vec<uint>,b *Buf) uint uses alloc:
  if cache: names[s.fid]=off
  off
 
-_header(s Site,b,ro *Buf) uint uses alloc:
+_header(s Site,b,ro *Buf,framed bool) uint uses alloc:
  b.clear()
- b.push(f"qq trap 0x{s.code:02x} ({diff_trace.trap_name(s.code)})\n")
+ b.push(f"{trap_table.prefix(framed)}0x{s.code:02x} ({diff_trace.trap_name(s.code)})\n")
  if s.detail==INDEX: b.push("  index ")
  elif s.detail==LO: b.push("  lo ")
  elif s.detail==HI: b.push("  hi ")
@@ -82,7 +82,7 @@ _record(g *XGen,site Site,names,headers *Vec<uint>,b,rec *Buf) uint uses alloc:
  s=site
  if s.code!=0:
   key=s.code * 4+s.detail
-  if headers[key]==0: headers[key]=_header(s,b,&g.ro)
+  if headers[key]==0: headers[key]=_header(s,b,&g.ro,g.sm.frame_traps)
   rec.push_byte(s.detail as byte)
   a64_asm.put32(rec,headers[key])
  while true:
@@ -218,7 +218,7 @@ _write_text(a *Asm,writer uint) uses alloc:
 
 _oom_stub(a *Asm,ro *Buf) uint uses alloc:
  lea_ro(a,RSI,ro.len)
- msg="qq trap 0x12 (oom)\n"
+ msg=if a.frame_traps: "\x1eqq trap 0x12 (oom)\n" else: "qq trap 0x12 (oom)\n"
  a64_asm.put32(ro,msg.len)
  ro.push(msg)
  a.jmp_rel32()
@@ -337,7 +337,7 @@ _handler(a *Asm,ro *Buf,table,count,fmt,writer uint,bounds,bridges bool,oom_jmp 
  if oom_jmp!=0:
   a.test_(R13,R13)
   printed=a.jcc_rel32(CC_E)
-  _literal(a,ro,writer,"qq trap 0x12\n")
+  _literal(a,ro,writer,trap_table.oom(a.frame_traps))
   a.patch_here(printed)
  a.mov_ri64(RDI,1)
  sys(a,SYS_EXIT_GROUP)

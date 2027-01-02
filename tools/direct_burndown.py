@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 from direct_host import MissingDependency, direct_runner, verified_artifact, wine_drive
 import safety_matrix as matrix
+from safety_matrix_eval import runtime_env, runtime_stderr
 if __package__:
     from .direct_apps import APPS, for_target
     from .direct_discovery import declared_tests, has_main, inventory, isolation_filter
@@ -64,9 +65,8 @@ def classify(error, default):
     return "timeout" if "timed out" in detail.lower() else default
 
 
-def case_failure(detail, verified):
-    # A verified driver shares stderr with programs that can print example diagnostics.
-    return runtime_diagnostic(detail, "test failure") if verified else classify(detail, "build")
+def case_failure(detail, verified, framed):
+    return runtime_diagnostic(detail, "test failure", framed=framed) if verified else classify(detail, "build")
 
 
 def isolate(run_driver, cmd, path, name, needle, cluster, detail, target, release, verified):
@@ -92,11 +92,12 @@ def isolate(run_driver, cmd, path, name, needle, cluster, detail, target, releas
         return together("", "passed")
     if rows[0].get("skipped"):
         return together("skipped in isolation", "Skipped")
-    raw = rows[0].get("detail") or p.stderr.decode(errors="replace")
+    raw, framed = runtime_stderr(p.stderr)
+    raw = rows[0].get("detail") or raw
     reason = rows[0].get("detail") or raw.strip()
     if not reason or (not verified and (built or reason != detail)):
         return together("test failure", reason or "Failed without a diagnostic")
-    return case_failure(raw, built), reason
+    return case_failure(raw, built, framed), reason
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
@@ -104,9 +105,9 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         # --no-cache covers the driver. Compiler tests exercise cache publication
         # themselves and need an empty private directory on every replay.
         with artifact_directory() if suite == "compiler-tests" else nullcontext() as cache:
-            settings = child
+            settings = runtime_env(child, driver=True)
             if cache:
-                settings = dict(child, QQ_CACHE_DIR="Z:" + cache if wine_driver else cache)
+                settings["QQ_CACHE_DIR"] = "Z:" + cache if wine_driver else cache
             return subprocess.run(cmd, env=settings, cwd=cwd, capture_output=True, timeout=120)
 
     entries = {}
@@ -130,8 +131,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         except (OSError, subprocess.TimeoutExpired) as e:
             driver_error(report, target, suite, label, expected, str(e), classify(e, "driver"))
             continue
-        # Stripping spaces can turn printed examples into exact trap diagnostics.
-        raw = p.stderr.decode(errors="replace")
+        raw, framed = runtime_stderr(p.stderr)
         stderr = raw.strip()
         try:
             cases, verified, entry = parse_tests(p, path, target, report.release)
@@ -163,7 +163,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name, "skipped", stderr)
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
-                cluster = case_failure(case.get("detail") or raw, verified)
+                cluster = case_failure(case.get("detail") or raw, verified, framed)
                 # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
                     needle = isolation_filter(titles, case["name"], os.name == "nt" or bool(wine_driver))
@@ -188,7 +188,7 @@ def build(report, target, suite, source, folder, child):
     cmd = [report.compiler, "build", "-t", target, "--verify-output", *report.flags, "--receipt", "-",
            "-o", binary, source]
     try:
-        p = subprocess.run(cmd, cwd=ROOT, env=child, capture_output=True, timeout=180)
+        p = subprocess.run(cmd, cwd=ROOT, env=runtime_env(child), capture_output=True, timeout=180)
         if p.returncode or VERIFY.encode() in p.stderr:
             raise ValueError(f"exit {p.returncode}\n{p.stderr.decode(errors='replace')}")
         verified_artifact(p.stdout, binary, target, report.release)
@@ -196,7 +196,7 @@ def build(report, target, suite, source, folder, child):
         report.record(target, suite, source, classify(e, "build"), str(e))
         return None
     report.record(target, suite, source)
-    return binary
+    return binary, runtime_stderr(p.stderr)[1]
 
 
 @contextmanager
@@ -225,7 +225,7 @@ def run_binary(report, target, family, source, oracle, child, *, emulated=False)
     drive = report.drive if target == WINDOWS else None
     with artifact_directory(drive) as work:
         folder = Path(work)
-        binary = build(report, target, family + " builds", source, folder, child)
+        binary, framed = build(report, target, family + " builds", source, folder, child) or (None, False)
         runner = () if emulated else report.targets[target]
         if oracle is None:
             return
@@ -240,7 +240,7 @@ def run_binary(report, target, family, source, oracle, child, *, emulated=False)
             report.record(target, "execution", e.name, "missing dependency", str(e))
         except (AssertionError, HTTPException, OSError, KeyError, TypeError, ValueError, RuntimeError,
                 subprocess.SubprocessError, zlib.error) as e:
-            report.record(target, runs, source, runtime_failure(e, source), repr(e))
+            report.record(target, runs, source, runtime_failure(e, source, framed=framed), repr(e))
         else:
             report.record(target, runs, source)
 
@@ -412,7 +412,8 @@ def sweep(args, report, sources):
             cwd = Path(work)
             driver, settings = None, child
             if hosted:
-                driver = build(report, target, "selfhost" if selfhost else "test compiler", MAIN, cwd, child)
+                suite = "selfhost" if selfhost else "test compiler"
+                driver, _ = build(report, target, suite, MAIN, cwd, child) or (None, False)
                 selfhost = False
                 if driver:
                     report.driver_hashes[target] = hashlib.sha256(driver.read_bytes()).hexdigest()

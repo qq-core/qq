@@ -351,6 +351,9 @@ fn load_entry(
                 1
             })?;
     }
+    if crate::backend::frame_traps() {
+        eprintln!("\x1eQQ_FRAME_TRAPS");
+    }
     Ok((f, files, mir, entry, tm))
 }
 

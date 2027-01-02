@@ -142,7 +142,7 @@ emit_raw_entry(a *Asm, entry, sret_sz uint) uint uses alloc:
 // Only used codes need messages. Keep the error path off the user stack.
 _trap_stub(a *Asm, ro *Buf, handler, code uint) uint:
  p = a.pos(); off = ro.len
- ro.push(f"qq trap 0x{code:02x}\n")
+ ro.push(f"{trap_table.prefix(a.bt.frame_traps)}0x{code:02x}\n")
  emit_ro_addr(a, A1, off); a.li(A2, ro.len - off)
  a.j_pos(handler); p
 

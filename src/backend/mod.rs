@@ -8,6 +8,12 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+// Keep the private runtime check protocol out of ordinary builds and caches.
+pub(crate) fn frame_traps() -> bool {
+    std::env::var("QQ_FRAME_TRAPS").as_deref() == Ok("1")
+        && std::env::var("QQ_NO_CACHE").is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     /// C11 emitted to `clang -O{opt}` (fastest LLVM-optimized native executable, cross-platform).

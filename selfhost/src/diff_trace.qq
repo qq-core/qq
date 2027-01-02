@@ -193,7 +193,7 @@ format_fail(sm const *Sema, r const *interp.RunRes, b *Buf, with_location bool=t
 
 print_trap(sm const *Sema, r const *interp.RunRes) uses alloc io:
  use b = str.buf_with_cap(256)
- b.push("qq trap "); b.push_u64(r.code)
+ b.push(trap_table.prefix(sm.frame_traps));b.push_u64(r.code)
  b.push(" ("); b.push(trap_name(r.code)); b.push_byte(')')
  if r.fail_fn != NO && r.fail_line > 0 { b.push(" at "); push_loc(sm, r.fail_fn, r.fail_line, &b) }
  b.push_byte('\n')
@@ -203,16 +203,20 @@ print_trap(sm const *Sema, r const *interp.RunRes) uses alloc io:
  if r.bt_trunc: b.push("  ... (stack truncated)\n")
  io.eprint(b.as_str())
 
+_push_label(sm const *Sema,s str,b *Buf) uses alloc:
+ if sm.frame_traps: trap_table.append_clean(b,s)
+ else: b.push(s)
+
 push_fn_name(sm const *Sema, fid uint, b *Buf) uses alloc:
  if fid >= sm.fns.len { b.push("<unknown>"); return }
  f = &sm.fns[fid]
- if f.is_test { b.push("test \""); b.push(f.name); b.push_byte('"'); return }
+ if f.is_test {b.push("test \"");_push_label(sm,f.name,b);b.push_byte('"');return}
  if f.recv != NO { b.push(sm.recv_name(f.recv)); b.push_byte('.') }
  b.push(f.name)
 
 push_loc(sm const *Sema, fid, line uint, b *Buf) uses alloc:
  if fid < sm.fns.len && sm.fns[fid].file < sm.ctx.files.len:
-  b.push(sm.ctx.files[sm.fns[fid].file].path)
+  _push_label(sm,sm.ctx.files[sm.fns[fid].file].path,b)
  else: b.push("<unknown>")
  b.push_byte(':'); b.push_u64(line)
 

@@ -13,7 +13,7 @@ struct Location: fid, file, line, parent uint
 struct Check: where Location, kind, left, right uint
 
 pkg struct Debug:
- active,compact,bare,bounds,symbols,oom bool
+ active,compact,bare,bounds,symbols,oom,frame_traps bool
  here Location
  leaves elf64.Leaves
  heap a64_cfi.Heap
@@ -118,10 +118,10 @@ _align(ro *Buf) uses alloc:
 _text(ro *Buf, text str) uses alloc:
  put32(ro, text.len); ro.push(text); _align(ro)
 
-_header(ro *Buf, key uint) uint uses alloc:
+_header(ro *Buf,key uint,framed bool) uint uses alloc:
  off = ro.len; code = key >> 2; kind = key & 3
  tail = if kind == INDEX: "  index " elif kind == LO: "  lo " elif kind == HI: "  hi " else: ""
- _text(ro, f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)})\n{tail}")
+ _text(ro,f"{trap_table.prefix(framed)}0x{code:02x} ({diff_trace.trap_name(code)})\n{tail}")
  off
 
 pkg note_adapter_call(a *Asm,stride uint) uses alloc:
@@ -249,7 +249,7 @@ _handler(a *Asm,ro *Buf,table,fmt,wr,lookup,text_base uint) uint uses alloc:
  if a.bt.oom:
   // Runtime helpers without a source record keep the compact diagnostic.
   a.cmp_imm(24,interp_rt.BT_MAX);printed=a.reserve()
-  _literal(a,ro,"qq trap 0x12\n",wr)
+  _literal(a,ro,trap_table.oom(a.bt.frame_traps),wr)
   a.patch_cc_here(printed,CC_NE)
  a.movz(0, 1, 0); svc(a, SYS_EXIT_GROUP); a.brk(0)
  p
@@ -266,7 +266,7 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
   if pc <= last || pc > 0xffffffff: g.a.overflow = true
   last = pc
   key = fx.b & 255
-  if key != 0 && headers[key] == 0: headers[key] = _header(&g.ro, key)
+  if key!=0&&headers[key]==0: headers[key]=_header(&g.ro,key,g.sm.frame_traps)
   put32(&records, pc); put32(&records, headers[key])
   put32(&records, _frames(g, fx.a, &b))
   put32(&records, (fx.b >> 8) | (key & 3))

@@ -208,9 +208,9 @@ _write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,feature
  ok = write_file_out(js_p, js.as_str(), false)
  if !ok { _ = remove_file(js_p); return "" }
  js_p
-
-_can_emit(sm *tys.Sema) bool uses alloc mem io:
+_can_emit(sm *tys.Sema,no_cache bool=false) bool uses alloc mem io:
  if sm.ctx.errs!=0: return false
+ sm.frame_traps=trap_table.request_frames(no_cache)
  if issue=err_runtime.prepare_issue(sm):
   if !sm.ctx.quiet: io.eprintln(f"qq: {issue}")
   return false
@@ -381,7 +381,7 @@ _cmd_test(st,n uint,cmd str) int:
    continue
   sm = chk.check_ex(&ctx, fl.warn_leaks, fl.freestanding, fl.has_sl, fl.stack_limit)
   if shared&&!cli_test_cases.can_share(&sm,group): continue
-  if !_can_emit(&sm):
+  if !_can_emit(&sm,fl.no_cache):
    if shared: continue
    total++;failed++;cli_test_cases.error(&fl,&jb,&jcnt,fpath,if ctx.errs>0: "check" else: "compile")
    continue

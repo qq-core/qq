@@ -78,7 +78,7 @@ pkg prepare(g *WGen):
 pkg prepare_errors(g *WGen):
  if g.has_trap||g.sm.fns[g.sm.main_fn].fallible:
   _need(g,W_WRITE)
-  trap=RODATA_BASE+intern_ro(g,"qq trap 0x")
+  trap=RODATA_BASE+intern_ro(g,_trap_label(g))
   err=RODATA_BASE+intern_ro(g,"qq error 0x")
   g.wasi.trap_msg=trap;g.wasi.error_msg=err
   f=g.sm.fns[g.sm.main_fn]
@@ -149,9 +149,11 @@ pkg exit_code(g *WGen,b *Buf,code uint):
 pkg message(g *WGen,b *Buf,off,len uint):
  i32c(b,2);i32c_u(b,off);i32c_u(b,len);call(b,g.wasi.write_all)
 
+_trap_label(g const *WGen) str: if g.sm.frame_traps: "\x1eqq trap 0x" else: "qq trap 0x"
+
 _emit_trap(g *WGen,sec *Buf):
  b=str.buf_with_cap(48);op(&b,0)
- message(g,&b,g.wasi.trap_msg,10)
+ message(g,&b,g.wasi.trap_msg,_trap_label(g).len)
  lget(&b,0);call(&b,g.wasi.print_hex)
  exit_code(g,&b,1);op(&b,END);put_body(sec,&b);b.close()
 

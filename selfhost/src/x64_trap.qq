@@ -1,14 +1,14 @@
 /// One branch target per used trap code. Passing checks need no argument setup.
 import x64_asm.*
 
-MSG_LEN=13 // "qq trap 0x06\n"
+pkg message_len(a const *Asm) uint: trap_table.prefix(a.frame_traps).len+5
 _OOM=0x12
 
 _stub(a *Asm,ro *Buf,handler,dst,code uint) uint uses alloc:
  p=a.pos()
  x64_rt_linux.lea_ro(a,dst,ro.len)
  a.jmp_pos(handler)
- ro.push(f"qq trap 0x{code:02x}\n")
+ ro.push(f"{trap_table.prefix(a.frame_traps)}0x{code:02x}\n")
  p
 
 // Fixups carry the code through function folding. Only then replace it with a target.
@@ -34,7 +34,7 @@ windows(a *Asm,ro *Buf,imps,ws *Vec<str>,writer uint,allocates bool) uint uses a
  x64_rt_win.k32(a,imps,"GetStdHandle")
  a.mov_rr(RCX,RAX)
  a.mov_rr(RDX,RBX)
- a.mov_ri64(R8,MSG_LEN)
+ a.mov_ri64(R8,message_len(a))
  a.call_pos(writer)
  a.mov_ri64(RCX,1);x64_win_net.finish(a,imps,ws)
  link(a,ro,p,RBX,allocates)

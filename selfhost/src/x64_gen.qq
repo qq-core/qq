@@ -50,7 +50,6 @@ pin_tmp(g *XGen) { if g.tcur > g.tpin: g.tpin = g.tcur }
 reset_tmp(g *XGen, m uint) { g.tcur = if m < g.tpin: g.tpin else: m }
 set_err(g *XGen, msg str) { if g.err.len == 0: g.err = msg }
 _err_out(msg str) X64Out: X64Out{ok=false err=msg data=str.buf_new()}
-
 _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false) XGen:
  g = XGen{
   sites=vec.new<x64_bt.Site>() extern_types=ffi_ty.empty_types()
@@ -65,8 +64,7 @@ _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false)
   clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() optimizer=mod_cache_x64_opt.empty()
   brks=vec.new<uint>() cnts=vec.new<uint>() brs=vec.with_cap<uint>(32) ret_jmps=vec.with_cap<uint>(16) elid=vec.new<bool>() con=verify_contract.con_elid_new()
  }
- g.ro.push_byte(0); g
-
+ g.a.frame_traps=sm.frame_traps;g.ro.push_byte(0);g
 _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  _emit_reach_body(g,entry,is_test,mir)
  if g.is_raw||g.err.len!=0: return

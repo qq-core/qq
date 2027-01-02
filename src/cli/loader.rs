@@ -471,6 +471,9 @@ pub fn finish_run(mir: &MirProgram, res: &RunResult, label: &str) -> i32 {
     if let Some(code) = res.trapped {
         let mut stderr = std::io::stderr().lock();
         if code == crate::interp::TRAP_EXTERN_CALL { let _ = writeln!(stderr, "qqc run: C extern calls require -t native"); return 2; }
+        if crate::backend::frame_traps() {
+            let _ = stderr.write_all(b"\x1e");
+        }
         let _ = writeln!(stderr,"qqc [{label}]: trapped with code 0x{code:02x}");
         return 1;
     }

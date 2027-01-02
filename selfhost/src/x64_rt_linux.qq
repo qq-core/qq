@@ -275,7 +275,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
 
 _emit_trap(a *Asm,ro *Buf,allocates bool) uint uses alloc:
  p=a.pos()
- a.mov_ri64(RDI,2); a.mov_ri64(RDX,x64_trap.MSG_LEN); sys(a,SYS_WRITE)
+ a.mov_ri64(RDI,2);a.mov_ri64(RDX,x64_trap.message_len(a));sys(a,SYS_WRITE)
  a.mov_ri64(RDI,1); sys(a,SYS_EXIT_GROUP); a.ud2()
  x64_trap.link(a,ro,p,RSI,allocates)
 

@@ -364,6 +364,14 @@ fn emit_preamble(
     } else {
         "QQ_COLD static _Noreturn void qq_trap(uint32_t c) { fflush(stdout); fprintf(stderr, \"qq trap 0x%x\\n\", c); exit(1); }\n"
     };
+    // Keep the selected runtime, including frame declarations in debug builds.
+    let framed;
+    let trap_code = if u.has_trap && !report_mode && super::frame_traps() {
+        framed = trap_code.replacen("qq trap ", r"\036qq trap ", 1);
+        framed.as_str()
+    } else {
+        trap_code
+    };
     let core = [
         (u.fallible, "typedef struct { uint64_t v; uint32_t e; } qq_res;\n"),
         (u.vol_mem, "#define QQ_VMEM(T, S) static inline uint64_t qq_vld##S(const void *p) { uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) return *(const volatile T*)p; T x; memcpy(&x, p, sizeof(T)); return (uint64_t)x; } static inline void qq_vst##S(void *p, uint64_t val) { T x=(T)val; uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) *(volatile T*)p=x; else memcpy(p, &x, sizeof(T)); }\nQQ_VMEM(uint8_t, 1) QQ_VMEM(uint16_t, 2) QQ_VMEM(uint32_t, 4) QQ_VMEM(uint64_t, 8)\n"),

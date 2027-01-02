@@ -104,7 +104,11 @@ pkg mark(g *CGen,file,line uint) uses alloc mem:
  emit_line_dir(g,file,line)
  if g.debug: note(g,line)
 
-_report(g *CGen):
+_start_report(g *CGen,framed bool) uses alloc mem:
+ w(g,"fflush(stdout);fprintf(stderr,")
+ if framed: w(g,"\"\\036\"")
+
+_report(g *CGen,framed bool):
  w(g,"#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n")
  w(g,"typedef struct qq_frame {struct qq_frame *prev;const char *name,*file;unsigned line;} qq_frame;\n")
  w(g,"QQ_SHARED _Thread_local qq_frame *qq_top;\n")
@@ -113,24 +117,26 @@ _report(g *CGen):
  w(g,"const char *reason=\"trap\"; switch(c){\n")
  for code in [1,2,3,5,6,0x10,0x11,0x12,0x22,0x23]:
   w(g,"case "); wu(g,code); w(g,":reason="); w_cstr(g,diff_trace.trap_name(code)); w(g,";break;\n")
- w(g,"}fflush(stdout);fprintf(stderr,\"qq trap 0x%02x (%s)\\n\",(unsigned)c,reason);\n")
+ w(g,"}");_start_report(g,framed)
+ w(g,"\"qq trap 0x%02x (%s)\\n\",(unsigned)c,reason);\n")
  w(g,"if(what)fprintf(stderr,\"  %s %llu %s %llu\\n\",what,(unsigned long long)a,cmp,(unsigned long long)b);\n")
  w(g,"const qq_frame *f=qq_top;for(unsigned n=0;f&&n<64;n++,f=f->prev)fprintf(stderr,\"  in %s (%s:%u)\\n\",f->name,f->file,f->line);\n")
  w(g,"if(f)fputs(\"  ... (stack truncated)\\n\",stderr);exit(1);}\n")
  w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){qq_report(c,NULL,0,NULL,0);}\n")
 
-pkg emit(g *CGen) uses alloc mem:
+pkg emit(g *CGen,framed bool=false) uses alloc mem:
  if !g.need_trap: return
  if !g.bare:
   w(g,"static ")
   cgen_release_traps.declare(g,"trap")
  if g.bare: thumb_c_runtime.trap(g)
- elif g.debug: _report(g)
+ elif g.debug: _report(g,framed)
  else:
   w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){")
   if g.trace: w(g,"qq_tr_ev(4u,qq_tr_fn,qq_tr_line,(uint64_t)c);qq_tr_close();")
-  w(g,"fflush(stdout);fprintf(stderr,\"qq trap 0x%x\\n\",c);exit(1);}\n")
- cgen_release_traps.emit(g)
+  _start_report(g,framed)
+  w(g,"\"qq trap 0x%x\\n\",c);exit(1);}\n")
+ cgen_release_traps.emit(g,framed)
  if g.has_lines()&&(g.need_idx||g.need_slice||g.need_div):
   // Clang otherwise gives the inlined instructions the helper's generated C location.
   w(g,"#ifdef __clang__\n#define QQ_CHECK_NODEBUG __attribute__((nodebug))\n#else\n#define QQ_CHECK_NODEBUG\n#endif\n")

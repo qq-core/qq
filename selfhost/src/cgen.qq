@@ -368,7 +368,7 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
  if plan=g.coverage: cov_emit.runtime(g,plan.sites.len)
  if g.callbacks.len != 0:
   w(g, "#define QQ_DISPATCH(target,fp,...) (((fp)!=(target))?(fp)(__VA_ARGS__):(target)(__VA_ARGS__))\n")
- cgen_trap.emit(g)
+ cgen_trap.emit(g,g.sm.frame_traps)
  // Source filenames can occur in release trap tables. Start after them.
  if span=runtime {span.start=g.out.len;span.reports=g.need_trap}
  if g.need_shrs: w(g, "static inline int64_t qq_shrs(int64_t a,uint64_t b){uint32_t k=(uint32_t)(b&63);return a>=0?(a>>k):~((~a)>>k);}\n")

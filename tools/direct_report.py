@@ -11,21 +11,21 @@ from safety_matrix_eval import _parse_trap
 LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
 
-def runtime_diagnostic(stderr, default, *, status=None):
+def runtime_diagnostic(stderr, default, *, status=None, framed=False):
     # Verified test drivers report a failed case without its individual exit code.
     if LOADER.fullmatch(stderr.strip()):
         return "missing loader"
-    if status in (None, 1) and (trap := _parse_trap(stderr, profile="direct")) is not None:
+    if (trap := _parse_trap(stderr, profile="direct", status=status, framed=framed)) is not None:
         return f"trap/0x{trap:02x}"
     return default
 
 
-def runtime_failure(error, source):
+def runtime_failure(error, source, *, framed=False):
     if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
         return "timeout"
     default = "output/" + Path(source).stem
     if isinstance(error, OutputMismatch) and error.status:
-        return runtime_diagnostic(error.stderr, default, status=error.status)
+        return runtime_diagnostic(error.stderr, default, status=error.status, framed=framed)
     return default
 
 
