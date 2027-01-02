@@ -546,6 +546,15 @@ def mir_images(trial):
     change(trial.core, source)
     require(trial.build(True, "--mir") == mir and trial.records() == graph, "MIR revert changed the graph")
 
+    # The new graph cannot use either executable from the earlier static build.
+    other, = images(trial) - {record}
+    change(trial.core, "extern getpid() i32 uses mem\n" + source)
+    for image, flags in ((record, ("--mir",)), (other, ())):
+        fresh = trial.build(False, "--verify-output", *flags)
+        require(fresh[0][0] == 0 and fresh[2] == (3, b"", b""), fresh[0::2])
+        require(trial.build(True, *flags) == fresh, "external declaration changed cached output")
+        require(watched(trial, image, False, *flags) == fresh, "external graph read an old static image")
+
 
 def foreign_membership(trial, *flags):
     entry = ENTRY.replace(' (v+core.layout()+core.label()[0] as uint)&255',

@@ -23,7 +23,7 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
 // generations, including races between writers, are cache misses.
 pkg struct Row: source,record,blocked str,end query_cache.Counts
 
-struct Header: hint mod_cache_x64_ahead.Hint,errors query_cache.ErrorSyntax
+struct Header: hint mod_cache_x64_ahead.Hint,errors query_cache.ErrorSyntax,externs bool
 
 enum _Match: Exact Layout Image Value
 
@@ -206,7 +206,7 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
  unit.out.clear()
  bytes.push_u32_le(&unit.out,0)
  codec.vector(&unit,sp,&rows) !_: return
- header=Header{hint=mod_cache_x64_ahead.hint(sm) errors=query_cache.error_syntax(sm.ctx)}
+ header=Header{hint=mod_cache_x64_ahead.hint(sm) errors=query_cache.error_syntax(sm.ctx) externs=sm.externs.len!=0}
  codec.value(&unit,sp,&header) !_: return
  bytes.write_u32_le(unit.out[..],0,unit.out.len)
  _shared(&unit,sp,sm,base,lo,native) !_: return
@@ -361,7 +361,9 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   if origin.edited&&origin.overlay[..] as str==edit.delta[..] as str: origin.overlay=edit.tag
   elif probe!=none: return false
  if files=request:
-  if files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
+  // A graph with external declarations cannot publish static images. Keep the ordinary miss path for edits.
+  if header.externs: origin.image_miss=files.len!=0
+  elif files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
    live.sm.reach_state.origin=origin
    return true
  if probe!=none: return false
@@ -388,7 +390,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
     elif !original&&mixed:
      prior.edited=true
      prior.overlay=disk.single(fi,selected)
-    if files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
+    if !header.externs&&files.len!=0&&(original||prior.edited)&&_image(sp,&dir,&rows,&prior,(*files)[0],unchecked):
      live.sm.reach_state.origin=origin
      return true
     if original&&mode==_Match.Image: return false
