@@ -17,12 +17,9 @@ plan_tco(g *XGen,fid uint) uint:
 setup_tco_acc(g *XGen,fid uint) uint:
  k=plan_tco(g,fid)
  if k!=2: return k
- cs_pool uint[8]=[RBX,R12,R13,R14,R15,RDI,RSI,0]
- cs_n=if g.is_win: 7 else: 5
- r=reg_alloc.pick(cs_pool[..cs_n],g.gp_mask)
+ r=x64_reg.reserve_saved(g)
  if r==0: return 0
- g.tco_acc_reg=r;g.gp_mask|=1 <<r
- g.saved_regs[g.n_saved]=r;g.n_saved++
+ g.tco_acc_reg=r
  2
 
 _store_call_args_loop(g *XGen,call_eid uint) uses alloc mem:
@@ -223,7 +220,7 @@ try_emit_shrinkwrap(g *XGen,fid uint) bool uses alloc mem:
  rc_opt=if ret_p0: bk_util.OptU{ok=true} else: x64_opt.const_u64(sm,w.base)
  if !rc_opt.ok: return false
  rc=rc_opt.v
- x64_reg.plan_fn(g,fid)
+ x64_reg.plan_fn(g,fid,normal_frame=false)
  if g.has_frame_temp||g.loc_ty.len!=1||g.loc_nopin[0]!=0: return false
  g.loc_off.clear();g.loc_off.push(0)
  g.loc_reg[0]=RBX;g.n_saved=2;g.saved_regs[0]=RBX;g.saved_regs[1]=R12

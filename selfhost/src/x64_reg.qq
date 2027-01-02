@@ -5,7 +5,9 @@
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*
 pub import reg_alloc: is_noop_cast,has_blk_expr,loc_mutated_in_stmts
 
-struct Scan: pt, loops, self_s, self_e, self_wt uint, track, in_defer, has_cl, self_nopin, has_nc, uses_r89, has_frame_temp bool
+struct Scan:
+ pt,loops,self_s,self_e,self_wt uint
+ track,in_defer,has_cl,self_nopin,has_nc,uses_r89,has_frame_temp,guard_local bool
 
 _scan_new(g *XGen, cap uint, track bool) Scan { if track { g.sc_s.clear(); g.sc_e.clear(); g.sc_cpts.clear(); g.sc_r89.clear(); for _i..cap { g.sc_s.push(NO); g.sc_e.push(0) } }; Scan{pt=0 self_s=NO self_e=0 self_wt=0 track=track in_defer=false has_cl=false self_nopin=false has_nc=false uses_r89=false} }
 _w_of(depth uint) uint { d = if depth > 6: 6 else: depth; 1 << (d * 3) }
@@ -109,7 +111,11 @@ _scan_e(g *XGen, sc *Scan, id, depth uint):
   _scan_e(g, sc, ea, depth)
   for i..eiv:
    av = sm.ctx.cargs[ed + i].val; lid = if sc.track: x64_sroa.scan_slice_forward_arg(g, id, i, av) else: NO; if lid == NO: _scan_e(g, sc, av, depth) else { _r89_pt(g, sc); _touch(g, sc, g.sp_ptr[lid], w); _touch(g, sc, g.sp_len[lid], w) }
-  if crk == RK_METHOD && cr2 != 0: _touch_self(sc, 0)
+  if crk==RK_METHOD:
+   if cr2!=0: _touch_self(sc,0)
+   if sc.track&&!sc.guard_local&&g.sm.fns[cr1].nlocals>eiv:
+    ci=g.sm.einfo[ea]
+    sc.guard_local=x64_inl.guard_local(g,ci,eiv,sc.loops!=0)
  elif k == EK_STRUCT:
   _r89_pt(g, sc)
   for i..ec: _scan_e(g, sc, sm.ctx.lfields[eb + i].val, depth)
@@ -257,8 +263,6 @@ _scan_match(g *XGen, sc *Scan, scrut, a_s, a_n, depth uint):
 _color_fn(g *XGen, f *FnInfo, sc *Scan, has_sret bool):
  n = g.loc_ty.len; is_lf = !sc.has_cl && !sc.has_nc
  g.is_lf = is_lf; g.uses_r89 = sc.uses_r89
- cs_pool uint[8] = [RBX, R12, R13, R14, R15, RDI, RSI, 0]
- cs_n = if g.is_win: 7 else: 5
  lf_pool uint[8] = [0, 0, 0, 0, 0, 0, 0, 0]
  x64_fp.color_xmm(g, sc.has_cl, is_lf)
  for i..n { if g.loc_nopin[i] == 0 && (i >= g.loc_xreg.len || g.loc_xreg[i] == 0) && g.sc_s[i] != NO && g.loc_wt[i] > 1: g.loc_off.push(i) }
@@ -278,7 +282,7 @@ _color_fn(g *XGen, f *FnInfo, sc *Scan, has_sret bool):
    if !reg_alloc.crosses(&g.sc_r89, bs, be) { lf_pool[ln] = R8; lf_pool[ln + 1] = R9; ln += 2 }
    if ln > 0: got = reg_alloc.pick(lf_pool[..ln], used, pref)
   if got == 0:
-   got = reg_alloc.pick(cs_pool[..cs_n], used)
+   got=_pick_saved(g,used)
    if got != 0 && (used_all & (1 << got)) == 0 { g.saved_regs[g.n_saved] = got; g.n_saved++ }
   if got == 0: continue
   if best < n: g.loc_reg[best] = got else: g.self_reg = got
@@ -294,7 +298,25 @@ _color_fn(g *XGen, f *FnInfo, sc *Scan, has_sret bool):
  g.gp_mask = used_all
  x64_opt2.alloc_hc(g, is_lf, sc.uses_r89)
 
-plan_fn(g *XGen, fid uint) uses alloc mem:
+_pick_saved(g *XGen,used uint) uint:
+ pool uint[7]=[RBX,R12,R13,R14,R15,RDI,RSI]
+ count=if g.is_win: 7 else: 5
+ reg_alloc.pick(pool[..count],used)
+
+pkg reserve_saved(g *XGen) uint:
+ r=_pick_saved(g,g.gp_mask)
+ if r==0:
+  // A tail accumulator takes priority over a tentative inline assignment.
+  r=g.inline_reg
+  g.inline_reg=0
+  return r
+ g.gp_mask|=1<<r
+ g.saved_regs[g.n_saved]=r
+ g.n_saved++
+ r
+
+plan_fn(g *XGen,fid uint,normal_frame bool=true) uses alloc mem:
+ g.inline_reg=0
  f = g.sm.fns[fid]
  g.loc_ty.clear(); g.loc_off.clear(); g.iter_idx.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear()
  g.n_saved = 0; g.self_reg = 0; g.sret_reg = 0; g.hc_n = 0; g.is_lf = false; g.uses_r89 = false; g.has_frame_temp = false
@@ -323,6 +345,9 @@ plan_fn(g *XGen, fid uint) uses alloc mem:
  // A spilled index uses the loop temporary. Spilled pointers need no slot.
  for i..g.iter_idx.len:
   if g.iter_idx[i] != NO: g.loc_nopin[g.iter_idx[i]] = 2
+ if normal_frame&&sc.guard_local:
+  saved=reserve_saved(g)
+  g.inline_reg=saved
 
 // --- Fast operand queries (no-op casts, pinned regs, simple scalar emission into `rd` using only `rd`/`R10`) ---
 pinned_of(g *XGen, eid uint) uint:

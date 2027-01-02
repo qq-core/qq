@@ -341,6 +341,61 @@ main() int uses io:
 '''
 
 
+# Only the second local is read after the call. The receiver no longer holds the old index.
+GUARD_ORDER_SOURCE = """\
+struct Tape: data *byte,n,limit uint
+
+Tape.grow():
+ if n==0: n=77
+ else: n=42
+ limit++
+
+Tape.emit(b byte):
+ old_limit=limit
+ i=n
+ if i==old_limit: grow()
+ trust { data[i]=b }
+
+main() int:
+ rows byte[4]
+ t=trust { Tape{data=rows.ptr} }
+ if t.n!=0||t.limit!=0: return 2
+ t.emit(6)
+ if rows[0]!=6||t.n!=77: return 1
+ 0
+"""
+
+
+# The recursive fast path assigns its own two saved registers when symbols are off.
+RECURSIVE_GUARD_SOURCE = """\
+struct Count: n,cap uint
+
+Count.grow():
+ n=77
+ cap+=2
+
+Count.step():
+ i=n
+ if i==cap: grow()
+ n=i+1
+
+mut _count=Count{}
+
+fold(k uint) uint uses state:
+ if k<1: return 0
+ (if k>0 {
+  _count.step()
+  k
+ } else: 0)+fold(k-1)
+
+main() int uses state:
+ v=fold(4)
+ if v!=10: return 11
+ if _count.n!=4: return 12
+ 0
+"""
+
+
 def check_inline_trap(exe: Path, env: dict[str, str], code: str, method: str) -> None:
     result = subprocess.run([exe, "trap"], env=env, capture_output=True, text=True)
     if (result.returncode != 1 or result.stdout or not result.stderr.startswith(f"qq trap {code} ")
@@ -356,10 +411,11 @@ def run(args: list[str], *, env: dict[str, str] | None = None) -> subprocess.Com
 
 
 def build_verified(qq: Path, out: Path, name: str, source: str, expected: bytes,
-                   env: dict[str, str]) -> Path:
+                   env: dict[str, str], *, symbols: bool = True) -> Path:
     src, exe, receipt = out / f"{name}.qq", out / name, out / f"{name}_receipt.json"
     src.write_text(source)
-    run([str(qq), "build", "--release", "-g", "-O3", "--verify-output", "-t", "x86_64-linux",
+    flags = ["-g"] if symbols else []
+    run([str(qq), "build", "--release", *flags, "-O3", "--verify-output", "-t", "x86_64-linux",
          "--receipt", str(receipt), "-o", str(exe), str(src)], env=env)
     proof = verified_artifact(receipt.read_bytes(), exe, "x86_64-linux", True)
     output = subprocess.check_output([exe], env=env)
@@ -436,6 +492,11 @@ def main() -> int:
             raise AssertionError("non-inlined float target slow_f64 missing from main")
         if re.search(r"%xmm(?:[4-9]|1[0-5])\b", float_assembly):
             raise AssertionError("forwarding wrapper pinned float args in caller-saved xmm4..xmm15 across call")
+        order = build_verified(qq, out, "guard_order", GUARD_ORDER_SOURCE, b"", env)
+        asm = run(["objdump", "-d", "-C", "--disassemble=main", str(order)]).stdout
+        if transfers_to(asm, "Tape.emit"):
+            raise AssertionError("guarded store was left out of line")
+        build_verified(qq, out, "recursive_guard", RECURSIVE_GUARD_SOURCE, b"", env, symbols=False)
         for name, source, output, methods, trap in (
             ("results", RESULT_SOURCE, b"773\n", ("Pages.pick", "Pages.find", "Pages.skip", "Pages.title"), "0x05"),
             ("stores", STORE_SOURCE, b"12\n", ("Table$Pair.replace", "Table$Pair.add", "Table$Pair.write", "Tape.emit"),

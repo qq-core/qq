@@ -176,7 +176,7 @@ _bind_inl_args(g *XGen,f FnInfo,ex Expr,ei ExprInfo,body_cf,allow_loc,ok_r89 boo
   (*b_reg)[pi]=0
   (*b_off)[pi]=sl
 
-pkg emit_local(g *XGen,lid,rhs,vt uint,body_cf,ok_r89 bool,ux,ug *uint) uses alloc mem:
+pkg emit_local(g *XGen,lid,rhs,vt uint,body_cf,ok_r89 bool,ux,ug *uint,saved uint=0) uses alloc mem:
  if g.sm.is_float(vt)&&g.sm.einfo[rhs].ty==vt:
   dbl=g.sm.tys[vt].a==64
   fx=if body_cf: x64_fp.alloc_inl_xreg(g,ux) else: 0
@@ -198,7 +198,7 @@ pkg emit_local(g *XGen,lid,rhs,vt uint,body_cf,ok_r89 bool,ux,ug *uint) uses all
   g.loc_nopin[lid]=1
   return
  if body_cf&&!g.sm.is_float(vt):
-  gr=_alloc_inl_greg(g,ug,ok_r89)
+  gr=if saved!=0: saved else: _alloc_inl_greg(g,ug,ok_r89)
   if gr!=0 {
    x64_expr.emit_coerce(g,rhs,vt,0)
    g.a.mov_rr(gr,RAX)

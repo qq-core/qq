@@ -18,7 +18,7 @@ struct XGen:
  sm *Sema
  here ast.SourceLoc
  sites Vec<x64_bt.Site>
- inline_parent uint
+ inline_parent,inline_reg uint
  a Asm
  extern_types ffi_ty.Types
  ro Buf
