@@ -49,10 +49,25 @@ pkg local_keys(sm *Sema,subject,start,count uint) bool:
   if !_plain(sm,id)||pkg_audit_guard.known_str(sm,id)==none: return false
  true
 
-index_data(sm const *tys.Sema,id uint) ?str:
- s=pkg_audit_guard.known_str(sm,id) else: return none
+_endpoint(sm const *Sema,id,fallback uint) ?uint:
+ if id==NO: return fallback
  if !_plain(sm,id): return none
- s
+ // A known length can still require evaluation of its receiver.
+ if sm.einfo[id].rk!=tys.RK_CONST&&!(sm.ctx.exprs[id].kind in ast.EK_INT,ast.EK_CHAR): return none
+ value=bk_util.const_u64(sm,id)
+ if value.ok: value.v else: none
+
+// Each bound is relative to its immediate source, even for an empty result.
+pkg index_data(sm const *Sema,id uint) ?str:
+ if sm.einfo[id].ty!=T_STR||!_plain(sm,id): return none
+ ex=&sm.ctx.exprs[id]
+ if ex.kind!=ast.EK_SLICE: return pkg_audit_guard.known_str(sm,id)
+ if ex.flag: return none
+ data=index_data(sm,ex.a) else: return none
+ lo=_endpoint(sm,ex.b,0) else: return none
+ hi=_endpoint(sm,ex.c,data.len) else: return none
+ if lo>hi||hi>data.len: return none
+ data[lo..hi]
 
 pkg index_span(b *Builder,id uint) ?uint uses alloc:
  m=b.m

@@ -177,7 +177,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
    order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
  for pi in witness[..]:
   m=b.m
-  data=_static_text(b.sm,order[pi]) else: return none
+  data=mirv2_bridge_text.index_data(b.sm,order[pi]) else: return none
   order[pi]=m.arg_bytes(data,loc)
  witness.clear()
  mirv2_bridge_borrow.order(roots[..])
@@ -222,24 +222,3 @@ _literal_source(sm const *Sema,id uint) bool:
  root=id
  while sm.ctx.exprs[root].kind==EK_SLICE: root=sm.ctx.exprs[root].a
  sm.ctx.exprs[root].kind==EK_STR||sm.einfo[root].rk==RK_CONST_STR
-
-_endpoint(sm const *Sema,id,fallback uint) ?uint:
- if id==NO: return fallback
- info=sm.einfo[id]
- if info.fallible||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return none
- // A known length can still require evaluation of its receiver.
- if info.rk!=RK_CONST&&!(sm.ctx.exprs[id].kind in EK_INT,EK_CHAR): return none
- value=bk_util.const_u64(sm,id)
- if value.ok: value.v else: none
-
-_static_text(sm const *Sema,id uint) ?str:
- if sm.einfo[id].ty!=T_STR||sm.einfo[id].fallible: return none
- if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return none
- ex=&sm.ctx.exprs[id]
- if ex.kind!=EK_SLICE: return pkg_audit_guard.known_str(sm,id)
- if ex.flag: return none
- data=_static_text(sm,ex.a) else: return none
- lo=_endpoint(sm,ex.b,0) else: return none
- hi=_endpoint(sm,ex.c,data.len) else: return none
- if lo>hi||hi>data.len: return none
- data[lo..hi]
