@@ -2,6 +2,7 @@
 import std/opt
 import std/regex
 import std/regex_ext as re
+import std/regex_glob as rg
 import std/str
 import std/vec
 
@@ -148,13 +149,18 @@ _count(p const *Pattern,w *Matcher,data str) uint uses alloc:
  if p._pair_count!=0: return p._count_pairs(data)
  // The DFA's copied tables only describe its original pattern.
  use_cache=w._cache!=none&&w._cache_source.as_str()==p._source.as_str()
+ use_range=use_cache&&re.fc_cnt==4&&key.len==0&&data.len>=4096
  if !re.has_bm_match: w._wide._reserve(re.ops.len)
- probe=if key.len==0: data.len else: 0;backoff=512
+ probe=if key.len==0&&!use_range: data.len else: 0;backoff=512
  while pos<data.len:
   start=pos
   if pos>=probe:
-   let i=str.find(data[pos..],key) else: break
-   pos+=i
+   if use_range:
+    pos=rg.scan_range(data,pos,re.fc[0],re.fc[1])
+    if pos==data.len: break
+   else:
+    let i=str.find(data[pos..],key) else: break
+    pos+=i
    if re.pfx_len!=0&&re.has_bm_match&&!re.has_anchor: start=pos
    elif prev=str.last_index_of_byte(data[start..pos],'\n') {start+=prev+1;backoff=512}
    // Back off when the literal skips no lines.

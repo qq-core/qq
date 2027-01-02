@@ -42,6 +42,49 @@ test "regex line counting handles literals, empty records and alternative prefix
  pair_matcher=lines.matcher(&pairs)
  assert(pairs.count(&pair_matcher,"a\nb\ncd\nabcd\na")==2)
 
+test "regex line counting skips absent range starts and keeps later candidates":
+ pattern=lines.compile("[A-D][yz]")?
+ matcher=lines.matcher(&pattern)
+ miss=str.repeat("x",80)
+ miss.push_byte(0xff)
+ hit=str.repeat("x",80)
+ hit.push_byte(0xff)
+ hit.push("Bz")
+ early=str.repeat("x",40)
+ early.push("AqxxxxxxxxBz")
+ data=str.buf_new()
+ data.push(miss.as_str());data.push_byte('\n')
+ data.push(hit.as_str());data.push_byte('\n')
+ data.push(early.as_str());data.push_byte('\n')
+ data.push("AqBz\nAz\nx")
+ assert(pattern.count(&matcher,data.as_str())==4)
+ long=str.repeat("x",4096)
+ long.push("Az")
+ assert(pattern.count(&matcher,long.as_str())==1)
+ block=str.repeat("x",8192)
+ block.push_byte(0xff)
+ assert(pattern.count(&matcher,block.as_str())==0)
+ assert(pattern.count(&matcher,"Bz")==1)
+ block.push("Bz")
+ assert(pattern.count(&matcher,block.as_str())==1)
+ anchored=lines.compile("^$")?
+ anchored_matcher=lines.matcher(&anchored)
+ block.push("\n\n")
+ assert(anchored.count(&anchored_matcher,block.as_str())==1)
+ empty=lines.compile("a*")?
+ empty_matcher=lines.matcher(&empty)
+ assert(empty.count(&empty_matcher,block.as_str())==2)
+ lines_before=str.repeat("xxxxxxxx\n",1024)
+ lines_before.push("Bz")
+ assert(pattern.count(&matcher,lines_before.as_str())==1)
+ dense=str.repeat("Az\n",2048)
+ assert(pattern.count(&matcher,dense.as_str())==2048)
+ lf_range=lines.compile("[\x09-\x0c][yz]")?
+ lf_matcher=lines.matcher(&lf_range)
+ blanks=str.repeat("\n",8192)
+ blanks.push("\tz")
+ assert(lf_range.count(&lf_matcher,blanks.as_str())==1)
+
 test "regex workspace follows the current pattern and instruction count":
  a=lines.compile("[a-z][0-9]")?
  b=lines.compile("[0-9][A-Z]")?
