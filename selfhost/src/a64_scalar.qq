@@ -20,10 +20,14 @@ shifted_enc(op uint) uint:
  elif op==BO_XOR: 0xca000000
  else: 0
 
+pkg field_word(dst,x,rotate,last uint,signed bool=false) uint:
+ op=if signed: 0x93400000 else: 0xd3400000
+ op|(rotate<<16)|(last<<10)|(x<<5)|dst
+
 // UBFM cannot extract past the most significant source bit.
 low_extract_word(dst,x,first,width uint) uint:
  last=if first+width<64: first+width-1 else: 63
- 0xd3400000|(first<<16)|(last<<10)|(x<<5)|dst
+ field_word(dst,x,first,last)
 
 register_enc(op uint) uint: if op==BO_MUL: 0x9b007c00 else: shifted_enc(op)
 

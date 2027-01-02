@@ -171,16 +171,18 @@ struct Code<T>:
  regs uint
  jumps Vec<Jump>
 
-Code<T>._reg(value,site uint) ?uint:
- h=plan.home_at(value,site)
+Code<T>._gp(h regalloc.Home) ?uint:
  if h.kind==.gp&&h.index<regs: enc.reg(h.index) else: none
+
+// Allocation replay pairs every split with a save. A word leaf rejects
+// saves, so each operand keeps its initial register at every read.
+Code<T>._reg(value uint) ?uint: _gp(plan.assignments[value].initial)
 
 // Reserve one caller-saved register beyond the plan to break copy cycles.
 Code<T>._transfer(id uint) ?uint:
  h=edge_transfer.location(id)
- if h.kind==.gp&&h.index<regs: return enc.reg(h.index)
  if h.kind==.stack&&h.index==0: return enc.reg(regs)
- none
+ _gp(h)
 
 Code<T>._edge(s ir.Span,target,next uint) bool uses alloc:
  for k in s.first..s.first+s.count:
@@ -212,16 +214,37 @@ Code<T>._branch(i,on_yes,on_no uint,cond Jump) bool uses alloc:
  enc.patch(j,target)
  _edge(taken,dest,i+1)
 
-// A contiguous mask after a constant right shift extracts one field.
-// A signed shift may leave sign bits inside the mask. Keep both operations then.
-Code<T>._field(id,end uint) uint:
- if id+2>=end||refs[id]!=1||refs[id+1]!=1: return 0
- v=m.code[id];bits=m.code[id+1];op=m.code[id+2]
- if op.op!=ir.BIT_AND||op.x!=id||op.y!=id+1||bits.op!=ir.LIT: return 0
- count=m.code[v.y]
- if count.op!=ir.LIT||bits.x==0||bits.x==~0||(bits.x&(bits.x+1))!=0: return 0
- width=ctz(bits.x+1);left=64-(count.x&63)
- if width<=left: width elif v.ty==types.U64: left else: 0
+// Keep a field as the two shifts that align its high and low bits.
+struct Field:
+ x,left,right uint
+ signed bool
+
+// Return the last instruction of a matched pair, or the starting index.
+_field(m const *ir.Mir,refs const []uint,v ir.Inst,id,end uint,out *Field) uint:
+ if refs[id]!=1: return id
+ if v.op==ir.SHR:
+  // A mask can include copies of the sign bit. Only zero fill can be clipped.
+  if refs[id+1]!=1: return id
+  bits=m.code[id+1];op=m.code[id+2]
+  if op.op!=ir.BIT_AND||op.x!=id||op.y!=id+1||bits.op!=ir.LIT: return id
+  count=m.code[v.y]
+  if count.op!=ir.LIT||bits.x==0||bits.x==~0||(bits.x&(bits.x+1))!=0: return id
+  width=ctz(bits.x+1);avail=64-(count.x&63)
+  if width>avail&&v.ty==types.I64: return id
+  width min=avail
+  *out=Field{v.x,avail-width,64-width,false}
+  return id+2
+ // At the block end no later operation can absorb the right shift.
+ next=m.code[end-1]
+ if next.op!=ir.SHR||next.x!=id: return id
+ if id+3==end&&(next.y!=id+1||refs[id+1]!=0): return id
+ count=m.code[next.y]
+ if count.op!=ir.LIT: return id
+ right=count.x&63
+ f=fixed_shift(m,v) else: return id
+ if f.count==0||right==0: return id
+ *out=Field{f.value,f.count,right,next.ty==types.I64}
+ end-1
 
 // Keep a product or shift in its inputs only through its sole adjacent use.
 // Subtraction can take a folded right operand but cannot exchange operands.
@@ -256,33 +279,39 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
   if (refs[eq.y]&1)!=0: invert=!invert
   t.value=eq.y-1
   end=eq.y
+ part=Field{}
  while pos<end:
   start=pos
-  width=if m.code[start].op==ir.SHR: _field(start,end) else: 0
-  id=if width==0: start else: start+2
-  pos=id+1
-  v=m.code[id]
-  if plan.home_at(id,id).kind==.absent:
+  v=m.code[start]
+  // Fixed counts need no register unless another operation also reads them.
+  if v.op==ir.LIT&&refs[start]==0:
+   pos+=1
    imm=NO
    pending=false
    continue
-  dst=_reg(id,id) else: return false
+  pair=if v.op==ir.SHR: start+2<end else: (v.op in ir.SHL,ir.MUL)&&start+1<end&&start+3>=end
+  id=if pair: _field(m,refs,v,start,end,&part) else: start
+  pos=id+1
+  home=plan.assignments[id].initial
+  if home.kind==.absent:
+   imm=NO
+   pending=false
+   continue
+  dst=_gp(home) else: return false
   last=id+1==end&&t.value==id
   if last&&t.kind==ir.RET:
    // Complementary predicates take the same immediate on both word targets.
    if invert: v.op=mirv2_bridge_order.opposite(v.op)
    dst=enc.reg(0)
    returned=true
-  if width!=0:
+  if id!=start:
    // No instruction separates the original source from the final destination.
-   shift=m.code[start]
-   src=_reg(shift.x,start) else: return false
-   enc.extract(dst,src,m.code[shift.y].x&63,width)
+   src=_reg(part.x) else: return false
+   enc.extract(dst,src,part.left,part.right,part.signed)
    imm=NO
    continue
   if v.op==ir.LIT:
    imm=NO
-   if refs[id]==0: continue
    if refs[id]==1&&id+1<end:
     next=m.code[id+1]
     // A sole unsigned comparison with one can also test the register for zero.
@@ -292,7 +321,7 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
       if next.x==id: cmp=swap_cmp(cmp)
       test_op=mirv2_word_ops.zero_test(cmp,v.ty==types.I64,v.x)
       if test_op!=NO:
-       src=_reg(if next.x==id: next.y else: next.x,id+1) else: return false
+       src=_reg(if next.x==id: next.y else: next.x) else: return false
        flags=enc.nonzero(src)
        if test_op==BO_EQ: flags.cc^=1
        break
@@ -303,16 +332,16 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
    if imm==NO: enc.literal(dst,v.x)
    continue
   if f=fixed_shift(m,v):
-   src=_reg(f.value,id) else: return false
+   src=_reg(f.value) else: return false
    imm=NO
    pending=enc.shift(dst,src,f.op,f.count,v.ty==types.I64,_combine(id,end))
    continue
   scaled=v.op==ir.MUL&&imm!=NO
   lhs=if (pending||scaled)&&v.x==id-1: v.y else: v.x
-  x=_reg(lhs,id) else: return false
+  x=_reg(lhs) else: return false
   y=NO
   if imm==NO&&!pending:
-   rhs=_reg(v.y,id) else: return false
+   rhs=_reg(v.y) else: return false
    y=rhs
   if v.op==ir.UMULH {enc.mul_high(dst,x,y);continue}
   if v.op==ir.MUL:
@@ -327,7 +356,7 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
  match t.kind:
   ir.RET:
    if !returned:
-    result=_reg(t.value,end) else: return false
+    result=_reg(t.value) else: return false
     enc.move(enc.reg(0),result)
    enc.a.ret()
    true
@@ -336,12 +365,12 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
    _edge(span,t.yes.target,i+1)
   ir.BRANCH:
    if flags.cc==NO:
-    flag=_reg(t.value,end) else: return false
+    flag=_reg(t.value) else: return false
     flags=enc.nonzero(flag)
    if invert: flags.cc^=1
    if choice:
-    yes=_reg(m.args[t.yes.first],end) else: return false
-    no=_reg(m.args[t.no.first],end) else: return false
+    yes=_reg(m.args[t.yes.first]) else: return false
+    no=_reg(m.args[t.no.first]) else: return false
     if yes==no: enc.move(enc.reg(0),yes)
     else: enc.choose(flags,yes,no)
     enc.a.ret()

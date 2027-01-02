@@ -203,6 +203,34 @@ test "MirV2 extracts a field without erasing an arithmetic sign bit":
     assert(words.len>=3&&(words[0]&0xfffffc00)==0x937ffc00)
     assert(rv.len>=3&&(rv[0]&0xfff0707f)==0x43f05013)
 
+test "MirV2 selects one field across a reused count and preserves signed high bits":
+ use table=signatures.new(1)
+ for ty in [types.I64,types.U64]:
+  table.define(0,[ty as uint],ty)
+  for n in [32 as uint,35,41]:
+   use m=ir.Mir{result=ty}
+   entry=m.start([ty])
+   k=m.add(ir.Inst{op=ir.LIT =ty x=n+64})
+   x=m.add(ir.Inst{op=ir.SHL =ty x=0 y=k})
+   count=if n==32: k else: m.add(ir.Inst{op=ir.LIT =ty x=if n==35: 52 else: 32})
+   value=m.add(ir.Inst{op=ir.SHR =ty =x y=count})
+   m.finish(entry,ir.Term{kind=ir.RET =value})
+   use body=ir.Mir{}
+   assert(mirv2_native_ssa.promote(&m,&table,0,&body))
+   use words=_a64(&body) else:
+    assert(false)
+    return
+   // Extend the low word, extract twelve bits at bit 17 or insert 23 bits at bit 9.
+   op=if n==32: 0x93407c00 elif n==35: 0x93517000 else: 0x93775800
+   assert(words.len==2&&words[0] as uint==(if ty==types.I64: op else: op|0x40000000))
+   use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+   use rv=mirv2_native_word.leaf(&body,&enc,14) else:
+    assert(false)
+    return
+   if ty==types.I64&&n!=35:
+    assert(rv.len==2&&rv[0]==if n==32: 0x0005051b else: 0x0095151b)
+   else: assert(rv.len==3)
+
 test "MirV2 combines an adjacent word product only on the subtracting side":
  use table=signatures.new(1)
  table.define(0,[types.U64 as uint,types.U64 as uint],types.U64)

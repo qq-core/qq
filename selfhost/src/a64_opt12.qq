@@ -320,7 +320,7 @@ peep_p2_extra(wp *word, tp *uint, tot, moff, i, w1 uint, ret_x1 bool) uint:
    if k > 0 && rn < 31 && rd2 < 31 && ((w2 >> 5) & 31) == rd:
     bw = if (w2 & 0xffff0000) == 0x92400000: ((w2 >> 10) & 63) + 1 elif (w2 & 0xfffffc00) == 0x53001c00: 8 elif (w2 & 0xfffffc00) == 0x53003c00: 16 else: 0
     if bw > 0 && (rd2 == rd || a64_opt9.gpr_dead9(wp, tp, tot, j + 1, rd, ret_x1)):
-     wp[j] = (if k + bw < 64: 0xd3400000 | (k << 16) | ((k + bw - 1) << 10) | (rn << 5) | rd2 else: (w1 & 0xffffffe0) | rd2) as word
+     wp[j]=a64_scalar.low_extract_word(rd2,rn,k,bw) as word
      wp[i] = 0; _fwd_tp_mark(tp, moff, i, j); return j
   elif hi == 0xd3 && (w1 & 0xffc00000) == 0xd3400000:
    immr = (w1 >> 16) & 63; imms = (w1 >> 10) & 63; rm = (w1 >> 5) & 31
