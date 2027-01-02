@@ -40,7 +40,7 @@ impl Parser<'_> {
         let start = self.cur().span;
         self.eat(&TokKind::Pub);
         match &self.cur().kind {
-            TokKind::Test => Some(self.parse_test(start)),
+            TokKind::Test => Some(self.parse_test(start, doc)),
             TokKind::Enum => Some(self.parse_enum(start, doc)),
             TokKind::Iface => Some(self.parse_iface(start, doc)),
             TokKind::Type => Some(self.parse_err_alias(start, doc)),
@@ -110,7 +110,26 @@ impl Parser<'_> {
         ok
     }
 
-    fn parse_test(&mut self, start: Span) -> Decl {
+    fn test_fn_head(&mut self) -> bool {
+        use TokKind::*;
+        if self.peek(1).kind != LParen { return false; }
+        if self.peek(2).kind == RParen { return true; }
+        let mark = self.save(); self.pos += 2;
+        let ok = loop {
+            if !self.at_ident() { break false; }
+            self.bump();
+            if self.eat(&Comma) { continue; }
+            if self.at(&LParen) || !self.starts_explicit_type() { break false; }
+            self.parse_type_in(true, super::TypePosition::Ordinary);
+            if self.diags.items.len() != mark.diags_len || self.type_tail.is_some() { break false; }
+            if !self.eat(&Comma) { break self.at(&RParen); }
+        };
+        self.restore(mark);
+        ok
+    }
+
+    fn parse_test(&mut self, start: Span, doc: String) -> Decl {
+        if self.test_fn_head() { return Decl::Fn(self.parse_fn(start, false, doc)); }
         self.bump();
         let name = if let TokKind::Str(b) = &self.cur().kind {
             let s = String::from_utf8_lossy(b).into_owned();
@@ -351,6 +370,10 @@ impl Parser<'_> {
     fn parse_fn(&mut self, start: Span, mut fallible: bool, doc: String) -> FnDecl {
         let (first, _) = if self.at(&TokKind::Fail) {
             self.recover_fail_name()
+        } else if self.at(&TokKind::Test) && self.peek(1).kind == TokKind::LParen {
+            let token = self.bump();
+            self.diags.error("E011", token.span, "'test' is reserved. Rename the function or quote the test name.");
+            ("test".into(), token.span)
         } else {
             self.expect_ident("function name")
         };

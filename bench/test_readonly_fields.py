@@ -177,6 +177,17 @@ def reserved_field_diagnostic(compilers, cwd):
             expect(actual, expected, (exe, mode))
             source.write_text(valid, encoding="utf-8")
             invoke(exe, cwd, "check", *mode, "main.qq")
+            # Keep parsing each signature and the named test between them.
+            text = 'test(x uint) uint: x\ntest "ok": assert(true)\npub fn test(): assert(true)\n'
+            source.write_text(text, encoding="utf-8")
+            row = json.loads(invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1))
+            test_hint = "'test' is reserved. Rename the function or quote the test name."
+            actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in row["errors"]]
+            expect(actual, [("E011", 1, 1, test_hint), ("E011", 3, 8, test_hint)], (exe, mode))
+            for text in ("test(x uint\n", "test(a, f()): assert(true)\n"):
+                source.write_text(text, encoding="utf-8")
+                row = json.loads(invoke(exe, cwd, "check", "--json", *mode, "main.qq", status=1))
+                expect(row["errors"][0]["code"], "E013", (exe, mode))
 
 
 def check(compilers, cwd):

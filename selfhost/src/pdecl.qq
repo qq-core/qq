@@ -227,6 +227,7 @@ _parse_decl(p *Parser) Decl:
    return Decl{file=p.file line=ln =col ty=NO val=NO}
 
 _parse_test(p *Parser, ln, col uint) Decl:
+ if ptparams.test_fn_head(p): return _parse_fn(p,ln,col,false)
  p.bump()
  nm = if p.at(TK_STR): p.bump_str() else { p.perr("expected test name string", "E013"); "unnamed" }
  bd = pstmt.parse_block(p)
@@ -458,7 +459,11 @@ _prev_end(p *Parser) word:
  if end<=NO: end as word else: 0
 
 _parse_fn(p *Parser,ln,col uint,fall bool,head ptparams.FnHead=ptparams.FnHead{}) Decl:
- first=if p.at(TK_FAIL): p.recover_fail_name() else: p.expect_id("function name")
+ first=if p.at(TK_TEST)&&p.peek_kind(1)==TK_LPAREN {
+  p.perr("'test' is reserved. Rename the function or quote the test name.","E011")
+  p.bump()
+  "test"
+ } elif p.at(TK_FAIL): p.recover_fail_name() else: p.expect_id("function name")
  ftp,complete=ptparams.parse(p,known_end=head.receiver_end)
  rcv = ""; rtp = Span{}; nm = first; tp = ftp
  if p.eat(TK_DOT):

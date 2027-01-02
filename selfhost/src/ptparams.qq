@@ -14,6 +14,26 @@ _list_end(toks const []Tok,start uint) uint:
   pos++
  if pos>first&&pos<toks.len&&toks[pos].kind==TK_GT: pos+1 else: start
 
+// Probe only empty or typed signatures. Keep test expressions on the usual path.
+pkg test_fn_head(p *Parser) bool:
+ if p.peek_kind(1)!=TK_LPAREN: return false
+ if p.peek_kind(2)==TK_RPAREN: return true
+ mark=p.save()
+ p.ctx.silent=true
+ p.pos+=2
+ ok=false
+ while p.at_id():
+  p.bump()
+  if p.eat(TK_COMMA): continue
+  if p.at(TK_LPAREN)||!p.starts_ty(): break
+  _=p.parse_ty(true)
+  if p.ctx.errs!=mark.errs||p.type_tail!=0: break
+  if !p.eat(TK_COMMA):
+   ok=p.at(TK_RPAREN)
+   break
+ p.restore(mark)
+ ok
+
 pkg fn_head(p const *Parser) FnHead:
  if p.type_tail!=0: return FnHead{}
  toks const []Tok=p.toks
