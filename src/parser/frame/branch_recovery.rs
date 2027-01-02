@@ -149,6 +149,34 @@ impl Parser<'_> {
         Some(())
     }
 
+    // A call can be followed by a continuation on the next line. Check its boundary separately.
+    fn call_end(&self, source: &SourceFile, start: usize) -> Option<usize> {
+        use TokKind::*;
+        let first = self.tokens.get(start)?;
+        if !matches!(first.kind, Ident(_)) { return Option::None; }
+        let row = source.line_number(first.span.start);
+        let mut depth = 0;
+        let mut prev = first;
+        for (i, token) in self.tokens.iter().enumerate().skip(start + 1) {
+            if source.line_number(token.span.start) != row { return Option::None; }
+            let space = source.src.get(prev.span.end as usize..token.span.start as usize)?;
+            if !space.trim_matches([' ', '\t']).is_empty() { return Option::None; }
+            match (&prev.kind, &token.kind) {
+                (Ident(_), Dot) | (Dot, Ident(_)) => {}
+                (Ident(_), LParen) if space.is_empty() => depth += 1,
+                (LParen | Comma, Ident(_) | Int(_) | True | False | None) => {}
+                (Ident(_) | Int(_) | True | False | None | RParen, Comma) if depth > 0 => {}
+                (LParen | Ident(_) | Int(_) | True | False | None | RParen, RParen) if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 { return Some(i); }
+                }
+                _ => return Option::None,
+            }
+            prev = token;
+        }
+        Option::None
+    }
+
     // Only flatten a single standalone call. A following operator or
     // delimiter can bind to that call across the suppressed newline.
     fn loop_call(&self, source: &SourceFile, header: usize, colon: Span) -> bool {
@@ -158,34 +186,64 @@ impl Parser<'_> {
         if !starts_line(source, head) || source.line_number(head.span.start) != row { return false; }
         let Some(first) = self.tokens.get(self.pos) else { return false };
         let anchor = indent(source, head);
-        if !matches!(first.kind, Ident(_)) || indent(source, first) <= anchor { return false; }
-        let mut depth = 0;
-        let mut prev = first;
-        for (i, token) in self.tokens.iter().enumerate().skip(self.pos + 1) {
-            if source.line_number(token.span.start) != row + 1 { return false; }
-            let Some(space) = source.src.get(prev.span.end as usize..token.span.start as usize) else { return false };
-            if !space.trim_matches([' ', '\t']).is_empty() { return false; }
-            match (&prev.kind, &token.kind) {
-                (Ident(_), Dot) | (Dot, Ident(_)) => {}
-                (Ident(_), LParen) if space.is_empty() => depth += 1,
-                (LParen | Comma, Ident(_) | Int(_) | True | False | None) => {}
-                (Ident(_) | Int(_) | True | False | None | RParen, Comma) if depth > 0 => {}
-                (LParen | Ident(_) | Int(_) | True | False | None | RParen, RParen) if depth > 0 => {
-                    depth -= 1;
-                    if depth == 0 {
-                        let Some(next) = self.tokens[i + 1..].iter().find(|t| t.kind != Newline) else { return false };
-                        return gap(source, token.span, next).is_some() && match next.kind {
-                            RBrace => indent(source, next) <= anchor,
-                            Ident(_) | Return | If | For | While | Fail => indent(source, next) == anchor,
-                            _ => false,
-                        };
-                    }
-                }
-                _ => return false,
-            }
-            prev = token;
+        if source.line_number(first.span.start) != row + 1 || indent(source, first) <= anchor { return false; }
+        let Some(i) = self.call_end(source, self.pos) else { return false };
+        let Some(next) = self.tokens[i + 1..].iter().find(|t| t.kind != Newline) else { return false };
+        gap(source, self.tokens[i].span, next).is_some() && match next.kind {
+            RBrace => indent(source, next) <= anchor,
+            Ident(_) | Return | If | For | While | Fail => indent(source, next) == anchor,
+            _ => false,
         }
-        false
+    }
+
+    // Keep all calls under the condition. Flattening the first could release a local before its use.
+    fn braced_calls(&self, src: &SourceFile, header: usize, colon: Span, start: usize) -> Option<Fix> {
+        let t = &self.tokens;
+        let head = &t[header];
+        if head.kind != TokKind::If || !starts_line(src, head)
+            || src.line_number(head.span.start) != src.line_number(colon.start) { return None; }
+        let prefix = |at: &Token| {
+            let n = at.span.start as usize;
+            src.src.get(n + 1 - src.line_byte_col(at.span.start).1..n)
+        };
+        let anchor = prefix(head)?;
+        let body = prefix(&t[start])?;
+        if !body.starts_with(anchor) || body.len() == anchor.len() { return None; }
+        let mut i = start;
+        let mut prev = colon;
+        let mut count = 0;
+        while i < self.pos {
+            let first = &t[i];
+            if prefix(first)? != body || !starts_line(src, first) { return None; }
+            gap(src, prev, first)?;
+            if matches!(&first.kind, TokKind::Ident(word) if word == "use")
+                && matches!(t.get(i + 1)?.kind, TokKind::Ident(_))
+            {
+                if t.get(i + 2)?.kind != TokKind::Eq { return None; }
+                i += 3;
+                if src.line_number(t.get(i)?.span.start) != src.line_number(first.span.start) { return None; }
+            }
+            let last = self.call_end(src, i)?;
+            prev = t[last].span;
+            count += 1;
+            i = last + 1;
+            while i < self.pos && t[i].kind == TokKind::Newline { i += 1; }
+        }
+        if count < 2 || i != self.pos { return None; }
+        let next = t[i..].iter().find(|x| x.kind != TokKind::Newline)?;
+        let pad = prefix(next)?;
+        match next.kind {
+            TokKind::RBrace if anchor.starts_with(pad) => {}
+            TokKind::Return | TokKind::Fail | TokKind::Break | TokKind::Continue if pad == anchor => {}
+            _ => return None,
+        }
+        let after = gap(src, prev, next)?;
+        let nl = if after.contains('\r') { "\r\n" } else { "\n" };
+        let at = colon.start as usize;
+        let old = src.src.get(at..prev.end as usize)?;
+        let lines = old.strip_prefix(':')?;
+        let new = format!(" {{{lines}{nl}{anchor}}}");
+        Some(Fix { line: 0, at, old: old.into(), new })
     }
 
     // Only the full file has reliable offsets for a whitespace edit.
@@ -219,9 +277,8 @@ impl Parser<'_> {
             {
                 return None;
             }
-        } else {
-            if hard { return None; }
-            self.literal_pair(source, header, start)?;
+        } else if hard || self.literal_pair(source, header, start).is_none() {
+            return self.braced_calls(source, header, colon, start);
         }
         Some(Fix { line: 0, at: colon.end as usize, old: old.into(), new: " ".into() })
     }

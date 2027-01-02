@@ -108,38 +108,45 @@ _literal_pair(p const *Parser,src str,header,start uint) bool:
   if first.line!=p.toks[at].line&&(_indent(src,first)<=anchor||_gap(src,p.toks[at],first)==NO): return false
  true
 
+_call_end(p const *Parser,src str,start uint) uint:
+ if start>=p.toks.len: return NO
+ first=p.toks[start]
+ if first.kind!=TK_IDENT: return NO
+ depth=0
+ prev=first
+ for i in start+1..p.toks.len:
+  t=p.toks[i]
+  k=t.kind
+  at=prev.start+prev.len
+  if t.line!=first.line||t.start<at||t.start>src.len: return NO
+  for c in src[at..t.start]:
+   if c!=' '&&c!='\t': return NO
+  can_end=prev.kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE,TK_RPAREN
+  if k==TK_RPAREN&&depth>0&&(prev.kind==TK_LPAREN||can_end):
+   depth--
+   if depth==0: return i
+  elif k==TK_LPAREN&&prev.kind==TK_IDENT&&at==t.start: depth++
+  elif !(prev.kind==TK_IDENT&&k==TK_DOT||prev.kind==TK_DOT&&k==TK_IDENT||
+   (prev.kind in TK_LPAREN,TK_COMMA)&&(k in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE)||
+   can_end&&k==TK_COMMA&&depth>0): return NO
+  prev=t
+ NO
+
 // Only flatten a single standalone call with a clear statement boundary.
 _loop_call(p const *Parser,src str,head,colon Tok) bool:
  if !_starts_line(src,head)||head.line!=colon.line: return false
  first=p.toks[p.pos]
  anchor=_indent(src,head)
- if first.kind!=TK_IDENT||_indent(src,first)<=anchor: return false
- depth=0
- prev=first
- for i in p.pos+1..p.toks.len:
-  t=p.toks[i]
-  k=t.kind
-  at=prev.start+prev.len
-  if t.line!=colon.line+1||t.start<at||t.start>src.len: return false
-  for c in src[at..t.start]:
-   if c!=' '&&c!='\t': return false
-  can_end=prev.kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE,TK_RPAREN
-  if k==TK_RPAREN&&depth>0&&(prev.kind==TK_LPAREN||can_end):
-   depth--
-   if depth==0:
-    j=i+1
-    while j<p.toks.len&&p.toks[j].kind==TK_NL: j++
-    if j>=p.toks.len: return false
-    next=p.toks[j]
-    if _gap(src,t,next)==NO: return false
-    if next.kind==TK_RBRACE: return _indent(src,next)<=anchor
-    return _indent(src,next)==anchor&&(next.kind in TK_IDENT,TK_RETURN,TK_IF,TK_FOR,TK_WHILE,TK_FAIL)
-  elif k==TK_LPAREN&&prev.kind==TK_IDENT&&at==t.start: depth++
-  elif !(prev.kind==TK_IDENT&&k==TK_DOT||prev.kind==TK_DOT&&k==TK_IDENT||
-   (prev.kind in TK_LPAREN,TK_COMMA)&&(k in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE,TK_NONE)||
-   can_end&&k==TK_COMMA&&depth>0): return false
-  prev=t
- false
+ if first.line!=colon.line+1||_indent(src,first)<=anchor: return false
+ i=_call_end(p,src,p.pos)
+ if i==NO: return false
+ j=i+1
+ while j<p.toks.len&&p.toks[j].kind==TK_NL: j++
+ if j>=p.toks.len: return false
+ next=p.toks[j]
+ if _gap(src,p.toks[i],next)==NO: return false
+ if next.kind==TK_RBRACE: return _indent(src,next)<=anchor
+ return _indent(src,next)==anchor&&(next.kind in TK_IDENT,TK_RETURN,TK_IF,TK_FOR,TK_WHILE,TK_FAIL)
 
 _inline_branch(p const *Parser,header,at,start uint,hard bool) uint:
  if start>=p.toks.len: return NO
@@ -171,11 +178,57 @@ _inline_branch(p const *Parser,header,at,start uint,hard bool) uint:
  if !_starts_line(src,head): return NO
  _gap(src,colon,p.toks[start])
 
+// Use the recovered boundary only for complete sibling calls with identical indentation.
+_braced_calls(p *Parser,header,at,start uint) ?(uint,str) uses alloc:
+ if start>=p.pos: return none
+ src=p.ctx.files[p.file].src
+ head=p.toks[header]
+ colon=p.toks[at]
+ first=p.toks[start]
+ if p.toks[p.toks.len-1].start!=src.len||head.kind!=TK_IF||head.line!=colon.line: return none
+ if !_starts_line(src,head)||!_starts_line(src,first): return none
+ anchor=src[head.start-(head.col-1)..head.start]
+ body=src[first.start-(first.col-1)..first.start]
+ if body.len<=anchor.len||!str.starts_with(body,anchor): return none
+ i=start
+ prev=colon
+ count=0
+ while i<p.pos:
+  t=p.toks[i]
+  if _gap(src,prev,t)==NO||!_starts_line(src,t)||src[t.start-(t.col-1)..t.start]!=body: return none
+  if t.kind==TK_IDENT&&t.text=="use"&&p.toks[i+1].kind==TK_IDENT:
+   if i+3>=p.pos||p.toks[i+2].kind!=TK_EQ||p.toks[i+3].line!=t.line: return none
+   i+=3
+  last=_call_end(p,src,i)
+  if last==NO: return none
+  prev=p.toks[last]
+  count++
+  i=last+1
+  while i<p.pos&&p.toks[i].kind==TK_NL: i++
+ if count<2||i!=p.pos: return none
+ while i<p.toks.len&&p.toks[i].kind==TK_NL: i++
+ if i>=p.toks.len: return none
+ next=p.toks[i]
+ if _gap(src,prev,next)==NO||!_starts_line(src,next): return none
+ pad=src[next.start-(next.col-1)..next.start]
+ if next.kind==TK_RBRACE:
+  if !str.starts_with(anchor,pad): return none
+ elif pad!=anchor||!(next.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE): return none
+ end=prev.start+1
+ text=str.buf_from(" {")
+ text.push(src[colon.start+1..end])
+ text.push(if str.index_of_byte(src[end..next.start],'\r')!=none: "\r\n" else: "\n")
+ text.push(anchor)
+ text.push_byte('}')
+ (end,p.ctx.sp.take(&text))
+
 pkg recover(p *Parser,header,colon uint,branch,value,hard bool) uses alloc mem io:
+ at=p.toks[colon].start
+ code=if hard: "E016" else: "E010"
  if header!=NO&&(p.toks[header].kind in TK_FOR,TK_WHILE):
   until=if p.brace_depth>0: _inline_branch(p,header,colon,p.pos,hard) else: NO
   if hard&&until==NO: diag_hints.emit_missing_indent(p,false,false)
-  else: diag_hints.emit_braced_indent(p,if hard: "E016" else: "E010",colon,false,until)
+  else: diag_hints.emit_braced_indent(p,code,colon,false,at+1,until)
   return
  missing=hard&&(p.brace_depth==0||!branch)
  if missing: diag_hints.emit_missing_indent(p,branch,value)
@@ -184,7 +237,12 @@ pkg recover(p *Parser,header,colon uint,branch,value,hard bool) uses alloc mem i
  if header!=NO: _skip(p,header)
  if !missing:
   until=if !value&&header!=NO: _inline_branch(p,header,colon,start,hard) else: NO
-  diag_hints.emit_braced_indent(p,if hard: "E016" else: "E010",colon,branch,until)
+  if until==NO&&!value&&header!=NO:
+   if edit=_braced_calls(p,header,colon,start):
+    stop,text=edit
+    diag_hints.emit_braced_indent(p,code,colon,branch,at,stop,text)
+    return
+  diag_hints.emit_braced_indent(p,code,colon,branch,at+1,until)
 
 _skip(p *Parser,header uint) uses alloc:
  i=p.pos

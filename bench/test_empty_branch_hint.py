@@ -297,6 +297,35 @@ def check_indented_arm(compiler: Path, source: Path):
             raise AssertionError((compiler, flags, row))
 
 
+def check_braced_calls(compiler: Path, source: Path):
+    head = """import std/vec
+make() Vec<uint>: vec.new<uint>()
+read() uint!bad: fail bad
+choose(ok bool) uint uses alloc:
+ read() catch {
+  bad: {
+   if ok"""
+    body = ":\n    use items=make()\n    items.push(1)"
+    tail = "\n   return 7\n  }\n }\n"
+    raw = (head + body + tail).replace("\n", "\r\n").encode()
+    source.write_bytes(raw)
+    a = raw.index(b":\r\n    use")
+    b = raw.index(b"\r\n   return")
+    new = b" {" + raw[a + 1:b] + b"\r\n   }"
+    rc, row = run(compiler, source, "--fix", "--dry-run")
+    edit = {"line": 7, "p": [a, b], "old": raw[a:b].decode(), "new": new.decode()}
+    if rc != 1 or [e.get("fix") for e in row["errors"]] != [edit] or source.read_bytes() != raw:
+        raise AssertionError((compiler, row))
+    rc, row = run(compiler, source, "--fix", "--atomic")
+    if rc or row.get("fixed") != 1 or source.read_bytes() != raw[:a] + new + raw[b:]:
+        raise AssertionError((compiler, row))
+    for block in (body.replace("    items", "     items"), body + "\n    .close()", body + " // keep"):
+        source.write_text(head + block + tail, encoding="utf-8")
+        rc, row = run(compiler, source, "--fix", "--dry-run")
+        if rc != 1 or row.get("edits") or any("fix" in e for e in row["errors"]):
+            raise AssertionError((compiler, block, row))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -322,6 +351,7 @@ def main():
             check_braced_callback(compiler, source)
             check_braced_loop(compiler, source)
             check_braced_handler(compiler, source)
+            check_braced_calls(compiler, source)
             check_braced_interpolation(compiler, source)
             check_enclosing_brace(compiler, source)
             check_untyped_empty_branch(compiler, source)
