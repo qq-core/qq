@@ -212,7 +212,7 @@ def check_compiler_imports(binaries, sdk):
             "audit_rows", "cache_paths", "fetch", "lock", "mvs", "mvs_peers", "paths", "publish", "semver",
             "source", "spec", "unpack", "vendor",
         ),
-        "prof": ("a64", "capture", "collect", "elf", "events", "native", "x64"),
+        "prof": ("a64", "collect", "elf", "events", "native", "x64"),
         "cgen": (
             "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "file_seek",
             "file_stat", "fs_at", "fs_lock_range", "isa", "launch", "mkdir", "poll", "proc", "random", "reactor",
