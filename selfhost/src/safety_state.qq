@@ -28,7 +28,7 @@ struct IndexRoot: root,field,call,base uint
 struct Payload: vid uint,readonly bool
 struct BEdge: src,own,field uint,inherited bool
 // Joins keep the flow owner even when reporting an earlier source arm.
-struct Invalidation: own,reported uint,mutation SourceLoc
+struct Invalidation: own,reported uint,mutation SourceLoc,view_only bool
 struct Projection: off,pid uint,partial bool // Unresolved choices follow the pointer through copies.
 struct Pointer: src,own,field uint,via Projection
 struct CPath: vid,pid uint,maybe bool,pin uint
@@ -131,17 +131,20 @@ path_covers(sh,lg str) bool {
 }
 paths_overlap(a,b str) bool: if a.len <=b.len: path_covers(a,b) else: path_covers(b,a)
 
-invalidated(own uint,fi uint=0,ln uint=0,col uint=0) Invalidation: Invalidation{own own SourceLoc{fi ln col}}
+invalidated(own uint,fi uint=0,ln uint=0,col uint=0) Invalidation: Invalidation{own own SourceLoc{fi ln col} false}
 state_set_inv(st *State,lid uint,inv Invalidation,overwrite bool,source_first bool=false) bool uses alloc:
  if lid==NO: return false
  while st.inv_own.len<=lid: st.inv_own.push(Invalidation{own=NO})
- prev=st.inv_own[lid].own
- if !overwrite&&prev!=NO:
-  if source_first: st.inv_own[lid]=Invalidation{prev inv.reported inv.mutation}
-  return false
- if prev==NO||st.inv_own[lid].reported!=inv.reported: st.inv_own[lid]=inv
- else: st.inv_own[lid].own=inv.own
- prev!=inv.own
+ prev=st.inv_own[lid]
+ // A write to the pointer's storage wins over an expired view in its pointee.
+ if prev.own!=NO:
+  if !overwrite&&prev.view_only==inv.view_only:
+   if source_first: st.inv_own[lid]=Invalidation{prev.own inv.reported inv.mutation inv.view_only}
+   return false
+  if inv.view_only: return false
+  if !prev.view_only&&prev.reported==inv.reported {st.inv_own[lid].own=inv.own;return prev.own!=inv.own}
+ st.inv_own[lid]=inv
+ prev.own!=inv.own||prev.view_only!=inv.view_only
 
 // Keep a common parameter-row proof when only the vector field differs.
 merge_edge(v *Vec<BEdge>,e BEdge,joining bool=false) bool uses alloc:

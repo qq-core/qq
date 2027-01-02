@@ -228,7 +228,7 @@ impl Checker<'_> {
         push_global_owners(gm, &mut own.0);
         if let Some(rv) = recv
             && dm & 1 != 0
-            && let Some(v) = self.store_owners(arena, rv, sum, sc, st, &own)
+            && let Some(v) = self.store_owners(arena, rv, sum, sc, st, (&own, false))
         {
             self.sync_glob_alias(v, st);
         }
@@ -239,7 +239,9 @@ impl Checker<'_> {
                     Expr::AddrOf(p) => p,
                     _ => a.value,
                 };
-                if let Some(v) = self.store_owners(arena, pl, sum, sc, st, &own) { self.sync_glob_alias(v, st); }
+                if let Some(v) = self.store_owners(arena, pl, sum, sc, st, (&own, false)) {
+                    self.sync_glob_alias(v, st);
+                }
             }
         }
     }

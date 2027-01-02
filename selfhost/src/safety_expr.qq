@@ -87,9 +87,13 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
   itf = if id_ty < sm.ty_flags.len: sm.ty_flags[id_ty] else: 0
   be = false; done = false
   if st.inv_own.len > 0 && !is_ptr_f && sm.einfo[id].rk==RK_FIELD && (itf & 1) == 0:
-   eaty = sm.einfo[ea].ty
-   if !(eaty < sm.ty_flags.len && sm.is_ptr(eaty)) && can_skip_e130(sm, ea):
-    vp=safety_borrow.extract_var_path(sc,ea)
+   // Expiring a stored view leaves the address of its scalar siblings intact.
+   ptr=if sc.sm.ctx.exprs[ea].kind==EK_DEREF: sc.sm.ctx.exprs[ea].a else: ea
+   pi=sc.sm.einfo[ptr];root=if pi.rk==RK_SELF: sc.self_vid elif pi.rk==RK_LOCAL: pi.r1 else: NO
+   scalar=root<st.inv_own.len&&st.inv_own[root].own!=NO&&st.inv_own[root].view_only&&pi.ty!=NO&&
+    sc.sm.is_ptr(pi.ty)&&id_ty!=NO&&(sc.sm.tys[id_ty].kind in K_INT,K_BOOL,K_FLOAT)
+   if scalar||can_skip_e130(sc.sm,ea):
+    vp=safety_borrow.extract_var_path(sc,if scalar: ptr else: ea)
     // A scalar field still reads a borrowed owning payload.
     if vp.ok && !safety_index.readonly_payload(sc,vp.vid):
      v=vp.vid

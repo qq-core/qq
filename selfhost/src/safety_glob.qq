@@ -159,7 +159,7 @@ _store_out_glob(sc *SCtx, st *State, target uint, own *OwnPair) uses alloc:
   use aliases = safety_alias.store_aliases(sc, st, rt, table)
   for v in aliases { state_add_owners(st, v, own); sync_glob_alias(v, st) }
  if rt != NO { state_add_owners(st, rt, own); sync_glob_alias(rt, st) }
- safety_index.store_indirect_owners(sc,st,root,rt,own)
+ safety_index.store_indirect_owners(sc,st,root,rt,own,sc.sm.einfo[target].ty,false)
 
 apply_out_globals(sc *SCtx, id, fid, rv, ed, eival uint, st *State) uses alloc:
  dm, gm = sc.sum.globals.fn_out_mask(fid)

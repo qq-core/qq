@@ -40,7 +40,7 @@ impl Checker<'_> {
             self.check_live_borrow(sc, st, id, span, owners.iter().copied().filter(|o| *o != vid));
         }
         if whole { self.drop_retained(st, vid, ty, sum, ((id.0 as usize) < arena.exprs.len()).then_some(span)); }
-        if let Some(&Invalidation { own: owner, reported, mutation }) = st.invalidated.get(&vid) {
+        if let Some(&Invalidation { own: owner, reported, mutation, .. }) = st.invalidated.get(&vid) {
             if whole && self.drops_no_views(ty) { return; }
             if super::safety_util::is_send_ty(&self.types, self.mod_meta(), ty, &mut Vec::new()) { return; }
             // Freeing a Vec of views does not dereference the views.

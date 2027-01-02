@@ -41,6 +41,7 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
   inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)
   if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own,key)
   if current=names: inv.reported=safety_names.view_writer(sc,st,e,current)
+  inv.view_only=e.inherited
   _=state_set_inv(st,e.src,inv,true)
 
 invalidate_arena_owner(st *State,own uint,fi uint=0,ln uint=0,col uint=0,skip uint=NO) uses alloc:

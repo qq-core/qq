@@ -136,7 +136,7 @@ pkg check(sc *SCtx,sid uint,st *State,s,n uint) uses alloc mem io:
     use aliases=safety_alias.store_aliases(sc,st,rt,table)
     for v in aliases: state_add_owners(st,v,&own)
    if rt!=NO {state_add_owners(st,rt,&own);safety_ptr_view.retain_vec_param(sc,st,sa,rt,sc_)}
-   safety_index.store_indirect_owners(sc,st,root,rt,&own)
+   safety_index.store_indirect_owners(sc,st,root,rt,&own,tt,vesc)
   if sb==AO_QQ&&(is_loc||captured_ptr):
    v=if captured_ptr: capture else: sc.sm.einfo[sa].r1
    if v < st.flags.len:

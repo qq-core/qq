@@ -67,9 +67,9 @@ impl State {
             if let Some(&root) = roots.iter().find(|&&r| r < 64 && active & (1 << r) != 0) {
                 let o = owner.unwrap_or(root);
                 // Allow a concrete write to supply the first reliable location.
-                let next = Invalidation { own: o, reported: o, mutation: site };
+                let next = Invalidation { own: o, reported: o, mutation: site, view_only: false };
                 let prev = self.invalidated.entry(src).or_insert(next);
-                if prev.own != o || prev.mutation.is_none() { *prev = next; }
+                if prev.view_only || prev.own != o || prev.mutation.is_none() { *prev = next; }
             }
         }
     }

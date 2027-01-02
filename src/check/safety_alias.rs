@@ -93,7 +93,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn store_owners(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries,
-        sc: &SCtx, st: &mut State, own: &OwnerPair) -> Option<VarId> {
+        sc: &SCtx, st: &mut State, (own, escapes): (&OwnerPair, bool)) -> Option<VarId> {
         let root = self.inline_root(arena, id);
         if own.0.is_empty() && own.1.is_empty() { return self.local_root_vid(arena, root, sc); }
         let place = match *arena.get_expr(root).0 {
@@ -104,7 +104,7 @@ impl Checker<'_> {
         let dst = self.local_root_vid(arena, place, sc);
         if place != root { self.share_store((arena, sum), place, dst, sc, st, own); }
         if let Some(v) = dst { st.add_owners(v, own); }
-        self.store_indirect_owners(arena, root, dst, sum, sc, st, own);
+        self.store_indirect_owners(arena, root, dst, sum, sc, st, own, self.expr_ty[id.0 as usize], escapes);
         dst
     }
 

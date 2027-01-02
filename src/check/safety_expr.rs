@@ -146,10 +146,16 @@ impl Checker<'_> {
                 let base_storage = storage_proj || name == "ptr" || arr_ref
                     || matches!(self.expr_res.get(&id), Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }));
                 let before = self.diags.items.len();
+                // Expiring a stored view leaves the address of its scalar siblings intact.
+                let ptr = if let Expr::Deref(p) = arena.get_expr(*base).0 { *p } else { *base };
+                let scalar = !st.invalidated.is_empty() && self.is_ty(ptr, |t| matches!(t, Ty::Ptr { .. }))
+                    && self.is_ty(id, |t| matches!(t, Ty::Bool | Ty::Int { .. } | Ty::Float { .. }))
+                    && self.is_local_expr(ptr) && self.local_root_vid(arena, ptr, sc).is_some_and(|v|
+                        st.invalidated.get(&v).is_some_and(|inv| inv.view_only));
                 let be = if !carries_ref && matches!(self.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
-                    && let Some(indices) = self.scalar_indices(arena, *base)
-                    && let Some((v, _)) = self.extract_var_path(arena, *base, sc)
-                    && !sc.match_owners.contains(&(v, true)) && !self.is_ty(*base, |t| matches!(t, Ty::Ptr { .. })) {
+                    && let Some(indices) = (if scalar { Some(Vec::new()) } else { self.scalar_indices(arena, *base) })
+                    && let Some((v, _)) = self.extract_var_path(arena, if scalar { ptr } else { *base }, sc)
+                    && !sc.match_owners.contains(&(v, true)) {
                     let nm = sc.name_of(v).to_string();
                     if st.closed.contains(&v) { self.report_closed_read(sc, *base, span, &nm); }
                     else if st.moved.contains(&v) { self.emit_e123(sc, *base, span, format!("use of moved owning value '{nm}'")); }

@@ -407,7 +407,7 @@ impl Checker<'_> {
             let root = if let Some(ExprRes::Capture(i, _)) = self.expr_res.get(&target) && let Some(&v) = sc.cap_vids.get(*i)
                 && tt != NO_TY && let Some(t) = self.types.unwrap_opt(tt) && matches!(self.types.get(t), Ty::Ptr { .. }) {
                 if op == AssignOp::Set { st.bind(v, val_esc, pa, own); self.bind_checked_value(arena, v, value, sum, sc, st); None } else { st.add_owners(v, &own); Some(v) }
-            } else { self.store_owners(arena, target, sum, sc, st, &own) };
+            } else { self.store_owners(arena, target, sum, sc, st, (&own, val_esc)) };
             if op == AssignOp::QQ && matches!(te, Expr::Ident(_)) && let Some(v) = root {
                 if pa { st.param_alias.insert(v); }
                 self.note_const_view(v, tt, st);

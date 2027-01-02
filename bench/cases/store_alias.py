@@ -37,6 +37,22 @@ f() uint uses alloc:
  b.push("two")
 """
 
+_DEREF = "f(p *str,b *str.Buf) uint:\n *p=b.as_str()\n"
+_SLOT = "struct Slot: text str, n uint\n"
+_FIELD = _SLOT + "f(p *Slot,b *str.Buf) uint:\n p.text=b.as_str()\n"
+_RECEIVER = _SLOT + """Slot.fill(b *str.Buf) uint:
+ self.text=b.as_str()
+"""
+
+_ROW = _SLOT + """f(flag bool) uint uses alloc:
+ use rows=vec.new<Slot>()
+ rows.push(Slot{"first" 1})
+ use b=str.buf_from("hi")
+ p=&rows[0]
+ p.text=b.as_str()
+"""
+_GROW = 'rows.push(Slot{"other" 2})'
+
 CASES = [
     *[
         Case("store_alias_inferred_" + name, "temporal", "check", expected,
@@ -151,6 +167,46 @@ f() uses alloc:
     Case("store_alias_project_target", "temporal", "check", "err:E130",
          _PROJECTION + " s.text.len\n", selfhost_strict=True,
          must_contain=("invalidated by mutation of 'b'",)),
+    *[
+        Case("store_alias_indirect_" + name, "temporal", "check", "err:E130",
+             prefix + " b.clear()\n " + read + "\n", selfhost_strict=True,
+             must_contain=("invalidated by mutation of 'b'",))
+        for name, prefix, read in (
+            ("param", _DEREF, "(*p).len"),
+            ("local", 'f() uint uses alloc:\n use b=str.buf_from("hi")\n text=""\n'
+                      ' p=&text\n *p=b.as_str()\n', "(*p).len"),
+            ("chain", "f(p *str,b *str.Buf) uint:\n pp=&p\n **pp=b.as_str()\n", "(*p).len"),
+            ("field", _FIELD, "p.text.len"),
+            ("record", _SLOT + "f(p *Slot,b *str.Buf) uint:\n *p=Slot{b.as_str(),0}\n", "p.text.len"),
+            ("receiver", _RECEIVER, "self.text.len"),
+        )
+    ],
+    *[
+        Case("store_alias_indirect_" + name, "temporal", "check", "err:E130",
+             _ROW + changes + "\n " + read + "\n", selfhost_strict=True,
+             must_contain=("use of 'p' invalidated by mutation of 'rows'",))
+        for name, changes, read in (
+            ("storage_first", f" {_GROW}\n b.clear()", "p.n"),
+            ("view_first", f" b.clear()\n {_GROW}", "(*p).n"),
+            ("storage_arm", f" if flag: {_GROW}\n else: b.clear()", "(*p).n"),
+            ("view_arm", f" if flag: b.clear()\n else: {_GROW}", "p.n"),
+        )
+    ],
+    Case("store_alias_indirect_two_views", "temporal", "check", "err:E130",
+         """struct Pair: a,b str
+f(p *Pair,x,y *str.Buf,flag bool) uint:
+ p.a=x.as_str()
+ p.b=y.as_str()
+ if flag: x.clear()
+ else: y.clear()
+ p.a.len
+""", selfhost_strict=True, must_contain=("invalidated by mutation of 'x'",)),
+    Case("store_alias_indirect_before", "temporal", "check", "pass",
+         _DEREF + " n=(*p).len\n b.clear()\n n\n", selfhost_strict=True),
+    Case("store_alias_indirect_scalar", "temporal", "check", "pass",
+         _FIELD + " b.clear()\n p.n+(*p).n\n", selfhost_strict=True),
+    Case("store_alias_indirect_sibling", "temporal", "check", "pass",
+         _RECEIVER + " b.clear()\n self.n\n", selfhost_strict=True),
 ]
 
 

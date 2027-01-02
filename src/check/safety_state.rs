@@ -32,15 +32,15 @@ type WriteArg<'a> = (TyId, &'a Arena, &'a SafetySummaries);
 pub(super) type OwnerPair = (FxSet<VarId>, FxSet<VarId>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Invalidation { pub own: VarId, pub reported: VarId, pub mutation: Option<Span> }
+pub(super) struct Invalidation { pub own: VarId, pub reported: VarId, pub mutation: Option<Span>, pub view_only: bool }
 
 // Keep the first site for each writer without changing the owner used by flow checks.
 pub(super) fn record_invalidation(
     map: &mut FxMap<VarId, Invalidation>, src: VarId, own: VarId, mutation: Option<Span>, reported: Option<VarId>,
 ) {
-    let next = Invalidation { own, reported: reported.unwrap_or(own), mutation };
+    let next = Invalidation { own, reported: reported.unwrap_or(own), mutation, view_only: false };
     let prev = map.entry(src).or_insert(next);
-    if prev.reported == next.reported { prev.own = own; } else { *prev = next; }
+    if !prev.view_only && prev.reported == next.reported { prev.own = own; } else { *prev = next; }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,11 @@ impl State {
         merge_borrows(&mut self.borrows, &b.borrows);
         merge_borrows(&mut self.arena_borrows, &b.arena_borrows);
         merge_borrows(&mut self.glob_alias, &b.glob_alias); self.split_facts.join_from(&b.split_facts);
-        for (&k, &v) in &b.invalidated { self.invalidated.entry(k).or_insert(v); }
+        // A write to the pointer's storage wins over an expired view in its pointee.
+        for (&k, &v) in &b.invalidated {
+            let prev = self.invalidated.entry(k).or_insert(v);
+            if prev.view_only && !v.view_only { *prev = v; }
+        }
         for (&k, v) in &b.intra { self.intra.entry(k).or_default().union_from(v); }
     }
 
@@ -292,7 +296,14 @@ impl Checker<'_> {
                 && let Some(t) = self.types.unwrap_opt(sc.var_ty(s)) && matches!(*self.types.get(t), Ty::Ptr { inner, .. } if self.isolated_storage(inner, &mut 32)) { continue; }
             let writer = *guard_writer.get_or_insert_with(|| self.guard_writer(sc, st, writer, owner));
             let reported = self.view_writer(sc, st, writer, owners);
-            record_invalidation(&mut st.invalidated, s, owner, (!implicit).then_some(span), reported);
+            let mutation = (!implicit).then_some(span);
+            if st.inherited.contains(&(s, owner)) {
+                st.invalidated.entry(s).or_insert(Invalidation {
+                    own: owner, reported: reported.unwrap_or(owner), mutation, view_only: true,
+                });
+            } else {
+                record_invalidation(&mut st.invalidated, s, owner, mutation, reported);
+            }
         }
     }
 

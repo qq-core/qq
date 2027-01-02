@@ -7,37 +7,33 @@ impl State {
         self.retain_owners(vid, owners, false);
     }
 
+    pub(super) fn inherit_view(&mut self, vid: VarId, owner: VarId) {
+        self.independent.remove(&vid);
+        self.fields.remove(&(vid, owner));
+        // A repeated view keeps its lifetime edge. A direct borrow stays direct.
+        let added = self.borrows.entry(vid).or_default().insert(owner);
+        if owner == vid {
+            self.inherited.remove(&(vid, owner));
+        } else if added {
+            self.inherited.insert((vid, owner));
+        }
+    }
+
     fn retain_owners(&mut self, vid: VarId, owners: &OwnerPair, inherited: bool) {
-        if !owners.0.is_empty() || !owners.1.is_empty() {
+        if inherited {
+            for &o in &owners.0 { self.inherit_view(vid, o); }
+        } else if !owners.0.is_empty() {
             self.independent.remove(&vid);
-        }
-        if !self.fields.is_empty() {
-            for &o in &owners.0 {
-                self.fields.remove(&(vid, o));
-            }
-        }
-        if !owners.0.is_empty() {
-            let roots = self.borrows.entry(vid).or_default();
-            if inherited {
-                // A repeated view keeps its lifetime edge. A direct borrow stays direct.
+            if !self.fields.is_empty() || !self.inherited.is_empty() {
                 for &o in &owners.0 {
-                    let new = roots.insert(o);
-                    if o == vid {
-                        self.inherited.remove(&(vid, o));
-                    } else if new {
-                        self.inherited.insert((vid, o));
-                    }
+                    self.fields.remove(&(vid, o));
+                    self.inherited.remove(&(vid, o));
                 }
-            } else {
-                if !self.inherited.is_empty() {
-                    for &o in &owners.0 {
-                        self.inherited.remove(&(vid, o));
-                    }
-                }
-                roots.extend(owners.0.iter().copied());
             }
+            self.borrows.entry(vid).or_default().extend(owners.0.iter().copied());
         }
         if !owners.1.is_empty() {
+            self.independent.remove(&vid);
             self.arena_borrows.entry(vid).or_default().extend(owners.1.iter().copied());
         }
     }

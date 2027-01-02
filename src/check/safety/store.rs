@@ -141,14 +141,21 @@ impl Checker<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(in super::super) fn store_indirect_owners(
         &self, arena: &Arena, target: ExprId, dst: Option<VarId>, sum: &SafetySummaries, sc: &SCtx, st: &mut State,
-        own: &OwnerPair,
+        own: &OwnerPair, ty: TyId, escapes: bool,
     ) {
         if own.0.is_empty() && own.1.is_empty() { return; }
-        let (tgts, chain, _) = self.indirect_store_chain(arena, target, sum, sc, st);
+        let (tgts, chain, esc) = self.indirect_store_chain(arena, target, sum, sc, st);
         for &v in &tgts { if Some(v) != dst { Self::add_owners_other(st, v, own, None); } }
-        if !own.1.is_empty() {
-            for v in chain {
-                if Some(v) == dst || tgts.contains(&v) || sc.params.contains_key(&v) { continue; }
+        // Only a stored view ties the pointer to its backing owner. A rejected escape stores nothing.
+        let view = !own.0.is_empty() && !chain.is_empty() && !(escapes && esc.is_some())
+            && matches!(arena.get_expr(target).0, Expr::Deref(_) | Expr::Field { .. })
+            && has_const_view(&self.types, ty, &mut Vec::new(), false);
+        for v in chain {
+            if Some(v) == dst || tgts.contains(&v) { continue; }
+            if view {
+                for &o in &own.0 { if o != v { st.inherit_view(v, o); } }
+            }
+            if !own.1.is_empty() && !sc.params.contains_key(&v) {
                 for &o in &own.1 { if o != v { st.arena_borrows.entry(v).or_default().insert(o); } }
             }
         }

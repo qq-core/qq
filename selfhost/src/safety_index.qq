@@ -157,7 +157,7 @@ _indirect_chain(sc *SCtx, st *State, target uint, out, chain *Vec<uint>) str use
  if steps.len == 0: return ""
  steps.reverse()
  use cur_vids = vec.new<uint>(); esc = ""; si = 0
- rv = local_root_vid(sm, cur)
+ rv=if cur!=NO&&sm.einfo[cur].rk==RK_SELF: sc.self_vid else: local_root_vid(sm,cur)
  if rv != NO: cur_vids.push(rv)
  else:
   use ow = safety_borrow.expr_owners(sc, cur, st)
@@ -194,15 +194,21 @@ add_owners_other(st *State, v uint, own *OwnPair) uses alloc:
  for i..own.b.len: if own.b[i] != v: state_add_borrow(st, v, own.b[i])
  for i..own.a.len: if own.a[i] != v: state_add_arena(st, v, own.a[i])
 
-store_indirect_owners(sc *SCtx, st *State, target, dst uint, own *OwnPair) uses alloc:
- if own.b.len == 0 && own.a.len == 0: return
- use tgts = vec.new<uint>(); use chain = vec.new<uint>()
- _ = _indirect_chain(sc, st, target, &tgts, &chain)
- for v in tgts: if v != dst: add_owners_other(st, v, own)
- if own.a.len > 0:
-  for v in chain:
-   if v == dst || safety_util.has_u(&tgts, v) || (v < sc.is_param.len && sc.is_param[v] != 0): continue
-   for i..own.a.len: if own.a[i] != v: state_add_arena(st, v, own.a[i])
+store_indirect_owners(sc *SCtx,st *State,target,dst uint,own *OwnPair,ty uint,escapes bool) uses alloc:
+ if own.b.len==0&&own.a.len==0: return
+ use tgts=vec.new<uint>();use chain=vec.new<uint>()
+ esc=_indirect_chain(sc,st,target,&tgts,&chain)
+ for v in tgts: if v!=dst: add_owners_other(st,v,own)
+ // Only a stored view ties the pointer to its backing owner. A rejected escape stores nothing.
+ view=false
+ if own.b.len>0&&chain.len>0&&!(escapes&&esc.len>0)&&(sc.sm.ctx.exprs[target].kind in EK_DEREF,EK_FIELD):
+  sc.view_seen.clear()
+  view=_has_const_view(sc.sm,ty,&sc.view_seen,false)
+ for v in chain:
+  if v==dst||safety_util.has_u(&tgts,v): continue
+  if view: for o in own.b: if o!=v: state_add_borrow_inh(st,v,o)
+  if v>=sc.is_param.len||sc.is_param[v]==0:
+   for o in own.a: if o!=v: state_add_arena(st,v,o)
 
 // Snapshot the possible pointees before the call adds any retained views.
 store_targets(sc *SCtx,st *State,base,root,idx uint,through *Vec<uint>) uses alloc:
