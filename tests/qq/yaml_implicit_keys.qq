@@ -41,3 +41,20 @@ test "YAML block implicit keys stay on one line for every line ending":
   rejected=false;_=yaml.parse(src.as_str()) !bad_yaml {rejected=true};assert(rejected)
   src.clear();src.push("v: \"a");src.push(nl);src.push(" b\"\n")
   d=yaml.parse(src.as_str())?;assert(d.as_str(d.get_path("v") ??999)=="a b")
+
+test "YAML implicit sequence pairs count the whole key spelling up to the colon":
+ for n in [1024,1025]:
+  for c in ["a","😀"]:
+   plain=str.repeat(c,n)
+   quoted=str.repeat(c,n-2)
+   anchored=str.repeat(c,n-4)
+   alias=str.repeat(c,n-1)
+   docs=[
+    f"[{plain}: x]",f"['{quoted}': x]",f"[&k {anchored} : x]",f"[&{alias} k, *{alias}: x]"
+   ]
+   for i..docs.len:
+    ok=true;_=yaml.parse(docs[i].as_str()) !bad_yaml {ok=false}
+    assert(ok==(n==1024))
+   explicit=f"[? {plain}: x]"
+   d=yaml.parse(explicit.as_str())?
+   assert(d.as_str(d.get(d.at(d.root(),0) ??999,plain.as_str()) ??999)=="x")

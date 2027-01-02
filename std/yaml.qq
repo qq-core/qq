@@ -188,7 +188,10 @@ _classify(d *Doc,s str) uint!bad_yaml uses alloc:
    fv=yi.float_value(s,token) else fail bad_yaml
    return d._new_node(Kind.float_,math.f64_bits(fv))?
  off,ln=d._intern(s);d._new_node(Kind.str_,off,ln)?
-_P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos,flow_margin)?
+_P._flow_ws()!bad_yaml:
+ // Skip spaces here. Tabs, line breaks and the comment marker are all at or below '#'.
+ while pos<src.len&&src[pos]==' ': pos++
+ if pos<src.len&&src[pos]<='#': yi.flow_ws(src,&pos,flow_margin)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  kc=src[pos]
  if kc=='*':
@@ -222,19 +225,22 @@ _P._fold_flow_plain(d *Doc,st uint) ?(uint,uint)!bad_yaml uses alloc:
  d._pool.push(str.trim_right(src[st..pos]))
  (off,d._pool.len-off)
 _P._flow_pair(d *Doc,depth uint,aidx ?uint,kst,ko,kl uint) uint!bad_yaml uses alloc:
- if max_map_entries==0||pos>=src.len||src[pos]!=':'||yi.flow_key_multiline(src,kst,pos): fail bad_yaml
+ if max_map_entries==0||pos>=src.len||src[pos]!=':'||!yi.flow_pair_key(src,kst,pos): fail bad_yaml
  pair=d._new_node(Kind.map)?
  if idx=aidx {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(aidx,key)}
  pos++;_flow_ws()?;v=if pos>=src.len||(src[pos] in ',',']','}'): d._new_node(Kind.null)? else: _flow(d,depth+1)?
  d._append_map(pair,ko,kl,v,max_map_entries)?;pair
+_P._flow_anchor(d *Doc,aidx ?uint=none) uint!bad_yaml uses alloc:
+ idx=_start_anchor(d,aidx)?
+ _flow_ws()?
+ // An alias cannot carry an anchor. Each node can have only one anchor.
+ if pos>=src.len||src[pos] in '&','*'||(src[pos]=='?'&&yi.flow_question_indicator(src,pos)): fail bad_yaml
+ idx
 _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses alloc:
- if explicit: pos++
- begin=pos;_flow_ws()?
- if explicit&&pos>begin&&pos<src.len&&src[pos] in ',',']','}': return (0,0,d._new_node(Kind.null)?)
- ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
- if ka!=none:
-  _flow_ws()?
-  if yi.flow_question_indicator(src,pos): fail bad_yaml
+ if explicit:
+  pos++;begin=pos;_flow_ws()?
+  if pos>begin&&pos<src.len&&src[pos] in ',',']','}': return (0,0,d._new_node(Kind.null)?)
+ ka=if pos<src.len&&src[pos]=='&': _flow_anchor(d)? else: none
  if pos>=src.len||src[pos] in ',',']','}': fail bad_yaml
  kst=pos;kc=src[pos]
  empty=kc==':'&&yi.flow_colon_sep(src,pos)
@@ -248,18 +254,17 @@ _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses a
  else: d._new_node(Kind.null)?
  (ko,kl,v)
 // The caller has consumed separation and checked its indentation.
-_P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start uint=0) uint!bad_yaml uses alloc:
+_P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false) uint!bad_yaml uses alloc:
  if depth > max_depth||pos>=src.len: fail bad_yaml
- c=src[pos]
+ kst=pos;c=src[pos]
  if c=='&':
-  kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?
-  _flow_ws()?
-  if pos<src.len&&src[pos] in ',',']','}':
-   id=d._new_node(Kind.null)?;_end_anchor(idx,id);return id
-  return _flow(d,depth,idx,implicit_pair,kst)?
+  aidx=_flow_anchor(d,aidx)?
+  c=src[pos]
+  if c in ',',']','}':
+   id=d._new_node(Kind.null)?;_end_anchor(aidx,id);return id
  if c=='*':
   if implicit_pair&&yi.flow_alias_colon(src,pos):
-   kst=if key_start==0: pos else: key_start;id=_resolve_alias(d,none,depth,.flow_key)?;n=d._nodes[id]
+   id=_resolve_alias(d,aidx,depth,.flow_key)?;n=d._nodes[id]
    if n.kind!=Kind.str_: fail bad_yaml
    while pos<src.len&&(src[pos]==' '||src[pos]=='\t'): pos++
    return _flow_pair(d,depth,aidx,kst,n.a,n.b)?
@@ -284,7 +289,7 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
    if src[pos]==',' {pos++} elif src[pos]==close {pos++;break} else: fail bad_yaml
   _end_anchor(aidx,id);return id
  if c=='"'||c=='\'':
-  kst=if key_start==0: pos else: key_start;o,l=if c=='"': _dq(d,flow_margin)? else: _sq(d,flow_margin)?
+  o,l=if c=='"': _dq(d,flow_margin)? else: _sq(d,flow_margin)?
   if implicit_pair {if colon=yi.flow_quote_colon(src,pos) {pos=colon;return _flow_pair(d,depth,aidx,kst,o,l)?}}
   id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id
  if yi.flow_reserved_start(src,pos): fail bad_yaml
@@ -300,7 +305,6 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
  raw=str.trim_right(src[st..pos])
  if implicit_pair&&pos<src.len&&src[pos]==':':
   if raw.len==0: fail bad_yaml
-  kst=if key_start==0: st else: key_start
   ko,kl=d._intern(raw)
   return _flow_pair(d,depth,aidx,kst,ko,kl)?
  id=_classify(d,raw)?;_end_anchor(aidx,id);id

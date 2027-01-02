@@ -1,6 +1,7 @@
 // Bounded scalar and key output for the YAML 1.2 writer.
 import std/json_ext as jx
 import std/math
+import std/mem
 import std/str
 import std/_unicode_codec as unicode
 import std/yaml_idx as yi
@@ -45,7 +46,12 @@ pkg write_str<F>(out *Buf,s str,max_bytes uint)!limit uses alloc:
 pkg write_key<F>(out *Buf,s str,max_bytes uint)!limit uses alloc:
  // Even four-character escapes plus quotes fit for keys of at most 255 bytes.
  st=out.len;write_str<F>(out,s,max_bytes)?
- if F.size==0&&s.len>255&&!yi.implicit_key_fits(out.as_str()[st..]): fail limit
+ if s.len>255&&!yi.implicit_key_fits(out.as_str()[st..]):
+  if F.size==0: fail limit
+  // Make the long key explicit without encoding it again.
+  n=out.len-st;push_bounded(out,"? ",max_bytes)?
+  mem.copy_within(out[..],st+2,st,n)
+  out[st]='?';out[st+1]=' '
  push_bounded(out,":",max_bytes)?
 
 pkg write_float(out *Buf,fv f64,max_bytes uint)!limit uses alloc:

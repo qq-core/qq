@@ -315,9 +315,11 @@ pkg flow_ws(s str,pos *uint,min_ind uint)!bad_yaml:
  _hws(s,pos)
  if *pos<s.len&&s[*pos] in '\r','\n','#': _flow_ws_lines(s,pos,min_ind)?
 
-pkg flow_key_multiline(s str,st,end uint) bool:
- for i in st..end: if s[i] in '\r','\n': return true
- false
+// A pair without braces or a question mark has limited lookahead to the colon.
+pkg flow_pair_key(s str,st,end uint) bool:
+ if end-st>1024&&!implicit_key_fits(s[st..end]): return false
+ for i in st..end: if s[i] in '\r','\n': return false
+ true
 
 pkg flow_alias_colon(s str,pos uint) bool:
  if pos>=s.len||s[pos]!='*': return false

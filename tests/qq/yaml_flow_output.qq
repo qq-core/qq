@@ -8,13 +8,27 @@ test "YAML flow keys preserve long source spelling and block output validity":
   src=str.buf_new();src.push("{\"");src.push(text.as_str())
   src.push("\": [\"a,b\", {\"[key]\": \"x: y\"}, .inf, null]}")
   d=yaml.parse(src.as_str())?;out=d.to_yaml()?;again=yaml.parse(out.as_str())?
-  assert(again.len(again.root())==1&&out[0]=='{')
+  assert(again.len(again.root())==1&&str.starts_with(out.as_str(),"{? "))
   for k,v in d.entries(d.root()):
    child=again.get(again.root(),k) else {assert(false);return}
    assert(d.len(v)==again.len(child))
    assert(again.as_str(again.at(child,0) ??999)=="a,b")
    m=again.at(child,1) else {assert(false);return}
    assert(again.as_str(again.get(m,"[key]") ??999)=="x: y")
+
+test "YAML explicit flow keys count escapes against the complete output limit":
+ key=str.repeat("\"",600)
+ src=str.buf_from("'");src.push(key.as_str());src.push("': x")
+ d=yaml.parse(src.as_str())?
+ out=str.buf_from("p:")
+ limit=key.len*2+"p:{? \"\": \"x\"}".len
+ d.write_into(&out,limit)?
+ assert(out.len==limit&&str.starts_with(out.as_str(),"p:{? "))
+ again=yaml.parse(out.as_str()[2..])?
+ assert(again.as_str(again.get(again.root(),key.as_str()) ??999)=="x")
+ out.truncate(2)
+ d.write_into(&out,limit-1) !limit {assert(out.len<limit&&out.as_str()[..2]=="p:");return}
+ trap()
 
 test "YAML flow retry preserves output prefix and byte ceiling":
  d=yaml.parse("a: [1, 2]\nb: [3, 4]\n")?
@@ -322,6 +336,16 @@ test "YAML explicit empty flow entries preserve the key and value":
  for invalid in ["{?}","[?]","{? ]","[? }","{,}","[, x]","{? , \"\": x}","[? &key ]"]:
   rejected=false;_=yaml.parse(invalid) !bad_yaml {rejected=true}
   assert(rejected)
+
+test "YAML flow keys reject anchors on aliases and repeated anchors":
+ for src in [
+  "{seed: &a key, &b *a: 1}","[&a key, &b *a: 1]","[&a key, ? &b *a: 1]",
+  "{seed: &a key, ? &b # split\n  *a : 1}","{&a &b: 1}","[? &a\t&b name: 1]"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+ d=yaml.parse("{&a '&b': *a, ? &b # split\n  '*a': *b}")?
+ for key in ["&b","*a"]: assert(d.as_str(d.get(d.root(),key) ??999)==key)
 
 test "YAML flow anchors bind omitted values and preserve their delimiters":
  d=yaml.parse("[&n 7, &n, *n, {x: &v, y: *v, z: &end}, a: &p, b: *p, &closing]")?
