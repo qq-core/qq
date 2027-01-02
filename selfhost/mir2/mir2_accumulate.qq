@@ -105,6 +105,18 @@ pkg Endpoint.find(m const *Mir,head,body const *Block,t Inst) bool:
  limit=~0
  true
 
+// Strict unit steps stop at equality when the inputs start in order.
+// An unsigned zero below or a full word above also rules out
+// starting past the endpoint, so zero trips need no separate exit.
+pkg Endpoint.reached(m const *Mir,g const *Flow,i,latch uint,t Inst) bool:
+ if t.op==NE: return true
+ if limit==~0||m.code[initial].ty!=U64||!isolated(m,g): return false
+ low=if t.op==LT: t.x else: t.y
+ if mir2_equiv.bound(m,g,i,latch,low,false)==0: return true
+ high=if t.op==LT: t.y else: t.x
+ cast=false
+ mir2_equiv.bound(m,g,i,latch,high,false,&cast)==~0
+
 // Every changing result must already equal the counter. Check the entry
 // and the back edge together, including permuted or duplicate arguments.
 pkg Endpoint.only_counter(m const *Mir,g const *Flow,i uint,head,body const *Block) bool:

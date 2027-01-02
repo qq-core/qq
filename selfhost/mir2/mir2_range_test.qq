@@ -80,3 +80,52 @@ test "only a zero start removes the offset product for one observed series":
   for bound in [0,1,2,19,~0]:
    args=[7,bound,3,~0,9]
    assert(run(&m,args[..])==run(&old,args[..]))
+
+// Two counters start at the same endpoint and move in lockstep.
+// A distinct entry value for the second one breaks that equality.
+_extreme(ty byte,high,down bool,offset uint,independent bool=false) Mir uses alloc:
+ m=Mir{result=ty}
+ e=m.start([ty,ty])
+ k=m.add(Inst{op=LIT =ty x=if high: ~offset else: offset})
+ start=if high==down: k else: 0
+ end=if high==down: 0 else: k
+ init=m.edge(1,[1,if independent: 1 else: start,end,start])
+ m.finish(e,Term{kind=JUMP yes=init})
+ h=m.code.len
+ head=m.start([ty,ty,ty,ty])
+ more=m.add(Inst{op=if down: GT else: LT ty=BOOL x=h+3 y=h+2})
+ yes=m.edge(2,[h+2,h+3,h,h+1])
+ no=m.edge(3,[h+1,h,h+3])
+ m.finish(head,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ op=if down: SUB else: ADD
+ i=m.add(Inst{=op =ty x=p+1 y=one})
+ j=m.add(Inst{=op =ty x=p+3 y=one})
+ back=m.edge(head,[p+2,j,p,i])
+ m.finish(body,Term{kind=JUMP yes=back})
+ q=m.code.len
+ exit=m.start([ty,ty,ty])
+ a=m.add(Inst{op=BIT_XOR =ty x=q y=q+1})
+ value=m.add(Inst{op=ADD =ty x=a y=q+2})
+ m.finish(exit,Term{kind=RET =value})
+ m
+
+test "an unsigned unit counter reaches an extreme even on an empty interval":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  for down in [false,true]:
+   for high in [false,true]:
+    for mode in 0..3:
+     offset=(mode==1) as uint
+     use m=_extreme(ty,high,down,offset,mode==2)
+     use old=_extreme(ty,high,down,offset,mode==2)
+     check(&m,&table)
+     if mode==0&&ty==U64:
+      for b in m.blocks: assert(b.term.kind!=BRANCH)
+     for n in [0,1,2,17]:
+      // In signed order these bit patterns can start past the bound.
+      args=[if high==(ty==U64): ~n else: n,91]
+      assert(run(&m,args[..])==run(&old,args[..]))

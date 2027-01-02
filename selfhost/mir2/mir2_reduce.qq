@@ -231,7 +231,7 @@ _match(m const *Mir,g const *Flow,i uint,phase Phase) ?Loop:
  node=t.yes.target
  // An endpoint covers zero trips too. Only use a reversed or
  // computed test when we can replace all changing results at once.
- if test_id.op==NE&&node==latch_id&&endpoint.only_counter(m,g,i,&head,&body):
+ if loop.stride==1&&node==latch_id&&endpoint.reached(m,g,i,latch_id,test_id)&&endpoint.only_counter(m,g,i,&head,&body):
   loop.direct=true
   return loop
  if initial!=test_id.x: return none
