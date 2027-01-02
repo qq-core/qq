@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Swift compile time, binary size and runtime with the same workloads as suite.py."""
-import os
+from pathlib import Path
 import tempfile
 
 if __package__:
-    from .measure import bench, bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from .measure import bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from .suite import bench_builds, check_product, product_size
 else:
-    from measure import bench, bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from measure import bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from suite import bench_builds, check_product, product_size
 
 MIX = """\
 let n: UInt64 = 100_000_000 &+ (UInt64(CommandLine.arguments.count) >> 20)
@@ -65,41 +67,66 @@ print(UInt64(sum * 65536.0))
 """
 
 
+def generated_source(count):
+    functions = []
+    for k in range(count):
+        functions.append(
+            f"func fn_{k}(_ x: UInt64) -> UInt64 {{\n"
+            f" let a = x &+ {k}\n let b = a &* 3 &+ 1\n var c = b ^ (a >> 2)\n"
+            f" if c > 100 {{ c &-= 50 }}\n for i: UInt64 in 0..<4 {{ c &+= i &+ {k} }}\n return c\n}}\n"
+        )
+    functions.append("var s: UInt64 = 0\n")
+    functions.extend(f"s &+= fn_{k}({k})\n" for k in range(count))
+    functions.append("print(s)\n")
+    return "".join(functions)
+
+
+def time_build(tmp, name, source, expected):
+    path = tmp / f"{name}.swift"
+    path.write_text(source, encoding="utf-8")
+    cmd = ["swiftc", "-O", path, "-o", tmp / name]
+    label = f"swiftc -O {name}"
+    times = bench_builds({label: cmd}, expected, runs=10, warmup=1)
+    median, minimum, _ = times[label]
+    return cmd, median, minimum
+
+
 def main():
     require_tools("swiftc")
     ver = run(["swiftc", "--version"]).stdout.splitlines()[0]
     print(f"# Swift Baseline ({ver})\n")
-    with tempfile.TemporaryDirectory(prefix="qq_swift_") as tmp:
-        hp = f"{tmp}/hello.swift"; open(hp, "w").write('print("hello")\n')
-        hb = f"{tmp}/hello"
-        hm, hmn, _ = bench(["swiftc", "-O", hp, "-o", hb], runs=3, warmup=1)
-        hsz = os.path.getsize(hb)
-        s5 = []
-        for k in range(625):
-            s5.append(
-                f"func fn_{k}(_ x: UInt64) -> UInt64 {{\n"
-                f" let a = x &+ {k}\n let b = a &* 3 &+ 1\n var c = b ^ (a >> 2)\n"
-                f" if c > 100 {{ c &-= 50 }}\n for i: UInt64 in 0..<4 {{ c &+= i &+ {k} }}\n return c\n}}\n"
-            )
-        s5.append("var s: UInt64 = 0\n")
-        for k in range(625): s5.append(f"s &+= fn_{k}({k})\n")
-        s5.append("print(s)\n")
-        s5_txt = "".join(s5)
-        p5 = f"{tmp}/s5.swift"; open(p5, "w").write(s5_txt)
-        b5 = f"{tmp}/s5"
-        m5, mn5, _ = bench(["swiftc", "-O", p5, "-o", b5], runs=3, warmup=1)
-        r5 = peak_rss(["swiftc", "-O", p5, "-o", b5])
+    with tempfile.TemporaryDirectory(prefix="qq_swift_") as directory:
+        tmp = Path(directory)
+        hello, hm, hmn = time_build(tmp, "hello", 'print("hello")\n', "hello")
+        count = 625
+        source = generated_source(count)
+        checksum = "1930759"
+        large, m5, mn5 = time_build(tmp, "s5", source, checksum)
+
+        # The timed products were checked and removed. Check the size and memory builds separately.
+        run(hello)
+        check_product("swiftc -O hello", hello[-1], "hello")
+        hsz = product_size(hello[-1])
+        rss = peak_rss(large)
+        if rss is not None or large[-1].exists():
+            check_product("swiftc -O s5", large[-1], checksum)
+
+        print("One warmup and ten builds of each unchanged source. Each executable is checked after timing.\n")
         print(f"- `swiftc -O` hello: **{hm:.2f} ms** (min {hmn:.2f} ms) | `hello` binary: **{hsz:,} B**")
-        print(f"- `swiftc -O` 5k LOC (625 fns, {s5_txt.count(chr(10))} LOC): **{m5:.2f} ms** (min {mn5:.2f} ms) | peak RSS: **{fmt_rss(r5)}**\n")
-        print("| Benchmark | `swiftc -O` ms | `swiftc -Ounchecked` ms | Checksum |")
+        print(f"- `swiftc -O` {count} functions ({len(source.splitlines())} lines): **{m5:.2f} ms** "
+              f"(min {mn5:.2f} ms) | peak RSS: **{fmt_rss(rss)}** | checksum `{checksum}`\n")
+        print("Two warmups and twelve alternating rounds. Times show the median and minimum in ms.\n")
+        print("| Benchmark | `swiftc -O` | `swiftc -Ounchecked` | Checksum |")
         print("|---|---:|---:|---:|")
         for name, src in (("mix_work", MIX), ("fib_rec", FIB), ("quicksort", QSORT), ("matmul", MATMUL)):
-            sp = f"{tmp}/{name}.swift"; open(sp, "w").write(src)
-            bo = f"{tmp}/{name}_O"; bu = f"{tmp}/{name}_Ou"
-            run(["swiftc", "-O", sp, "-o", bo])
-            run(["swiftc", "-Ounchecked", sp, "-o", bu])
-            times, chk = bench_kernel(name, {"O": bo, "unchecked": bu})
-            print(f"| `{name}` | {times['O']} | {times['unchecked']} | `{chk}` |")
+            path = tmp / f"{name}.swift"
+            path.write_text(src, encoding="utf-8")
+            binaries = {flag: tmp / f"{name}_{flag}" for flag in ("O", "Ounchecked")}
+            for flag, binary in binaries.items():
+                run(["swiftc", f"-{flag}", path, "-o", binary])
+            times, chk = bench_kernel(name, binaries, runs=12)
+            print(f"| `{name}` | {times['O']} | {times['Ounchecked']} | `{chk}` |")
+
 
 if __name__ == "__main__":
     main()
