@@ -27,14 +27,20 @@ _candidate(sm *Sema,id uint) bool:
  method=f.recv!=NO
  if f.par_n+method as uint>_ARGS: return false
  record=method
+ narrow=false
  for i in f.par_s..f.par_s+f.par_n:
   ptr=sm.fparams[i].ty
-  if types.integer_or_bool(mirv2_bridge_expr.scalar(ptr)): continue
+  scalar=mirv2_bridge_expr.scalar(ptr)
+  if types.integer_or_bool(scalar):
+   if !mirv2_native_ssa.word_type(scalar): narrow=true
+   continue
   if !sm.is_ptr(ptr): return false
   ty=sm.elem_ty(ptr)
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
   record=true
- record&&mirv2_bridge_calls.eligible(sm,id,false,method=method)
+ // The same incoming registers can supply narrow integers without a record.
+ // Leave all-word signatures to the promoted SSA path.
+ (record||narrow&&f.ret!=tys.T_VOID)&&mirv2_bridge_calls.eligible(sm,id,false,method=method)
 
 pkg declare(sm *Sema,pos,ends,starts,stops const []uint) Records uses alloc mem:
  use scope=reach.Reach{fn_live=vec.zeros<bool>(ends.len)}
@@ -146,16 +152,16 @@ Branch._literal(a *Asm,plan const *regalloc.Plan,v ir.Inst,id,value,held uint) ?
  bits=value
  y
 
-// Both operands have the same checked type. Comparing at the field
-// width preserves signed and unsigned conditions without a second load.
-_cmp_field(a *Asm,addr Address,reg,width uint,field_first bool) uses alloc:
+// Compare at the verified operand width. SIL and DIL in either register
+// position need a REX prefix even when neither register is high.
+_cmp(a *Asm,base,reg,width uint,left bool=true,disp uint=NO) uses alloc:
  if width==2: a.u8(0x66)
- if width==1&&reg>=4&&reg<8&&addr.base<8: a.u8(0x40)
- else: x64_fp.xrex(a,width==8,reg,0,addr.base)
- // The direction bit selects the left operand without changing the condition.
- op=if field_first: 0x38 else: 0x3a
+ if width==1&&reg<8&&base<8&&(reg>=4||disp==NO&&base>=4): a.u8(0x40)
+ else: x64_fp.xrex(a,width==8,reg,0,base)
+ op=if left: 0x38 else: 0x3a
  a.u8(if width==1: op else: op+1)
- x64_fp.xmem(a,reg,addr.base,addr.disp as int)
+ if disp==NO: x64_fp.xmodrm(a,3,reg,base)
+ else: x64_fp.xmem(a,reg,base,disp as int)
 
 Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Plan,
  places []Address,b ir.Block,branch *Branch,prior ?Address=none) bool uses alloc:
@@ -235,10 +241,10 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     if rhs.op==ir.LOAD:
      width=_width(load.ty)
      y=_read(a,m,plan,branch,v.y,id,width) else: return false
-     _cmp_field(a,addr,y,width,true)
+     _cmp(a,addr.base,y,width,disp=addr.disp)
     elif _width(load.ty)==8&&!x64_opt.fits_i32(rhs.x):
      held=branch._literal(a,plan,v,id,rhs.x,held) else: return false
-     _cmp_field(a,addr,held,8,true)
+     _cmp(a,addr.base,held,8,disp=addr.disp)
     else: mirv2_x64_record_inputs.literal_cmp(a,addr.base,_width(load.ty),rhs.x,addr.disp)
     if b.term.kind==ir.BRANCH: branch.reg=held
    else:
@@ -246,12 +252,12 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
     if !types.integer_or_bool(ty): return false
     rhs=m.code[v.y]
     literal=_immediate(m,v)
-    width=if rhs_field!=none||literal: _width(ty) else: 8
+    width=if rhs.op!=ir.LIT||literal: _width(ty) else: 8
     x=_read(a,m,plan,branch,v.x,id,width) else: return false
     if x==RAX&&ty==m.result&&rhs.op==ir.LIT&&v.x+2==id&&v.y+1==id&&m.code[v.x].op==ir.LOAD:
      branch.tested=places[m.code[v.x].x]
     if addr=rhs_field:
-     _cmp_field(a,addr,x,width,false)
+     _cmp(a,addr.base,x,width,false,addr.disp)
     elif literal: mirv2_x64_record_inputs.literal_cmp(a,x,width,rhs.x)
     elif rhs.op==ir.LIT&&rhs.x==0: a.test_(x,x)
     elif rhs.op==ir.LIT&&mirv2_native_ssa.word_type(ty)&&x64_opt.fits_i32(rhs.x): a.cmp_i(x,rhs.x as int)
@@ -260,8 +266,8 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
      if b.term.kind==ir.BRANCH: branch.reg=y
      a.cmp(x,y)
     else:
-     y=_read(a,m,plan,branch,v.y,id) else: return false
-     a.cmp(x,y)
+     y=_read(a,m,plan,branch,v.y,id,width) else: return false
+     _cmp(a,x,y,width)
    if b.term.kind==ir.RET:
     branch.finish=a.pos()
     if cc in CC_B,CC_AE:
@@ -465,7 +471,7 @@ Records._inputs(sm *Sema,fid uint,m const *ir.Mir) bool uses alloc mem:
    ty=sm.elem_ty(ty)
    if !_record(sm,ty,tag): return false
    roots[i]=ty
- j==n&&j<params.count
+ j==n
 
 pkg Records.select(sm *Sema,fid uint,text str) ?Body uses alloc mem:
  if fid>=table.entries.len||!table.entries[fid].present: return none

@@ -1,0 +1,35 @@
+import ast
+
+const LEAVES=r"within(c byte) bool: c>=48&&c<=57
+different(a,b byte) bool: a!=b
+compare(a,b i16) bool: a<b
+sum(a byte,b i16,c word,d i8,e half,f i32) int:
+ (a as int)+(b as int)+(c as int)+(d as int)+(e as int)+(f as int)
+main() uses io:
+ a=arg(1).len
+ b=arg(2).len
+ d fn(byte,byte) bool=different
+ f fn(byte) bool=within
+ g fn(i16,i16) bool=compare
+ h fn(byte,i16,word,i8,half,i32) int=sum
+ print_u(d(a as byte,b as byte) as uint)
+ print_u(f(a as byte) as uint)
+ print_u(g((a-50) as i16,b as i16) as uint)
+ print_i(h(a as byte,(a-6540) as i16,(a-51) as word,(a-127) as i8,(b-1) as half,(b-65536) as i32))
+"
+
+test "MirV2 preserves narrow arguments across all six integer registers":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="narrow.qq" src=LEAVES})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  n=0
+  use image=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(image.ok&&n==4)
+  code=image.data.as_str()
+  // The byte comparison needs REX for DIL and SIL. The signed comparison reads DI and SI.
+  assert(str.contains(code,"\x40\x38\xf7\x0f\x95"))
+  assert(str.contains(code,"\x66\x39\xf7\x0f\x9c"))
+  // The last two arguments widen with opposite signedness before the addition.
+  assert(str.contains(code,"\x45\x0f\xb7\xc0\x4d\x63\xc9"))
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
