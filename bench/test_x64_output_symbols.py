@@ -42,8 +42,8 @@ def symbols(exe, expected, callback, sections):
     found = {}
     previous = base
     for line in checked("readelf", "-Ws", exe).decode().splitlines():
-        row = line.split()
-        if len(row) != 8 or row[3] != "FUNC":
+        row = line.split(maxsplit=7)
+        if len(row) != 8 or row[3] != "FUNC" or row[6] == "UND":
             continue
         pc = int(row[1], 16)
         size = int(row[2])
@@ -114,20 +114,26 @@ def dwarf(exe, expected):
 def check(qq, folder):
     runner = direct_runner(TARGET, ROOT)
     source = folder / "main.qq"
-    # A declaration enables the C callback ABI without importing any dynamic symbols.
-    for selected, callback in (("", False), ("u", False), ("i", False), ("ui", False), ("", True), ("ui", True)):
-        prefix = "extern abs(n i32) i32\n" if callback or selected == "i" else ""
+    # The same function pointer needs a C adapter only with a reachable extern call.
+    cases = (("", ""), ("u", ""), ("i", ""), ("ui", ""), ("", "local"), ("", "callback"), ("ui", "callback"))
+    for selected, kind in cases:
+        callback = kind == "callback"
+        prefix = "extern abs(n i32) i32\n" if kind or selected == "i" else ""
         calls = [f" {PRINTS[k][0]}" for k in selected]
-        if callback:
+        effects = " io" if selected else ""
+        if kind:
             prefix += "small(x f32,y i8) f32: x+(y as f32)\n"
             calls[:0] = [" cb=small", " if cb(4.5,-6)!=-1.5: return 1"]
-        prefix += f"main() int{' uses io' if selected else ''}:\n"
+        if callback:
+            effects += " mem"
+            calls.insert(0, " if abs(-7)!=7: return 2")
+        prefix += "main() int" + (f" uses{effects}" if effects else "") + ":\n"
         source.write_text(prefix + "\n".join([*calls, " 0"]) + "\n")
         output = b"".join(PRINTS[k][1] for k in selected)
         modes = (("release", ("--release",)), ("checked", ("-g",)), ("optimized", ("--release", "-g")),
                  ("profile", ("--profile",)), ("profile-stripped", ("--profile", "--strip-traps")))
         for mode, flags in modes:
-            exe = folder / f"{selected or 'none'}{'-callback' if callback else ''}-{mode}"
+            exe = folder / "-".join(filter(None, (selected or "none", kind, mode)))
             receipt = checked(qq, "build", "-t", TARGET, *flags, "--verify-output", "--receipt", "-", "-o", exe, source)
             verified_artifact(receipt, exe, TARGET, mode != "checked")
             sections = checked("readelf", "-WS", exe).decode()
