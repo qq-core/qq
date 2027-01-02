@@ -1,4 +1,4 @@
-/// Lower selected helpers with a pair of scalar results through the record ABI.
+/// Lower scalar tuple results through the record ABI.
 import ast.*
 import tys.*
 import mir2/ir
@@ -8,24 +8,25 @@ import mir2/signatures: Signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
-pkg fields(sm const *Sema,ty uint) ?uint:
+pkg fields(sm const *Sema,ty uint) ?ir.Span:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||sm.tys[ty].a>=sm.structs.len: return none
  sid=tuple_chk.tuple_sid(sm,ty)
  if sid==NO: return none
  info=sm.structs[sid]
- if info.f_n!=2||info.is_opaque||info.is_packed: return none
- first=info.f_s
- if first>sm.sfields.len||sm.sfields.len-first<2: return none
- for i in first..first+2:
+ first,count=(info.f_s,info.f_n)
+ if count<2||info.is_opaque||info.is_packed: return none
+ if first>sm.sfields.len||count>sm.sfields.len-first: return none
+ for i in first..first+count:
   if scalar(sm.sfields[i].ty)==types.VOID: return none
- first
+ ir.Span{=first =count}
 
-// Declare the actual definition alongside its caller before lowering either body.
+// Native projection only handles pairs. C11 uses the full record layout.
 pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses alloc mem:
  if fid>=sm.fns.len||fid>=table.entries.len||table.entries[fid].present: return false
  f=sm.fns[fid]
  if f.fallible||f.body_n==0||!mirv2_bridge_calls.eligible(sm,fid,false): return false
- if fields(sm,f.ret)==none: return false
+ span=fields(sm,f.ret) else: return false
+ if span.count!=2: return false
  use params=vec.with_cap<uint>(f.par_n)
  for i in f.par_s..f.par_s+f.par_n:
   tag=scalar(sm.fparams[i].ty)
@@ -37,10 +38,10 @@ pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses allo
 
 pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
  layout=table.lookup(result) else: return false
- if layout.kind!=RECORD||layout.fields.count!=2: return false
- first=fields(sm,source) else: return false
- for i in 0..2:
-  if table.field(result,i)!=(scalar(sm.sfields[first+i].ty) as uint): return false
+ span=fields(sm,source) else: return false
+ if layout.kind!=RECORD||layout.fields.count!=span.count: return false
+ for i..span.count:
+  if table.field(result,i)!=(scalar(sm.sfields[span.first+i].ty) as uint): return false
  true
 
 // The call completes before any rebinding. Discarding a component skips only its load.
@@ -48,21 +49,22 @@ pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  sm=b.sm
  si=sm.sinfo[sid]
  eid=sm.ctx.stmts[sid].c
- if si.var_id==NO||si.extra!=2||sm.einfo[eid].ty!=si.var_ty: return false
+ if si.var_id==NO||si.extra!=sm.ctx.stmts[sid].b||sm.einfo[eid].ty!=si.var_ty: return false
  if sm.ctx.exprs[eid].kind!=EK_CALL||sm.einfo[sm.ctx.exprs[eid].a].rk!=RK_FN: return false
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0||drop_plan.unp_drops_of(sm,sid).1!=0: return false
- first=fields(sm,si.var_ty) else: return false
+ span=fields(sm,si.var_ty) else: return false
+ if span.count!=si.extra: return false
  live=b.initialized.len
  call=mirv2_bridge_calls.lower(b,eid,loc) else: return false
  result=b.m.code[call].y
  slot=mirv2_bridge_record.copy_slot(b,call,result,loc)
  b.initialized.len=live
  base=b.m.root(slot)
- for i in 0..2:
+ for i..span.count:
   lid=b.sm.tids[si.var_id+i]
   if lid==NO: continue
   if lid>=b.slots.len||drop_plan.rep_act(b.sm,sid,i).kind!=drop_plan.REP_NONE: return false
-  source=b.sm.sfields[first+i].ty
+  source=b.sm.sfields[span.first+i].ty
   ty=scalar(source)
   field=b.m.place(ir.PLACE_FIELD,ir.Place{root=slot =ty =base item=i},loc)
   value=b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})

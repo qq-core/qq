@@ -122,3 +122,37 @@ main() int:
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="inputs.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  _borrowed(&sm)
+
+test "MirV2 C11 checks the full tuple when forwarding and unpacking mixed scalar results":
+ src=r"split(n int) (i8,int,bool): (n as i8,n-2,n>0)
+relay(n int) (i8,int,bool): split(n)
+main() int:
+ x int=255
+ x,y,flag=relay(x)
+ _,z,_=split(y-208)
+ if flag: x+z else: 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="tuple.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ entry=sm.main_fn
+ count=0 as uint
+ text=cgen.emit_c_ex(&sm,entry,false,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==3)
+ use f=mirv2_bridge_fixture.declare(&sm)
+ helper=ast.NO
+ for id,item in sm.fns:
+  if item.name=="split": helper=id
+ assert(helper!=ast.NO)
+ use layouts=Storage{}
+ assert(!mirv2_bridge_pair.declare(&sm,helper,&f.table,&layouts))
+ assert(mirv2_bridge_record.prepare(&sm,f.live.fn_live[..],&layouts,pairs=true))
+ ty=sm.fns[helper].ret
+ tag=layouts.source_layout(ty) else:
+  assert(false)
+  return
+ info=sm.structs[sm.tys[ty].a]
+ sm.sfields[info.f_s+2].ty=tys.T_U8
+ assert(!mirv2_bridge_pair.matches_layout(&sm,ty,tag,&layouts))
+ sm.structs[sm.tys[ty].a].f_n=2
+ assert(!mirv2_bridge_pair.matches_layout(&sm,ty,tag,&layouts))
