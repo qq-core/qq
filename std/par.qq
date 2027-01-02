@@ -169,7 +169,7 @@ SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc io net sync) R uses sync ..f:
 SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f {assert((p as uint)!=0);p.mu.acquire()
  f(&p.val);p.cv.wake_all_if_live();p.mu.release()}
 /// Wait while `ready` remains true. Shared mutations wake all waiters.
-SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc sync) uses alloc sync:
+SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc io net sync) uses alloc sync ..ready:
  assert((p as uint)!=0);p.mu.acquire()
  while (ready)((&p.val) as const *T) {p.cv.ensure();p.cv.park_locked(&p.mu)}
  p.mu.release()

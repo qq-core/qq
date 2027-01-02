@@ -33,3 +33,12 @@ test "shared lock stores and returns the callback port":
  lock=par.shared_lock<uint>(0)
  port=update_net(&lock)
  assert(port>0&&lock.get()==port)
+
+test "wait predicates accept a captured callback with declared effects":
+ use lock=par.shared_lock<uint>(17)
+ seen=sync.atomic(0)
+ ready Fn(const *uint) bool uses io net sync=|value|:
+  seen.store(*value)
+  false
+ lock.wait_while(ready)
+ assert(seen.load()==17)
