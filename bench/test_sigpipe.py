@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-from direct_host import direct_runner
+from direct_host import build_verified, canonical_target, direct_runner, require_output, source_facts
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = {"x86_64": "x86_64-linux", "aarch64": "aarch64-linux", "riscv64": "riscv64-linux"}.get(platform.machine())
@@ -72,7 +72,8 @@ def child_port(child, cmd):
             break
         line += char
     port = int(line) if line.endswith(b"\n") and line[:-1].isdigit() else 0
-    assert 0 < port <= 65535, (cmd, "invalid child TCP port", line, child.poll())
+    if not 0 < port <= 65535:
+        raise AssertionError((cmd, "invalid child TCP port", line, child.poll()))
     return port
 
 
@@ -86,7 +87,8 @@ def reset_child_peer(listener, port, cmd):
                 continue
             peer.settimeout(10)
             data = peer.recv(1)
-            assert data == b"!", (cmd, address, data)
+            if data != b"!":
+                raise AssertionError((cmd, address, data))
             peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         return
     raise AssertionError((cmd, "missing child peer", port))
@@ -94,13 +96,14 @@ def reset_child_peer(listener, port, cmd):
 
 def check(cmd):
     good = subprocess.run([*cmd, "pipe"], capture_output=True, timeout=10)
-    assert (good.returncode, good.stdout, good.stderr) == (0, b"ping" * 3, b""), good
+    require_output(cmd, good.returncode, good.stdout, good.stderr, b"ping" * 3)
     reader, writer = os.pipe()
     os.close(reader)
     with os.fdopen(writer, "wb") as closed:
         for arg, status in (("pipe", 23), ("puts", 7)):
             r = subprocess.run([*cmd, arg], stdout=closed, stderr=subprocess.PIPE, timeout=10)
-            assert r.returncode == status and not r.stderr, r
+            if r.returncode != status or r.stderr:
+                raise AssertionError(r)
     if platform.system() == "Linux":
         import fcntl
         reader, writer = os.pipe()
@@ -108,9 +111,8 @@ def check(cmd):
             cap = fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
             os.set_blocking(writer, False)
             r = subprocess.run([*cmd, "short", "a" * (2 * cap)], stdout=dst, stderr=subprocess.PIPE, timeout=10)
-            assert r.returncode == 37 and not r.stderr, (cmd, r.returncode, r.stderr)
             dst.close()
-            assert src.read() == b"a" * cap
+            require_output(cmd, r.returncode, src.read(), r.stderr, b"a" * cap, expected_status=37)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -119,7 +121,7 @@ def check(cmd):
             try:
                 reset_child_peer(listener, child_port(child, cmd), cmd)
                 out, err = child.communicate(timeout=10)
-                assert (child.returncode, out, err) == (24, b"", b""), (cmd, child.returncode, out, err)
+                require_output(cmd, child.returncode, out, err, expected_status=24)
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -129,7 +131,8 @@ def check_launch(cmd, inherited=True):
     for mode in ("exec", "capture"):
         for reset in ([True, False] if inherited else [True]):
             r = subprocess.run([*cmd, mode], capture_output=True, restore_signals=reset, timeout=10)
-            assert (r.returncode, r.stdout, r.stderr) == (15 if reset else 42, b"ping", b""), (cmd, mode, reset, r)
+            require_output((cmd, mode, reset), r.returncode, r.stdout, r.stderr, b"ping",
+                           expected_status=15 if reset else 42)
 
 
 def check_diagnostic(cmd, trap):
@@ -138,25 +141,32 @@ def check_diagnostic(cmd, trap):
     os.close(rd)
     with os.fdopen(wr, "wb") as closed:
         r = subprocess.run(cmd, stdout=closed, stderr=subprocess.PIPE, timeout=10)
-        assert r.returncode > 0 and (b"trap" if trap else b"write") in r.stderr, r
+        if r.returncode != 1 or (b"trap" if trap else b"write") not in r.stderr:
+            raise AssertionError(r)
         broken = subprocess.run(cmd, stdout=closed, stderr=closed, timeout=10)
-        assert broken.returncode == r.returncode, (cmd, r, broken)
+        if broken.returncode != r.returncode:
+            raise AssertionError((cmd, r, broken))
 
 
 def check_pipe_write(compiler, src):
     # Keep network code live. A pipe write must still avoid a failed socket call.
     c, exe = src.with_suffix(".c"), src.with_suffix(".probe")
+    c.unlink(missing_ok=True)
+    exe.unlink(missing_ok=True)
     subprocess.run([compiler.resolve(), "build", "--release", "-t", "c11", src, "-o", c], check=True, timeout=60)
     with c.open("a") as f:
         f.write("\nssize_t __wrap_send(int fd, const void *p, size_t n, int flags) { _Exit(91); }\n")
     subprocess.run(["cc", "-std=c11", "-Wl,--wrap=send", c, "-lm", "-o", exe], check=True, timeout=30)
     r = subprocess.run([exe, "pipe"], capture_output=True, timeout=10)
-    assert (r.returncode, r.stdout, r.stderr) == (0, b"ping" * 3, b""), (compiler, r)
+    require_output(compiler, r.returncode, r.stdout, r.stderr, b"ping" * 3)
     with tempfile.TemporaryFile() as f:
         fd = f.fileno()
         r = subprocess.run([exe, "file", str(fd)], pass_fds=(fd,), capture_output=True, timeout=10)
+        require_output(compiler, r.returncode, r.stdout, r.stderr)
         f.seek(0)
-        assert (r.returncode, f.read(), r.stderr) == (0, b"ping" * 3, b""), (compiler, r)
+        data = f.read()
+        if data != b"ping" * 3:
+            raise AssertionError((compiler, data))
 
 
 def check_library(compiler, tmp):
@@ -171,22 +181,61 @@ import ctypes, errno, signal, socket, sys
 seen = []
 signal.signal(signal.SIGPIPE, lambda sig, frame: seen.append(sig))
 lib = ctypes.CDLL(sys.argv[1], use_errno=True)
-signal.raise_signal(signal.SIGPIPE)
-assert seen == [signal.SIGPIPE] and lib.qq_pipe(37) == 37
 lib.attempt.argtypes = [ctypes.c_uint64]
 lib.attempt.restype = ctypes.c_int64
+
+def check_handler():
+    signal.raise_signal(signal.SIGPIPE)
+    if seen != [signal.SIGPIPE]:
+        raise AssertionError(("SIGPIPE handler", seen))
+    seen.clear()
+
+def check_write(fd):
+    ctypes.set_errno(0)
+    result = lib.attempt(fd)
+    error = ctypes.get_errno()
+    if result != -1 or error != errno.EPIPE or seen:
+        raise AssertionError(("closed socket", result, error, seen))
+
+check_handler()
+if lib.qq_pipe(37) != 37:
+    raise AssertionError("wrong library result")
 writer, reader = socket.socketpair()
 reader.close()
 with writer:
-    seen.clear()
-    assert lib.attempt(writer.fileno()) == -1 and ctypes.get_errno() == errno.EPIPE
-    assert not seen
-    signal.raise_signal(signal.SIGPIPE)
-    assert seen == [signal.SIGPIPE]
+    check_write(writer.fileno())
+    check_handler()
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
-    assert lib.attempt(writer.fileno()) == -1 and ctypes.get_errno() == errno.EPIPE
+    check_write(writer.fileno())
 """
     subprocess.run([sys.executable, "-c", script, lib], check=True, timeout=10)
+
+
+def check_case(name, cmd, *, inherited=True):
+    if name == "pipe":
+        check(cmd)
+    elif name == "launch":
+        check_launch(cmd, inherited)
+    else:
+        check_diagnostic(cmd, name == "trap")
+
+
+def check_targets(compiler, targets, src):
+    out = src.with_suffix(".bin")
+    reference = None
+    for target in map(canonical_target, targets):
+        out.unlink(missing_ok=True)
+        if target == "native":
+            runner = ()
+            subprocess.run([compiler, "build", "-t", target, "--release", src, "-o", out], check=True, timeout=60)
+        else:
+            runner = direct_runner(target, ROOT)
+            if runner is None:
+                raise RuntimeError(f"no runner for {target}")
+            proof = build_verified(compiler, target, src, out, "--release")
+            reference = source_facts(proof, reference, src, target)
+        check_case(src.stem, [*runner, out])
+        print(f"PASS {compiler.name} {target} {src.stem}")
 
 
 def main():
@@ -210,28 +259,9 @@ def main():
                 if name == "pipe" and platform.system() == "Linux":
                     check_pipe_write(compiler, src)
                 interp = [compiler.resolve(), "run", "-t", "interp", src, "--"]
-                if name == "pipe":
-                    check(interp)
-                elif name == "launch":
-                    # Rust Command sets SIGPIPE to default in the child unconditionally.
-                    check_launch(interp, compiler != args.qqc)
-                else:
-                    check_diagnostic(interp, name == "trap")
-                for target in targets:
-                    out = Path(tmp) / target
-                    flags = [] if target == "native" else ["--verify-output"]
-                    subprocess.run([compiler.resolve(), "build", "-t", target, "--release", *flags,
-                                    src, "-o", out], check=True, timeout=60)
-                    runner = () if target == "native" else direct_runner(target, ROOT)
-                    assert runner is not None, target
-                    cmd = [*runner, out]
-                    if name == "pipe":
-                        check(cmd)
-                    elif name == "launch":
-                        check_launch(cmd)
-                    else:
-                        check_diagnostic(cmd, name == "trap")
-                    print(f"PASS {compiler.name} {target} {name}")
+                # Rust Command sets SIGPIPE to default in the child unconditionally.
+                check_case(name, interp, inherited=compiler != args.qqc)
+                check_targets(compiler.resolve(), targets, src)
 
 
 if __name__ == "__main__":
