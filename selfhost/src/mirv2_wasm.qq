@@ -87,11 +87,14 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
 
 Stack._argument(i uint) uint: slots[m.args[i]].source
 
-Stack._edge(from uint,e ir.Edge,depth uint) bool uses alloc:
+Stack._forward(from uint,e ir.Edge) bool:
  if e.target<=from: return false
  base=m.blocks[e.target].first
  for i in 0..e.count: slots[base+i].source=_argument(e.first+i)
- _block(e.target,depth+1)
+ true
+
+Stack._edge(from uint,e ir.Edge,depth uint) bool uses alloc:
+ _forward(from,e)&&_block(e.target,depth+1)
 
 Stack._rewind(mark uint):
  while top!=mark:
@@ -99,15 +102,15 @@ Stack._rewind(mark uint):
   top=slots[id].prev
   slots[id].prev=NO
 
-// Select reads both arms. Only materialize parameters and literals early.
-Stack._arm(e ir.Edge) uint:
- if mirv2_native_word.returns_input(m,&e):
-  id=_argument(e.first)
-  if id<params||m.code[id].op==ir.LIT: return id
- else:
-  t=m.blocks[e.target].term
-  if t.kind==ir.RET&&m.code[t.value].op==ir.LIT: return t.value
- NO
+// Resolve each arm before the other can rebind the same join parameters.
+// A select can read both values early only for an entry parameter or literal.
+Stack._arm(from uint,e ir.Edge,depth uint) uint:
+ if depth>32||!_forward(from,e): return NO
+ t=m.blocks[e.target].term
+ if t.kind==ir.JUMP: return _arm(e.target,t.yes,depth+1)
+ if t.kind!=ir.RET: return NO
+ id=slots[t.value].source
+ if id<params||m.code[id].op==ir.LIT: id else: NO
 
 Stack._block(i,depth uint) bool uses alloc:
  if depth>32||out.len>=limit: return false
@@ -115,9 +118,9 @@ Stack._block(i,depth uint) bool uses alloc:
  if t.kind==ir.RET: return _value(t.value,0)
  if t.kind==ir.JUMP: return _edge(i,t.yes,depth)
  if t.kind!=ir.BRANCH: return false
- yes=_arm(t.yes)
+ yes=_arm(i,t.yes,depth)
  if yes!=NO:
-  no=_arm(t.no)
+  no=_arm(i,t.no,depth)
   if no!=NO:
    if !_value(yes,0)||!_value(no,0)||!_value(t.value,0,true): return false
    w.op(&out,w.SELECT)

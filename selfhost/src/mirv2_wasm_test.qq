@@ -104,6 +104,13 @@ test "MirV2 WebAssembly selects forwarded parameters in edge order before sizing
   use bytes=code
   assert(bytes.as_str()==expected)
  else: assert(false)
+ // Both arms now reach one return with different arguments.
+ via=m.edge(2,[m.blocks[1].first])
+ m.blocks[1].term=ir.Term{kind=ir.JUMP yes=via}
+ if code=mirv2_wasm.leaf(&m,expected.len):
+  use bytes=code
+  assert(bytes.as_str()==expected)
+ else: assert(false)
  last=m.blocks[2].first
  sum=m.add(ir.Inst{op=ir.ADD =ty x=last y=last})
  m.finish(2,ir.Term{kind=ir.RET value=sum})
