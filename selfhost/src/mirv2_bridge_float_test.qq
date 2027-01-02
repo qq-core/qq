@@ -2,6 +2,42 @@ import ast
 import mir2/ir
 import mir2/types
 
+test "MirV2 tests each logical operand at its own width after a fallible call":
+ src=r"read(n i16) i16!missing:
+ if n<0: fail missing
+ n
+test_value(x f32,y f64,n i16) bool!missing:
+ !x||y&&read(n)?
+main() int!missing:
+ if test_value(-0.0,1.0,-1)?: return 37
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="logical.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"test_value")
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+ assert(body.calls.len==1)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH)
+ right=body.blocks[first.no.target].term
+ assert(right.kind==ir.BRANCH)
+ invoke=body.blocks[right.yes.target].term
+ assert(invoke.kind==ir.INVOKE)
+ success=body.blocks[invoke.yes.target]
+ widths byte[3]=[types.F32,types.F64,types.I16]
+ seen=0 as uint
+ for v in body.code:
+  if !(v.op in ir.EQ,ir.NE): continue
+  assert(v.op==(if seen==0: ir.EQ else: ir.NE))
+  zero=body.code[v.y]
+  assert(zero.op==ir.LIT&&zero.x==0&&zero.ty==widths[seen])
+  assert(body.code[v.x].ty==zero.ty)
+  if seen==2: assert(v.x==success.first)
+  seen++
+ assert(seen==3)
+
 // Float values retain their checked width across calls and error continuations.
 test "MirV2 lowers typed float operands through scalar locals and calls":
  src=r"const bias f32=3.25

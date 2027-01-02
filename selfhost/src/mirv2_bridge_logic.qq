@@ -41,11 +41,11 @@ pkg operands(b *Builder,first,right uint,loc ir.SourceLoc) ?(uint,uint) uses all
  (x,y)
 
 pkg short_circuit(b *Builder,op,left,right uint,loc ir.SourceLoc) ?uint uses alloc mem:
- lhs=b.condition(left) else return none
+ lhs=mirv2_bridge_expr.truth(b,left,loc) else return none
  src=b.block
  spill(b,loc)
  rhs_block=b.begin()
- rhs=b.condition(right) else return none
+ rhs=mirv2_bridge_expr.truth(b,right,loc) else return none
  rhs_end=b.block
  join=b.begin([types.BOOL])
  b.jump(rhs_end,join,loc,[rhs])

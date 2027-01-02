@@ -234,11 +234,9 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
    x=lower(b,ex.b) else return none
    cast(b,x,ty,loc)
   EK_UNARY:
+   if ex.a==UO_NOT&&ty==types.BOOL: return truth(b,ex.b,loc,negate=true)
    x=lower(b,ex.b) else return none
    if b.m.code[x].ty!=ty: return none
-   if ex.a==UO_NOT&&ty==types.BOOL:
-    zero=_literal(b,ty,0,loc)
-    return binary(b,BO_EQ,ty,x,zero,loc)
    if ex.a==UO_BNOT&&types.integer(ty):
     ones=_literal(b,ty,0xffffffffffffffff,loc)
     return binary(b,BO_XOR,ty,x,ones,loc)
@@ -248,6 +246,16 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
     return binary(b,BO_SUB,ty,zero,x,loc)
    none
   _: none
+
+// Logical operators accept numeric operands. Compare in the operand's
+// own type so both signs of floating zero are false and NaN is true.
+pkg truth(b *Builder,eid uint,loc ir.SourceLoc,negate bool=false) ?uint uses alloc mem:
+ x=lower(b,eid) else: return none
+ ty=b.m.code[x].ty
+ if !types.numeric_or_bool_type(ty): return none
+ if ty==types.BOOL&&!negate: return x
+ zero=_literal(b,ty,0,loc)
+ binary(b,if negate: BO_EQ else: BO_NE,types.BOOL,x,zero,loc)
 
 _word(b *Builder,bid,first,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  op byte=0
