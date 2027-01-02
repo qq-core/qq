@@ -11,6 +11,7 @@ pkg sorted_imports(runtime,names const []str) Vec<str> uses alloc:
  sorted.extend_slice(runtime)
  for name in names:
   if name.len!=0: sorted.push(name)
+ if sorted.len<=1: return sorted
  pool.sort_strs(&sorted)
  pool.dedup_strs(&sorted)
  sorted
