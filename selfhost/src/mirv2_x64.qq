@@ -108,6 +108,13 @@ _emit(body const *ir.Mir,fid uint,text str,fixes const []Fix,saved ?*bool=none) 
  if !mir_bridge.scalar(text,code)&&!_scalar_body(text,code,fixes.len==0): return none
  Body{=fid code=out.code.take() fixes=out.fixes.take()}
 
+// A low multiply in place of a shift and add can lengthen the
+// dependent chain. Power-of-two scales also describe plain shifts.
+_scalar_cost(d const *verify_x64_decode.XDec) uint:
+ if d.val_kind==verify_x64_scalar.XV_IMUL: return 2
+ if d.kind==verify_x64_decode.XK_SCALE&&(d.imm&(d.imm-1))!=0: return 2
+ 1
+
 // The direct emitter clears 16 to 64 bytes of local storage with XORPS
 // followed by stores from XMM0. Accept those only in leaves. Keep
 // SIMD and reciprocal multiplies. Only checked high products emit MUL.
@@ -115,10 +122,12 @@ _scalar_body(text,code str,leaf bool) bool:
  off=0
  cleared=false
  products=0
+ budget=0
  while off<text.len:
   d=verify_x64_decode.decode(text.ptr,off,text.len)
   if !d.ok||d.len==0: return false
   if d.kind==XK_MUL: products+=1
+  else: budget+=_scalar_cost(&d)
   start=off
   off+=d.len
   if d.xmask==0||d.kind==XK_XMM_LOAD: continue
@@ -128,12 +137,20 @@ _scalar_body(text,code str,leaf bool) bool:
   if !store.ok||store.kind!=XK_XMM_STORE||store.reg!=0||store.mem_base!=R10: return false
   if !store.mem_write||store.mem_indexed||store.imm!=0||!(store.mem_width in 8,16): return false
   off+=store.len
+  budget++
   cleared=true
  if !cleared&&products==0: return false
+ // Each high product needs a saving beyond shorter register encodings.
+ // The budget excludes those products from the direct body.
+ price=products!=0
  off=0
  while off<code.len:
   d=verify_x64_decode.decode(code.ptr,off,code.len)
   if !d.ok||d.len==0||d.kind==XK_JMP&&d.imm<=0-(d.len as int): return false
+  if price:
+   cost=_scalar_cost(&d)
+   if cost>budget: return false
+   budget-=cost
   if d.kind==XK_MUL:
    if products==0: return false
    products-=1

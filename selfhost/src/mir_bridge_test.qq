@@ -111,21 +111,35 @@ main() int uses io:
  size(add(arg(1))) as int
 ",0)
 
-test "MIR retains optimized helpers across non-inlined direct calls":
+test "MIR retains a vector reduction behind a direct call":
  _check(r"sum(s const []byte) uint:
  a=0
  for i..s.len: a+=s[i] as uint
  a
 total(s const []byte,a,b,c,d,e uint) uint: sum(s)+a+b+c+d+e
-size(s const []byte,a,b,c,d,e uint) uint: bucket(a,b,c,d,e)+a+b+c+d+e+s.len
-bucket(a,b,c,d,e uint) uint: 16<<((a+b+c+d+e)%13)
 main() int uses io:
  s=arg(1)
  n=s.len
  f fn(const []byte,uint,uint,uint,uint,uint) uint=total
- g fn(const []byte,uint,uint,uint,uint,uint) uint=size
- (f(s,n,n*2,n*3,n*4,n)+g(s,n,n*2,n*3,n*4,n)) as int
+ f(s,n,n*2,n*3,n*4,n) as int
 ",0)
+
+test "MIR keeps a direct reciprocal when a second multiply saves only one instruction":
+ _check(r"step(x uint) uint: x%17
+main() int uses io:
+ p fn(uint) uint=step
+ p(arg(1).len) as int
+",0)
+
+test "MIR selects a five-input remainder helper behind a direct call":
+ _check(r"size(s const []byte,a,b,c,d,e uint) uint: bucket(a,b,c,d,e)+a+b+c+d+e+s.len
+bucket(a,b,c,d,e uint) uint: 16<<((a+b+c+d+e)%13)
+main() int uses io:
+ s=arg(1)
+ n=s.len
+ p fn(const []byte,uint,uint,uint,uint,uint) uint=size
+ p(s,n,n*2,n*3,n*4,n) as int
+",1)
 
 _dead(expr str) str.Buf uses alloc mem io:
  use src=f"f(x,d,a,b,c uint) uint:\n yes=true\n if yes: return x+a+b+c\n {expr}\n"

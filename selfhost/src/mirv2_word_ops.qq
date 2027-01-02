@@ -7,6 +7,40 @@ pkg shift_count(n uint,mul bool,mask uint=63) ?uint:
  if !mul: return n&mask
  if n==0||(n&(n-1))!=0: none else: ctz(n)
 
+// A reciprocal can have an implicit top bit. Average the high product
+// and the numerator without losing their carry. Some even divisors
+// instead use a smaller multiplier after halving the numerator.
+_reciprocal(m *ir.Mir,v *ir.Inst,d uint) bool uses alloc:
+ if v.ty!=types.U64: return false
+ plan=magic.reciprocal(d)
+ if !plan.ok: return false
+ rem=v.op==ir.REM
+ x=v.x
+ loc=v.loc
+ if plan.pre:
+  one=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=1 =loc})
+  v.x=m.add(ir.Inst{op=ir.SHR ty=types.U64 =x y=one =loc})
+ v.op=ir.UMULH
+ v.y=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=plan.factor =loc})
+ if plan.add:
+  high=m.add(*v)
+  rest=m.add(ir.Inst{op=ir.SUB ty=types.U64 =x y=high =loc})
+  one=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=1 =loc})
+  v.op=ir.ADD
+  v.x=high
+  v.y=m.add(ir.Inst{op=ir.SHR ty=types.U64 x=rest y=one =loc})
+ if plan.shift!=0:
+  v.x=m.add(*v)
+  v.y=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=plan.shift =loc})
+  v.op=ir.SHR
+ if rem:
+  q=m.add(*v)
+  divisor=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=d =loc})
+  v.op=ir.SUB
+  v.x=x
+  v.y=m.add(ir.Inst{op=ir.MUL ty=types.U64 x=q y=divisor =loc})
+ true
+
 // For a power of two with magnitude d, adding d-1 to a negative word makes an
 // arithmetic shift round toward zero. Subtract that bias from the low bits
 // to keep the remainder on the same side of zero as the dividend.
@@ -15,7 +49,7 @@ pkg divide(m *ir.Mir,v *ir.Inst,divisor uint) bool uses alloc:
  loc=v.loc
  neg=ty==types.I64&&(divisor as int)<0
  d=if neg: 0-divisor else: divisor
- n=shift_count(d,true) else: return false
+ n=shift_count(d,true) else: return _reciprocal(m,v,d)
  // Keep the checked path for -1 and the minimum signed word.
  if neg&&(n==0||n==63): return false
  rem=v.op==ir.REM
