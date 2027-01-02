@@ -1,4 +1,4 @@
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::{collections::HashMap, env, fs};
 
 #[derive(Default)]
@@ -8,48 +8,54 @@ struct Report {
     times: Vec<u64>,
 }
 
-fn number(field: &[u8]) -> u64 {
+fn next_number(fields: &[u8]) -> (u64, &[u8]) {
+    let field = fields.strip_prefix(b"\t").expect("missing tab");
     let digits = field.strip_prefix(b"+").unwrap_or(field);
-    assert!(!digits.is_empty(), "missing number");
-    // At most 19 decimal digits always fit in a u64.
-    let check_overflow = digits.len() >= 20;
-    digits.iter().fold(0_u64, |value, &byte| {
-        let digit = u64::from(byte.wrapping_sub(b'0'));
-        assert!(digit < 10, "invalid decimal digit");
-        if check_overflow {
-            value
-                .checked_mul(10)
-                .and_then(|value| value.checked_add(digit))
-                .expect("integer overflow")
-        } else {
-            value * 10 + digit
-        }
-    })
+    let [first @ b'0'..=b'9', rest @ ..] = digits else {
+        panic!("missing number");
+    };
+    let mut result = u64::from(first - b'0');
+    let mut tail = rest;
+    while let [byte @ b'0'..=b'9', after @ ..] = tail {
+        let digit = u64::from(byte - b'0');
+        result = result
+            .checked_mul(10)
+            .and_then(|n| n.checked_add(digit))
+            .expect("integer overflow");
+        tail = after;
+    }
+    (result, tail)
 }
 
 fn main() -> io::Result<()> {
     let input = fs::read(env::args_os().nth(1).unwrap())?;
     let mut reports = HashMap::<&[u8], Report>::new();
-    for line in input.split_inclusive(|&byte| byte == b'\n') {
-        let line = match line.strip_suffix(b"\n") {
-            Some(body) => body.strip_suffix(b"\r").unwrap_or(body),
-            None => line,
+    let mut rest = input.as_slice();
+    while !rest.is_empty() {
+        let end = rest
+            .iter()
+            .position(|&byte| matches!(byte, b'\t' | b'\n'))
+            .expect("missing fields");
+        let (route, fields) = rest.split_at(end);
+        let (status, fields) = next_number(fields);
+        let (size, fields) = next_number(fields);
+        let (latency, next) = next_number(fields);
+        rest = match next {
+            [] => &[],
+            [b'\n', tail @ ..] | [b'\r', b'\n', tail @ ..] => tail,
+            _ => panic!("expected end of row"),
         };
-        let mut fields = line.split(|&byte| byte == b'\t');
-        let route = fields.next().unwrap();
-        let mut next_number = || number(fields.next().unwrap());
         let report = reports.entry(route).or_default();
-        if next_number() >= 500 {
+        if status >= 500 {
             report.errors += 1;
         }
-        report.total += next_number();
-        report.times.push(next_number());
-        assert!(fields.next().is_none(), "extra field");
+        report.total += size;
+        report.times.push(latency);
     }
 
     let mut rows: Vec<_> = reports.into_iter().collect();
     rows.sort_unstable_by_key(|(route, _)| *route);
-    let mut out = io::stdout().lock();
+    let mut out = BufWriter::new(io::stdout().lock());
     for (route, mut report) in rows {
         report.times.sort_unstable();
         let n = report.times.len();
