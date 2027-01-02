@@ -87,6 +87,46 @@ def run_roundtrips(launcher, checked, root, settings, profile):
     return failures
 
 
+PLATFORM = r'''
+mut order uint
+
+mark(value uint) uint uses state:
+ order=order*10+value
+ value
+
+name(step uint,s str) str uses state:
+ _=mark(step)
+ s
+
+query(fd int,op uint,a,b str) int uses io state:
+ order=0
+ result=sys_fs_at(fd+(mark(1) as int)-1,op+mark(2)-2,name(3,a),name(4,b))
+ if order==1234: result else: -4
+
+main() int uses io state:
+ abi=sys_fs_at(-1,0x100,"","")
+ if abi!=0&&abi!=0x30000: return 31
+ if query(-1,0x100,"","")!=abi: return 32
+ if query(-1,0x100,"x","")!=-2||query(-1,0x100,"","y")!=-2: return 33
+ if query(0xffffffff,0x100,"","")!=-2||query(-1,0x100000100,"","")!=-2: return 34
+ if query(-1,0,"","")!=-2||sys_fs_at(-1,0,"","")!=-2: return 35
+ if abi==0x30000: 3 else: 0
+'''
+
+
+def check_platform(launcher, checked, root, settings):
+    command = node_command(launcher, checked, root, settings)
+    # Model the Windows branch without relying on a Windows filesystem.
+    preload = root / "platform.cjs"
+    preload.write_text("Object.defineProperty(process, 'platform', {value: 'win32'})")
+    for extra, expected in (([], 0), (["--require", preload], 3)):
+        proc = subprocess.run([command[0], *extra, *command[1:]], cwd=root, env=settings,
+                              capture_output=True, timeout=30)
+        if proc.returncode != expected or proc.stdout or proc.stderr:
+            raise ValueError((root.name, "platform", expected, proc))
+    print(f"PASS {root.name} verified Node path platform query")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -104,12 +144,16 @@ def main():
         source.write_text(SOURCE, encoding="utf-8")
         probe = build_probe(qq, ROOT, folder, settings)
         launcher = build_launcher(qq, folder, settings)
+        platform = folder / "platform.qq"
+        platform.write_text(PLATFORM)
         mkdir_source = ROOT / "tests/qq/fs_mkdir_all_paths.qq"
         for profile, release in (("dev", False), ("release", True)):
             root = folder / profile
             root.mkdir()
             checked = verify_image(qq, probe, source, root, settings, release)
             failures.extend(run_roundtrips(launcher, checked, root, settings, profile))
+            checked = verify_image(qq, probe, platform, root, settings, release)
+            check_platform(launcher, checked, root, settings)
             checked = verify_image(qq, probe, mkdir_source, root, settings, release)
             command = node_command(launcher, checked, root, settings)
             proc = subprocess.run(command, cwd=root, env=settings, capture_output=True, timeout=30)

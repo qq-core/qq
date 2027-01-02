@@ -1,0 +1,62 @@
+/// Select the filesystem operations reachable from a Wasm call.
+import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
+
+struct Plan:
+ query,compare bool
+
+// Action 17 compares two packed descriptors in WASI. The platform query uses
+// the entire operation word and has no descriptor. Both require empty names.
+_plan(g const *WGen,args uint) Plan:
+ for i in 2..4:
+  name=g.sm.ctx.exprs[g.sm.ctx.cargs[args+i].val]
+  if name.kind==EK_STR&&name.s.len!=0: return Plan{}
+ fd=bk_util.const_u64(g.sm,g.sm.ctx.cargs[args].val)
+ id=g.sm.ctx.cargs[args+1].val
+ code=bk_util.const_u64(g.sm,id)
+ query=(!fd.ok||fd.v==(-1 as uint))&&(!code.ok||code.v==host_abi.QUERY)
+ // Both descriptors must fit signed 32-bit file numbers.
+ max_pair=(0x7fff_ffff <<8)|17
+ compare=g.is_wasi&&(!fd.ok||fd.v<=0x7fff_ffff)
+ if code.ok&&((code.v&255)!=17||code.v>max_pair): compare=false
+ e=g.sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_OR:
+  for side in [e.b,e.c]:
+   part=bk_util.const_u64(g.sm,side)
+   if !part.ok: continue
+   if (part.v|host_abi.QUERY)!=host_abi.QUERY: query=false
+   if (part.v|max_pair)!=max_pair: compare=false
+ Plan{query,compare}
+
+pkg mark(g *WGen,args uint):
+ plan=_plan(g,args)
+ if plan.compare: g.rt_used|=1 <<RT_SAME_FILE
+ if plan.query&&!g.is_web&&!g.is_wasi: g.rt_used|=1 <<RT_HOST_ABI
+
+pkg emit(g *WGen,args uint) uses alloc mem:
+ plan=_plan(g,args)
+ active=plan.query||plan.compare
+ for i..4:
+  id=g.sm.ctx.cargs[args+i].val
+  if active&&i>=2:
+   if g.sm.ctx.exprs[id].kind==EK_STR: continue
+   // Keep fd and op on the operand stack across argument calls. A nonempty
+   // name selects action zero, which Wasm leaves unsupported.
+   i64c(&g.b,0);wasm_expr.emit_coerce(g,id,T_STR,NO)
+   emit_wrap(g);mem_op(&g.b,I64_LD,0,8)
+   op(&g.b,I64_EQZ);op(&g.b,SELECT)
+  else:
+   wasm_expr.emit_coerce(g,id,if i==0: T_I64 elif i==1: T_U64 else: T_STR,NO)
+   if !active: op(&g.b,DROP)
+ if plan.query:
+  lset(&g.b,g.t1)
+  if plan.compare: ltee(&g.b,g.t0)
+  i64c(&g.b,-1 as uint);op(&g.b,I64_EQ)
+  lget(&g.b,g.t1);i64c(&g.b,host_abi.QUERY);op(&g.b,I64_EQ)
+  op(&g.b,I32_AND);begin_if(g,I64)
+  if g.is_web||g.is_wasi: i64c(&g.b,0)
+  else {call_rt(g,RT_HOST_ABI);op(&g.b,I64_ZEXT32)}
+  op(&g.b,ELSE)
+  if plan.compare {lget(&g.b,g.t0);lget(&g.b,g.t1)}
+ if plan.compare {call_rt(g,RT_SAME_FILE);op(&g.b,I64_SEXT32)}
+ else: i64c(&g.b,host_abi.UNAVAILABLE as uint)
+ if plan.query: end_blk(g)

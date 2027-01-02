@@ -29,6 +29,16 @@ main() int uses io:
  0
 '''
 
+PLATFORM = r'''
+platform(op uint) int uses io: sys_fs_at(-1,op,"","")
+
+main() int uses io:
+ if platform(0x100)!=0||platform(0)!=-2||platform(0x100000100)!=-2: return 31
+ if sys_fs_at(-1,0x100,"","")!=0||sys_fs_at(0xffffffff,0x100,"","")!=-2: return 32
+ if sys_fs_at(3,0x8000000011,"","")!=-2: return 33
+ 0
+'''
+
 IDENTITY = r'''
 import std/fs
 
@@ -40,6 +50,8 @@ _bad_pair(a,b int) bool uses io:
  _=fs.same_regular_file(a,b) !io: return true !unsupported: return false
  false
 
+action(fd int,op uint,s str) int uses io: sys_fs_at(fd,op,s,"")
+
 main() int uses io:
  a=open_fd("file-雪",0,0)
  b=open_fd("hard-link",0,0)
@@ -50,6 +62,7 @@ main() int uses io:
  if !same||diff||_entry_error(a)!="unsupported": return 24
  op=17|((b as uint)<<8)
  if sys_fs_at(a,op|(1<<40),"","")!=-2||sys_fs_at(a,op,"","x")!=-2: return 25
+ if action(-1,0x100,"")!=0||action(a,op,"")!=1||action(a,op,"x")!=-2: return 30
  if close_fd(a)!=0: return 26
  if !_bad_pair(a,b)||!_bad_pair(b,a): return 27
  if _entry_error(a)!="io": return 28
@@ -68,7 +81,9 @@ def check(qq, root, release, wasmtime, node):
     os.mkfifo(paths / "fifo")
 
     expected = {"proc_exit", "path_filestat_get"}
-    images = []
+    image, _ = build(qq, root, "platform", PLATFORM, release)
+    require(imports(image.read_bytes()) == {"proc_exit"}, image.name)
+    images = [(image, None)]
     for stem, failure in (("exists", 'file_exists("file-雪")'), ("kind", 'sys_path_kind("file-雪") != -1')):
         image, _ = build(qq, root, stem, f"main() int uses io: if {failure}: 7 else: 0\n", release)
         require(imports(image.read_bytes()) == expected, image.name)

@@ -33,7 +33,7 @@ _mark_bi(g *WGen,bid,callee,args uint):
  if bid==BI_MEMZERO||bid==BI_MEMCPY {g.need_u32=true;return}
  if bid>=BI_SIZEOF&&bid <=BI_MEMCPY: return
  if bid==BI_FS_AT:
-  if wasm_wasi.may_compare_files(g,args): g.rt_used|=1 <<RT_SAME_FILE
+  wasm_fs_at.mark(g,args)
   return
  if bid in BI_ALIGN_UP,BI_CPU_COUNT,BI_DROP_VAL,BI_COMPTIME_ERR,BI_RESET_CHILD_SIGNAL: return
  if bid>=BI_PUTS&&bid <=BI_PRINT_F {g.rt_used|=(1 <<(bid - 8));return}
