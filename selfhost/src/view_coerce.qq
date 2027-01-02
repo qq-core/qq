@@ -156,14 +156,15 @@ pkg pending_owner(sm *Sema,id uint) bool uses mem:
  ex.kind==EK_COALESCE&&(pending_owner(sm,ex.a)||pending_owner(sm,ex.b))
 
 // Slices and inline array elements can alternate along a field path.
-// Stop at a borrowed descriptor. Only an explicit slice names its backing.
+// Follow explicit slices and recognized view getters to their backing owner.
 pkg scoped_read_root(sm *Sema,id,root uint) uint:
  owner=root
  while true:
   ex=sm.ctx.exprs[owner]
-  if !(ex.kind in EK_SLICE,EK_CAST,EK_COALESCE,EK_TRY)&&(ex.kind!=EK_INDEX||ex.flag): break
+  if !(ex.kind in EK_CALL,EK_SLICE,EK_CAST,EK_COALESCE,EK_TRY)&&(ex.kind!=EK_INDEX||ex.flag): break
   base=if ex.kind==EK_INDEX: ex.a else: owner
-  source=slice_source(sm,base)
+  source=if sm.ctx.exprs[base].kind==EK_CALL: view_getter(sm,base) else: slice_source(sm,base)
+  if source==NO: source=base
   ty=sm.einfo[base].ty
   if source==base&&(base==owner||ty==NO||sm.tys[ty].kind!=K_ARRAY): break
   owner=field_root(sm,source)

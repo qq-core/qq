@@ -209,16 +209,19 @@ impl Checker<'_> {
     }
 
     // Slices and inline array elements can alternate along a field path.
-    // Stop at a borrowed descriptor. Only an explicit slice names its backing.
+    // Follow explicit slices and recognized view getters to their backing owner.
     pub(super) fn scoped_read_root(&self, arena: &Arena, read: ExprId, root: ExprId) -> Option<ExprId> {
         let mut owner = root;
         loop {
             let base = match *arena.get_expr(owner).0 {
                 Expr::Index { base, checked: false, .. } => base,
-                Expr::Slice { .. } | Expr::Cast { .. } | Expr::Coalesce { .. } | Expr::Try(_) => owner,
+                Expr::Call { .. } | Expr::Slice { .. } | Expr::Cast { .. } | Expr::Coalesce { .. } | Expr::Try(_) => owner,
                 _ => break,
             };
-            let source = self.slice_source(arena, base);
+            let source = match arena.get_expr(base).0 {
+                Expr::Call { .. } => self.view_getter(base).unwrap_or(base),
+                _ => self.slice_source(arena, base),
+            };
             if source == base && (base == owner || !self.is_ty(base, |t| matches!(t, Ty::Array { .. }))) { break; }
             owner = self.field_root(arena, source);
         }

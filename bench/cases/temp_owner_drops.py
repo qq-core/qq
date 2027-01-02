@@ -342,11 +342,13 @@ Text.close() uses alloc state:
 text() Text uses alloc: Text{str.buf_from("ab")}
 """
 
-_CAST_INPUTS = _CAST_OWNER + """index(stop bool) uint!missing uses state:
+_VIEW_INDEX = _CAST_OWNER + """index(stop bool) uint!missing uses state:
  trace=trace*10+2
  if stop: fail missing
  1
-pick(s str,i uint) byte uses state:
+"""
+
+_CAST_INPUTS = _VIEW_INDEX + """pick(s str,i uint) byte uses state:
  trace=trace*10+6
  s[i]
 read(stop bool) byte!missing uses alloc state:
@@ -367,6 +369,33 @@ main() int uses alloc state:
 
 
 CASES = [
+    Case("owner_getter_reads", "temporal", "run", "pass", _VIEW_INDEX + """read(stop bool) byte!missing uses alloc state:
+ text().data.as_str()[index(stop)?]
+main() uses alloc state:
+ keep=text()
+ assert(text().data.as_str().len==2 && trace==3)
+ assert(keep.data.as_str()[0]=='a' && trace==3)
+ ch=read(false) !missing: 'x'
+ assert(ch=='b' && trace==323)
+ _=read(true) !missing: 'x'
+ assert(trace==32323)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("owner_getter_effect", "temporal", "check", "err:E105",
+         _CAST_OWNER + "width() uint uses alloc: text().data.as_str().len\n", selfhost_strict=True),
+    Case("owner_getter_element", "temporal", "run", "pass", """import std/vec
+mut trace=0
+struct Leaf: n uint
+Leaf.close() uses state:
+ trace=trace*10+n
+ n=0
+leaves() vec.Vec<Leaf> uses alloc:
+ v=vec.new<Leaf>()
+ v.push(Leaf{3})
+ v
+main() uses alloc state:
+ assert(leaves().as_const_slice().len==1 && trace==3)
+ assert(leaves().as_slice()[0].n==3 && trace==33)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("owner_view_cast_escape", "temporal", "check", "err:E122", """import std/vec
 import std/str
 read() uint uses alloc:
