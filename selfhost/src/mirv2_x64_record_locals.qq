@@ -1,0 +1,61 @@
+/// Promote private scalar bindings in a verified, straight-line record leaf.
+/// Field accesses stay in source order, even when a later store uses the same path.
+import ast: NO
+import mir2/ir
+import mir2/types
+import mir2/signatures: Signatures
+import mir2/storage: Storage
+import mir2/verify
+import std/mem
+
+pkg promote(m *ir.Mir,table const *Signatures,fid uint,layouts const *Storage) bool uses alloc:
+ if m.blocks.len!=1||m.init_slots.len!=0: return false
+ b=m.blocks[0]
+ n=b.params
+ for ty in m.slots[n..]:
+  if ty<types.I8||ty>types.BOOL: return false
+ // Keep the entry bindings intact. The selector checks their incoming registers.
+ use out=ir.Mir{result=m.result}
+ out.slots.extend_slice(m.slots[..n])
+ out.code.extend_slice(m.code[..n])
+ out.blocks.push(ir.Block{params=n end=n})
+ use ids=vec.filled(m.code.len,NO)
+ use current=vec.filled(m.slots.len,NO)
+ for i..n: ids[i]=i
+ for i in n..b.end:
+  v=m.code[i]
+  match v.op:
+   ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD:
+    p=m.places[v.x]
+    if v.op==ir.PLACE_ROOT&&p.root>=n: continue
+    if v.op==ir.PLACE_FIELD:
+     if !p.formal: return false
+     p.base=ids[p.base]
+    id=out.place(v.op,p,v.loc)
+    ids[i]=id
+    continue
+   ir.LOAD,ir.STORE:
+    p=m.places[m.code[v.x].x]
+    if !p.formal&&p.root>=n:
+     // Remember the value at the store, including the original field load.
+     if v.op==ir.STORE: current[p.root]=ids[v.y]
+     else:
+      if current[p.root]==NO: return false
+      ids[i]=current[p.root]
+     continue
+    v.x=ids[v.x]
+    if v.op==ir.STORE: v.y=ids[v.y]
+   ir.INT_CAST: v.x=ids[v.x]
+   ir.LIT: {}
+   _:
+    if !ir.infix(v.op)||v.op in ir.DIV,ir.REM: return false
+    v.x=ids[v.x]
+    v.y=ids[v.y]
+  id=out.add(v)
+  ids[i]=id
+ t=b.term
+ if m.result!=types.VOID: t.value=ids[t.value]
+ out.finish(0,t)
+ if verify.check_body(&out,table,fid,layouts)!=none: return false
+ mem.swap(m,&out)
+ true

@@ -193,15 +193,17 @@ main() uses io:
   sig=r.table.entries[id]
   assert(sig.present)
   matched++
-  if name in "edit","local":
+  if name=="edit":
    assert(r.select(&sm,id,text)==none)
    continue
-  assert(sig.params.count==3)
+  saved=name=="local"
+  assert(sig.params.count==(if saved: 2 else: 3))
   use out=r.select(&sm,id,text) else:
    assert(false)
    return
   assert(out.fixes.len==0)
-  assert(str.contains(out.code.as_str(),"\x48\x39\xd0"))
+  if saved: assert(out.code.as_str()=="\x48\x8b\x47\x10\x48\x01\xf0\xc3")
+  else: assert(str.contains(out.code.as_str(),"\x48\x39\xd0"))
  assert(matched==3)
 
 test "MirV2 extends narrow inputs on both sides of a record argument":

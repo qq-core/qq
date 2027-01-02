@@ -1,0 +1,58 @@
+import ast
+
+const EXAMPLE=r"struct Row: left,right,other uint,key i16
+update(p *Row,a uint) uint:
+ old=p.left
+ p.left=a
+ p.right=old
+ old+=a
+ p.other=old
+ old
+replace(p *Row,a i16) int:
+ old=p.key
+ p.key=a
+ old as int
+branch(p *Row,a uint) uint:
+ old=p.left
+ if old==a: return p.right
+ old
+main() uses io:
+ p=Row{left=17 key=-32768}
+ f fn(*Row,uint) uint=update
+ print_u(f(&p,arg(1).len))
+ print_u(p.right)
+ print_u(p.other)
+"
+
+_check(name,expected str) uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="local.qq" src=EXAMPLE})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ n=sm.fns.len
+ use pos=vec.zeros<uint>(n)
+ use ends=vec.filled<uint>(n,96)
+ use r=mirv2_x64_record.declare(&sm,pos[..],ends[..],pos[..],pos[..])
+ id=ast.NO
+ for i..n:
+  if sm.fns[i].name==name: id=i
+ assert(id!=ast.NO&&r.table.entries[id].present)
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ if expected.len==0:
+  assert(r.select(&sm,id,text)==none)
+  return
+ use out=r.select(&sm,id,text) else:
+  assert(false)
+  return
+ assert(out.code.as_str()==expected)
+
+test "a saved field survives a write, a second use and local reassignment":
+ // Read left once. Store the argument to left and the old value to right.
+ // Add the argument to the saved value, store the sum and return it.
+ _check("update","\x48\x8b\x07\x48\x89\x37\x48\x89\x47\x08\x48\x01\xf0\x48\x89\x47\x10\xc3")
+
+test "widen the saved signed field after replacing it":
+ // Sign extend the original word before the narrow store to the same address.
+ _check("replace","\x48\x0f\xbf\x47\x18\x66\x89\x77\x18\xc3")
+
+test "a local crossing a record branch needs an edge value":
+ _check("branch","")

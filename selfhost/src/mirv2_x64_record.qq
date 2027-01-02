@@ -474,6 +474,7 @@ pkg Records.select(sm *Sema,fid uint,text str) ?Body uses alloc mem:
  if !mirv2_bridge.lower_body(sm,fid,&table,&m,&layouts): return none
  if !mirv2_x64_record_flow.leaf(&m): return none
  if verify.check_body(&m,&table,fid,&layouts)!=none: return none
+ if m.slots.len>m.blocks[0].params&&!mirv2_x64_record_locals.promote(&m,&table,fid,&layouts): return none
  if !_inputs(sm,fid,&m): return none
  use a=Asm{}
  branch=Branch{reg=NO}
