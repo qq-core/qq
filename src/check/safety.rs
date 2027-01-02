@@ -114,7 +114,7 @@ impl Checker<'_> {
             self.check_chan_send(ret, sig_span, &mut sc);
             let body = std::mem::take(&mut self.fn_bodies[bi].4);
             // A const diagnostic takes precedence over a dependent owner mutation.
-            let locals = self.validate_body(arena, self.fn_bodies[bi].0, &body, &facts);
+            let locals = self.validate_body(arena, bi, &body, &facts, None);
             self.contract_drops(arena, bi, &sum, &mut sc, &st);
             self.safety_block(arena, &body, &sum, &mut sc, &mut st, if ret == self.types.void { Dest::Statement } else { Dest::Return });
             self.validate_frame(self.fn_bodies[bi].0, locals, super::validate_frame::FrameSource::Ordinary);

@@ -234,7 +234,7 @@ impl Checker<'_> {
             if self.erased.generated.contains(&fid) || self.drops.helpers.contains_key(&fid) { continue; }
             let body = std::mem::take(&mut self.fn_bodies[bi].4);
             let mut scoped = frames.remove(&fid);
-            let locals = self.validate_body_with_frame(arena, fid, &body, &vfacts, scoped.as_mut());
+            let locals = self.validate_body(arena, bi, &body, &vfacts, scoped.as_mut());
             let slots = scoped.as_ref().map_or(&[][..], |frame| frame.slots.as_slice());
             self.validate_frame(fid, locals, FrameSource::Cutover(slots));
             self.fn_bodies[bi].4 = body;

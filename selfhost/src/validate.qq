@@ -23,6 +23,24 @@ check_globals(sm *Sema,facts const *ValidationFacts) uses alloc mem io:
     msg=f"global '{g.name}' of type '{sm.fmt_ty(g.ty)}' needs an initialized resource handle. Create the value in a function and pass it where needed"
     err_code(sm.ctx,"E105",g.file,g.line,g.col,sm.ctx.sp.take(&msg))
   else {use vc=_ctx(facts);vc.policy.global=gi;_=validate_expr.expr(sm,g.val,&vc)}
+ // Extern declarations have no body. Check their contracts once alongside initializers.
+ for ei..sm.externs.len:
+  ex=sm.externs[ei]
+  if ex.req_n==0&&ex.ens_n==0: continue
+  use vc=_ctx(facts)
+  vc.ret=ex.ret
+  vc.policy.fn_has_mem=(ex.eff&EFF_MEM)!=0
+  _conditions(sm,ex.req_s,ex.req_n,&vc)
+  _conditions(sm,ex.ens_s,ex.ens_n,&vc)
+
+// Clauses share the function's storage budget, but each has its own control flow.
+_conditions(sm *Sema,start,n uint,vc *Ctx) uses alloc mem io:
+ if n==0: return
+ outer=vc.exits
+ for i..n:
+  vc.exits=0
+  _=validate_expr.expr(sm,sm.ctx.ids[start+i],vc)
+ vc.exits=outer
 
 check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Collector=none,
  bare_owner ?*bool=none) uint uses alloc mem io:
@@ -40,19 +58,26 @@ check_fn(sm *Sema,facts const *ValidationFacts,fi uint,temps ?*validate_frame.Co
  first=f.body_s
  count=f.body_n
  ret=f.ret
+ req_s=f.req_s
+ req_n=f.req_n
+ ens_s=f.ens_s
+ ens_n=f.ens_n
  eff=if f.is_test: f.inf_eff else: f.decl_eff
  use vc=_ctx(facts)
  vc.temps=temps
  vc.policy.caller=fi;vc.policy.fn_has_mem=(eff&EFF_MEM)!=0;vc.ret=ret
- _=block(sm,first,count,&vc,ret,ret!=T_VOID)
- if dst=bare_owner: *dst=vc.bare_owner
- // Lowering emits the false edge of literal true loops. Count its storage only.
- if vc.loop_tail:
+ while true:
+  _conditions(sm,req_s,req_n,&vc)
+  _=block(sm,first,count,&vc,ret,!vc.frame_only&&ret!=T_VOID)
+  _conditions(sm,ens_s,ens_n,&vc)
+  if vc.frame_only: break
+  if dst=bare_owner: *dst=vc.bare_owner
+  // Lowering emits the false edge of literal true loops. Count its storage only.
+  if !vc.loop_tail: break
   vc.policy.skip_checks=true
   vc.frame_only=true
   vc.frame=0
   vc.exits=0
-  _=block(sm,first,count,&vc)
  vc.frame
 
 comparison_frame(sm *Sema,vc *Ctx,id uint) uses alloc mem:

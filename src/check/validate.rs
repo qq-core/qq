@@ -19,6 +19,15 @@ pub(super) struct ValidationCtx<'a> {
     pub exits: u8,
 }
 
+impl<'a> ValidationCtx<'a> {
+    fn new(facts: &'a ValidationFacts, ret: TyId, scoped: Option<&'a mut ScopedFrame>) -> Self {
+        Self {
+            policy: ConstCtx::default(), facts, ret, frame: 0, scoped, dead: false,
+            seen_projections: fx::FxSet::default(), exits: 0, frame_only: false, loop_tail: false,
+        }
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn validate_globals(&mut self, arena: &Arena, facts: &ValidationFacts) {
         for gi in 0..self.globals.len() {
@@ -33,22 +42,42 @@ impl Checker<'_> {
                 }
             }
             if let Some(id) = init {
-                let mut vc = ValidationCtx {
-                    policy: ConstCtx { global: Some(gi), ..ConstCtx::default() },
-                    facts, ret: self.types.void, frame: 0, scoped: None, dead: false,
-                    seen_projections: fx::FxSet::default(), exits: 0, frame_only: false, loop_tail: false,
-                };
+                let mut vc = ValidationCtx::new(facts, self.types.void, None);
+                vc.policy.global = Some(gi);
                 self.validation_expr(arena, id, &mut vc, None);
             }
         }
+        // Extern declarations have no body. Check their contracts once alongside initializers.
+        for ei in 0..self.externs.len() {
+            let ex = &self.externs[ei];
+            if ex.reqs.is_empty() && ex.ens.is_empty() { continue; }
+            let mut vc = ValidationCtx::new(facts, ex.ret, None);
+            vc.policy.fn_has_mem = ex.effects.0 & Effects::MEM.0 != 0;
+            for (name, _) in &ex.params { vc.policy.bind(name, false); }
+            self.validation_conditions(arena, &mut vc, false, |c| &c.externs[ei].reqs);
+            self.validation_conditions(arena, &mut vc, true, |c| &c.externs[ei].ens);
+        }
     }
 
-    pub(super) fn validate_body(&mut self, arena: &Arena, fid: FnId, body: &[StmtId], facts: &ValidationFacts) -> u64 {
-        self.validate_body_with_frame(arena, fid, body, facts, None)
+    fn validation_conditions(&mut self, arena: &Arena, vc: &mut ValidationCtx<'_>, post: bool,
+                             ids: impl Fn(&Self) -> &[ExprId]) {
+        let count = ids(self).len();
+        if count == 0 { return; }
+        let mark = vc.policy.locals.len();
+        if post && vc.ret != self.types.void { vc.policy.bind("ret", false); }
+        // Clauses share the function's storage budget, but each has its own control flow.
+        let exits = std::mem::take(&mut vc.exits);
+        for i in 0..count {
+            self.validation_expr(arena, ids(self)[i], vc, None);
+            vc.exits = 0;
+        }
+        vc.exits = exits;
+        vc.policy.locals.truncate(mark);
     }
 
-    pub(super) fn validate_body_with_frame(&mut self, arena: &Arena, fid: FnId, body: &[StmtId], facts: &ValidationFacts,
-                                           scoped: Option<&mut ScopedFrame>) -> u64 {
+    pub(super) fn validate_body(&mut self, arena: &Arena, bi: usize, body: &[StmtId], facts: &ValidationFacts,
+                                scoped: Option<&mut ScopedFrame>) -> u64 {
+        let fid = self.fn_bodies[bi].0;
         if self.erased.generated.contains(&fid) || self.drops.helpers.contains_key(&fid) { return 0; }
         let f = &self.fns[fid.0 as usize];
         // Entry creates the default inside the method, even for an indirect call.
@@ -58,27 +87,24 @@ impl Checker<'_> {
                 "Map.entry cannot zero-initialize '{}'. An empty enum has no default variant. Use Map.get_or_put or Map.set with a value.",
                 self.types.display(ty)));
         }
-        let mut vc = ValidationCtx {
-            policy: ConstCtx { caller: Some(fid),
-                fn_has_mem: (if f.is_test { f.inferred_effects } else { f.declared_effects }).0 & Effects::MEM.0 != 0,
-                ..ConstCtx::default() },
-            facts, ret: f.ret, frame: 0, scoped, dead: false,
-            seen_projections: fx::FxSet::default(), exits: 0, frame_only: false, loop_tail: false,
-        };
+        let mut vc = ValidationCtx::new(facts, f.ret, scoped);
+        vc.policy.caller = Some(fid);
+        vc.policy.fn_has_mem = (if f.is_test { f.inferred_effects } else { f.declared_effects }).0 & Effects::MEM.0 != 0;
         if f.recv.is_some() || f.recv_enum.is_some() { vc.policy.bind("self", false); }
         for (name, _, _) in &f.params { vc.policy.bind(name, false); }
-        let target = (vc.ret != self.types.void).then_some(vc.ret);
-        self.validation_block(arena, body, &mut vc, target);
-        // Lowering emits the false edge even for a literal true condition. Count
-        // its storage without diagnosing dead code or running its cleanups twice.
-        if vc.loop_tail {
+        loop {
+            self.validation_conditions(arena, &mut vc, false, |c| &c.fn_bodies[bi].2);
+            let target = (!vc.frame_only && vc.ret != self.types.void).then_some(vc.ret);
+            self.validation_block(arena, body, &mut vc, target);
+            self.validation_conditions(arena, &mut vc, true, |c| &c.fn_bodies[bi].3);
+            // Lowering emits the false edge even for a literal true condition. Count
+            // its storage without diagnosing dead code or running its cleanups twice.
+            if !vc.loop_tail || vc.frame_only { return vc.frame; }
             vc.policy.skip_checks = true;
             vc.frame_only = true;
             vc.frame = 0;
             vc.exits = 0;
-            self.validation_block(arena, body, &mut vc, None);
         }
-        vc.frame
     }
 
     fn validation_slot(&self, vc: &mut ValidationCtx<'_>, ty: TyId) {
