@@ -302,7 +302,7 @@ map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
   src=src[n..];dst=dst[n..]
 
 struct _OwnedMap<T,R>: src *vec.Vec<T>,dst *vec.Vec<R>,f fn(T) R
-_OwnedMap<T,R>.run(lo,hi uint) uses mem sync:
+_OwnedMap<T,R>.run(lo,hi uint) uses sync:
  transform=f
  // Workers own disjoint ranges of live inputs and empty result slots.
  for i in lo..hi:

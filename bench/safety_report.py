@@ -123,6 +123,13 @@ Token.close() uses state: drops++
     growth = {"_core_unsafe.empty", "_core_unsafe.storage", "vec.Vec._grow"}
     if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites - growth:
         raise AssertionError(sites)
+    # The range adapter receives a raw context. The worker moves owners through typed slots.
+    d = report("import std/par\nimport std/str\nimport std/sync\nimport std/vec\n"
+               "move(p const *sync.Pool,v vec.Vec<str.Buf>) vec.Vec<str.Buf> uses alloc sync:\n"
+               " par.map_owned(p,v,|b|b)\n")
+    sites = {r["fn"] for r in d["reachable_trust_sites"] if r["file"] == "std/par.qq"}
+    if d["root_unsafe_blocks"] or d["root_uses_mem"] or sites != {"par.map_owned", "par._run_rwork"}:
+        raise AssertionError(sites)
     # Reading a shared value does not touch the condition variable.
     d = report("import std/par\nview(s const *par.Shared<uint>,v *par.SharedLock<uint>) uint uses sync:\n"
                " value=v.get()\n g=v.lock()\n value+*g.as_mut()+*s.as_ref()\n")
