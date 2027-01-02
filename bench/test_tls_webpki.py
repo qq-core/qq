@@ -114,15 +114,13 @@ def keypair(name, curve=None, subject=None):
             "-keyout", name + ".key", "-out", name + ".csr")
 
 
-def sign(name, issuer, usage, digest, pss=False, zero=False):
+def sign(name, issuer, usage, digest, pss=False, zero=False, csr=None):
     Path("extensions").write_text(usage + "\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
     opts = ["-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:digest"] if pss else []
-    if zero:
-        opts += ["-set_serial", "0"]
-    signer = ["-CA", issuer + ".pem", "-CAkey", issuer + ".key", "-CAcreateserial"] if issuer else [
-        "-signkey", name + ".key",
-    ]
-    openssl("x509", "-req", "-in", name + ".csr", "-days", "2", *(["-" + digest] if digest else []),
+    opts += ["-set_serial", "0"] if zero else []
+    signer = (["-CA", issuer + ".pem", "-CAkey", issuer + ".key", "-CAcreateserial"] if issuer
+              else ["-signkey", name + ".key"])
+    openssl("x509", "-req", "-in", (csr or name) + ".csr", "-days", "2", *(["-" + digest] if digest else []),
             *signer, *opts, "-extfile", "extensions", "-out", name + ".pem")
 
 
@@ -132,10 +130,9 @@ def certificates(*, large=False):
     for name, curve in (("rsa", None), ("p256", "prime256v1"), ("p384", "secp384r1")):
         keypair(name, curve)
         sign(name, None, ca, "sha256")
-    keypair("ed", "ed25519")
-    sign("ed", None, ca, None)
-    keypair("other-ed", "ed25519", "ed")
-    sign("other-ed", None, ca, None)
+    for name in ("ed", "other-ed"):
+        keypair(name, "ed25519", "ed")
+        sign(name, None, ca, None)
     # During a CA rollover both roots can have the same subject. Try the signing key second.
     Path("rollover.pem").write_bytes(Path("other-ed.pem").read_bytes() + Path("ed.pem").read_bytes())
     keypair("ed-leaf", "ed25519")
@@ -180,14 +177,16 @@ def certificates(*, large=False):
     keypair("chain", "prime256v1")
     sign("chain", "lower", ee + "subjectAltName=DNS:node.example.test,IP:" + IP, "sha256")
     # Same issuing key and subject. Only the intermediate's alternative name is excluded.
-    Path("blocked.csr").symlink_to("lower.csr")
-    sign("blocked", "upper", issuing + "\nsubjectAltName=DNS:blocked.example.test", "sha384")
+    sign("blocked", "upper", issuing + "\nsubjectAltName=DNS:blocked.example.test", "sha384", csr="lower")
     # A second certificate for upper has insufficient path length to issue lower.
-    Path("short.csr").symlink_to("upper.csr")
-    sign("short", "p384", issuing, "sha384")
+    sign("short", "p384", issuing, "sha384", csr="upper")
+    keypair("bridge", "prime256v1")
+    sign("bridge", "p384", ca, "sha512")
+    sign("wide", "bridge", issuing, "sha512", csr="lower")
     leaf = Path("chain.pem").read_bytes()
     for name, order in [("chain", ("lower", "upper")), ("scrambled", ("upper", "p256", "lower")),
-                        ("denied", ("blocked", "upper")), ("limited", ("short", "p256", "lower"))]:
+                        ("denied", ("blocked", "upper")), ("limited", ("short", "p256", "lower")),
+                        ("ec512", ("wide", "bridge"))]:
         extra = b"".join(Path(part + ".pem").read_bytes() for part in order)
         expected = {"limited": b"error 25", "denied": b"error 48"}.get(name)
         Path("issuers.pem").write_bytes(extra)
@@ -475,6 +474,7 @@ def main():
             (AES128, "rsa-leaf", "rsa.pem", "other.example.test", "reject"),
             (CHACHA, "ec-leaf", "p256.pem", "localhost", "accept"),
             (AES256, "chain", "p384.pem", IP, "accept"),
+            (AES128, "ec512", "p384.pem", IP, "accept"),
             (AES128, "denied", "p384.pem", IP, "reject"),
             (AES128, "rsa-leaf", "p256.pem", IP, "reject"),
             (AES256, "ec-leaf", "p256.pem", IP, "reject"),

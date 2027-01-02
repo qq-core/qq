@@ -1,5 +1,5 @@
 /// X.509 server-chain validation and PEM trust-bundle loading.
-/// Supports RSA SHA-256/384/512, RSA-PSS, Ed25519, and ECDSA P-256/P-384 with SHA-256/SHA-384.
+/// Supports RSA SHA-256/384/512, RSA-PSS, Ed25519, and ECDSA P-256/P-384 with SHA-256/384/512.
 
 import std/encoding
 import std/fs
@@ -24,6 +24,7 @@ import std/_tls_verify
 const _ED25519_ALG="\x30\x05\x06\x03\x2b\x65\x70"
 const _ECDSA_SHA256_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
 const _ECDSA_SHA384_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03"
+const _ECDSA_SHA512_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x04"
 
 _verify_signature(child,issuer _tls_x509.Certificate) bool:
  if child.signature_alg==_ED25519_ALG:
@@ -34,13 +35,13 @@ _verify_signature(child,issuer _tls_x509.Certificate) bool:
   return _tls_rsa.verify_sha512_pkcs1(child.tbs,child.signature,issuer.spki)
  if size=algs.pss_signature_size(child.signature_alg):
   return _tls_rsa.verify_pss(issuer.spki,child.tbs,child.signature,size,algs.KeyUse.pss_certificate)
- if child.signature_alg==_ECDSA_SHA256_ALG:
-  if _tls_ecdsa.verify_certificate_signature(child.tbs,child.signature,issuer.spki): return true
-  return _tls_p384.verify_certificate_signature_sha256(child.tbs,child.signature,issuer.spki)
- if child.signature_alg==_ECDSA_SHA384_ALG:
-  if _tls_ecdsa.verify_certificate_signature_sha384(child.tbs,child.signature,issuer.spki): return true
-  return _tls_p384.verify_certificate_signature_sha384(child.tbs,child.signature,issuer.spki)
- false
+ // RFC 5758 §3.2 identifies the hash independently of the issuer curve.
+ size=32
+ if child.signature_alg==_ECDSA_SHA384_ALG: size=48
+ elif child.signature_alg==_ECDSA_SHA512_ALG: size=64
+ elif child.signature_alg!=_ECDSA_SHA256_ALG: return false
+ _tls_ecdsa.verify_signature(issuer.spki,child.tbs,child.signature,size)||
+  _tls_p384.verify_signature(issuer.spki,child.tbs,child.signature,size)
 
 _ca_ok(c _tls_x509.Certificate,now int) bool:
  c.valid_at(now)&&c.has_basic_constraints&&c.is_ca&&(!c.has_key_usage||c.key_cert_sign)&&(!c.has_eku||c.server_auth)

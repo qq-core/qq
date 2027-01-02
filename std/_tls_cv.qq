@@ -1,5 +1,7 @@
-/// RFC 8446 §4.4.3 server CertificateVerify framing shared across signature schemes.
+/// TLS 1.3 server CertificateVerify framing and SHA-2 digests for signature verification.
 
+import std/crypto
+import std/sha512
 import std/bytes: read_u16_be,read_u24_be,copy_slice
 
 pkg const CONTEXT="TLS 1.3, server CertificateVerify"
@@ -32,3 +34,14 @@ pkg prepare(msg,transcript_hash str,out []byte) ?uint:
  alg=scheme(msg)?
  if !signature_input(transcript_hash,out): return none
  alg
+
+// The output width selects SHA-256, SHA-384 or SHA-512.
+pkg sha2(msg str,out []byte) bool:
+ if out.len==32:
+  h=crypto.sha256_init();h.update_str(msg);h.finish_into(out)
+ elif out.len==48:
+  h=sha512.init384();h.update_str(msg);h.finish384(out) !badlen: return false
+ elif out.len==64:
+  h=sha512.init();h.update_str(msg);h.finish(out) !badlen: return false
+ else: return false
+ true

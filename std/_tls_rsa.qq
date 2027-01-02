@@ -4,6 +4,7 @@
 
 import std/sha512
 import std/_tls_rsa_alg as algs
+import std/_tls_cv: sha2
 import std/crypto
 import std/encoding
 import std/str
@@ -209,17 +210,6 @@ _pkcs1(spki,sig,prefix,digest str) bool:
  p=stop+1;end=p+prefix.len
  em[p..end] as str==prefix&&crypto.ct_eq_str(em[end..key.nbytes] as str,digest)
 
-// The negotiated digest width fixes both MGF1 and the required salt length.
-_sha2(msg str,out []byte) bool:
- if out.len==32:
-  h=crypto.sha256_init();h.update_str(msg);h.finish_into(out)
- elif out.len==48:
-  h=sha512.init384();h.update_str(msg);h.finish384(out) !badlen: return false
- elif out.len==64:
-  h=sha512.init();h.update_str(msg);h.finish(out) !badlen: return false
- else: return false
- true
-
 _mgf1(seed str,out []byte) bool:
  size=seed.len
  if size!=32&&size!=48&&size!=64: return false
@@ -229,7 +219,7 @@ _mgf1(seed str,out []byte) bool:
  while off<out.len:
   input[size]=(ctr>>24) as byte;input[size+1]=(ctr>>16) as byte
   input[size+2]=(ctr>>8) as byte;input[size+3]=ctr as byte
-  if !_sha2(input[..size+4] as str,digest[..size]): return false
+  if !sha2(input[..size+4] as str,digest[..size]): return false
   n=out.len-off;if n>size: n=size
   for i..n: out[off+i]=digest[i]
   off+=n;ctr++
@@ -259,9 +249,9 @@ pkg verify_pss(spki,msg,signature str,size uint,mode algs.KeyUse=algs.KeyUse.rsa
  for i..delimiter: if mask[i]!=0: return false
  if mask[delimiter]!=1: return false
  input byte[136];want byte[64]
- if !_sha2(msg,input[8..8+size]): return false
+ if !sha2(msg,input[8..8+size]): return false
  for i..size: input[8+size+i]=mask[delimiter+1+i]
- if !_sha2(input[..8+2*size] as str,want[..size]): return false
+ if !sha2(input[..8+2*size] as str,want[..size]): return false
  crypto.ct_eq_str(want[..size] as str,h as str)
 import std/_tls_trust_fixtures as fixtures
 

@@ -2,6 +2,7 @@
 /// Field elements use little-endian 64-bit limbs and Montgomery products.
 
 import std/_tls_der
+import std/_tls_cv: sha2
 
 const _OID_EC="\x2a\x86\x48\xce\x3d\x02\x01"
 
@@ -30,6 +31,17 @@ pkg from_be<T>(s str) ?T:
  for i..s.len:
   j=s.len-1-i; out.limb[j>>3]|=(s[i] as uint)<<((j&7)<<3)
  out
+
+// ECDSA uses the leftmost order bits of a long hash. A shorter hash
+// denotes the same unsigned integer with leading zero bytes.
+pkg digest<T>(message str,size uint) ?T:
+ scalar T
+ width=scalar.limb.len*8
+ buf byte[64]
+ if size>buf.len||width>buf.len: return none
+ start=if size<width: width-size else: 0
+ if !sha2(message,buf[start..start+size]): return none
+ from_be<T>(buf[..width] as str)
 
 _ge<T>(a,b T) bool:
  i=a.limb.len
