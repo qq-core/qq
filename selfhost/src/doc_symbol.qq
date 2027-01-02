@@ -2,7 +2,7 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_receiver;import validate_facts
 import doc_record;import err_payload;import pool.*;import sigs.*
 
-struct Selector: recv,symbol str,root uint,page bool,concrete str
+struct Selector: recv,symbol str,root uint,page bool,concrete,args str
 struct Selected: decl,member uint
 
 is_query(a str) bool:
@@ -15,8 +15,8 @@ pkg is_query_arg(sp *Pool,a str,single bool=false) bool uses io alloc mem:
  if !is_query(a): return doc_package.query(a)!=none
  single||fs.path_kind(resolve_cli_file(sp,a))==fs.PK_MISSING
 
-_symbol_name(sp *Pool,raw str) str uses alloc mem:
- use stack=vec.new<byte>();use starts=vec.new<uint>();use marks=vec.new<byte>()
+_symbol_name(sp *Pool,raw str,dot *uint) str uses alloc mem:
+ use opens=vec.new<uint>();use starts=vec.new<uint>()
  out=Buf{};segment=0;generic=false;after_close=false;return_type=false
  for i in 0..raw.len:
   b=raw[i]
@@ -29,7 +29,7 @@ _symbol_name(sp *Pool,raw str) str uses alloc mem:
    if str.is_space(b): continue
    if str.is_alnum(b)||b=='_'||b>=0x80||b=='<': return ""
    after_close=false
-  if stack.len>0:
+  if opens.len>0:
    if b=='<':
     j=i
     while j>0&&str.is_space(raw[j-1]): j--
@@ -40,47 +40,37 @@ _symbol_name(sp *Pool,raw str) str uses alloc mem:
     while first>0&&(str.is_alnum(raw[first-1])||raw[first-1]=='_'||raw[first-1]>=0x80): first--
     lead=raw[first]
     if !(str.is_alpha(lead)||lead=='_'||lead>=0x80): return ""
-    stack.push(b);starts.push(i+1);marks.push(0)
+    opens.push(i);starts.push(i+1)
    elif b=='('||b=='[':
-    stack.push(b);starts.push(if b=='(': i+1 else: NO);marks.push(0)
+    opens.push(i);starts.push(i+1)
    elif b=='>'&&i>0&&raw[i-1]=='-' {return_type=true;continue}
    elif b in ')',']','>':
-    if stack.len==0: return ""
-    top=stack[stack.len-1]
+    open=opens.pop() else return ""
+    start=starts.pop() else return ""
     expected=if b==')': '(' elif b==']': '[' else: '<'
-    if top!=expected: return ""
-    _=stack.pop();start=starts.pop() else return "";mark=marks.pop() else return ""
+    if raw[open]!=expected: return ""
     if b=='>':
-     content=false
-     for c in raw[start..i]: if !str.is_space(c) {content=true;break}
-     if !content&&mark==0: return ""
-    if b=='>': after_close=true
-   elif b==','&&stack[stack.len-1]=='<':
-    start=starts[starts.len-1];content=false
-    for c in raw[start..i]: if !str.is_space(c) {content=true;break}
-    if !content: return ""
+     if start==open+1&&str.trim(raw[start..i]).len==0: return ""
+     after_close=true
+   elif b==','&&raw[opens[opens.len-1]] in '<','(':
+    start=starts[starts.len-1]
+    if str.trim(raw[start..i]).len==0: return ""
     starts[starts.len-1]=i+1
-    marks[marks.len-1]=1
-   elif b==','&&stack[stack.len-1]=='(':
-    start=starts[starts.len-1];content=false
-    for c in raw[start..i]: if !str.is_space(c) {content=true;break}
-    if !content: return ""
-    starts[starts.len-1]=i+1
-    marks[marks.len-1]=1
    continue
   if b=='<':
    if segment==0||generic: return ""
-   stack.push(b);starts.push(i+1);marks.push(0);generic=true
+   opens.push(i);starts.push(i+1);generic=true
   elif b=='>': return ""
   elif b=='.':
    if segment==0: return ""
+   if *dot==NO: *dot=i
    out.push_byte(b);segment=0;generic=false
   elif generic: return ""
   else {out.push_byte(b);segment++}
- if stack.len!=0||segment==0||return_type: return ""
+ if opens.len!=0||segment==0||return_type: return ""
  sp.dup(out.as_str())
 
-_module(sm *tys.Sema,sp *Pool,path str) uint uses io alloc mem:
+pkg module_for(sm *tys.Sema,sp *Pool,path str) uint uses io alloc mem:
  // The loader keeps one spelling when several roots resolve to the same file.
  for canonical in [false,true]:
   key=if canonical: pkg_cache.canon(sp,path) else: path
@@ -255,72 +245,83 @@ _print_rootless(arg str,heading bool) bool uses io alloc:
  doc_builtin.print_doc(bid)
  true
 
-_run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses io alloc mem:
+_run_batch(sp *Pool,args const []str,exact const []bool,compact bool,heading bool=false,fallback ?bool=none) int uses io alloc mem:
  use files=vec.new<str>()
  use queries=vec.with_cap<Selector>(args.len)
  use roots=map.str_with_cap(args.len)
  use receivers=map.str_with_cap(args.len)
  for i,a in args:
   modpath=a;recv="";symbol=""
-  concrete=""
+  concrete="";method_args=""
   if exact[i]:
    if doc_builtin.is_target(a):
     queries.push(Selector{root=NO})
     continue
    modpath,raw=str.split_once(a,".") else return 2
-   symbol=_symbol_name(sp,raw)
+   dot=NO;symbol=_symbol_name(sp,raw,&dot)
    if symbol.len==0:
     queries.push(Selector{root=NO})
     continue
+   if raw.len>symbol.len: concrete=raw
    if pair=str.split_once(symbol,"."):
-    if pair.0.len>0 {recv=pair.0;symbol=pair.1}
-   concrete=doc_receiver_types.head(raw,recv,symbol)
+    recv=pair.0;symbol=pair.1
+    if concrete.len>0:
+     concrete=raw[..dot]
+     method_args=raw[dot+1+symbol.len..]
    receivers.set(if recv.len>0: recv else: symbol,1)
    // A literal page may share the module prefix of a distinct package query.
    if !is_query(a)&&!cli_sdk_hint.doc_selector(modpath): modpath=a
   root=files.len
   if seen=roots.get(modpath): root=seen
   else {roots.set(modpath,root);files.push(modpath)}
-  queries.push(Selector{recv symbol root page=!exact[i] =concrete})
- heading=queries.len>1
+  queries.push(Selector{recv symbol root page=!exact[i] =concrete args=method_args})
+ heading=heading||queries.len>1
  status int=0
  if files.len==0:
   for arg in args: if !_print_rootless(arg,heading): status=2
   return status
  if !resolve_cli_files(sp,&files): return 2
  ctx=ctx_new();defer close_ctx_srcs(&ctx)
- scoped=false;sdk=""
- use type_roots=map.str_new()
  requested=files.len
- for q in queries:
-  if q.concrete.len==0: continue
-  if !scoped {sdk=find_cli_std_dir(sp);scoped=true}
-  doc_send_sync.add_type_roots(&ctx,sp,sp.dup(q.concrete),sdk,&type_roots,&files)
- if !cli_sdk_hint.load_docs(sp,&ctx,&files): return 1
- scope=if scoped: doc_send_sync.type_scope(&ctx,sp) else: NO
- sm=tys.sema_new(&ctx)
+ use more=doc_receiver_types.Roots{}
+ scoped=doc_receiver_types.load(sp,&ctx,&files,&more,queries[..],fallback==none) else return 1
+ expanded=Ctx{};defer close_ctx_srcs(&expanded)
+ extra=more.files.len>files.len
+ report=diag_ownership.Batch{}
+ ready=false
+ if extra:
+  expanded=ctx_new()
+  report=diag_ownership.buffer(&expanded)
+  ready=cli_sdk_hint.load_docs(sp,&expanded,&more.files)&&more.available(sp,&expanded)
+ sm=tys.sema_new(if ready: &expanded else: &ctx)
  base=chk.Baseline{sum=safety_flow.empty_sum()}
- // An exact type card also lists its methods. Collect facts for that
- // receiver even when the request does not name an individual method.
- wants_receivers=false
- for i..ctx.fndecls.len:
-  fd=ctx.fndecls[i]
-  if fd.recv.len>0&&(scoped||fd.rtp_n==0)&&fd.tp_n==0&&receivers.has(fd.recv):
-   wants_receivers=true
-   break
- chk.check_into(&sm,false,false,false,0,base=if wants_receivers: &base else: none)
- if ctx.errs>0: return 1
+ scope=doc_receiver_types.check(sp,&sm,&base,&receivers,scoped) else:
+  if !ready: return 1
+  // A broken argument module must not suppress ordinary cards or pages.
+  use retry=pool_new()
+  return _run_batch(&retry,args,exact,compact,heading,more.split)
+ if ready: diag_ownership.flush(sm.ctx,report)
  doc_values.prepare(&sm)
  win=source_path.windows(&files)
  use modules=vec.with_cap<uint>(requested)
- for i..requested: modules.push(_module(&sm,sp,source_path.input(sp,files[i],win)))
+ for i..requested: modules.push(module_for(&sm,sp,source_path.input(sp,files[i],win)))
  use comments=doc_comments.Cache{};use page=Buf{};use shown=map.u64_new()
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
  use instances=doc_receiver_types.Batch{}
- if scoped&&base.valid: doc_receiver_types.prepare(sp,&sm,&base,scope,modules[..],queries[..],&instances,&facts)
+ if scope!=NO&&base.valid: doc_receiver_types.prepare(sp,&sm,&base,scope,modules[..],queries[..],&instances,&facts)
+ if (fallback ??false)||extra&&more.split&&!ready: instances.retry=true
  use contracts=doc_sigs_errors.checked(&sm);aliases=contracts.linked()
+ resume=0
  for i,arg in args:
+  if i<resume: continue
   q=queries[i]
+  if end=instances.retry_end(queries[..],i):
+   resume=end
+   use retry=pool_new()
+   part=_run_batch(&retry,args[i..resume],exact[i..resume],compact,true)
+   if part==1: return 1
+   if part!=0: status=part
+   continue
   if q.root==NO:
    if !_print_rootless(arg,heading): status=2
    continue

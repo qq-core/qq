@@ -1,56 +1,186 @@
-/// Resolve explicitly named generic receivers once per documentation batch.
+/// Resolve explicit receiver and method type arguments in a shared documentation batch.
 import ast.*;import tys.*;import doc_symbol: Selector
 
-pkg struct Batch: ids Vec<uint>,rejected Vec<byte>
-pkg struct Target: rid uint,rejected const []byte
+struct _Name: prefix,name str
+pkg struct Roots: files Vec<str>,needed Vec<_Name>,split bool
+Roots.close() uses alloc {files.close();needed.close()}
+
+_type(ctx const *Ctx,m Mod,name str) ?Decl:
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.name==name&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE&&doc.pub_decl(d): return d
+ none
+
+// Reject a missing public argument before checking the entire extra module tree.
+pkg Roots.available(sp *pool.Pool,ctx *Ctx) bool uses alloc mem:
+ if needed.len==0: return true
+ index=Sema{=ctx}
+ reexport.collect(&index)
+ use names=map.str_new()
+ for i,m in ctx.mods:
+  name=doc_send_sync.sdk_name(ctx,m)
+  if name.len!=0: names.set(sp.dup(name),i)
+ for ref in needed:
+  mi=names.get(ref.prefix) else return false
+  owner=index.exports.owner(mi,ref.name)
+  if _type(ctx,ctx.mods[owner],ref.name)==none: return false
+ true
+
+// A miss or a wrong arity cannot introduce a new SDK dependency.
+Roots._method_roots(sp *pool.Pool,ctx *Ctx,base const *Vec<str>,queries const []Selector,
+ sdk str,seen *map.StrMap) uses alloc mem io:
+ index=Sema{=ctx}
+ reexport.collect(&index)
+ for m in ctx.mods:
+  name=doc_send_sync.sdk_name(ctx,m)
+  if name.len>0: seen.set(sp.dup(name),1)
+ win=source_path.windows(base)
+ first=""
+ use scan=ctx_new()
+ scan.silent=true
+ for q in queries:
+  if !doc_send_sync.qualified(q.args): continue
+  mi=doc_symbol.module_for(&index,sp,source_path.input(sp,(*base)[q.root],win))
+  if mi>=ctx.mods.len||(!ctx.mods[mi].is_std&&!pkg_route.locked_module(ctx,mi)): continue
+  owner=index.exports.owner(mi,q.recv)
+  m=ctx.mods[owner]
+  recv=_type(ctx,m,q.recv) else continue
+  if recv.is_opaque||recv.kind==DK_IFACE: continue
+  if recv.b==0:
+   if q.concrete!=q.recv: continue
+  elif doc_send_sync.parse_args(&scan,NO,recv.b,sp.dup(q.concrete[q.recv.len..]))==none: continue
+  for i in m.decl_s..m.decl_s+m.decl_n:
+   d=ctx.decls[i]
+   if d.kind!=DK_FN||d.name!=q.symbol: continue
+   fd=ctx.fndecls[d.a]
+   if fd.recv!=q.recv||fd.tp_n==0||!doc.pub_fn(ctx,m,fd): continue
+   raw=sp.dup(q.args)
+   if args=doc_send_sync.parse_args(&scan,NO,fd.tp_n,raw):
+    if first.len==0: first=raw
+    elif first!=raw: split=true
+    for j in args.s..args.s+args.n:
+     t=scan.tys[scan.ids[j]]
+     if t.kind in TE_QUAL,TE_GENERIC&&t.s.len>0:
+      needed.push(_Name{sp.dup(t.s),sp.dup(t.s2)})
+    doc_send_sync.add_type_roots(&scan,sp,raw,sdk,seen,&files)
+   break
+
+pkg load(sp *pool.Pool,ctx *Ctx,files *Vec<str>,more *Roots,queries const []Selector,methods bool) ?bool uses io alloc mem:
+ scoped=false;sdk="";qualified=false
+ use seen=map.str_new()
+ for q in queries:
+  if q.concrete.len==0: continue
+  if !scoped {sdk=cli_aux.find_cli_std_dir(sp);scoped=true}
+  doc_send_sync.add_type_roots(ctx,sp,sp.dup(q.concrete),sdk,&seen,files)
+  if methods&&doc_send_sync.qualified(q.args): qualified=true
+ // Package selectors are replaced with resolved file names during loading.
+ if qualified: for f in *files: more.files.push(sp.dup(f))
+ if !cli_sdk_hint.load_docs(sp,ctx,files): return none
+ if qualified: more._method_roots(sp,ctx,files,queries,sdk,&seen)
+ scoped
+
+pkg check(sp *pool.Pool,sm *Sema,base *chk.Baseline,receivers const *map.StrMap,scoped bool) ?uint uses io alloc mem:
+ ctx=sm.ctx
+ scope=if scoped: doc_send_sync.type_scope(ctx,sp) else: NO
+ // A type card also lists its methods.
+ wants_receivers=false
+ for i..ctx.fndecls.len:
+  fd=ctx.fndecls[i]
+  if fd.recv.len>0&&(scoped||fd.rtp_n==0&&fd.tp_n==0)&&receivers.has(fd.recv):
+   wants_receivers=true
+   break
+ chk.check_into(sm,false,false,false,0,base=if wants_receivers: base else: none)
+ if sm.ctx.errs>0: return none
+ scope
+
+struct _Instance: rid uint,exact ?uint
+pkg struct Batch: ids Vec<_Instance>,rejected Vec<byte>,retry bool
+pkg struct Target: rid uint,exact ?uint,rejected const []byte
 Batch.close() uses alloc {ids.close();rejected.close()}
-pkg Batch.at(i uint) Target: Target{rid=ids?[i] ??NO rejected=rejected[..]}
+pkg Batch.at(i uint) Target:
+ id=ids?[i] ??_Instance{rid=NO}
+ Target{rid=id.rid exact=id.exact rejected=rejected[..]}
+
+// Bisect concrete requests only when an error has no known caller.
+// The original batch keeps ordinary symbols and deduplicated pages.
+pkg Batch.retry_end(queries const []Selector,i uint) ?uint:
+ if !retry||queries[i].concrete.len==0: return none
+ end=i+1
+ while end<queries.len&&end-i<(queries.len+1)/2&&queries[end].concrete.len>0: end++
+ end
+
+// A repeated request already has the same result as a single lookup.
+Batch._isolate():
+ for i in 1..ids.len:
+  if ids[i]!=ids[0]:
+   retry=true
+   break
 
 pkg Target.method(sm const *Sema,mi uint,fd FnDecl) uint uses alloc mem:
- if rid==NO: return sigs.lookup_fn_id(sm,mi,fd)
- fid=mono.cached_method(sm,rid,fd.name,[]) else return NO
+ // A named specialization must not borrow a different instance from the cache.
+ fid=if id=exact: id
+ elif rid==NO: sigs.lookup_fn_id(sm,mi,fd)
+ else: mono.cached_method(sm,rid,fd.name,[]) ??NO
  if fid<rejected.len&&rejected[fid]!=0: NO else: fid
-
-pkg head(raw,recv,symbol str) str:
- if recv.len>0:
-  owner,name=str.rsplit_once(raw,".") else return ""
-  if name!=symbol: return ""
-  raw=owner
- if str.contains(raw,"<"): raw else: ""
 
 _resolve(sm *Sema,owner,scope uint,name,raw str) uint uses alloc mem io:
  use key=pool.LookupKey{}
  k=key.make(owner,name)
  di=if s=sm.gstruct_map.get(k): sm.gstructs[s].decl_idx
  elif e=sm.genum_map.get(k): sm.genums[e].decl_idx
+ elif raw!=name: return NO
+ elif s=sm.struct_map.get(k): sm.structs[s].decl_idx
+ elif e=sm.enum_map.get(k): sm.enums[e].decl_idx
  else: return NO
  if !doc.pub_decl(sm.ctx.decls[di])||sm.ctx.decls[di].is_opaque: return NO
- ty=doc_send_sync.concrete_type(sm,owner,scope,di,raw)
+ ty=if raw==name: sm.lookup_user_ty(owner,name) else: doc_send_sync.concrete_type(sm,owner,scope,di,raw)
  if ty==NO: return NO
  t=sm.tys[ty]
  if t.kind==K_STRUCT: t.a elif t.kind==K_ENUM: RECV_ENUM|t.a else: NO
 
-_request(sp *pool.Pool,sm *Sema,rid,di uint,b *Batch) uses alloc mem io:
+_request(sp *pool.Pool,sm *Sema,rid,di,scope uint,args str,b *Batch) uint uses alloc mem io:
+ use extra=vec.new<uint>()
+ if !doc_send_sync.method_args(sm,scope,di,args,&extra): return NO
  d=sm.ctx.decls[di]
  name=sp.dup(d.name)
  errors=sm.ctx.errs
- fid=mono.lookup_method(sm,rid,name,vec.new<uint>(),d.file,d.line,d.col,true)
- if fid!=NO&&sm.ctx.errs!=errors:
-  b.rejected.grow_zeros(fid+1)
-  b.rejected[fid]=1
+ fid=mono.lookup_method(sm,rid,name,extra.take(),d.file,d.line,d.col,true)
+ if fid!=NO&&sm.ctx.errs!=errors: b.reject(fid)
+ fid
 
-// An invalid operation on one element type does not rule out unrelated methods.
-// Identify rejected bodies on the settled graph and follow their callers.
-_rejections(fc *chk.FnCtx,first,errors uint,b *Batch) bool uses alloc mem io:
+Batch.reject(fid uint) uses alloc:
+ rejected.grow_zeros(fid+1)
+ rejected[fid]=1
+
+// Separate inference failures on the settled graph before checking the new bodies.
+_check_suffix(fc *chk.FnCtx,base *chk.Baseline,first,errors uint,b *Batch,facts *validate_facts.ValidationFacts) uses alloc mem io:
  n=fc.sm.fns.len
- b.rejected.grow_zeros(n)
  if fc.sm.ctx.errs!=errors:
   before=fc.sm.ctx.errs
   for fi in first..n:
    at=fc.sm.ctx.errs
    _=chk.check_fn(fc,fi)
-   if fc.sm.ctx.errs!=at: b.rejected[fi]=1
-  if fc.sm.ctx.errs-before<before-errors||fc.sm.fns.len!=n: return false
+   if fc.sm.ctx.errs!=at: b.reject(fi)
+  // A delayed layout error can be reported outside any one body.
+  if fc.sm.ctx.errs-before!=before-errors||fc.sm.fns.len!=n:
+   b._isolate()
+   return
+ // A specialized body can still fail const or effect checks after inference.
+ _=safety_util.init_ty_flags(fc.sm)
+ safety_flow.compute_summaries_into(fc,0,&base.sum)
+ if fc.flow_failed {b._isolate();return}
+ use added=validate_facts.from_legacy(fc.sm,&base.sum)
+ for fi in first..n:
+  if fi<b.rejected.len&&b.rejected[fi]!=0: continue
+  at=fc.sm.ctx.errs
+  _=validate.check_fn(fc.sm,&added,fi)
+  chk.report_miss_eff(fc,fi)
+  if fc.sm.ctx.errs!=at: b.reject(fi)
+ if fc.sm.fns.len!=n {b._isolate();return}
+ facts.constants.fns.extend_slice(added.constants.fns[first..])
+ if b.rejected.len==0: return
+ // Reject callers without hiding unrelated specializations.
+ b.rejected.grow_zeros(n)
  use pending=vec.new<uint>()
  for i in first..n: if b.rejected[i]!=0: pending.push(i)
  while fi=pending.pop():
@@ -61,42 +191,49 @@ _rejections(fc *chk.FnCtx,first,errors uint,b *Batch) bool uses alloc mem io:
    if e.caller>=first&&b.rejected[e.caller]==0:
     b.rejected[e.caller]=1
     pending.push(e.caller)
- true
 
-_receiver(sp *pool.Pool,sm *Sema,mi,scope uint,q Selector,b *Batch) uint uses alloc mem io:
- if mi>=sm.ctx.mods.len||(!sm.ctx.mods[mi].is_std&&!pkg_route.locked_module(sm.ctx,mi)): return NO
+_receiver(sp *pool.Pool,sm *Sema,mi,scope uint,q Selector,b *Batch) _Instance uses alloc mem io:
+ result=_Instance{rid=NO}
+ if q.recv.len>0: result.exact=NO
+ if mi>=sm.ctx.mods.len||(!sm.ctx.mods[mi].is_std&&!pkg_route.locked_module(sm.ctx,mi)): return result
  name=if q.recv.len>0: q.recv else: q.symbol
  owner=sm.exports.owner(mi,name)
- if owner>=sm.ctx.mods.len: return NO
- raw=sp.dup(q.concrete)
- rid=_resolve(sm,owner,scope,name,raw)
- if rid==NO: return NO
+ if owner>=sm.ctx.mods.len: return result
+ rid=_resolve(sm,owner,scope,name,sp.dup(q.concrete))
+ if rid==NO: return result
+ result.rid=rid
  start=sm.ctx.mods[owner].decl_s
  for i in start..start+sm.ctx.mods[owner].decl_n:
   d=sm.ctx.decls[i]
   if d.kind!=DK_FN||q.recv.len>0&&d.name!=q.symbol: continue
   fd=sm.ctx.fndecls[d.a]
-  if fd.recv!=name||fd.tp_n!=0||!doc.pub_fn(sm.ctx,sm.ctx.mods[owner],fd): continue
-  _request(sp,sm,rid,i,b)
- rid
+  if fd.recv!=name||!doc.pub_fn(sm.ctx,sm.ctx.mods[owner],fd): continue
+  fid=_request(sp,sm,rid,i,scope,sp.dup(q.args),b)
+  if q.recv.len>0 {result.exact=fid;break}
+ result
 
 _collect(sp *pool.Pool,fc *chk.FnCtx,base *chk.Baseline,scope uint,modules const []uint,
  queries const []Selector,b *Batch,facts *validate_facts.ValidationFacts) uses alloc mem io:
  first=fc.sm.fns.len
  for q in queries:
-  if q.concrete.len==0 {b.ids.push(NO);continue}
-  rid=_receiver(sp,fc.sm,modules[q.root],scope,q,b)
-  b.ids.push(rid)
+  if q.concrete.len==0 {b.ids.push(_Instance{rid=NO});continue}
+  id=_receiver(sp,fc.sm,modules[q.root],scope,q,b)
+  b.ids.push(id)
  if fc.sm.fns.len==first: return
  errors=fc.sm.ctx.errs
- if !chk.infer_new_suffix(fc,first): return
- if (b.rejected.len!=0||fc.sm.ctx.errs!=errors)&&!_rejections(fc,first,errors,b): return
- // The suffix can add pointer types that were absent from the original graph.
- _=safety_util.init_ty_flags(fc.sm)
- safety_flow.compute_summaries_into(fc,0,&base.sum)
- if fc.flow_failed: return
- use added=validate_facts.from_legacy(fc.sm,&base.sum)
- facts.constants.fns.extend_slice(added.constants.fns[first..])
+ // The checker builds each callee signature only once. Buffer those errors
+ // through inference so a cached signature cannot hide a rejected call.
+ hint=fc.sm.ctx.sdk_hint
+ report=diag_ownership.buffer(fc.sm.ctx)
+ ok=chk.infer_new_suffix(fc,first)
+ fc.sm.ctx.silent=true
+ fc.sm.ctx.quiet=report.quiet
+ fc.sm.ctx.sdk_hint=hint
+ fc.sm.ctx.diags.truncate(report.first)
+ fc.sm.ctx.warnings.truncate(report.warnings)
+ fc.sm.ctx.fix_index.clear()
+ if !ok {b._isolate();return}
+ _check_suffix(fc,base,first,errors,b,facts)
 
 pkg prepare(sp *pool.Pool,sm *Sema,base *chk.Baseline,scope uint,modules const []uint,
  queries const []Selector,b *Batch,facts *validate_facts.ValidationFacts) uses alloc mem io:
@@ -104,7 +241,7 @@ pkg prepare(sp *pool.Pool,sm *Sema,base *chk.Baseline,scope uint,modules const [
  sm.ctx.silent=true
  // Continue the original call graph and compute the new summaries once.
  fc=chk.FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<chk.ScopeVar>(32)
-  last_glob=NO inf_ret=T_VOID ret_lid=NO old_sil=true parsed_exprs=sm.ctx.exprs.len ms0=sm.structs.len me0=sm.enums.len
+  last_glob=NO inf_ret=T_VOID ret_lid=NO parsed_exprs=sm.ctx.exprs.len ms0=sm.structs.len me0=sm.enums.len
   cg_head=base.cg_head.take() cg_edges=base.cg_edges.take() edge_seen=map.u64_new()
   eff_head=base.eff_head.take() eff_edges=base.eff_edges.take()}
  _collect(sp,&fc,base,scope,modules,queries,b,facts)

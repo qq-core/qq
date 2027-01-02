@@ -20,6 +20,9 @@ pkg append(sm *Sema,mi uint,dl Decl,out *Buf) uses alloc mem:
   out.push(badge)
   out.push_byte(']')
 
+pkg qualified(raw str) bool:
+ str.contains(raw,".")||str.contains(raw,"Vec")||str.contains(raw,"Buf")
+
 pkg add_type_roots(ctx *Ctx,sp *Pool,raw,sdk str,seen *map.StrMap,files *Vec<str>) uses io alloc mem:
  if sdk.len==0: return
  silent=ctx.silent;errors=ctx.errs
@@ -36,6 +39,13 @@ pkg add_type_roots(ctx *Ctx,sp *Pool,raw,sdk str,seen *map.StrMap,files *Vec<str
   file=join2(sp,pkg_cache.join_raw(sp,sdk,name),".qq")
   if fs.is_file(file): files.push(file)
 
+pkg sdk_name(ctx const *Ctx,m Mod) str:
+ if !m.is_std: return ""
+ path=ctx.files[m.file].sdk_name
+ if !str.starts_with(path,"std/")||str.contains(path[4..],"/"): return ""
+ name=str.path_stem(path)
+ if !source_identifier(name)||is_priv(name): "" else: name
+
 // Resolve selectors from outside the SDK so private types and constants stay private.
 pkg type_scope(ctx *Ctx,sp *Pool) uint uses alloc mem:
  first=ctx.imports.len
@@ -46,17 +56,22 @@ pkg type_scope(ctx *Ctx,sp *Pool) uint uses alloc mem:
   if source_identifier(name): ctx.imports.push(Import{alias=name target=scope})
  for i..scope:
   m=ctx.mods[i]
-  if !m.is_std: continue
+  name=sp.dup(sdk_name(ctx,m))
+  if name.len==0: continue
   path=sp.dup(ctx.files[m.file].sdk_name)
-  if !str.starts_with(path,"std/")||str.contains(path[4..],"/"): continue
-  name=str.path_stem(path)
-  if !source_identifier(name)||is_priv(name): continue
   ctx.imports.push(Import{=path alias=name target=i})
  fi=ctx.files.len
  name="<doc:types>"
  ctx.files.push(File{path=name})
  ctx.mods.push(Mod{=name file=fi imp_s=first imp_n=ctx.imports.len-first decl_s=ctx.decls.len})
  scope
+
+_payloads(sm *Sema,c ?erased.Contract,seen *Vec<uint>) bool uses alloc:
+ if contract=c:
+  for i..contract.n:
+   ty=err_payload.ty(sm,contract.start+i)
+   if ty!=NO&&!_resolved(sm,ty,seen): return false
+ true
 
 // Lazy generic layout can retain an error type after the resolver returns.
 _resolved(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
@@ -66,16 +81,14 @@ _resolved(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
  t=sm.tys[ty]
  if t.kind in K_PTR,K_SLICE,K_OPT,K_ARRAY: return _resolved(sm,t.a,seen)
  if t.kind in K_FNPTR,K_CLOSURE:
-  if c=borrowed_call.contract(sm,ty):
-   for i..c.n: if !_resolved(sm,err_payload.ty(sm,c.start+i),seen): return false
+  if !_payloads(sm,borrowed_call.contract(sm,ty),seen): return false
   rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
   if !_resolved(sm,rt,seen): return false
   for i..t.b: if !_resolved(sm,sm.tids[t.a+i],seen): return false
  if t.kind==K_STRUCT:
   sig=erased.signature(sm,ty)
   if sig!=NO&&!_resolved(sm,sig,seen): return false
-  if c=erased.contract(sm,ty):
-   for i..c.n: if !_resolved(sm,err_payload.ty(sm,c.start+i),seen): return false
+  if !_payloads(sm,erased.contract(sm,ty),seen): return false
   s=sm.structs[t.a]
   for i in s.orig_s..s.orig_s+s.orig_n: if !_resolved(sm,sm.tids[i],seen): return false
   for i in s.f_s..s.f_s+s.f_n: if !_resolved(sm,sm.sfields[i].ty,seen): return false
@@ -110,6 +123,31 @@ pkg concrete_type(sm *Sema,mi,scope,di uint,raw str) uint uses io alloc mem:
  if sm.ctx.errs!=errors: return NO
  use seen=vec.new<uint>()
  if _resolved(sm,ty,&seen): ty else: NO
+
+pkg parse_args(ctx *Ctx,file,n uint,raw str) ?prs.Span uses io alloc mem:
+ errors=ctx.errs
+ use tokens=lex.lex_vec(ctx,file,raw)
+ if ctx.errs!=errors: return none
+ use scratch=prs.scratch_new()
+ p=prs.Parser{=ctx sc=&scratch =file toks=tokens[..]}
+ args=p.try_targs() else return none
+ if args.n!=n||!p.eat(TK_NL)||!p.at(TK_EOF)||ctx.errs!=errors: return none
+ args
+
+// Parse explicit method arguments in the same caller scope as the receiver.
+pkg method_args(sm *Sema,scope,di uint,raw str,out *Vec<uint>) bool uses io alloc mem:
+ d=sm.ctx.decls[di]
+ n=sm.ctx.fndecls[d.a].tp_n
+ if n==0||raw.len==0: return n==0&&raw.len==0
+ args=parse_args(sm.ctx,d.file,n,raw) else return false
+ errors=sm.ctx.errs
+ use seen=vec.new<uint>()
+ for i..n:
+  expr=sm.ctx.ids[args.s+i]
+  ty=mono.resolve_ty(sm,scope,expr,0,0,d.file,d.line,d.col,true)
+  if sm.ctx.errs!=errors||!_resolved(sm,ty,&seen): return false
+  out.push(ty)
+ true
 
 pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf,rid uint=NO) uses io alloc mem:
  src=sm.ctx.decls[di]

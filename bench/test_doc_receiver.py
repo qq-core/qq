@@ -72,6 +72,13 @@ def check(qq, sdk, root):
         raise AssertionError(popped)
     witness("import std/vec", "read(v const *vec.Vec<uint>) uint: v.get(0)")
     witness("import std/vec", "pop(v const *vec.Vec<[]uint>) ?[]uint: v.pop()", rejected=True)
+    sort = "std/vec.Vec<uint>.sort_by_key"
+    sort_note = "Check the call with qq check before using a const *Vec receiver."
+    sorted_keys = run("doc", f"{sort}<uint>", f"{sort}<[]byte>", sort)
+    if [line for line in sorted_keys.splitlines() if line in (exclusive, sort_note)] != [exclusive, sort_note, sort_note]:
+        raise AssertionError(sorted_keys)
+    witness("import std/vec", "sort(v const *vec.Vec<uint>): v.sort_by_key<uint>(|x| *x)", rejected=True)
+    witness("import std/vec", "sort(v const *vec.Vec<uint>) uses mem: v.sort_by_key<uint>(|x| *x)")
     taken = run("doc", f"{handle}<uint>.take_last")
     if "A const *SharedLock receiver requires the mem effect." not in taken.splitlines():
         raise AssertionError(taken)
@@ -118,6 +125,22 @@ def check(qq, sdk, root):
         "Open<T>.outer() T: blocked()\n"
         "struct DefaultClose: value uint\n"
         "DefaultClose.close(marker uint=0): _=marker\n"
+        "struct Meter: value uint\n"
+        "Meter.sample<K>(x K) uint:\n"
+        " _=x\n"
+        " if K.is_int: self.value+=1\n"
+        ' if K.kind=="bool": comptime_error("unsupported key")\n'
+        " value\n"
+        "Meter.bump<K>() uint:\n"
+        " if K.is_int:\n"
+        "  m const *Meter=self\n"
+        "  _=m.sample<uint>(1)\n"
+        " value\n"
+        "Meter.via<K>() uint: bump<K>()\n"
+        "Meter._part<K>() byte[64/(K.size-1)]: []\n"
+        "Meter.probe<K>() uint:\n"
+        " if K.size==1: _=_part<K>()\n"
+        " value\n"
         "fn_read() uint: 7\n",
         encoding="utf-8",
     )
@@ -133,15 +156,49 @@ def check(qq, sdk, root):
     notes = {"std/counter.Open<[]uint>.read": view.replace("*Vec", "*Open"),
              f"{box}.outer": unknown, f"{box}.read": read, f"{box}.relay": write,
              "std/counter.Open<Missing>.relay": unknown, "std/counter.Open.read": unknown}
+    # Only the method is generic. Its argument selects a different body in each instance.
+    (custom / "key.qq").write_text(
+        "struct Tag<T>: value T\nstruct _Hidden: x uint\nstruct Sized<T>: bytes byte[64/(T.size-1)]\n",
+        encoding="utf-8",
+    )
+    (custom / "broken.qq").write_text("struct Token: n uint\nbad() uint: missing()\n", encoding="utf-8")
+    owner = "std/counter.Meter"
+    meter = f"{owner}.sample"
+    accepts = "Accepts a const *Meter receiver."
+    check_key = "Check the call with qq check before using a const *Meter receiver."
+    notes.update({f"{meter}<uint>": "A const *Meter receiver requires the mem effect.",
+                  f"{meter}<str>": accepts, f"{meter}<key.Tag<key.Tag<str>>>": accepts,
+                  f"{meter}<bool>": check_key, f"{meter}<key._Hidden>": check_key,
+                  f"{meter}<uint,str>": check_key, f"{meter}<Missing>": check_key,
+                  f"{meter}<fn() uint!err>": accepts, f"{meter}<fn() uint!err(key._Hidden)>": check_key,
+                  f"{meter}<key.Sized<byte>>": check_key, f"{meter}<key.Sized<uint>>": accepts,
+                  f"{owner}.via<uint>": check_key, f"{owner}.via<str>": accepts,
+                  f"{owner}.probe<byte>": check_key, f"{owner}.probe<uint>": accepts})
+    witness("import std/counter", "read(m const *counter.Meter) uint: m.sample<str>(\"x\")", std=custom)
+    witness("import std/counter", "add(m const *counter.Meter) uint: m.sample<uint>(1)", std=custom, rejected=True)
+    witness("import std/counter", "call(m *counter.Meter) uint: m.via<uint>()", std=custom, rejected=True)
     singles = {q: run("doc", q, std=custom) for q in notes}
     for q, note in notes.items():
         if note not in singles[q].splitlines():
             raise AssertionError((q, singles[q]))
     # A rejected specialization affects its callers, without changing its own valid callees.
-    for order in (list(notes), list(reversed(notes))):
+    for order in ([*notes, f"{meter}<uint>"], [*reversed(notes), f"{meter}<str>"]):
         batch = run("doc", *order, std=custom)
         if batch != "".join(f"{q}\n{singles[q]}" for q in order):
             raise AssertionError(batch)
+    # Late signature and layout errors must leave unrelated notes and page order intact.
+    page = "std/counter"
+    order = [f"{owner}.probe<byte>", f"{meter}<key.Sized<byte>>", f"{owner}.via<str>"]
+    mixed = run("doc", page, *order, page, std=custom)
+    if mixed != run("doc", page, std=custom) + "\n" + "".join(f"{q}\n{singles[q]}" for q in order):
+        raise AssertionError(mixed)
+    # Unused or invalid method arguments cannot hide a valid request in the same batch.
+    good = f"{meter}<key.Sized<uint>>"
+    for suffix in ("Counter.read<broken.Token>", "Meter.sample<broken.Token,str>", "Meter.sample<broken.Token>"):
+        query = f"std/counter.{suffix}"
+        output = run("doc", good, query, good, std=custom)
+        if output != f"{good}\n{singles[good]}{query}\n{run('doc', query, std=custom)}{good}\n{singles[good]}":
+            raise AssertionError(output)
     rows = run("doc", box, std=custom).splitlines()
     if ("  Open<T>.read() T [accepts const receiver]" not in rows
             or "  Open<T>.relay(x T) [const receiver requires mem]" not in rows
