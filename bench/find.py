@@ -187,7 +187,7 @@ pkg Box.hidden() uint: HIDDEN
     # Variadic `qq std <m1> <m2> ...` (text + JSON, dedup, clean public view, --all, errors).
     multi_txt = run("std", "http", "json", "par", std=std)
     assert "# dir: " in multi_txt and "\nhttp.qq\n" in multi_txt and "\njson.qq\n" in multi_txt and "\npar.qq\n" in multi_txt, multi_txt[:400]
-    internal_par = {"ArcBox", "ArcLockBox", "VoidJob", "_AddArg", "_FibArg", "_SumCtx", "_RpcReq"}
+    internal_par = {"ArcBox", "ArcLockBox", "VoidJob", "_RwBox", "_OwnedMap", "_JoinFrame", "OsBox"}
     assert "struct SharedLock<T>:" in multi_txt
     assert all(name not in multi_txt for name in internal_par)
     assert "RState" not in multi_txt and "/// RFC 9112 HTTP/1.1" in multi_txt and "/// Structured & data-parallel" in multi_txt

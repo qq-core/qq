@@ -1,11 +1,12 @@
-import std/par: Shared,shared,for_each,reduce
+import std/par.*
 import std/sync
+import std/vec
 
 _sh_for_step(lo,hi uint,c const *Shared<uint>):
- mul=c.get(); _=mul*(hi-lo)
+ mul=c.get();_=mul*(hi-lo)
 
 _sh_red_step(lo,hi uint,c const *Shared<uint>) uint:
- mul=c.get(); s=0
+ mul=c.get();s=0
  for i in lo..hi: s+=(i+1)*mul
  s
 
@@ -13,14 +14,80 @@ _sh_add(a,b uint) uint: a+b
 
 test "par for_each and reduce accept Shared<T> without E122 or leaks":
  s=shared(3)
- p1=sync.pool_new(1)?; p4=sync.pool_new(4)?
- for_each<Shared<uint>>(&p1,0,s.clone(),_sh_for_step); assert(s.strong_count()==1)
- for_each<Shared<uint>>(&p1,1,s.clone(),_sh_for_step); assert(s.strong_count()==1)
- for_each<Shared<uint>>(&p1,8,s.clone(),_sh_for_step); assert(s.strong_count()==1)
- for_each<Shared<uint>>(&p4,1,s.clone(),_sh_for_step); assert(s.strong_count()==1)
- for_each<Shared<uint>>(&p4,64,s.clone(),_sh_for_step); assert(s.strong_count()==1)
+ p1=sync.pool_new(1)?;p4=sync.pool_new(4)?
+ for_each<Shared<uint>>(&p1,0,s.clone(),_sh_for_step);assert(s.strong_count()==1)
+ for_each<Shared<uint>>(&p1,1,s.clone(),_sh_for_step);assert(s.strong_count()==1)
+ for_each<Shared<uint>>(&p1,8,s.clone(),_sh_for_step);assert(s.strong_count()==1)
+ for_each<Shared<uint>>(&p4,1,s.clone(),_sh_for_step);assert(s.strong_count()==1)
+ for_each<Shared<uint>>(&p4,64,s.clone(),_sh_for_step);assert(s.strong_count()==1)
  assert(reduce<Shared<uint>>(&p1,0,s.clone(),_sh_red_step,_sh_add,7)==7&&s.strong_count()==1)
  assert(reduce<Shared<uint>>(&p1,1,s.clone(),_sh_red_step,_sh_add,7)==10&&s.strong_count()==1)
  assert(reduce<Shared<uint>>(&p1,10,s.clone(),_sh_red_step,_sh_add,0)==165&&s.strong_count()==1)
  assert(reduce<Shared<uint>>(&p4,1,s.clone(),_sh_red_step,_sh_add,5)==8&&s.strong_count()==1)
  assert(reduce<Shared<uint>>(&p4,64,s.clone(),_sh_red_step,_sh_add,0)==6240&&s.strong_count()==1)
+
+struct _AddArg: lk SharedLock<uint>,n uint
+struct _SumCtx: scale uint
+struct _RpcReq: x uint,reply OneShot<uint>
+_inc_lock(a _AddArg) uses alloc sync {for _..a.n {g=a.lk.lock();g.set(g.get()+1)}}
+_rpc_srv(r _RpcReq) uses alloc sync {_=r.reply.send(r.x*3+1)}
+
+test "par go, Scope, Locked, Shared, SharedLock, OneShot, map, reduce, join2":
+ f=go(|x|x*x,12)?;assert(f.join()==144)
+ sl=shared_lock<uint>(0)
+ if true:
+  sc=scope()
+  for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
+  sc.wait();sc.wait();assert(sl.get()==500&&sl.strong_count()==1)
+  for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
+ assert(sl.get()==1000&&sl.strong_count()==1)
+ lk=locked<uint>(10);if true {g=lk.lock();g.set(g.get()+32)}
+ assert(lk.get()==42&&lk.swap(99)==42&&lk.get()==99)
+ v=vec.new<uint>()
+ v.push(7);v.push(13)
+ sh=shared(v);sh2=sh.clone()
+ assert(sh.strong_count()==2&&sh2.as_ref().get(0)==7&&sh.as_ref().get(1)==13)
+ os=oneshot<uint>();rt=go_void(_rpc_srv,_RpcReq{x=14 reply=os.clone()})?
+ assert((os.recv()??0)==43);_=rt.join()
+ p=sync.pool_new(4)?
+ src uint[16];dst uint[16]
+ for i..16: src[i]=i+1
+ map(&p,src[..],dst[..],|x|x*x);assert(dst[0]==1&&dst[15]==256)
+ input const []uint=src[..2]
+ old=shared(0)
+ mapped=[old.clone(),old.clone()]
+ map(&p,input,mapped[..],|x|shared(x))
+ assert(old.strong_count()==1&&mapped[0].get()==1&&mapped[1].get()==2)
+ tot=reduce(&p,100,_SumCtx{scale=2},|lo,hi,c| {s=0;for i in lo..hi {s+=(i+1)*c.scale};s},|a,b|a+b,0)
+ r1,r2=join(&p,|x|x*x,9,|y|y*y,11);assert(tot==10100&&r1==81&&r2==121);p.close()
+
+test "par moving a pool keeps queued jobs alive until scope exit":
+ gate=oneshot<uint>();done=oneshot<uint>()
+ if true:
+  p=sync.pool_new(1)?
+  assert(pool_submit(&p,|g OneShot<uint>| {_=g.recv()},gate.clone()))
+  assert(pool_submit(&p,_rpc_srv,_RpcReq{x=3 reply=done.clone()}))
+  moved=p;assert(moved.size()==1)
+  gate.cancel()
+ assert((done.try_recv()??0)==10)
+
+struct _PrepareAdd: amount Shared<uint>,total SharedLock<uint>
+_prepare_add(job _PrepareAdd) _AddArg uses alloc sync:
+ // Count preparation even when the caller discards the result.
+ _inc_lock(_AddArg{job.total.clone(),1})
+ _AddArg{job.total.clone(),job.amount.get()}
+test "par transfers a joined result to a scoped worker and closes an unclaimed result":
+ amount=shared(3)
+ total=shared_lock<uint>(0)
+ job=_PrepareAdd{amount.clone(),total.clone()}
+ f=go(_prepare_add,job)?
+ next=f.join()
+ f.close()
+ assert(amount.strong_count()==1&&total.strong_count()==2&&total.get()==1)
+ if true:
+  group=scope()
+  group.go(_inc_lock,next)?
+ assert(total.strong_count()==1&&total.get()==4)
+ if true:
+  _unclaimed=go(_prepare_add,_PrepareAdd{amount.clone(),total.clone()})?
+ assert(amount.strong_count()==1&&total.strong_count()==1&&total.get()==5)
