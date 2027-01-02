@@ -7,6 +7,8 @@ import std/json_ext as text
 import std/_unicode_codec as codec
 import std/str
 import std/sync
+import std/mem
+import std/_core_unsafe as raw
 
 const DEBUG = 0
 const INFO = 1
@@ -44,8 +46,9 @@ event(lvl,msg str) Event uses alloc io:
  // Keep room for JSON syntax and the line ending when adding both lengths.
  cap=if (msg.len|lvl.len)>>61==0: 64+lvl.len+msg.len else: 128
  b=str.buf_with_cap(cap)
- b.push("{\"ts\":");b.push_i64(sys_unix_ms());b.push(",\"lvl\":");text.push_str(&b,lvl)
- b.push(",\"msg\":");text.push_str(&b,msg)
+ b.push("{\"ts\":");b.push_i64(sys_unix_ms())
+ text.push_kv_str(&b,false,"lvl",lvl)
+ text.push_kv_str(&b,false,"msg",msg)
  Event{buf=b}
 
 /// Append a string field, escaping the key and value as JSON.
@@ -68,10 +71,95 @@ Event.close() uses alloc: buf.close()
 /// Take ownership of one complete line and close it unless retaining it.
 iface Sink: write(data str.Buf) bool uses alloc io sync
 
+// Writers on one descriptor share a mutex. No allocation or I/O runs
+// under the list lock. Other descriptors can make progress independently.
+mut _writers sync.Atomic=sync.atomic(0)
+struct _Line: fd int,refs,older uint,mu sync.Mutex
+
+// A cached entry lives for the process. Follow other links only while
+// holding the list lock. Pin each entry before waiting and through unlock.
+// The mutex handle never changes until the last reference is unlinked.
+_line(addr uint) *_Line: trust {addr as *_Line}
+
+// Aligned allocations leave 1 free to mark the list busy.
+_head() uint uses sync:
+ while true:
+  h=_writers.xchg(1)
+  if h!=1: return h
+  while _writers.load()==1: _=0
+ 0
+
+_new_line(fd int) uint uses alloc sync:
+ slot=raw.storage<mem.Uninit<_Line>>(1)
+ slot.write(_Line{=fd refs=1 mu=sync.mutex()})
+ slot.borrow_live() as uint
+
+// The first two distinct descriptors keep their mutexes. Slots fill in
+// order and never change, so no active descriptor can move between locks.
+mut _first sync.Atomic=sync.atomic(0)
+mut _second sync.Atomic=sync.atomic(0)
+
+_cached(second bool,fd int) *_Line uses alloc sync:
+ addr=if second: _second.load() else: _first.load()
+ if addr!=0: return _line(addr)
+ fresh=_new_line(fd)
+ old=if second: _second.cas(0,fresh) else: _first.cas(0,fresh)
+ if old==0: return _line(fresh)
+ spare=_line(fresh)
+ raw.retire(&spare,0,1)
+ _line(old)
+
+_enqueue(fd int) *_Line uses alloc sync:
+ w=_line(_new_line(fd))
+ head=_head()
+ cur=head
+ while cur!=0:
+  p=_line(cur)
+  if p.fd==fd:
+   p.refs++
+   _writers.store(head)
+   raw.retire(&w,0,1)
+   return p
+  cur=p.older
+ w.older=head
+ _writers.store(w as uint)
+ w
+
+_dequeue(w *_Line) bool uses sync:
+ head=_head()
+ w.refs--
+ last=w.refs==0
+ if last:
+  if head==(w as uint): head=w.older
+  else:
+   p=_line(head)
+   while p.older!=(w as uint): p=_line(p.older)
+   p.older=w.older
+ _writers.store(head)
+ last
+
+_send_line(w *_Line,s str) bool uses io sync:
+ g=w.mu.guard()
+ io.write_all_fd(w.fd,s)
+
+_write_line(fd int,s str) bool uses alloc io sync:
+ if fd<0||s.len==0: return io.write_all_fd(fd,s)
+ a=_cached(false,fd)
+ if a.fd==fd: return _send_line(a,s)
+ b=_cached(true,fd)
+ if b.fd==fd: return _send_line(b,s)
+ w=_enqueue(fd)
+ ok=_send_line(w,s)
+ if _dequeue(w): raw.retire(&w,0,1)
+ ok
+
 /// File-descriptor sink for stderr or a caller-selected descriptor.
+/// Calls in this process take turns on the same open descriptor. Writes
+/// through a duplicate descriptor or outside this sink can interleave.
 struct FdSink: fd int
-FdSink.write(data str.Buf) bool uses alloc io:
- ok=io.write_all_fd(fd,data.as_str())
+/// Consume the buffer even on error. A failed write may leave a prefix.
+FdSink.write(data str.Buf) bool uses alloc io sync:
+ ok=_write_line(fd,data.as_str())
  data.close()
  ok
 
@@ -92,27 +180,28 @@ _repair_utf8(s str) str.Buf uses alloc:
  out.push(s[start..])
  out
 
+_finish_line(b *str.Buf) str.Buf uses alloc:
+ b.push("}\n")
+ // Quotes and escapes keep UTF-8 sequences within their fields.
+ if str.is_utf8(b.as_str()): return b.take()
+ use line=b.take()
+ _repair_utf8(line.as_str())
+
 /// Pass one owned JSON line to `sink`, leaving the event empty even on failure.
 /// Replace each malformed UTF-8 byte with U+FFFD before writing.
 Event.emit_to(sink Sink) bool uses alloc io sync:
  if buf.len==0 { buf.close(); return false }
- buf.push("}\n")
- // The JSON writer escapes syntax bytes. Quotes separate every field, so check UTF-8 once.
- if !str.is_utf8(buf.as_str()):
-  use line=buf.take()
-  return sink.write(_repair_utf8(line.as_str()))
- sink.write(buf.take())
+ sink.write(_finish_line(&buf))
 
 /// Write one JSON line to fd and release the buffer even if the write fails.
 Event.emit_fd(fd int) uses alloc io sync:
- if fd<0 { buf.close(); return }
+ if fd<0||buf.len==0 {buf.close();return}
  sink=FdSink{=fd}
- _=emit_to(&sink)
+ _=sink.write(_finish_line(&buf))
 
 /// Write the event to stderr as one JSON line and release its buffer.
-Event.emit() uses alloc io sync:
- sink=stderr_sink()
- _=emit_to(&sink)
+Event.emit() uses alloc io sync: emit_fd(2)
+
 /// Log a debug message to stderr if DEBUG is enabled.
 debug(msg str) uses alloc io sync { if enabled(DEBUG) { e=event("debug",msg); e.emit() } }
 /// Log an informational message to stderr if INFO is enabled.
