@@ -296,3 +296,72 @@ test "x64 state restores may replace every XMM register while fences preserve th
  _masks("\x0f\xae\x09",0xffff)
  _masks("\x48\x0f\xae\x29",0xffff)
  _masks("\x0f\xae\xe8",0)
+
+// Prefix bits in each mask stand for no prefix, 66, F2 and F3, in that order.
+_prefix_forms(op byte,mem,reg uint,imm bool=false):
+ for i,pfx in [0,102,242,243]:
+  for mr in [49,241]:
+   code=[pfx as byte,15 as byte,op,mr as byte,0 as byte]
+   off=if pfx==0: 1 else: 0
+   end=if imm: 5 else: 4
+   d=decode(code[..].ptr,off,end)
+   mask=if mr==49: mem else: reg
+   assert(d.ok==((mask&(1<<i))!=0))
+   if d.ok: assert(d.len==end-off)
+
+test "x64 packed moves and shuffles select a prefix and operand together":
+ plain=1
+ word=2
+ f2=4
+ f3=8
+ both=plain|word
+ prefixed=word|f2|f3
+ for op in [19,23,43,231]: _prefix_forms(op as byte,both,0)
+ _prefix_forms(91,both|f3,both|f3)
+ _prefix_forms(196,both,both,true)
+ _prefix_forms(197,0,both,true)
+ _prefix_forms(198,both,both,true)
+ _prefix_forms(214,word,prefixed)
+ _prefix_forms(215,0,both)
+ _prefix_forms(230,prefixed,prefixed)
+ _prefix_forms(239,both,both)
+ _prefix_forms(240,f2,0)
+ _prefix_forms(247,0,both)
+ _prefix_forms(184,f3,f3)
+ _prefix_forms(185,0,0)
+
+test "x64 packed shifts select a lane or a whole vector":
+ for op in 113..116:
+  for ext in 0..8:
+   for pfx in [0,102,242,243]:
+    code=[pfx as byte,15 as byte,op as byte,(193|(ext<<3)) as byte,1 as byte]
+    off=if pfx==0: 1 else: 0
+    d=decode(code[..].ptr,off,code.len)
+    lane=(ext in 2,6)||(op!=115&&ext==4)
+    bytes=op==115&&(ext in 3,7)&&pfx==102
+    assert(d.ok==((lane&&(pfx in 0,102))||bytes))
+    if d.ok: assert(d.len==code.len-off&&d.xmask==(if pfx==102: 2 else: 0))
+
+test "x64 scalar and packed ROUND share the prefix and four control bits":
+ for op in 8..12:
+  for pfx in [0,102,242,243]:
+   for mr in [49,241]:
+    for mode in [0,7,8,15,16]:
+     code=[pfx as byte,15 as byte,58 as byte,op as byte,mr as byte,mode as byte]
+     off=if pfx==0: 1 else: 0
+     d=decode(code[..].ptr,off,code.len)
+     assert(d.ok==(pfx==102&&mode<16))
+     if d.ok: assert(d.len==code.len&&d.wmask==0&&d.xmask==1<<6)
+
+test "x64 state and cache operations with the same extension have distinct memory effects":
+ for pfx in [0,102,242,243]:
+  for ext in 0..8:
+   code=[pfx as byte,15 as byte,174 as byte,(ext<<3) as byte]
+   off=if pfx==0: 1 else: 0
+   d=decode(code[..].ptr,off,code.len)
+   assert(d.ok==(pfx==0||(pfx==102&&ext>=6)))
+   if !d.ok: continue
+   save=pfx==0&&(ext in 0,4,6)
+   restore=ext in 1,5
+   assert(d.len==code.len-off&&d.mem_write==(save||ext==3)&&d.mem_wide==save)
+   assert(d.xmask==(if restore: 65535 else: 0))

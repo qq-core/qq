@@ -1709,17 +1709,17 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "valid_0f71_mmx", None)
     run_probe(probe_exe, tgt, leaf(bytes.fromhex("0f 3a 0f c0 01 c3")),
               td, "valid_palignr_mmx", None)
-    run_probe(probe_exe, tgt, leaf(bytes.fromhex("f3 0f 3a 0a c0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 3a 0a c0 01 c3")),
               td, "valid_roundss", None)
-    run_probe(probe_exe, tgt, leaf(bytes.fromhex("f2 0f 3a 0b c0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 3a 0b c0 01 c3")),
               td, "valid_roundsd", None)
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 0a c0 01 c3")),
-              td, "missing_f3_roundss", "illegal")
+              td, "missing_66_roundss", "illegal")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 0b c0 01 c3")),
-              td, "missing_f2_roundsd", "illegal")
-    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 3a 08 c0 04 c3")),
+              td, "missing_66_roundsd", "illegal")
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 3a 08 c0 0c c3")),
               td, "valid_roundps_sae", None)
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 3a 08 c0 08 c3")),
+    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 3a 08 c0 10 c3")),
               td, "reserved_roundps_imm", "illegal")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f c2 c0 08 c3")),
               td, "reserved_sse_cmp_imm", "illegal")
