@@ -20,7 +20,8 @@ impl Checker<'_> {
     }
     pub(super) fn emit_e130(&mut self, sc: &mut SCtx, key: u32, span: Span, msg: String, mutation: Option<Span>, view: Option<(&Arena, VarId)>) {
         if !sc.seen_e130.insert(key) { return; }
-        let binding = view.and_then(|(arena, v)| self.view_site(arena, sc, v)); self.diags.error("E130", span, msg);
+        let binding = view.and_then(|(arena, v)| self.view_binding(arena, sc, v));
+        self.diags.error("E130", span, msg);
         let d = self.diags.items.last_mut().unwrap(); d.mutation = mutation; d.binding = binding;
     }
     #[allow(clippy::too_many_arguments)]

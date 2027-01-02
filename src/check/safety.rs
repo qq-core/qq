@@ -36,7 +36,7 @@ struct LoopParts<'b> {
 impl Checker<'_> {
     pub(super) fn check_safety(&mut self, arena: &Arena, start: usize, sum: SafetySummaries) -> bool {
         self.legacy_safety_runs += 1;
-        if start == 0 { self.closure_capture_arena.clear(); self.closure_capture_borrows.clear(); self.closure_capture_intra.clear(); }
+        if start == 0 { self.clear_capture_facts(); }
         if !self.diags.has_errors() { self.check_erased_retention(&sum); }
         let end = self.fn_bodies.len();
         let facts = super::validate_facts::from_legacy(self, &sum);

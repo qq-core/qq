@@ -5,6 +5,7 @@ use crate::types::{Effects, ErrSet, FnId, Ty, TyId};
 
 use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxSet};
+use super::safety_state::{SCtx, VarId};
 use super::{ExprRes, FnSig};
 
 type Capture = (Box<str>, TyId, Option<usize>, BindingKind);
@@ -51,6 +52,35 @@ impl<'a> Visit<'a> for CapScan<'a> {
 }
 
 impl Checker<'_> {
+    pub(super) fn clear_capture_facts(&mut self) {
+        self.closure_capture_arena.clear();
+        self.closure_capture_borrows.clear();
+        self.closure_capture_intra.clear();
+        self.capture_view_sites.clear();
+    }
+
+    // Save the enclosing declaration for borrowed views. If the callback can
+    // overwrite a slot or reach it through a different capture, later reads
+    // need not refer to the same value. Leave those diagnostics separate.
+    pub(super) fn capture_bindings(&mut self, arena: &Arena, sc: &SCtx, thunk: FnId, slots: &[Option<VarId>], writes: u64) {
+        let Some(rows) = self.closure_capture_borrows.get(&thunk) else { return };
+        for (i, owners) in rows.iter().take(62).enumerate() {
+            if owners.is_empty() || writes & (1 << i) != 0 { continue; }
+            let site = if rows.iter().any(|r| r.contains(&i)) { None } else {
+                slots.get(i).copied().flatten().and_then(|v| self.view_binding(arena, sc, v))
+            };
+            self.capture_view_sites.entry((thunk, i))
+                .and_modify(|prev| { if *prev != site { *prev = None; } }).or_insert(site);
+        }
+    }
+
+    pub(super) fn view_binding(&self, arena: &Arena, sc: &SCtx, v: VarId) -> Option<Span> {
+        if let Some(i) = sc.cap_vids.iter().position(|&slot| slot == v) {
+            return *self.capture_view_sites.get(&(sc.auto.caller?, i))?;
+        }
+        self.view_site(arena, sc, v)
+    }
+
     pub(super) fn find_lambda_captures(&self, arena: &Arena, ctx: &FnCtx, params: &[LambdaParam], body: &[StmtId], owned: bool) -> Vec<Capture> {
         let mut s = CapScan { arena, ctx, locals: Vec::new(), seen: FxSet::default(), out: Vec::new(), owned };
         for lp in params { s.bind(&lp.name); }

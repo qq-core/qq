@@ -129,7 +129,73 @@ def check_wide_sites(qq: Path, qqc: Path, wd: Path) -> None:
                 raise AssertionError((driver, name, expected, sites, shown))
 
 
+def check_captured_views(qq: Path, qqc: Path, wd: Path) -> None:
+    # Same spelling and mutation. The deferred reads refer to the outer view.
+    name = "capture.qq"
+    (wd / name).write_text("""import std/str
+invoke(f Fn() uses alloc) uses alloc: f()
+show(s str): _=s.len
+sim() uses alloc:
+ use buf=str.buf_from("ab")
+ view=buf.as_str()
+ invoke(|| {
+  defer show(view)
+  defer show(view)
+  defer show(view)
+  view str=buf.as_str()
+  buf.push("c")
+  _=view.len
+  _=view.len
+  _=view.len
+ })
+""")
+    uses = [(13, 5), (14, 5), (15, 5), (10, 14), (9, 14), (8, 14)]
+    bindings = [(11, 3)] * 3 + [(6, 2)] * 3
+
+    def site(loc):
+        return loc.get("line"), loc.get("col")
+
+    def shown(result):
+        return [(ln, col) for ln, col, msg in text_headers(result, name) if msg.startswith(b"error[E130]")]
+
+    for binary in (qq, qqc):
+        rows = json.loads(run(binary, wd, name, "--json").stdout)["errors"]
+        if [(r["code"], site(r), site(r.get("binding", {})), site(r.get("mutation", {}))) for r in rows] != [
+            ("E130", use, binding, (12, 3)) for use, binding in zip(uses, bindings)
+        ]:
+            raise AssertionError((binary, rows))
+        compact = run(binary, wd, name, "--compact").stdout
+        if re.findall(rb"^ (\d+:\d+) E130 ", compact, re.M) != [f"{ln}:{col}".encode() for ln, col in uses]:
+            raise AssertionError((binary, compact))
+        human = run(binary, wd, name)
+        if shown(human) != uses[:2] + uses[3:5] or human.stderr.count(b"omitted 1 more use after the same change") != 2:
+            raise AssertionError((binary, human.stderr))
+
+    # A captured pointer can refresh the view. Keep the read after the next mutation.
+    (wd / name).write_text("""import std/str
+invoke(f Fn() uses alloc) uses alloc: f()
+struct Link: p *str
+sim() uses alloc:
+ use buf=str.buf_from("x")
+ view=buf.as_str()
+ link=Link{&view}
+ invoke(|| {
+  buf.push("a")
+  _=view.len
+  _=view.len
+  *link.p=buf.as_str()
+  buf.push("b")
+  _=view.len
+ })
+""")
+    for binary in (qq, qqc):
+        human = run(binary, wd, name)
+        if not {(10, 5), (11, 5), (14, 5)}.issubset(shown(human)):
+            raise AssertionError((binary, human.stderr))
+
+
 def check_cascades(qq, qqc, wd):
+    check_captured_views(qq, qqc, wd)
     # Interleave two views of one owner, then invalidate a new borrow of a.
     name = "repeat.qq"
     (wd / name).write_text("""import std/str

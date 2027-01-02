@@ -218,6 +218,7 @@ impl Checker<'_> {
                     }
                 }
             }
+            self.capture_bindings(arena, sc, thunk, &cap_vids, cf.rebind_caps | cf.addr_caps);
         }
         !captures.is_empty()
     }

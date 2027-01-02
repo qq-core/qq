@@ -93,6 +93,7 @@ struct SCtx:
  al_reads,al_arena Vec<PlaceKey>
  al_paths Vec<str>
  captured_paths Vec<safety_capture.ClosedPath>
+ capture_sites Vec<safety_capture.Site>
  c_bp,c_ap,c_obs,c_obn,c_oas,c_oan,tmp_u Vec<uint>
  c_segs Vec<str>
  tmp_own *OwnPair
@@ -379,7 +380,7 @@ emit_e130(sc *SCtx,key,fi,ln,col uint,msg str,mutation SourceLoc,
  view uint=NO,origin ?SourceLoc=none,reason str="") uses alloc mem io:
  if !set_has_add(&sc.seen_e130,key): return
  if view!=NO: _=lname(sc,view)
- site=if view<sc.lid_name.len: sc.lid_name[view].binding else: SourceLoc{}
+ site=safety_capture.view_site(sc,view)
  err_fix_at(sc.sm.ctx,"E130",fi,ln,col,msg,FX_NONE,0,"",mutation=mutation,binding=site,
   origin=origin,origin_reason=reason)
 emit_e132(sc *SCtx,key,fi,ln,col uint,msg str) uses alloc mem io {

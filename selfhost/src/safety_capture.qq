@@ -101,6 +101,41 @@ record_capture_intra(sm *Sema,sc *SCtx,st *State,thunk uint,vids *Vec<uint>,cn u
 // Local numbers change in each thunk. Interned paths live in the pool for the whole pass.
 pkg struct ClosedPath: thunk,slot,pid uint
 
+pkg struct Site: idx uint,binding SourceLoc
+
+// Each enclosing callback must keep this view unchanged. An address,
+// a reassignment or another capture borrowing the view can replace it.
+_outer_view(sc *SCtx,fid,ci uint) SourceLoc uses alloc mem:
+ sm=sc.sm;flows=&sc.sum.cap_flows
+ while fid<sm.fns.len&&ci<62:
+  f=sm.fns[fid]
+  if ci>=f.cap_n||fid>=flows.idx.len||flows.idx[fid]==NO: break
+  cf=flows.meta[flows.idx[fid]];bit=cap_bit(ci)
+  if ((cf.rebind_caps|cf.addr_caps)&bit)!=0: break
+  if (sm.closure_borrow.get((fid<<32)|ci) ??0)==0: break
+  for i..f.cap_n: if ((sm.closure_borrow.get((fid<<32)|i) ??0)&bit)!=0: return SourceLoc{}
+  cp=sm.caps[f.cap_s+ci]
+  if cp.is_self||cp.name.len==0||cp.outer_fn>=fid: break
+  fid=cp.outer_fn;ci=cp.outer_cap
+  if ci!=NO: continue
+  nlocals=sm.fns[fid].nlocals
+  if cp.outer_lid>=nlocals: break
+  use frame=SCtx{sm=sm lid_name=vec.filled<safety_names.LocalName>(nlocals,safety_names.LocalName{})}
+  safety_names.build(&frame,fid)
+  local=frame.lid_name[cp.outer_lid]
+  if local.name==cp.name: return local.binding
+  break
+ SourceLoc{}
+
+pkg view_site(sc *SCtx,v uint) SourceLoc uses alloc mem:
+ if v>=sc.lid_name.len: return SourceLoc{}
+ if !safety_arena.is_cap_vid(sc,v): return sc.lid_name[v].binding
+ f=sc.sm.fns[sc.fid];ci=v-(sc.nloc-f.cap_n);idx=f.cap_s+ci
+ for prior in sc.capture_sites: if prior.idx==idx: return prior.binding
+ site=_outer_view(sc,sc.fid,ci)
+ sc.capture_sites.push(Site{idx site})
+ site
+
 pkg enter(sc *SCtx,st *State,thunk uint) uses alloc mem:
  for i..sc.captured_paths.len:
   item=sc.captured_paths[i]

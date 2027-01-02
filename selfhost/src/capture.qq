@@ -45,7 +45,8 @@ _note_id(cs *CapScan,nm str,assign bool=false) uses alloc:
  idx=fc.lookup(nm)
  if idx!=NO:
   sv=closure.written_or_aliased(fc,idx)
-  cs.out.push(CapItem{name=nm ty=sv.ty outer_lid=sv.lid outer_cap=NO is_const=sv.is_const origin=sv.origin})
+  cs.out.push(CapItem{name=nm ty=sv.ty outer_lid=sv.lid outer_cap=NO outer_fn=fc.fn_id
+   is_const=sv.is_const origin=sv.origin})
   return
  if nm=="self"&&fc.recv!=NO:
   rt=fc.sm.recv_ty(fc.recv)
@@ -55,7 +56,7 @@ _note_id(cs *CapScan,nm str,assign bool=false) uses alloc:
  if oci!=NO:
   oc=fc.sm.caps[fc.cap_s+oci]
   cs.out.push(CapItem{
-   name=nm ty=oc.ty outer_lid=oc.outer_lid outer_cap=oci
+   name=nm ty=oc.ty outer_lid=oc.outer_lid outer_cap=oci outer_fn=fc.fn_id
    is_self=oc.is_self is_const=oc.is_const origin=oc.origin
   })
  elif assign: _sh_def(cs,nm)
