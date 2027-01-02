@@ -70,6 +70,7 @@ main() uses io alloc:
 ## Standard library
 
 - `qq doc bytes` opens `std/bytes` if no local path matches. Use `qq doc --compact bytes` for signatures and effects, `qq guide std` for patterns and `qq doc std/MOD.symbol` for one declaration. `Vec` and `str` use `.len`. `OwnedStrMap`, `OwnedStrSet`, `StrSet`, `DirList` and `csv.Row` use `.len()`.
+- Sort a vector with `v.sort_by(cmp)` or a slice with `sort.sort_by_ref(xs,cmp)`. Both sort in place. To order samples by key, use `cmp(a,b const *Sample) int: str.cmp(a.key,b.key)`.
 - `bytes.reader(s)` reads bounded views without `mem`. `json.obj_iter` and `json.arr_iter` return raw views. Check `it.ok()` after exhaustion. `csv.writer` streams fields and `csv.Reader.next_row` reuses a row. Use `owned_set.new()` for owned string keys and `html.push_escaped(&buf,s)` to append escaped text.
 - `url.decode(s)` decodes percent escapes and leaves `+` unchanged. `url.query(&buf)` appends encoded fields. `io.read_stdin()` is chunked. `io.read_line()` reads one byte at a time, so use `bufio.reader_stdin().read_line_into(&buf)` for buffered input.
 - `yaml.parse(s)` reads one YAML 1.2 Core document, including flow maps and sequences, anchors and aliases. It rejects duplicate keys, cyclic aliases and alias expansion beyond its limit.
