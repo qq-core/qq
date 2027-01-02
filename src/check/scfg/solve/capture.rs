@@ -248,7 +248,9 @@ impl Call<'_> {
                 for i in 0..self.op.target {
                     let Some(&pid) = self.cfg.values.get((self.op.aux + i) as usize) else { break };
                     let arg = place_key(self.cfg, pid);
-                    if arg != active && self.st.source_deps(arg).any(|d| d.lifetime() && overlap(d.target, target)) {
+                    if arg != active && (self.st.source_deps(arg).any(|d| d.lifetime() && overlap(d.target, target)) || !overlap(arg, active)
+                        && reach::targets(&self.st.deps, arg, reach::Edges::Operand).into_iter().any(|p| overlap(p, target)
+                            || self.st.deps.iter().any(|d| d.lifetime() && !(d.address && d.physical()) && overlap(d.place, p) && overlap(d.target, target)))) {
                         emit(self.out, diag(DIAG_ALIAS_MUT, self.cfg, key, span, span, span));
                     }
                 }

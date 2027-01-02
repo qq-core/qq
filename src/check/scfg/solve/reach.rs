@@ -2,7 +2,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) enum Edges { Exact, Fields, Address, Backing, Pointee, Pointer }
+pub(super) enum Edges { Exact, Fields, Address, Backing, Pointee, Pointer, Operand }
 
 // A join can visit the inputs of one invalidated value in either order.
 // Prefer the earliest binding for that reset without changing the loan set.
@@ -25,16 +25,19 @@ pub(super) fn matches(place: u64, key: u64) -> bool {
 
 pub(super) fn follow(deps: &[Dep], keys: &mut Vec<u64>, key: u64, edges: Edges) {
     if key == u64::MAX { return; }
+    let operand = matches!(edges, Edges::Operand);
     for d in deps {
-        if d.place != key && !(matches!(edges, Edges::Fields) && matches(d.place, key)) { continue; }
+        if d.place != key && !(operand && overlap(d.place, key) || matches!(edges, Edges::Fields) && matches(d.place, key)) { continue; }
         if !d.physical() || matches!(edges, Edges::Address) && !matches!(d.kind, 1 | 2) { continue; }
         if matches!(edges, Edges::Pointer) && d.kind > 2 { continue; }
-        if matches!(edges, Edges::Pointee) && !d.address { continue; }
+        if matches!(edges, Edges::Pointee | Edges::Operand) && !d.address { continue; }
         if matches!(edges, Edges::Backing) && d.kind != 1 { continue; }
         // Stale payloads can select fields of the same owner but no new external slot.
         if matches!(edges, Edges::Pointer) && d.kind == 0 && d.generation != 0 && !d.address
             && root_only(d.target) != root_only(key) { continue; }
-        let target = d.target;
+        if operand && !d.conditional && !saturated_path(key) && d.place & (1 << 52) == 0 && field_tag(d.place) < field_tag(key)
+            && deps.iter().any(|p| !overlap(p.place, key) && overlap(p.place, d.place) && *p == Dep { place: p.place, ..*d }) { continue; }
+        let target = if operand { copy_dep_place(key, d.target, d.place).unwrap_or(d.target) } else { d.target };
         if !keys.contains(&target) { keys.push(target); }
     }
 }

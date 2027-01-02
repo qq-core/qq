@@ -201,7 +201,7 @@ forward(cb Fn(Row) bool) bool: walk(|s| cb(Row{s.len}))
  true
 write(dst Fn() *str) bool: walk(|s| save(dst(),s))
 """
-    yield "captured_field", False, ("E130",), """struct Row: x const *uint
+    yield "captured_field", False, ("E130", "E132"), """struct Row: x const *uint
 apply(x const *Row,cb Fn(const *Row) uint) uint:
  v=x.x
  _=cb(x)
