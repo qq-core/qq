@@ -28,8 +28,10 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
     rv_stmt.tail(g,lsid,VAL_A0,f.ret)
     if f.fallible: g.a.li(A1, 0)
     _emit_ret_epilog(g); return
-   tail = if g.sret_reg != 0 && lst.kind == SK_TRUST && lst.b == 1: g.sm.ctx.stmts[g.sm.ctx.ids[lst.a]] else: lst
-   if tail.kind == SK_EXPR && (_try_opt_ret(g, tail.a) || (lst.kind == SK_EXPR && _try_sret(g, lst.a))): return
+   if lst.kind==SK_EXPR&&(_try_opt_ret(g,lst.a)||_try_sret(g,lst.a)): return
+   if g.sret_reg!=0&&lst.kind==SK_TRUST&&lst.b==1:
+    tail=g.sm.ctx.stmts[g.sm.ctx.ids[lst.a]]
+    if tail.kind==SK_EXPR&&_try_opt_ret(g,tail.a): return
    rs = if f.ret_lid != NO && g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): g.loc_off[f.ret_lid] else: alloc_tmp_ty(g, f.ret)
    sk = if lst.kind == SK_EXPR: drop_plan.ret_skip_lid(g.sm, fid, lst.a) else: NO
    emit_zero_fp(g, rs, if is_scalar(g.sm, f.ret): 8 else: g.sm.ty_size(f.ret))
@@ -100,9 +102,38 @@ _try_opt_ret(g *RGen, eid uint) bool:
  rv64_store.result_at(&g.a,g.sret_reg,T0,8,8,saved)
  ld_sret(g, A0); _emit_ret_epilog(g); true
 
-_try_sret(g *RGen, eid uint) bool:
- if !rv64_ret_copy.try_emit(g, eid): return false
- _emit_ret_epilog(g); true
+_small_place(g *RGen,eid,size uint) bool:
+ if size!=8&&size!=16: return false
+ sm=g.sm;ex=sm.ctx.exprs[eid]
+ if !is_addr(g,eid)||bk_util.rval_root(sm,eid)!=NO: return false
+ if drop_plan.expr_acts(sm,eid).1!=0||drop_plan.has_temp(sm,eid): return false
+ if ex.kind==EK_IDENT: return true
+ if ex.kind!=EK_FIELD&&ex.kind!=EK_DEREF: return false
+ sm.ctx.exprs[ex.a].kind==EK_IDENT&&drop_plan.expr_acts(sm,ex.a).1==0&&!drop_plan.has_temp(sm,ex.a)
+
+// Copy directly into the result when the source stays alive through the copy.
+_try_sret(g *RGen,eid uint) bool:
+ if !g.release||g.is_raw||g.a.bt.active||g.clean.len!=0: return false
+ sm=g.sm;f=sm.fns[g.cur_fn];ty=f.ret
+ if sm.einfo[eid].ty!=ty||!has_sret(sm,ty)||g.con.has_ens(g.cur_fn,f.ens_n,g.release,g.unchecked): return false
+ size=sm.ty_size(ty)
+ if size==0||(size & 7)!=0||sm.ty_align(ty) < 8: return false
+ if !_small_place(g,eid,size)&&!bk_ret_place.is_stable(sm,eid): return false
+ if size <=inline_bytes(g)&&(rv_inline_copy.place_offsets(g,eid,0) & 7)!=0: return false
+ rv64_expr.emit_val(g,eid,0)
+ if size <=inline_bytes(g):
+  // Read the whole value before writing a possibly overlapping result.
+  g.a.ld(T1,A0,0)
+  if size>=16: g.a.ld(T2,A0,8)
+  if size>=24: g.a.ld(T3,A0,16)
+  if size>=32: g.a.ld(T4,A0,24)
+  ld_sret(g,A0)
+  g.a.sd(T1,A0,0)
+  if size>=16: rv64_store.result_tail(g,size)
+ else:
+  ld_sret(g,T0);emit_copy(g,T0,A0,size);ld_sret(g,A0)
+ if f.fallible: g.a.li(A1,0)
+ _emit_ret_epilog(g);true
 
 pkg emit_return(g *RGen,eid uint) uses alloc mem:
  f = g.sm.fns[g.cur_fn]

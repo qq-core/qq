@@ -243,7 +243,7 @@ def check_compiler_imports(binaries, sdk):
         "rv32": ("asm", "gen"),
         "rv64": (
             "args", "asm", "bt", "call_line", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc",
-            "reactor", "relax", "ret_copy", "rt", "sha2", "signal", "udp",
+            "reactor", "relax", "rt", "sha2", "signal", "stmt", "udp",
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "iface", "isa", "loop", "modopt", "node",
