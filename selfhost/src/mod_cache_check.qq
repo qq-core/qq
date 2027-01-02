@@ -147,19 +147,6 @@ _match_source(sp *Pool,x,y str,fi uint,result *mod_cache_edit.Literal,
  overlay=if image: pair._overlay(sp,x,y,fi,i) else: none
  (false,pair._line(sp,x,y,raw,i,result,image),overlay)
 
-_key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
- if image.len==0: return ""
- h=crypto.sha256_init()
- disk.field(&h,"qq-check-graph-v6")
- disk.field(&h,image)
- disk.field(&h,tgt)
- disk.field(&h,opt)
- disk.num(&h,release as uint)
- disk.num(&h,unchecked as uint)
- disk.num(&h,debug as uint)
- mod_cache.graph(&h,ctx)
- disk.digest(sp,&h)
-
 _src(sp *Pool,f ast.File) str uses alloc:
  b=crypto.sha256_hex_buf(f.src)
  sp.take(&b)
@@ -325,7 +312,8 @@ Checked._image(sp *Pool,dir const *check_cache.Entry,rows const *Vec<Row>,
  true
 
 Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecked bool,
- request ?const *Vec<str>,hashes const []str,probe ?mod_cache_x64_image.Probe=none) bool uses io alloc mem sync:
+ request ?const *Vec<str>,hashes const []str,binding ?mod_cache_load.Binding,
+ probe ?mod_cache_x64_image.Probe=none) bool uses io alloc mem sync:
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
@@ -367,6 +355,9 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
     mode=if mode==_Match.Image: _Match.Value else: _Match.Image
  origin=mod_cache_reach.Origin{=stamp edited=fi!=ast.NO}
  if origin.edited: origin.overlay=delta.finish_bytes()
+ if edit=binding:
+  if !mixed&&fi==edit.index&&origin.overlay[..] as str==edit.delta[..] as str: origin.overlay=edit.tag
+  elif probe!=none: return false
  if files=request:
   if files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
    live.sm.reach_state.origin=origin
@@ -452,10 +443,18 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 
+pkg Checked.saved(sp *Pool,plan *query_cache.Plan,fl const *main.Flags,image str,
+ replay const *mod_cache_load.Replay) bool uses io alloc mem sync:
+ ctx=live.sm.ctx
+ if ctx.diags.len!=0||ctx.warnings.len!=0||mod_cache.has_audit_grant(ctx)||!mod_cache_schema.supported(): return false
+ key=mod_cache_build.key(sp,ctx,fl.target,fl.opt,image,fl.release,fl.unchecked,fl.debug.symbols())
+ probe=mod_cache_x64_image.Probe{unchecked=fl.unchecked overlay=replay.overlay mir=fl.mir}
+ _replay(plan,sp,key,image,true,fl.unchecked,&fl.files,replay.hashes[..],replay.binding,probe)
+
 pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  tgt,opt str,release,unchecked,debug,warn,free,sl bool,
  limit uint,lib bool,image str="",native bool=false,roots ?const *Vec<str> =none,direct bool=false,
- hashes const []str=[],overlay ?byte[32]=none) uses io alloc mem sync:
+ hashes const []str=[],binding ?mod_cache_load.Binding=none) uses io alloc mem sync:
  ctx=live.sm.ctx
  ready=plan.snapshot&&!warn&&!free&&!sl&&!lib&&ctx.diags.len==0&&ctx.warnings.len==0
  ready=ready&&ctx.files.len==ctx.mods.len
@@ -466,15 +465,12 @@ pkg Checked.check(sp *Pool,plan *query_cache.Plan,
  if read_image: image=disk.compiler(sp)
  defer:
   if native&&read_image: live.sm.reach_state.origin.compiler=image
- key=if ready: _key(sp,ctx,tgt,opt,image,release,unchecked,debug) else: ""
+ key=if ready: mod_cache_build.key(sp,ctx,tgt,opt,image,release,unchecked,debug) else: ""
  if key.len>0:
   live.sm.tys.clear()
   live.sm.tids.clear()
   request=if direct: roots else: none
-  if direct&&native&&hashes.len!=0:
-   probe=mod_cache_x64_image.Probe{=unchecked =overlay mir=live.sm.reach_state.parts.mir_image}
-   if _replay(plan,sp,key,image,true,unchecked,request,hashes,probe): return
-  if _replay(plan,sp,key,image,native,unchecked,request,hashes): return
+  if _replay(plan,sp,key,image,native,unchecked,request,hashes,binding): return
   // The loader restores every file, including the edited one.
   if current.len!=0: parser.file=ast.NO
   mod_cache_load.restore(live.sm.ctx,&current)

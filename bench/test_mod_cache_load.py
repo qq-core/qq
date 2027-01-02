@@ -2,6 +2,7 @@
 """Compare saved source resolution with independent Linux release builds."""
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -97,6 +98,57 @@ def replay(trial):
     require(same(trial, 128) == initial and record.read_bytes() == original, 'restore changed the resolution')
     damage(record)
     require(trial.build(True) == initial and record.read_bytes() == original, 'failed to repair the resolution')
+
+
+def alternate(trial):
+    root = trial.root
+    change(root.parent / 'qq.toml', 'name="sample"\nversion="1.0.0"\n')
+    sub = root / 'sub'
+    sub.mkdir()
+    logic = sub / 'logic.qq'
+    source = 'step() uint: 1\npkg value() uint: peer.get()+step()\n'
+    change(logic, source)
+    change(root / 'peer.qq', 'get() uint: 5\n')
+    change(trial.main, 'import sub/logic\nmain() uint:\n v=0\n' + ' v=v^3\n' * 512 + ' v+logic.value()\n')
+    base = same(trial, 6)
+    record, = images(trial, 'x64load')
+    pinned = stamp(record)
+    checked = trial.records(pin=True)
+    edited = source.replace(': 1', ': 2')
+    change(logic, edited)
+    expected = same(trial, 7)
+    image, = images(trial, 'x64edit')
+    require(trial.records() == checked, 'changed the checked graph for a single result')
+    graph, = images(trial, 'graph')
+    require(stamp(record) == pinned, 'rewrote the module resolution for a result edit')
+
+    # The exact image must also identify the plan that checked the changed module.
+    def number(n):
+        return n.to_bytes(8, 'little')
+
+    def field(data):
+        return number(len(data)) + data
+
+    def digest(data):
+        return hashlib.sha256(data).digest()
+
+    src = hashlib.sha256(edited.encode()).hexdigest().encode()
+    delta = digest(number(1) + field(src))
+    tag = digest(field(b'qq-resolved-edit-v1') + record.read_bytes()[-32:] + delta)
+    origin = field(b'qq-x64-static-main-v3') + graph.read_bytes()[-32:] + number(0) + number(1)
+    require(image.read_bytes()[-64:-32] == digest(origin + tag), 'missing the checked resolution in the edited image')
+    saved = stamp(record), stamp(image)
+    for text, result in ((edited, expected), (source, base), (edited, expected)):
+        change(logic, text)
+        require(trial.build(True) == result, 'wrong image for a saved source')
+        require((stamp(record), stamp(image)) == saved, 'rewrote a saved source or image')
+
+    # The exact source still needs the current implicit peer.
+    change(sub / 'peer.qq', 'get() uint: 8\n')
+    same(trial, 10)
+    change(sub / 'twin.qq', 'get() uint: 9\n')
+    change(logic, edited.replace('peer.get()', 'twin.get()'))
+    same(trial, 11)
 
 
 def parallel(trial):
@@ -214,6 +266,9 @@ def main():
         src = root / 'src'
         src.mkdir()
         replay(Build(src, args.qq.resolve()))
+        extra = root / 'alternate/src'
+        extra.mkdir(parents=True)
+        alternate(Build(extra, args.qq.resolve()))
         other = root / 'paths'
         other.mkdir()
         redirect(Build(other, args.qq.resolve()))

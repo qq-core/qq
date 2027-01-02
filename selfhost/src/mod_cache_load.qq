@@ -10,6 +10,10 @@ struct Source:
  file ast.File
  peers,prelude uint
 
+// Bind the exact edit to the validated resolution, including implicit peers
+// and the baseline digests. Token-equivalent images keep their own tag.
+pkg struct Binding: index uint,delta,tag byte[32]
+
 // Before replay, the files hold only paths. On a failed read or changed
 // edge, only the accepted prefix owns source buffers that need freeing.
 pkg struct Replay:
@@ -17,10 +21,14 @@ pkg struct Replay:
  accepted uint
  changed bool
  overlay ?byte[32]
+ binding ?Binding
+ peers Vec<str>
+ prelude uint
  record Buf
  pool Pool
 
 pkg Replay.close() uses alloc mem:
+ peers.close()
  record.close()
  pool.close()
  hashes.close()
@@ -36,8 +44,9 @@ _imports(ctx const *ast.Ctx,i uint,fresh const *ast.Ctx,m ast.Mod) bool:
  true
 
 // A source edit can alter resolution even without a new import statement.
-_same_edges(ctx const *ast.Ctx,plan const *query_cache.Plan,i uint,src str) bool uses alloc mem io:
- if ctx.mods[i].is_std||ctx.mods[i].sdk_fallback||!str.is_utf8(src): return false
+_same_edges(ctx const *ast.Ctx,i,prelude uint,peers const []str) bool uses alloc mem io:
+ src=ctx.files[i].src
+ if !str.is_utf8(src): return false
  use fresh=ast.ctx_new()
  fresh.quiet=true
  fresh.files.push(ast.File{=src})
@@ -49,9 +58,8 @@ _same_edges(ctx const *ast.Ctx,plan const *query_cache.Plan,i uint,src str) bool
  if fresh.errs!=0||fresh.warnings.len!=0||mid!=0: return false
  m=fresh.mods[0]
  if !_imports(ctx,i,&fresh,m): return false
- e=plan.edges[i]
- if imports.collect_prelude_refs(&fresh,m,scratch.prelude)!=e.prelude: return false
- query_cache.same_peers(&fresh,m,plan.names[e.first..e.first+e.n])
+ if imports.collect_prelude_refs(&fresh,m,scratch.prelude)!=prelude: return false
+ query_cache.same_peers(&fresh,m,peers)
 
 pkg labels(ctx const *ast.Ctx,paths ?*load_overlay.Snapshot,roots const []str) bool uses alloc:
  snap=paths else return false
@@ -63,7 +71,9 @@ pkg labels(ctx const *ast.Ctx,paths ?*load_overlay.Snapshot,roots const []str) b
  true
 
 // Only read paths that the current loader has resolved again.
-Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan) bool uses alloc mem io:
+Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan,stamp disk.Stamp) bool uses alloc mem io:
+ pending=ast.NO
+ many=false
  delta=crypto.sha256_init()
  for i..ctx.files.len:
   src=pkg_cache.read_src(ctx.files[i].path) !_: return false
@@ -71,12 +81,32 @@ Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan) bool uses alloc mem i
   accepted++
   use digest=crypto.sha256_hex_buf(src)
   if hashes[i]!=digest.as_str():
-   if !_same_edges(ctx,plan,i,src): return false
+   if ctx.mods[i].is_std||ctx.mods[i].sdk_fallback: return false
+   if !changed: pending=i
+   else:
+    many=true
+    e=plan.edges[i]
+    if !_same_edges(ctx,i,e.prelude,plan.names[e.first..e.first+e.n]): return false
    fresh=pool.dup(digest.as_str())
    hashes[i]=fresh
    disk.difference(&delta,i,fresh)
    changed=true
- if changed: overlay=delta.finish_bytes()
+ if pending==ast.NO: return true
+ e=plan.edges[pending]
+ refs=plan.names[e.first..e.first+e.n]
+ d=delta.finish_bytes()
+ if many:
+  overlay=d
+  return _same_edges(ctx,pending,e.prelude,refs)
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-resolved-edit-v1")
+ h.update_bytes(stamp.digest[..])
+ h.update_bytes(d[..])
+ tag=h.finish_bytes()
+ binding=Binding{index=pending delta=d =tag}
+ overlay=tag
+ prelude=e.prelude
+ for name in refs: peers.push(pool.dup(name))
  true
 
 // Keep the resolved modules in place. The parser appends one temporary
@@ -165,7 +195,7 @@ pkg Replay.seal(sp *Pool,request str,origin *mod_cache_reach.Origin) uses alloc 
  origin.resolution=sp.adopt_buf(&data)
 
 Replay._unpack(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,no_installed_sdk bool,
- raw str) bool uses alloc mem io:
+ raw str,stamp disk.Stamp) bool uses alloc mem io:
  use s=codec.reader(raw)
  s.room=32<<20
  use plan=query_cache.new(true)
@@ -196,17 +226,30 @@ Replay._unpack(sp *Pool,ctx *ast.Ctx,files const *Vec<str>,no_installed_sdk bool
  if !load.load_plan(ctx,files,[],&plan,paths=&snap,saved=true): return false
  // The saved plan just verified each import target and implicit peer.
  ctx.scoped_imports=true
- _sources(ctx,&plan)
+ _sources(ctx,&plan,stamp)
 
 pkg Replay.read(sp *Pool,key str,ctx *ast.Ctx,files const *Vec<str>,
  no_installed_sdk bool) bool uses io alloc mem:
  if key.len==0: return false
- use raw=disk.read(sp,key,"x64load",_LIMIT)
+ stamp=disk.Stamp{}
+ use raw=disk.read(sp,key,"x64load",_LIMIT,stamp=&stamp)
  if raw.len==0: return false
- if _unpack(sp,ctx,files,no_installed_sdk,raw.as_str())&&ctx.files.len==accepted:
+ if _unpack(sp,ctx,files,no_installed_sdk,raw.as_str(),stamp)&&ctx.files.len==accepted:
   raw.truncate(raw.len-accepted*_HASH_LEN)
   use empty=mem.replace(&record,raw.take())
   return true
+ _discard(ctx)
+
+// Only a fully validated exact image can finish before this check.
+pkg Replay.confirm(ctx *ast.Ctx) bool uses io alloc mem:
+ edit=binding else return true
+ if _same_edges(ctx,edit.index,prelude,peers[..]): return true
+ _discard(ctx)
+
+Replay._discard(ctx *ast.Ctx) bool uses alloc mem:
+ record.clear()
+ binding=none
+ overlay=none
  ctx.files.truncate(accepted)
  use empty=query_cache.new(false)
  empty.rewind(ctx,0)

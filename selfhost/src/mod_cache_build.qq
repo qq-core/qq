@@ -8,6 +8,19 @@ pkg admit(fl const *main.Flags,cmd str) bool uses io alloc mem:
   !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
   check_cache.available(fl.no_cache))
 
+pkg key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses alloc mem:
+ if image.len==0: return ""
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-check-graph-v6")
+ disk.field(&h,image)
+ disk.field(&h,tgt)
+ disk.field(&h,opt)
+ disk.num(&h,release as uint)
+ disk.num(&h,unchecked as uint)
+ disk.num(&h,debug as uint)
+ mod_cache.graph(&h,ctx)
+ disk.digest(sp,&h)
+
 _request(sp *Pool,fl const *main.Flags,image str) str uses alloc mem:
  if image.len==0: return ""
  h=crypto.sha256_init()
@@ -35,14 +48,22 @@ pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache
  use plan=query_cache.new(!saved&&request.len!=0)
  plan.snapshot=cache
  plan.no_installed_sdk=fl.no_installed_sdk
- if !saved&&!replay.load_files(sp,ctx,&fl.files,&plan,direct): return none
+ if saved:
+  loaded=os.now_ns()
+  checked.live.sm.reach_state.parts.mir_image=direct&&fl.mir
+  if direct&&cache&&!lib&&checked.saved(sp,&plan,fl,image,&replay):
+   if checked.input_error: return none
+   return loaded
+  saved=replay.confirm(checked.live.sm.ctx)
+  if !saved: plan.keep=true
+ if !saved&&!replay.load_files(sp,checked.live.sm.ctx,&fl.files,&plan,direct): return none
  stamp=os.now_ns()
  checked.live.sm.reach_state.parts.requested=x64
  mir_image=direct&&fl.mir
  checked.live.sm.reach_state.parts.mir_image=mir_image
  checked.check(sp,&plan,fl.target,fl.opt,fl.release,fl.unchecked,fl.debug.symbols(),fl.warn_leaks,
   fl.freestanding,fl.has_sl,fl.stack_limit,lib,image,native=true,roots=&fl.files,direct=direct,
-  hashes=replay.hashes[..],overlay=replay.overlay)
+  hashes=replay.hashes[..],binding=replay.binding)
  if checked.input_error: return none
  // A graph miss resets both requests before checking from source.
  checked.live.sm.reach_state.parts.requested=x64
