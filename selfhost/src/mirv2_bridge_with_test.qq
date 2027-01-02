@@ -1,0 +1,76 @@
+import ast
+import mir2/ir
+import mir2/storage: Storage
+
+test "with copies values and retains the original index across a branch":
+ src=r"struct Cell: score,offset int
+take(n *uint) uint:
+ *n+=1
+ *n-1
+main() int:
+ initial=Cell{30 7}
+ with initial
+ initial.score=5
+ old=score
+ rows=[Cell{3 4},Cell{8 9}]
+ i=0 as uint
+ with &rows[take(&i)]
+ if i==1: score+=offset
+ old+rows[0].score+initial.score
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="snapshot.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use layouts=Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table,&layouts)
+ assert(body.calls.len==1)
+ copied=ast.NO
+ snapshot=false
+ saved=ast.NO
+ replayed=false
+ for v in body.code:
+  if v.op==ir.COPY&&copied==ast.NO:
+   copied=body.places[body.code[v.x].x].root
+   assert(copied!=body.places[body.code[v.y].x].root)
+  if v.op==ir.LOAD&&body.code[v.x].op==ir.PLACE_FIELD:
+   if body.places[body.code[v.x].x].root==copied: snapshot=true
+  if v.op==ir.STORE&&body.code[v.y].op==ir.CALL: saved=body.places[body.code[v.x].x].root
+  if v.op==ir.PLACE_INDEX:
+   index=body.code[body.places[v.x].item]
+   if index.op==ir.LOAD&&body.places[body.code[index.x].x].root==saved: replayed=true
+ assert(snapshot&&replayed)
+
+test "implicit field borrows include the method receiver in argument ordinals":
+ src=r"struct Base: bonus int
+struct State: score int
+struct Delta: amount int
+add(dst *int,src const *int):
+ *dst+=*src
+Base.apply(use dst *State,use src const *Delta) int:
+ add(&score,&amount)
+ score+bonus
+main() int:
+ b=Base{5}
+ state=State{30}
+ step=Delta{7}
+ b.apply(&state,&step)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="implicit.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx,cutover=true)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,methods=true))
+ use table=mirv2_bridge_method.declare(&sm,live.fn_live[..],&layouts)
+ use entry=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table,&layouts)
+ fid=entry.calls[0].callee
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+ args=body.calls[0].args
+ assert(args.count==2)
+ for i in 0..args.count:
+  field=body.code[body.args[args.first+i]]
+  assert(field.op==ir.PLACE_FIELD)
+  p=body.places[field.x]
+  assert(p.formal&&p.root==i+1)

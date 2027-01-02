@@ -123,6 +123,48 @@ _field(b *Builder,base,ordinal,ty uint,loc ir.SourceLoc) uint uses alloc:
  p=b.m.places[b.m.code[base].x]
  b.m.place(ir.PLACE_FIELD,ir.Place{root=p.root formal=p.formal =ty =base item=ordinal},loc)
 
+pkg struct WithPlace: lid,base,home uint,writable bool
+
+// A value binds a snapshot. A pointer keeps its original place, including
+// the indices evaluated at the binding, even when a field crosses a block.
+pkg with_scope(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ lid=si.var_id
+ if lid>=b.slots.len||si.extra==NO||!_plain(b,eid)||b.sm.einfo[eid].ty!=si.var_ty: return false
+ if !si.flag: return local(b,si,eid,loc)
+ ty=b.sm.elem_ty(si.var_ty)
+ tag=storage_type(b,ty) else: return false
+ ex=b.sm.ctx.exprs[eid]
+ writable=!b.sm.is_const_ptr(si.var_ty)
+ root=if ex.kind==EK_ADDROF: mirv2_bridge_borrow.projected(b,ex.a,tag,0,writable)
+ else: mirv2_bridge_borrow.argument(b,eid,tag,0,false) else: return false
+ if root.formal&&b.declarations.param_modes[b.formals.first+root.id]!=signatures.MUTABLE: writable=false
+ base=if at=root.projection: at else: b.m.arg_place(root.id,tag)
+ home=retain(b,base,persistent=true)
+ b.with_places.push(WithPlace{=lid =base =home =writable})
+ true
+
+_with_base(b *Builder,ei ExprInfo,read bool) ?uint uses alloc:
+ lid=ei.r1
+ f=b.sm.fns[b.fid]
+ if lid>=b.slots.len: return none
+ if ei.r3==0:
+  // A value parameter has its own storage. A with snapshot is immutable.
+  if b.slots[lid]==NO||(!read&&lid>=f.par_n): return none
+  return b.m.root(b.slots[lid])
+ if lid<f.par_n:
+  // Only explicit parameters have local IDs. Methods have a leading receiver.
+  ordinal=b.formals.count-f.par_n+lid
+  key=b.formals.first+ordinal
+  mode=b.declarations.param_modes[key]
+  if mode!=signatures.MUTABLE&&!(read&&mode==signatures.SHARED): return none
+  return b.m.arg_place(ordinal,b.declarations.param_types[key])
+ for i in 0..b.with_places.len:
+  saved=b.with_places[i]
+  if saved.lid!=lid: continue
+  if !read&&!saved.writable: return none
+  return replay(b,saved.base,saved.home,persistent=true)
+ none
+
 // Writes require a local, a mutable borrow or the cleanup receiver.
 pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
  if eid==NO||!_plain(b,eid): return none
@@ -133,6 +175,9 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
   slot=b.slots[ei.r1]
   if slot!=NO&&layouts.cleanup(b.m.slots[slot])!=none: return b.m.root(slot)
  ty=storage_type(b,ei.ty) else: return none
+ if ex.kind==EK_IDENT&&ei.rk==RK_WITH_FIELD:
+  base=_with_base(b,ei,read) else: return none
+  return _field(b,base,ei.r2,ty,location(ex.file,ex.line,ex.col))
  explicit=ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3==1&&b.sm.einfo[ex.a].rk==RK_SELF
  if explicit||(ei.rk==RK_SELF_FIELD&&ex.kind==EK_IDENT):
   if explicit&&!_plain(b,ex.a): return none

@@ -194,7 +194,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
   slot=b.slots[ei.r1]
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.load_slot(slot,loc)
- if (ei.rk==RK_FIELD&&ex.kind==EK_FIELD)||ei.rk==RK_SELF_FIELD:
+ if (ei.rk==RK_FIELD&&ex.kind==EK_FIELD)||(ei.rk in RK_SELF_FIELD,RK_WITH_FIELD):
   field=mirv2_bridge_record.place(b,eid,read=true) else: return none
   return b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})
  // A resolved length can still require evaluation of its receiver.

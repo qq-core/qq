@@ -52,7 +52,7 @@ pkg argument(b *Builder,eid,ty,ordinal uint,write bool) ?Root uses alloc mem:
  ex=sm.ctx.exprs[eid]
  if ex.kind==EK_IDENT&&ei.rk==RK_SELF: return mirv2_bridge_method.reborrow(b,ty,ordinal,write)
  if ex.kind==EK_ADDROF:
-  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX||sm.einfo[ex.a].rk==RK_SELF_FIELD:
+  if sm.ctx.exprs[ex.a].kind in EK_FIELD,EK_INDEX||(sm.einfo[ex.a].rk in RK_SELF_FIELD,RK_WITH_FIELD):
    return projected(b,ex.a,ty,ordinal,write)
   place=sm.einfo[ex.a]
   if sm.ctx.exprs[ex.a].kind!=EK_IDENT||place.rk!=RK_LOCAL||place.r1>=b.slots.len: return none

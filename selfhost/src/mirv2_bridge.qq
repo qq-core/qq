@@ -21,6 +21,7 @@ pkg struct Builder:
  m *ir.Mir
  layouts ?*Storage
  storage_types Vec<NominalStorage>
+ with_places Vec<mirv2_bridge_record.WithPlace>
  slots,initialized Vec<uint>
  view_assignments ?*Vec<bool>
  witness ir.Span
@@ -208,6 +209,7 @@ Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool u
   SK_USE:
    if si.flag||si.extra==NO||drop_plan.is_local_drop_active(sm,fid,si.var_id): return false
    mirv2_bridge_static_close.bind(self,si,st.a,si.extra,loc)
+  SK_WITH: mirv2_bridge_record.with_scope(self,si,st.a,loc)
   SK_DECL: local(si,st.b,loc,base)
   SK_UNPACK: mirv2_bridge_pair.unpack(self,sid,loc)
   SK_INCDEC: assign(sid,loc)
@@ -238,7 +240,7 @@ Builder.assignment_place(eid uint) ?uint uses alloc mem:
  kind=sm.ctx.exprs[eid].kind
  dst=sm.einfo[eid]
  if kind==EK_DEREF: return mirv2_bridge_borrow.place(self,sm.ctx.exprs[eid].a,scalar(dst.ty))
- if (kind in EK_FIELD,EK_INDEX)||dst.rk==RK_SELF_FIELD: return mirv2_bridge_record.place(self,eid)
+ if (kind in EK_FIELD,EK_INDEX)||(dst.rk in RK_SELF_FIELD,RK_WITH_FIELD): return mirv2_bridge_record.place(self,eid)
  if kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return none
  slot=slots[dst.r1]
  if slot==NO||m.slots[slot]!=scalar(dst.ty): return none
