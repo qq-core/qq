@@ -209,6 +209,18 @@ _eb_call1(g *CGen, pre str, ex ast.Expr, t0 uint, suf str):
 _eb_call2(g *CGen, pre str, ex ast.Expr, t0 uint, mid str, t1 uint, suf str):
  ew(g, pre); _a_eb(g, ex, 0, t0); ew(g, mid); _a_eb(g, ex, 1, t1); ew(g, suf)
 
+// A nonempty suffix closes the argument list.
+pkg runtime_call(bid uint) (str,str):
+ match bid:
+  BI_ARGS_LEN: ("((uint64_t)qq_argc)","")
+  BI_GETPID: ("qq_getpid()","")
+  BI_CLOCK_NS: ("qq_clock_ns()","")
+  BI_UNIX_MS: ("qq_unix_ms()","")
+  BI_CPU_COUNT: ("qq_cpu_count()","")
+  BI_CLOCK_MS: ("qq_clock_ms(",")")
+  BI_SLEEP_NS: ("qq_sleep_ns(",")")
+  _: cgen_stdio.io_call(bid)
+
 pkg word_call(bid uint) str:
  match bid:
   BI_POPCNT: "qq_popcnt("
@@ -266,11 +278,16 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
   cgen_trap.raise_trap(g,if bid==BI_ASSERT: 1 else: 4,ex.file,ex.line)
   return
  if bid == BI_EXIT { m = g.eb.len; _a_eb(g, ex, 0, T_U64); w(g, if g.trace: "qq_tr_exit(" else: "exit((int)("); eb_flush(g, m); w(g, if g.trace: ");\n" else: "&255));\n"); return }
- if bid == BI_PUTS { m = g.eb.len; _a_eb(g, ex, 0, T_STR); w(g, "qq_puts("); eb_flush(g, m); w(g, ");\n"); return }
- if bid == BI_EPUTS { m = g.eb.len; _a_eb(g, ex, 0, T_STR); w(g, "qq_eputs("); eb_flush(g, m); w(g, ");\n"); return }
- if bid == BI_PRINT_U { m = g.eb.len; _a_eb(g, ex, 0, T_U64); w(g, "printf(\"%llu\\n\",(unsigned long long)(uint64_t)("); eb_flush(g, m); w(g, "));\n"); return }
- if bid == BI_PRINT_I { m = g.eb.len; _a_eb(g, ex, 0, T_I64); w(g, "printf(\"%lld\\n\",(long long)(int64_t)("); eb_flush(g, m); w(g, "));\n"); return }
- if bid == BI_PRINT_F { m = g.eb.len; _a_eb(g, ex, 0, T_F64); w(g, "qq_rt_print_f((double)("); eb_flush(g, m); w(g, "));\n"); return }
+ if sig=cbuiltin.runtime_signature(bid):
+  pre,suf=runtime_call(bid)
+  m=g.eb.len
+  ew(g,pre)
+  for i..sig.count:
+   if i!=0: ewb(g,',')
+   _a_eb(g,ex,i,sig.inputs[i])
+  ew(g,suf)
+  if sig.result==T_VOID {eb_flush(g,m);w(g,";\n")}
+  return
  if bid == BI_FREE { m = g.eb.len; _a_eb(g, ex, 0, ast.NO); w(g, "free((void*)("); eb_flush(g, m); w(g, "));\n"); return }
  if bid == BI_ALLOC { _eb_call1(g, "qq_alloc(", ex, T_U64, ")"); return }
  if bid == BI_REALLOC { _eb_call2(g, "qq_realloc((uint8_t*)(", ex, ast.NO, "),", T_U64, ")"); return }
@@ -281,28 +298,10 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
   _a_eb(g, ex, 1, ast.NO); ew(g, "),"); _a_eb(g, ex, 2, T_U64)
   if ex.ival == 4 { ewb(g, ','); _a_eb(g, ex, 3, T_U64) }
   ewb(g, ')'); return
- if bid == BI_OPEN_FD { ew(g, "qq_open_fd("); _a_eb(g, ex, 0, T_STR); ewb(g, ','); _a_eb(g, ex, 1, T_U64); ewb(g, ','); _a_eb(g, ex, 2, T_U64); ewb(g, ')'); return }
  if bid == BI_CLOSE_FD { _eb_call1(g, "qq_close_fd(", ex, T_U64, ")"); return }
  if bid == BI_FILE_SIZE { _eb_call1(g, "qq_file_size(", ex, T_U64, ")"); return }
- if bid == BI_TRUNCATE_FD { _eb_call2(g, "qq_truncate_fd(", ex, T_U64, ",", T_U64, ")"); return }
- if bid == BI_FILE_SYNC { _eb_call2(g, "qq_file_sync(", ex, T_U64, ",", T_BOOL, ")"); return }
- if bid == BI_SEEK_FD:
-  ew(g, "qq_seek_fd("); _a_eb(g, ex, 0, T_U64); ewb(g, ','); _a_eb(g, ex, 1, T_I64); ewb(g, ','); _a_eb(g, ex, 2, T_I64); ewb(g, ')'); return
  if bid == BI_FILE_STAT { _eb_call2(g, "qq_file_stat(", ex, T_U64, ",", ast.NO, ")"); return }
  if bid == BI_PATH_STAT { _eb_call2(g, "qq_path_stat(", ex, T_STR, ",", ast.NO, ")"); return }
- if bid == BI_FILE_EXISTS { _eb_call1(g, "qq_file_exists(", ex, T_STR, ")"); return }
- if bid == BI_REMOVE_FILE { _eb_call1(g, "qq_remove_file(", ex, T_STR, ")"); return }
- if bid == BI_MKDIR { _eb_call1(g, "qq_mkdir(", ex, T_STR, ")"); return }
- if bid == BI_CHMOD_EXEC { _eb_call1(g, "qq_chmod_exec(", ex, T_STR, ")"); return }
- if bid == BI_PATH_KIND { _eb_call1(g, "qq_path_kind(", ex, T_STR, ")"); return }
- if bid == BI_REMOVE_DIR { _eb_call1(g, "qq_rmdir(", ex, T_STR, ")"); return }
- if bid == BI_RENAME { _eb_call2(g, "qq_rename(", ex, T_STR, ",", T_STR, ")"); return }
- if bid==BI_FS_LOCK_RANGE:
-  ew(g,"qq_fs_lock_range(")
-  for i..4:
-   if i!=0: ewb(g,',')
-   _a_eb(g,ex,i,if i < 2: T_I64 else: T_U64)
-  ewb(g,')');return
  if bid == BI_FS_AT:
   fd=next_tmp(g); op=next_tmp(g); nm=next_tmp(g); other=next_tmp(g)
   m=g.eb.len;_a_eb(g,ex,0,T_I64);w(g,"int64_t ");w_tm(g,fd);w(g,"=");eb_flush(g,m);w(g,";\n")
@@ -310,12 +309,7 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
   m=g.eb.len;_a_eb(g,ex,2,T_STR);w(g,"qqt_str ");w_tm(g,nm);w(g,"=");eb_flush(g,m);w(g,";\n")
   m=g.eb.len;_a_eb(g,ex,3,T_STR);w(g,"qqt_str ");w_tm(g,other);w(g,"=");eb_flush(g,m);w(g,";\n")
   ew(g,"qq_fs_at((uint64_t)");ew_tm(g,fd);ewb(g,',');ew_tm(g,op);ewb(g,',');ew_tm(g,nm);ewb(g,',');ew_tm(g,other);ewb(g,')');return
- if bid == BI_GETPID { ew(g, "qq_getpid()"); return }
- if bid == BI_ARGS_LEN { ew(g, "((uint64_t)qq_argc)"); return }
  if bid == BI_ARG { _eb_call1(g, "qq_arg(", ex, T_U64, ")"); return }
- if bid == BI_CLOCK_NS { ew(g, "qq_clock_ns()"); return }
- if bid == BI_CLOCK_MS { _eb_call1(g, "qq_clock_ms(", ex, T_BOOL, ")"); return }
- if bid == BI_UNIX_MS { ew(g, "qq_unix_ms()"); return }
  if bid == BI_SIGNAL_INSTALL { ew(g, "qq_signal_install()"); return }
  if bid == BI_SIGNAL_TAKE { ew(g, "qq_signal_take()"); return }
  if bid == BI_RESET_CHILD_SIGNAL { ew(g, "qq_signal_reset_chld()"); return }
@@ -333,11 +327,16 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
  if bid == BI_AT_CAS { ew(g, "qq_cas((uint64_t)(uintptr_t)("); _a_eb(g, ex, 0, ast.NO); ew(g, "),"); _a_eb(g, ex, 1, T_U64); ewb(g, ','); _a_eb(g, ex, 2, T_U64); ewb(g, ')'); return }
  if bid == BI_TH_SPAWN { _eb_call2(g, "qq_tspawn((uint64_t)(uintptr_t)(", ex, ast.NO, "),", T_U64, ")"); return }
  if bid == BI_TH_JOIN { _eb_call1(g, "qq_tjoin(", ex, T_U64, ")"); return }
- if bid == BI_CPU_COUNT { ew(g, "qq_cpu_count()"); return }
  if bid == BI_MU_NEW { ew(g, "qq_mnew()"); return }
  if bid == BI_CV_NEW { ew(g, "qq_cnew()"); return }
- if bid == BI_SLEEP_NS || bid == BI_MU_FREE || bid == BI_MU_LOCK || bid == BI_MU_UNLOCK || bid == BI_CV_FREE || bid == BI_CV_SIG || bid == BI_CV_BCAST:
-  fn_ = if bid == BI_SLEEP_NS: "qq_sleep_ns" elif bid == BI_MU_FREE: "qq_mfree" elif bid == BI_MU_LOCK: "qq_mlock" elif bid == BI_MU_UNLOCK: "qq_munlock" elif bid == BI_CV_FREE: "qq_cfree" elif bid == BI_CV_SIG: "qq_csig" else: "qq_cbcast"
+ if bid in BI_MU_FREE,BI_MU_LOCK,BI_MU_UNLOCK,BI_CV_FREE,BI_CV_SIG,BI_CV_BCAST:
+  fn_=match bid:
+   BI_MU_FREE: "qq_mfree"
+   BI_MU_LOCK: "qq_mlock"
+   BI_MU_UNLOCK: "qq_munlock"
+   BI_CV_FREE: "qq_cfree"
+   BI_CV_SIG: "qq_csig"
+   _: "qq_cbcast"
   m = g.eb.len; _a_eb(g, ex, 0, T_U64); w(g, fn_); wb(g, '('); eb_flush(g, m); w(g, ");\n"); return
  if bid == BI_CV_WAIT:
   m0 = g.eb.len; _a_eb(g, ex, 0, T_U64); n0 = g.eb.len - m0; m1 = g.eb.len; _a_eb(g, ex, 1, T_U64); n1 = g.eb.len - m1

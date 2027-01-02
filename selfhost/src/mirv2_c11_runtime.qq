@@ -1,0 +1,66 @@
+/// Bind the reachable runtime calls to checked C11 signatures.
+import cgen.*
+import tys.*
+import mir2/ir
+import mir2/signatures
+import mir2/types
+import mirv2_bridge_expr: scalar
+
+_parameter(input uint) (uint,byte):
+ if input==T_STR: return (types.U8 as uint,signatures.VIEW_SHARED)
+ (scalar(input) as uint,signatures.BY_VALUE)
+
+pkg declare(g const *CGen,table *signatures.Signatures) bool uses alloc:
+ table.runtime_start=g.sm.externs.len
+ for bid..BI_COUNT:
+  if !g.usage.builtins[bid]: continue
+  sig=cbuiltin.runtime_signature(bid) else: continue
+  id=g.sm.externs.len+bid
+  table.extern_entries.grow_fill(id+1,signatures.Signature{})
+  params uint[4]
+  modes byte[4]
+  for i..sig.count:
+   ty,mode=_parameter(sig.inputs[i])
+   params[i]=ty
+   modes[i]=mode
+  if !table.define_runtime(id,params[..sig.count],modes[..sig.count],scalar(sig.result)): return false
+ true
+
+// Internal functions and source externs occupy the two preceding ranges.
+_builtin(g const *CGen,callee uint) ?uint:
+ sm const *Sema=g.sm
+ if (sm as uint)==0||(sm.ctx as uint)==0||callee<sm.fns.len: return none
+ id=callee-sm.fns.len
+ if id<sm.externs.len: return none
+ bid=id-sm.externs.len
+ if bid>=BI_COUNT||!g.usage.builtins[bid]: return none
+ bid
+
+pkg supported(g const *CGen,table const *signatures.Signatures,callee uint) bool:
+ bid=_builtin(g,callee) else: return false
+ if table.entries.len!=g.sm.fns.len||table.runtime_start!=g.sm.externs.len: return false
+ // Replay checked the argument span. Match the source builtin to its precise mode.
+ id=table.extern_id(callee) else: return false
+ sig=&table.extern_entries[id]
+ if sig.reference_type!=0||sig.view_from!=none||sig.element_from!=none: return false
+ source=cbuiltin.runtime_signature(bid) else: return false
+ if sig.result!=scalar(source.result)||sig.params.count!=source.count: return false
+ pre,suf=cbi.runtime_call(bid)
+ if pre.len==0||(source.count==0)!=(suf.len==0): return false
+ for i..source.count:
+  ty,mode=_parameter(source.inputs[i])
+  p=sig.params.first+i
+  if table.param_modes[p]!=mode||table.param_types[p]!=ty: return false
+ true
+
+pkg emit(g *CGen,m const *ir.Mir,call ir.Call) bool uses alloc mem:
+ bid=_builtin(g,call.callee) else: return false
+ pre,suf=cbi.runtime_call(bid)
+ w(g,pre)
+ for i..call.args.count:
+  if i!=0: wb(g,',')
+  id=m.args[call.args.first+i]
+  if m.code[id].op in ir.VIEW_ARG,ir.VIEW_RANGE: mirv2_c11_place.argument(g,m,id,T_STR)
+  else: mirv2_c11_ops.name(g,id)
+ w(g,suf)
+ true

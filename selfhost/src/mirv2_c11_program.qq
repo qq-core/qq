@@ -17,6 +17,7 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
  // Decline the whole program before emitting any headers.
  for fid,live in r.fn_live:
   if live&&!table.entries[fid].present: return false
+ if !mirv2_c11_runtime.declare(g,&table): return false
  count=0
  for fid,live in r.fn_live:
   if !live: continue

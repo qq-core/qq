@@ -175,6 +175,8 @@ _word_builtin(op,ty byte) uint:
 _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,v const *ir.Inst,
  layouts ?const *Storage,required *Vec<bool>) bool uses alloc:
  sm const *tys.Sema=g.sm
+ if v.op==ir.CALL&&m.calls[v.x].callee>=table.entries.len:
+  return mirv2_c11_runtime.supported(g,table,m.calls[v.x].callee)
  match v.op:
   ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
   // C emits a helper only when its source builtin is reachable.
@@ -329,6 +331,7 @@ _call(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses all
 
 _call_expr(g *CGen,m const *ir.Mir,call ir.Call,indirect bool=false) uses alloc mem:
  if indirect: name(g,call.callee)
+ elif mirv2_c11_runtime.emit(g,m,call): return
  else:
   w(g,"qqf_")
   wu(g,call.callee)

@@ -1,6 +1,27 @@
 import cgen.*
 import tys.*
 
+pkg io_call(bid uint) (str,str):
+ match bid:
+  BI_FILE_EXISTS: ("qq_file_exists(",")")
+  BI_PATH_KIND: ("qq_path_kind(",")")
+  BI_REMOVE_FILE: ("qq_remove_file(",")")
+  BI_MKDIR: ("qq_mkdir(",")")
+  BI_CHMOD_EXEC: ("qq_chmod_exec(",")")
+  BI_REMOVE_DIR: ("qq_rmdir(",")")
+  BI_RENAME: ("qq_rename(",")")
+  BI_OPEN_FD: ("qq_open_fd(",")")
+  BI_SEEK_FD: ("qq_seek_fd(",")")
+  BI_TRUNCATE_FD: ("qq_truncate_fd(",")")
+  BI_FILE_SYNC: ("qq_file_sync(",")")
+  BI_FS_LOCK_RANGE: ("qq_fs_lock_range(",")")
+  BI_PUTS: ("qq_puts(",")")
+  BI_EPUTS: ("qq_eputs(",")")
+  BI_PRINT_U: ("printf(\"%llu\\n\",(unsigned long long)(uint64_t)(","))")
+  BI_PRINT_I: ("printf(\"%lld\\n\",(long long)(int64_t)(","))")
+  BI_PRINT_F: ("qq_rt_print_f((double)(","))")
+  _: ("","")
+
 _numeric_output(g *CGen) bool:
  has(g,BI_PRINT_U)||has(g,BI_PRINT_I)||has(g,BI_PRINT_F)
 

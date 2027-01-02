@@ -129,8 +129,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  callee=&b.sm.einfo[ex.a]
  if !(callee.rk in RK_FN,RK_METHOD): return none
  offset=if callee.rk==RK_METHOD: 1 else: 0
- target=ex.a
- fid,count,first,order_first,order_count=(callee.r1,ex.ival,ex.d,ei.ord_s,ei.ord_n)
+ fid,count,order_count=(callee.r1,ex.ival,ei.ord_n)
  // Keep the source ID for type and arity checks. Only a proven self
  // call can name the sole declaration in a local table.
  if b.self_only&&fid!=b.fid: return none
@@ -141,40 +140,59 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
  if scalar(ei.ty)!=sig.result:
   if !result_matches(b.sm,ei.ty,sig.result,fallible,b.layouts): return none
  elif sig.result==types.VOID&&ei.ty!=T_VOID: return none
- inputs=sig.params.first
- if witness.len!=0: return none
+ if !_stage(b,call_id,b.sm.fns[fid].par_s,offset,sig.params.first,loc,order,witness): return none
+ index
+
+// Runtime arguments are positional. Like source calls, they can cross a block
+// boundary while a later argument is being evaluated.
+pkg runtime(b *Builder,call_id,bid uint,sig const *cbuiltin.Runtime,loc ir.SourceLoc) ?uint uses alloc mem:
+ id=b.sm.externs.len+bid
+ callee=b.declarations.extern_callee(id) else: return none
+ span=b.declarations.extern_entries[id].params
+ if span.count!=sig.count||b.sm.ctx.exprs[call_id].ival!=sig.count: return none
+ use order=Vec<uint>{}
+ use witness=Vec<uint>{}
+ if !_stage(b,call_id,0,0,span.first,loc,&order,&witness,sig): return none
+ b.m.call(callee,scalar(sig.result),order[..],loc,borrow_order=witness[..])
+
+_stage(b *Builder,call_id,formals,offset,inputs uint,loc ir.SourceLoc,order,witness *Vec<uint>,
+ runtime_sig ?const *cbuiltin.Runtime=none) bool uses alloc mem:
+ ex=&b.sm.ctx.exprs[call_id]
+ ei=&b.sm.einfo[call_id]
+ target,count,first,order_first,order_count=(ex.a,ex.ival,ex.d,ei.ord_s,ei.ord_n)
+ if witness.len!=0: return false
  use roots=Vec<Root>{}
  order.reserve(count+offset)
  for i in 0..count+offset: order.push(NO)
  top=b.held.len
  if offset!=0:
-  root=mirv2_bridge_method.argument(b,target,inputs) else: return none
+  root=mirv2_bridge_method.argument(b,target,inputs) else: return false
   _borrow(b,order,&roots,root)
  for ai in 0..count:
-  source=b.sm.arg_slot(order_first,order_count,ai)
-  if source>=count: return none
+  source=if runtime_sig!=none: ai else: b.sm.arg_slot(order_first,order_count,ai)
+  if source>=count: return false
   pi=source+offset
-  if order[pi]!=NO: return none
+  if order[pi]!=NO: return false
   eid=b.sm.ctx.cargs[first+ai].val
   param=inputs+pi
   ty=b.declarations.param_types[param]
   mode=b.declarations.param_modes[param]
   match mode:
    signatures.BY_VALUE:
-    to=b.sm.fparams[b.sm.fns[fid].par_s+source].ty
+    to=if sig=runtime_sig: sig.inputs[source] else: b.sm.fparams[formals+source].ty
     arg uint
     if ty>=AGGREGATE_BASE:
      // The captured value outlives its source and any temporary receivers.
      live,slots=(b.initialized.len,b.m.slots.len)
-     arg=mirv2_bridge_record.value(b,eid,to) else: return none
+     arg=mirv2_bridge_record.value(b,eid,to) else: return false
      mirv2_bridge_expr.release_temporaries(b,live,slots)
     else:
-     arg=coerce(b,eid,to,loc) else: return none
-     if arg==NO||b.m.code[arg].ty!=ty: return none
+     arg=coerce(b,eid,to,loc) else: return false
+     if arg==NO||b.m.code[arg].ty!=ty: return false
     order[pi]=b.held.len
     mirv2_bridge_logic.hold(b,arg,ty)
    signatures.SHARED,signatures.MUTABLE:
-    root=mirv2_bridge_borrow.argument(b,eid,ty,pi,mode==signatures.MUTABLE) else return none
+    root=mirv2_bridge_borrow.argument(b,eid,ty,pi,mode==signatures.MUTABLE) else return false
     _borrow(b,order,&roots,root)
    signatures.VIEW_SHARED,signatures.VIEW_MUTABLE:
     write=mode==signatures.VIEW_MUTABLE
@@ -183,39 +201,39 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
      order[pi]=eid
      witness.push(pi)
      continue
-    view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true,write=write) else: return none
+    view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true,write=write) else: return false
     data=b.m.views[b.m.code[view.id].x]
-    if data.element!=ty||(write&&data.read_only): return none
+    if data.element!=ty||(write&&data.read_only): return false
     order[pi]=data.root
     saved=mirv2_bridge_array.hold(b,view)
     roots.push(Root{id=data.root ordinal=pi formal=data.formal view=saved})
-   _: return none
+   _: return false
  for pi in 0..order.len:
-  if order[pi]==NO: return none
+  if order[pi]==NO: return false
   mode=b.declarations.param_modes[inputs+pi]
   if mode==signatures.BY_VALUE:
    order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
  for pi in witness[..]:
   m=b.m
-  data=mirv2_bridge_text.index_data(b.sm,order[pi]) else: return none
+  data=mirv2_bridge_text.index_data(b.sm,order[pi]) else: return false
   order[pi]=m.arg_bytes(data,loc)
  witness.clear()
  mirv2_bridge_borrow.order(roots[..])
  for root in roots:
   pi=root.ordinal
   if id=root.projection:
-   place=mirv2_bridge_record.replay(b,id,order[pi]) else: return none
+   place=mirv2_bridge_record.replay(b,id,order[pi]) else: return false
    order[pi]=place
   elif b.declarations.param_modes[inputs+pi] in signatures.SHARED,signatures.MUTABLE:
    ty=b.declarations.param_types[inputs+pi]
    order[pi]=if root.formal: b.m.arg_place(root.id,ty) else: b.m.root(root.id)
   else:
-   view=mirv2_bridge_array.resume(b,root.view) else: return none
+   view=mirv2_bridge_array.resume(b,root.view) else: return false
    order[pi]=view.id
   witness.push(pi)
  mirv2_bridge_boundary.share(b.m,roots[..],order[..])
  mirv2_bridge_logic.release(b,top)
- index
+ true
 
 pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
  target=b.sm.ctx.exprs[call_id].a

@@ -173,6 +173,9 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  if ex.kind==EK_CALL&&ei.rk==RK_NONE:
   if sm.einfo[ex.a].rk==RK_BUILTIN:
    bid=sm.einfo[ex.a].r1
+   if sig=cbuiltin.runtime_signature(bid):
+    if sig.result!=ei.ty: return none
+    return mirv2_bridge_calls.runtime(b,eid,bid,&sig,loc)
    if ex.ival==1: return _word(b,bid,ex.d,ei.ty,loc)
    if bid==BI_ALIGN_UP&&ex.ival==2&&ei.ty==T_U64: return _align_up(b,ex.d,loc)
   return mirv2_bridge_calls.lower(b,eid,loc)

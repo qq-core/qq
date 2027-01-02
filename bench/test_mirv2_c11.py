@@ -10,6 +10,43 @@ from test_shared_mir import ROOT
 
 
 SOURCES = {
+    "path_queries": ("""struct Path: text str
+mut digits uint=0
+
+mark(n uint) uint uses state:
+ digits=digits*10+n
+ n
+
+directory(x Path) bool uses io panic state:
+ name=x.text[1..2]
+ if !file_exists(name)||sys_path_kind(name)!=2||mkdir(name)==0: return false
+ rc=sys_rename(x.text[mark(1)..mark(2)],x.text[mark(if digits==12: 3 else: 0)..mark(3)])
+ rc<0&&digits==1233
+
+main() int uses io panic state: if directory(Path{text="x.y"}): 42 else: 1
+""", 42, 3),
+    "time_calls": ("""measure(boot bool,delay u16) int uses io sync:
+ start=clock_ns()
+ sleep_ns(delay)
+ wall=sys_clock_ms(boot)
+ if clock_ns()<start: return 1
+ if wall==(0x8000_0000_0000_0000 as int): return 2
+ 42
+
+main() int uses io sync: measure(args_len()>1,1)
+""", 42, 2),
+    "runtime_queries": ("""measure() int uses io:
+ start=clock_ns()
+ cores=cpu_count()
+ pid=sys_getpid()
+ wall=sys_unix_ms()
+ if cores==0||pid==0: return 1
+ if clock_ns()<start: return 2
+ if wall< -1: return 3
+ 42
+
+main() int uses io: measure()
+""", 42, 2),
     "dns_getters": ("""import std/dns
 
 main() int:
@@ -277,7 +314,7 @@ def require_ok(*args):
     return result
 
 
-def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, error_tag=None):
+def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, error_tag=None, stdout=b"", stderr=b""):
     fixture = work / f"{name}.qq"
     fixture.write_text(source, encoding="utf-8")
     outcomes = []
@@ -300,13 +337,13 @@ def check_program(qq, compiler, work, name, source, exit_code, bodies, flags, er
         run = call(binary)
         outcomes.append((run.returncode, run.stdout, run.stderr))
     ordinary, mir = outcomes
-    if mir != ordinary or mir[0] != exit_code or mir[1]:
-        raise ValueError(f"{name} expected status {exit_code}, ordinary={ordinary!r}, MIR={mir!r}")
+    if mir != ordinary or mir[0] != exit_code or mir[1] != stdout:
+        raise ValueError(f"{name} expected status {exit_code} and output {stdout!r}, ordinary={ordinary!r}, MIR={mir!r}")
     if name in ("trap_order", "record_order"):
         if not re.match(rb"qq trap 0x0*4\b", mir[2]):
             raise ValueError(f"{name} changed evaluation order: {mir[2]!r}")
     else:
-        expected = f"qq error: {error_tag}\n".encode() if error_tag is not None else b""
+        expected = f"qq error: {error_tag}\n".encode() if error_tag is not None else stderr
         if mir[2] != expected:
             raise ValueError(f"{name} expected stderr {expected!r}, got {mir[2]!r}")
 
@@ -347,6 +384,19 @@ def main():
         for flags in ((), ("--release",)):
             for name, (source, status, bodies) in SOURCES.items():
                 check_program(args.qq.resolve(), args.cc, work, name, source, status, bodies, flags)
+            numeric = r"""step(value i16,s str) uint uses io panic:
+ print_i(value)
+ puts(s[1..])
+ args_len()
+
+main() int uses io panic:
+ print_u(step(-7,"xa\x00b")+step(-3,"x"))
+ eputs("err\x00")
+ print_f(0.25)
+ 0
+"""
+            check_program(args.qq.resolve(), args.cc, work, "numeric", numeric, 0, 2, flags,
+                          stdout=b"-7\na\x00b\n-3\n\n2\n0.25\n", stderr=b"err\x00\n")
             cases = (
                 ("success", 1, 4, 2, 49, None),
                 ("void", 0, -1, 2, 1, "missing"),

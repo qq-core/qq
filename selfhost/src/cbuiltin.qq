@@ -161,6 +161,33 @@ _heap(fc *chk.FnCtx,ex *Expr,resize bool) uint:
    _type_error_buf(ctx,a.file,a.line,a.col,&msg)
  if resize: sm.mk_ptr(false,T_U8) else: T_VOID
 
+// The checker and both C11 paths share the ordered input types.
+pkg struct Runtime: result,count uint,inputs uint[4]
+
+_runtime(result uint,inputs const []uint=[]) Runtime:
+ sig=Runtime{=result count=inputs.len}
+ for i..sig.inputs.len: sig.inputs[i]=if i<inputs.len: inputs[i] else: NO
+ sig
+
+pkg runtime_signature(bid uint) ?Runtime:
+ match bid:
+  BI_ARGS_LEN,BI_CLOCK_NS,BI_GETPID,BI_CPU_COUNT: _runtime(T_U64)
+  BI_UNIX_MS: _runtime(T_I64)
+  BI_CLOCK_MS: _runtime(T_I64,[T_BOOL])
+  BI_FILE_EXISTS: _runtime(T_BOOL,[T_STR])
+  BI_PATH_KIND,BI_REMOVE_FILE,BI_MKDIR,BI_CHMOD_EXEC,BI_REMOVE_DIR: _runtime(T_I64,[T_STR])
+  BI_RENAME: _runtime(T_I64,[T_STR,T_STR])
+  BI_OPEN_FD: _runtime(T_I64,[T_STR,T_U64,T_U64])
+  BI_SEEK_FD: _runtime(T_I64,[T_U64,T_I64,T_I64])
+  BI_TRUNCATE_FD: _runtime(T_I64,[T_U64,T_U64])
+  BI_FILE_SYNC: _runtime(T_I64,[T_U64,T_BOOL])
+  BI_FS_LOCK_RANGE: _runtime(T_I64,[T_I64,T_I64,T_U64,T_U64])
+  BI_PUTS,BI_EPUTS: _runtime(T_VOID,[T_STR])
+  BI_PRINT_U,BI_SLEEP_NS: _runtime(T_VOID,[T_U64])
+  BI_PRINT_I: _runtime(T_VOID,[T_I64])
+  BI_PRINT_F: _runtime(T_VOID,[T_F64])
+  _: none
+
 _fd(fc *chk.FnCtx,ex *Expr,bid uint) uint:
  sm=fc.sm; ctx=sm.ctx
  buf=if bid==BI_READ_FD || bid==BI_WRITE_FD: sm.mk_ptr(bid==BI_WRITE_FD,T_U8) else: NO
@@ -249,15 +276,10 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   ptr=sm.mk_ptr(false,T_U8)
   return _fixed(fc,ex,ptr,T_U64)
  if bid==BI_REALLOC || bid==BI_FREE: return _heap(fc,ex,bid==BI_REALLOC)
- if bid==BI_PUTS || bid==BI_EPUTS: return _fixed(fc,ex,T_VOID,T_STR,view=true)
- if bid==BI_PRINT_U || bid==BI_EXIT: return _fixed(fc,ex,T_VOID,T_U64)
- if bid==BI_PRINT_I: return _fixed(fc,ex,T_VOID,T_I64)
- if bid==BI_PRINT_F: return _fixed(fc,ex,T_VOID,T_F64)
+ if bid==BI_EXIT: return _fixed(fc,ex,T_VOID,T_U64)
+ if sig=runtime_signature(bid):
+  return _fixed(fc,ex,sig.result,sig.inputs[0],sig.inputs[1],sig.inputs[2],sig.inputs[3])
  if bid in BI_WRITE_FD,BI_READ_FD,BI_CLOSE_FD,BI_FILE_SIZE: return _fd(fc,ex,bid)
- if bid==BI_OPEN_FD: return _fixed(fc,ex,T_I64,T_STR,T_U64,T_U64)
- if bid==BI_TRUNCATE_FD: return _fixed(fc,ex,T_I64,T_U64,T_U64)
- if bid==BI_FILE_SYNC: return _fixed(fc,ex,T_I64,T_U64,T_BOOL)
- if bid==BI_SEEK_FD: return _fixed(fc,ex,T_I64,T_U64,T_I64,T_I64)
  if bid in BI_PREAD_FD,BI_PWRITE_FD:
   ptr=sm.mk_ptr(bid==BI_PWRITE_FD,T_U8)
   return _fixed(fc,ex,T_I64,T_U64,ptr,T_U64,T_U64)
@@ -265,15 +287,8 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   arr=sm.mk_array(T_U64,3)
   ptr=sm.mk_ptr(false,arr)
   return _fixed(fc,ex,T_I64,if bid==BI_FILE_STAT: T_U64 else: T_STR,ptr)
- if bid==BI_FILE_EXISTS: return _fixed(fc,ex,T_BOOL,T_STR)
- if bid in BI_REMOVE_FILE,BI_MKDIR,BI_CHMOD_EXEC,BI_PATH_KIND,BI_REMOVE_DIR:
-  return _fixed(fc,ex,T_I64,T_STR)
- if bid==BI_RENAME: return _fixed(fc,ex,T_I64,T_STR,T_STR)
  if bid==BI_FS_AT: return _fixed(fc,ex,T_I64,T_I64,T_U64,T_STR,T_STR)
- if bid==BI_FS_LOCK_RANGE: return _fixed(fc,ex,T_I64,T_I64,T_I64,T_U64,T_U64)
- if bid in BI_ARGS_LEN,BI_CLOCK_NS,BI_GETPID,BI_CPU_COUNT,BI_MU_NEW,BI_CV_NEW,BI_HASH_SEED: return _fixed(fc,ex,T_U64)
- if bid==BI_CLOCK_MS: return _fixed(fc,ex,T_I64,T_BOOL)
- if bid==BI_UNIX_MS: return _fixed(fc,ex,T_I64)
+ if bid in BI_MU_NEW,BI_CV_NEW,BI_HASH_SEED: return _fixed(fc,ex,T_U64)
  if bid in BI_SIGNAL_INSTALL,BI_SIGNAL_TAKE: return _fixed(fc,ex,T_U64)
  if bid==BI_ARG: return _fixed(fc,ex,T_STR,T_U64)
  if bid==BI_RUN_PROC:
@@ -295,7 +310,7 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   return ret
  if bid==BI_TH_SPAWN: return _spawn(fc,ex)
  if bid==BI_TH_JOIN: return _fixed(fc,ex,T_I64,T_U64)
- if bid in BI_SLEEP_NS,BI_MU_LOCK,BI_MU_UNLOCK,BI_CV_SIG,BI_CV_BCAST,BI_MU_FREE,BI_CV_FREE:
+ if bid in BI_MU_LOCK,BI_MU_UNLOCK,BI_CV_SIG,BI_CV_BCAST,BI_MU_FREE,BI_CV_FREE:
   return _fixed(fc,ex,T_VOID,T_U64)
  if bid==BI_CV_WAIT: return _fixed(fc,ex,T_VOID,T_U64,T_U64)
  if bid==BI_CV_WAIT_TIMEOUT: return _fixed(fc,ex,T_BOOL,T_U64,T_U64,T_U64)

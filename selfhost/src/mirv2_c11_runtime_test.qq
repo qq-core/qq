@@ -1,0 +1,142 @@
+import ast
+import mir2/ir
+import mir2/signatures: Signatures,Signature,VIEW_SHARED,VIEW_MUTABLE
+import mir2/types
+import mir2/verify
+import tys.*
+
+test "MirV2 C11 checks runtime identity and reachability before emitting a verified call":
+ src=r"main() int uses io:
+ print_u(args_len())
+ _=sys_clock_ms(true)
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="count.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _check(&sm)
+
+_check(sm *Sema) uses alloc mem:
+ sm.externs.push(ExtInfo{})
+ entry=sm.main_fn
+ use funcs=mirv2_bridge_fixture.declare(sm)
+ table=&funcs.table
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ g.usage.builtins[BI_CLOCK_MS]=true
+ g.usage.builtins[BI_ARGS_LEN]=true
+ g.usage.builtins[BI_PRINT_U]=true
+ assert(mirv2_c11_runtime.declare(&g,table))
+ use body=mirv2_bridge_fixture.lower(sm,entry,table)
+ assert(body.calls.len==3)
+ count=body.calls[0].callee
+ unsigned=body.calls[1].callee
+ assert(table.extern_id(count)==sm.externs.len+BI_ARGS_LEN)
+ assert(table.extern_id(unsigned)==sm.externs.len+BI_PRINT_U)
+ assert(table.define_extern(0,[],types.U64))
+ body.calls[0].callee=table.entries.len
+ _reject(&g,&body,table)
+ // A structurally valid unsigned result cannot stand in for signed milliseconds.
+ g.usage.builtins[BI_UNIX_MS]=true
+ wall=sm.externs.len+BI_UNIX_MS
+ table.extern_entries.grow_fill(wall+1,Signature{})
+ assert(table.define_extern(wall,[],types.U64))
+ body.calls[0].callee=table.entries.len+wall
+ _reject(&g,&body,table)
+ body.calls[0].callee=count
+ // An otherwise valid clock signature cannot add a selector to a zero-argument query.
+ clock=body.calls[2].callee
+ assert(table.extern_id(clock)==sm.externs.len+BI_CLOCK_MS)
+ table.extern_entries[wall]=table.extern_entries[sm.externs.len+BI_CLOCK_MS]
+ body.calls[2].callee=table.entries.len+wall
+ _reject(&g,&body,table)
+ body.calls[2].callee=clock
+ g.usage.builtins[BI_PRINT_U]=false
+ _reject(&g,&body,table)
+ g.usage.builtins[BI_PRINT_U]=true
+ g.usage.builtins[BI_PRINT_I]=true
+ other=sm.externs.len+BI_PRINT_I
+ assert(table.define_extern(other,[types.U64 as uint],types.VOID))
+ body.calls[1].callee=table.entries.len+other
+ _reject(&g,&body,table)
+ body.calls[1].callee=unsigned
+ assert(mirv2_c11.emit(&g,&body,table,entry,1))
+
+_reject(g *cgen.CGen,body const *ir.Mir,table const *Signatures) uses alloc mem:
+ entry=g.sm.main_fn
+ assert(verify.check_body(body,table,entry)==none)
+ assert(!mirv2_c11.emit(g,body,table,entry,1))
+ assert(g.out.len==0&&g.eb.len==0)
+
+test "only the checked runtime range accepts shared bytes for output":
+ src=r#"main() int uses io:
+ puts("a")
+ 42
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="output.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _check_output(&sm)
+
+_check_output(sm *Sema) uses alloc mem:
+ entry=sm.main_fn
+ sm.externs.push(ExtInfo{})
+ use funcs=mirv2_bridge_fixture.declare(sm)
+ table=&funcs.table
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ g.usage.builtins[BI_PUTS]=true
+ g.usage.builtins[BI_FILE_EXISTS]=true
+ assert(mirv2_c11_runtime.declare(&g,table))
+ assert(!table.define_runtime(0,[types.U8 as uint],[VIEW_SHARED],types.VOID))
+ use body=mirv2_bridge_fixture.lower(sm,entry,table)
+ target=body.calls[0].callee
+ sig=table.extern_entries[sm.externs.len+BI_PUTS]
+ table.extern_entries[0]=sig
+ body.calls[0].callee=table.entries.len
+ assert(verify.check_body(&body,table,entry)!=none)
+ table.extern_entries[0]=Signature{}
+ body.calls[0].callee=target
+ table.runtime_start=0
+ _reject(&g,&body,table)
+ table.runtime_start=sm.externs.len
+ table.param_modes[sig.params.first]=VIEW_MUTABLE
+ assert(verify.check_body(&body,table,entry)!=none)
+ table.param_modes[sig.params.first]=VIEW_SHARED
+ table.param_types[sig.params.first]=types.I8
+ assert(verify.check_body(&body,table,entry)!=none)
+ table.param_types[sig.params.first]=types.U8
+ // The same byte view cannot change a query into a void output call.
+ query=sm.externs.len+BI_FILE_EXISTS
+ actual=table.extern_entries[query]
+ assert(actual.result==types.BOOL)
+ table.extern_entries[query]=sig
+ body.calls[0].callee=table.entries.len+query
+ _reject(&g,&body,table)
+ table.extern_entries[query]=actual
+ body.calls[0].callee=target
+ assert(mirv2_c11.emit(&g,&body,table,entry,1))
+
+test "MirV2 C11 checks the second argument even when the first matches":
+ src=r"main() int uses io: file_sync(0,false)"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="sync.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _second(&sm)
+
+_second(sm *Sema) uses alloc mem:
+ entry=sm.main_fn
+ use funcs=mirv2_bridge_fixture.declare(sm)
+ table=&funcs.table
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ g.usage.builtins[BI_FILE_SYNC]=true
+ g.usage.builtins[BI_TRUNCATE_FD]=true
+ assert(mirv2_c11_runtime.declare(&g,table))
+ use body=mirv2_bridge_fixture.lower(sm,entry,table)
+ callee=body.calls[0].callee
+ a=sm.externs.len+BI_FILE_SYNC
+ b=sm.externs.len+BI_TRUNCATE_FD
+ // Both take a descriptor. Only the sync selector is a boolean.
+ table.extern_entries[b]=table.extern_entries[a]
+ body.calls[0].callee=table.entries.len+b
+ _reject(&g,&body,table)
+ body.calls[0].callee=callee
+ assert(mirv2_c11.emit(&g,&body,table,entry,1))

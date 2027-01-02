@@ -1,6 +1,6 @@
 /// Checked ABI and scalar global declarations indexed by source ID.
 import ir: Span,span_within
-import types: VOID,numeric_or_bool_type
+import types: VOID,U8,numeric_or_bool_type
 import std/vec
 
 const BY_VALUE byte=0
@@ -19,6 +19,7 @@ struct Table: element byte,count uint
 struct Signatures:
  entries Vec<Signature>
  extern_entries Vec<Signature>
+ runtime_start ?uint
  param_types Vec<uint>
  param_modes Vec<byte>
  global_types Vec<byte>
@@ -85,6 +86,17 @@ Signatures.define_extern(id uint,params const []uint,result uint) bool uses allo
  extern_entries[id]=row
  true
 
+// Runtime calls may mix shared bytes and scalar values. Source externs remain scalar.
+Signatures.define_runtime(id uint,params const []uint,modes const []byte,result uint) bool uses alloc:
+ start=runtime_start else: return false
+ if id<start||params.len!=modes.len: return false
+ for i,mode in modes:
+  if mode!=BY_VALUE&&(mode!=VIEW_SHARED||params[i]!=U8): return false
+ if !define_extern(id,params,result): return false
+ first=extern_entries[id].params.first
+ for i,mode in modes: param_modes[first+i]=mode
+ true
+
 /// Check the internal declaration and its parameter span before reading the entry.
 Signatures.has_entry(id uint) bool: lookup(id)!=none
 
@@ -118,7 +130,12 @@ pkg Signatures.lookup_call(callee uint) ?const *Signature:
   if s.fallible||(s.result!=VOID&&!numeric_or_bool_type(s.result)): return none
   first=s.params.first
   for i in first..first+s.params.count:
-   if param_modes[i]!=BY_VALUE||!numeric_or_bool_type(param_types[i]): return none
+   if param_modes[i]==BY_VALUE:
+    if !numeric_or_bool_type(param_types[i]): return none
+   else:
+    start=runtime_start else: return none
+    if id<start||param_modes[i]!=VIEW_SHARED||param_types[i]!=U8: return none
+    if s.reference_type!=0||s.view_from!=none||s.element_from!=none: return none
   return s
  // A returned place cannot be consumed as a value or a void call.
  s=lookup(callee) else: return none
