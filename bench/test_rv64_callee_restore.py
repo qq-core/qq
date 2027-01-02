@@ -10,8 +10,9 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
+from direct_linux import build_host_probe
 from verify_output import parse_elf64_text
-from verify_receipts import build_probe, build_receipt
+from verify_receipts import build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -463,7 +464,7 @@ def main() -> int:
     computed = 0
     with tempfile.TemporaryDirectory(prefix="qq_rv64_callee_restore_") as tmp:
         work = Path(tmp).resolve()
-        probe = build_probe(compiler, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(compiler, work, settings)
         source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
         for index, (program, mode, expected, spill_layout) in enumerate(cases(), 1):
             source.write_text(program, encoding="utf-8")

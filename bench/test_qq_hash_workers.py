@@ -9,9 +9,8 @@ import tempfile
 
 from apps.hash.fixtures import BLOCK, reference
 from direct_host import direct_runner
-from direct_linux import TARGETS
+from direct_linux import TARGETS, build_host_probe
 from test_verify_programs import OutputFile, Sample, verify, x64_pair
-from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,7 +27,7 @@ def check_interpreter(qq, source, sample):
 
 
 def check_verified_linux(qq, source, sample, work):
-    probe = build_probe(qq, ROOT, work, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
+    probe = build_host_probe(qq, work, os.environ)
     for release in (False, True):
         for target in TARGETS:
             profile = "release" if release else "dev"

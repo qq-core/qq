@@ -7,8 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 
-from direct_host import direct_runner, unique_fields
-from verify_receipts import build_probe
+from direct_host import unique_fields
+from direct_linux import build_host_probe
 from verify_web_bundle import bundle_workspace, check_bundles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,7 +91,7 @@ def observe(node, app, assertions, gpu):
 def check_boot(qq, node="node"):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with bundle_workspace("qq-verified-web-apps-") as work:
-        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, settings)
         counter = work / "web_counter.qq"
         source = ROOT / "examples/web_counter.qq"
         counter.write_text(source.read_text(encoding="utf-8") + COUNTER_EXPORTS, encoding="utf-8")

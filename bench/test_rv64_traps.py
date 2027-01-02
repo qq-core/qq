@@ -9,7 +9,8 @@ from pathlib import Path
 import subprocess
 
 from direct_host import direct_runner
-from verify_receipts import build_probe, build_receipt, replay_receipt
+from direct_linux import build_host_probe
+from verify_receipts import build_receipt, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -161,7 +162,7 @@ def main() -> None:
     runner = direct_runner(TARGET, ROOT)
     if runner is None:
         parser.error(f"no native or QEMU-user runner available for {TARGET}")
-    probe = build_probe(qq, ROOT, root, compiler_env(), direct=direct_runner("x86_64-linux", ROOT) == ())
+    probe = build_host_probe(qq, root, compiler_env())
 
     def fixture(name, text):
         return Fixture(qq, probe, root, runner, name, text)

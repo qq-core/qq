@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, matches_target
-from direct_linux import TARGETS
+from direct_linux import TARGETS, build_host_probe
 from validate_bins import _objdump_cmd
-from verify_receipts import build_probe, build_receipt
+from verify_receipts import build_receipt
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,7 +155,7 @@ def main():
         check_output([compiler, "run", "-t", "interp", SOURCE], expected, str(compiler))
     with tempfile.TemporaryDirectory(prefix="qq_arith_pairs_") as name:
         work = Path(name)
-        probe = build_probe(qq, ROOT, work, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, os.environ)
         for target in args.target or TARGETS:
             check_target(qq, target, work, probe, expected)
 

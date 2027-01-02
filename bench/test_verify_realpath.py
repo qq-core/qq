@@ -10,8 +10,8 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from direct_linux import TARGETS
-from verify_receipts import build_probe, replay_receipt
+from direct_linux import TARGETS, build_host_probe
+from verify_receipts import replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """\
@@ -96,7 +96,7 @@ def main():
             isolated = without_procfs_runners(parser, root, guest_dir, runners)
         source = work / "realpath.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        probe = build_probe(qq, ROOT, work, settings, direct=runners["x86_64-linux"] == ())
+        probe = build_host_probe(qq, work, settings)
         for target, runner in runners.items():
             for release in (False, True):
                 profile = "release" if release else "dev"

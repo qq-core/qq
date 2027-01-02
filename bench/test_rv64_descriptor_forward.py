@@ -10,9 +10,10 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, unique_fields
+from direct_linux import build_host_probe
 from mir_driver import run_tests
 from validate_bins import _objdump_cmd
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from verify_receipts import check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -163,7 +164,7 @@ def main() -> int:
         root = Path(temp)
         source = root / "main.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        probe = build_probe(compiler, ROOT, root, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(compiler, root, settings)
         for flags, profile in (((), "checked"), (("--release", "-O3"), "release")):
             binary = root / profile
             build_verified(compiler, probe, source, binary, flags, settings)
