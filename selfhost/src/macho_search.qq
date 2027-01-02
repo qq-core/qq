@@ -71,6 +71,7 @@ Search._scan(sp *pool.Pool,f const *fs.File,path str,pinned bool,
  if str.starts_with(identity,"@rpath/"): installed.set(identity,images.len)
  if id.path[0]=='@'&&!reader.sibling_path:
   for name in reader.required: required.push(name)
+ if images.len==0: choices.grow_fill(names.len,Choice{})
  images.push(id)
  if reader.reexports: umbrella=true
  for i..names.len:

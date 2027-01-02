@@ -117,8 +117,8 @@ pkg MachoLayout.signature_offset(prefix uint) ?uint:
 
 pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,imps *Vec<str>,
  data_sz,entry_off uint,syms const []elf64.Sym) Buf uses alloc mem:
- // Wide ordinals above 0xfff0 are reserved. Each chained bind has a 24-bit import index.
- if l.dylibs.count>0xfff0||imps.len>=0xffffff: return str.buf_new()
+ // Each chained bind has a 24-bit import index.
+ if l.dylibs.count>macho_dyn.MAX_DYLIB_ORDINAL||imps.len>=0xffffff: return str.buf_new()
  // 1. 12-byte ARM64 GOT stubs
  use stubs=str.buf_with_cap(imps.len * 12)
  for i..imps.len:

@@ -4,6 +4,8 @@ import std/bytes
 import a64_asm.*;import a64_gen: AGen
 
 _LOAD_DYLIB=0x0c
+// The high 15 values of a wide chained import ordinal are reserved.
+pkg const MAX_DYLIB_ORDINAL=0xfff0
 
 _branch(a *Asm,idx,target uint,tail bool):
  diff=(target as int)-(idx as int)
@@ -17,12 +19,12 @@ struct Dylibs:
  cmds Buf
  count,sibling,sqlite,zlib uint
  explicit_system,run_path bool
- ordinals Vec<uint>
+ ordinals Vec<half>
  err str
 
 Dylibs.close() uses alloc {cmds.close();ordinals.close()}
 
-pkg Dylibs.ordinal(i uint) uint: if ordinals.len==0: 1 else: ordinals[i]
+pkg Dylibs.ordinal(i uint) uint: if ordinals.len==0: 1 else: ordinals[i] as uint
 
 Dylibs._load(name str,sibling bool,id ?macho_dylib.Install=none):
  short=sibling&&!str.ends_with(name,".dylib")
@@ -91,19 +93,20 @@ Dylibs._add(sp *pool.Pool,libs const []str,seen *map.StrMap,search *macho_search
    seen.set(key,1)
 
 _plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses io alloc mem:
- d=Dylibs{cmds=str.buf_with_cap(64) ordinals=vec.new<uint>()}
+ d=Dylibs{cmds=str.buf_with_cap(64)}
  d._load("/usr/lib/libSystem.B.dylib",false)
  inputs=link else: return d
  d.err=inputs.issue(imports)
  if d.err.len!=0||inputs.blocked: return d
  requested=if imports||!inputs.mixed: inputs.requested[..] else: []
  if requested.len==0&&inputs.libs.len==0: return d
- use seen=map.str_new()
+ use lookup=map.str_new()
  searched=inputs.dirs.len!=0
- use search=macho_search.Search{dirs=inputs.dirs[..] names=symbols installed=map.str_new()}
- if searched: search.choices.grow_fill(symbols.len,macho_search.Choice{})
- d._add(sp,requested,&seen,&search)
- if d.err.len==0: d._add(sp,inputs.libs[..],&seen,&search)
+ use search=if searched:
+  macho_search.Search{dirs=inputs.dirs[..] names=symbols installed=map.str_new()}
+ else: macho_search.Search{}
+ d._add(sp,requested,&lookup,&search)
+ if d.err.len==0: d._add(sp,inputs.libs[..],&lookup,&search)
  if d.err.len!=0: return d
  siblings=d.sibling!=0
  if d.count==1: return d
@@ -112,29 +115,38 @@ _plan(sp *pool.Pool,link ?const *pkg_link.Direct,runtime,symbols const []str,imp
   d.run_path=true
   put32(&d.cmds,0x8000001c);put32(&d.cmds,32);put32(&d.cmds,12)
   d.cmds.push("@executable_path");put32(&d.cmds,0)
- // Never allow an unqualified external symbol to change a runtime binding.
- use system=map.str_new()
- if siblings: for name in runtime: system.set(name,1)
+ // Reuse the library set to keep runtime imports bound to libSystem.
+ single=lookup.len==1
+ lookup.clear()
+ if siblings: for name in runtime: lookup.set(name,1)
  for i..symbols.len:
   name=symbols[i]
   api=name[1..]
   kind=macho_system.provider(api,d.sqlite!=0,d.zlib!=0,siblings)
-  if kind==.sqlite: d.ordinals.push(d.sqlite)
-  elif kind==.zlib: d.ordinals.push(d.zlib)
-  elif kind==.other&&(!siblings||system.has(name)): d.ordinals.push(1)
+  ordinal=if kind==.sqlite: d.sqlite
+  elif kind==.zlib: d.zlib
+  elif kind==.other&&(!siblings||lookup.has(name)): 1
   elif searched:
-   choice=search.choices[i]
+   choice=if siblings: search.choices[i] else: macho_search.Choice{}
    issue=choice.issue(sp,api,d.explicit_system&&kind==.other,search.umbrella)
    if issue.len!=0 {d.err=sp.dup(issue);return d}
    // An explicit -lc can supply C names outside the application libraries.
-   d.ordinals.push(if choice.ord!=0: choice.ord else: 1)
-  elif kind==.other&&macho_system.libsystem(api): d.ordinals.push(1)
-  elif seen.len==1: d.ordinals.push(d.sibling)
+   if choice.ord!=0: choice.ord else: 1
+  elif kind==.other&&macho_system.libsystem(api): 1
+  elif single: d.sibling
   else:
    // Without a search there is no export table to choose between siblings.
    if kind==.companion: d.err="a SQLite data export needs one sibling dylib to supply the function"
    else: d.err=pool.join3(sp,"macOS symbol '",api,"' needs a provider. Use -L to search the linked dylibs")
    return d
+  // Finish provider diagnostics even when the image has too many libraries.
+  if d.count>MAX_DYLIB_ORDINAL: continue
+  // An empty table already binds every import to libSystem.
+  if d.ordinals.len==0:
+   if ordinal==1: continue
+   if i>0: d.ordinals.reserve(i+1)
+   for _..i: d.ordinals.push(1)
+  d.ordinals.push(ordinal as half)
  d
 
 pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs,imports_off *uint) Buf uses alloc:
