@@ -158,7 +158,7 @@ _fixed(path,log str) bool uses io alloc:
   "/dev/null","-o","/dev/null"],32768) !_: return false
  fixed.ok()&&fixed.stdout.len==0&&log==fixed.stderr.as_str()
 
-// LLVM can report build features after InstalledDir.
+// Some LLVM builds include a comma-separated list of features.
 _build_features(s str) bool:
  for field in str.split_by(s,','):
   feature=str.trim(field)
@@ -166,28 +166,35 @@ _build_features(s str) bool:
   for c in feature[1..]: if !str.is_alnum(c)&&!(c in '-','_',':'): return false
  true
 
-// A link query has one linker command. An object query must name the selected integrated frontend.
+_target(s str) bool:
+ if s=="x86_64-linux-gnu": return true
+ if !str.starts_with(s,"x86_64-")||!str.ends_with(s,"-linux-gnu"): return false
+ vendor=str.strip_suffix(s["x86_64-".len..],"-linux-gnu")
+ if vendor.len==0: return false
+ for c in vendor: if !str.is_alnum(c)&&!(c in '_','.'): return false
+ true
+
+// Identify the fields by name. Unknown or repeated metadata and extra commands
+// leave the entire invocation to the driver.
 pkg driver_plan(log str,driver str="",real str="") ?(str,str):
  rows=str.lines(log)
- _,version=str.split_once(rows.next()?,"clang version ")?
- if version.len==0||!str.is_digit(version[0]): return none
- header=rows.next()?
- if !str.starts_with(header,"Target: x86_64-")||!str.ends_with(header,"-linux-gnu"): return none
- target=header["Target: ".len..]
- if target!="x86_64-linux-gnu":
-  vendor=str.strip_suffix(target["x86_64-".len..],"-linux-gnu")
-  if vendor.len==0: return none
-  for c in vendor: if !str.is_alnum(c)&&!(c in '_','.'): return none
- if rows.next()? !="Thread model: posix": return none
- installed=rows.next()?
- if !str.starts_with(installed,"InstalledDir: "): return none
- dir=installed["InstalledDir: ".len..]
- line=rows.next()?
- if str.starts_with(line,"Build config: "):
-  if !_build_features(line["Build config: ".len..]): return none
-  line=rows.next()?
+ banner,version=str.split_once(rows.next()?,"clang version ")?
+ if str.contains(banner,":")||version.len==0||!str.is_digit(version[0]): return none
+ target="";dir="";line=""
+ posix=false;features=false
+ while row=rows.next():
+  if row==" (in-process)"||str.starts_with(str.trim(row),"\""):
+   line=row
+   break
+  key,value=str.split_once(row,": ")?
+  if key=="Target"&&target.len==0&&_target(value): target=value
+  elif key=="Thread model"&&!posix&&value=="posix": posix=true
+  elif key=="InstalledDir"&&dir.len==0&&value.len!=0: dir=value
+  elif key=="Build config"&&!features&&_build_features(value): features=true
+  else: return none
+ if target.len==0||dir.len==0||!posix: return none
  if driver.len==0:
-  if !(dir in "/usr/bin","/bin"): return none
+  if !(dir in "/usr/bin","/bin")||line==" (in-process)": return none
  else:
   if dir!=str.path_dir(driver)||line!=" (in-process)": return none
   line=str.trim(rows.next()?)
@@ -295,3 +302,15 @@ pkg open(sp *Pool,prior ImageKey) Toolchain uses io alloc mem sync:
  if !_fixed(cc.path,log.as_str())||!t._same(sp): return Toolchain{}
  mod_cache_io.write(sp,t.key,"cplan",t.key)
  t
+
+test "Clang plan fields can move but cannot repeat or hide diagnostics":
+ use sp=pool_new()
+ banner="Ubuntu clang version 18.1.3\n"
+ fields="InstalledDir: /usr/bin\nBuild config: +assertions\nThread model: posix\nTarget: x86_64-pc-linux-gnu\n"
+ cmd=" \"/usr/bin/ld\" \"-o\" \"qq\" \"/dev/null\"\n"
+ plan=join3(&sp,banner,fields,cmd)
+ assert(driver_plan(plan)!=none)
+ assert(driver_plan(join2(&sp,"clang: warning: ",plan))==none)
+ for extra in ["Target: x86_64-pc-linux-gnu\n","InstalledDir: /usr/bin\n","Thread model: posix\n",
+  "Build config: +assertions\n","Configuration file: clang.cfg\n","clang: warning: ignored flag\n"]:
+  assert(driver_plan(join3(&sp,banner,extra,join2(&sp,fields,cmd)))==none)
