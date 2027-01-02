@@ -278,6 +278,17 @@ Vec<T>.retain(pred Fn(const *T) bool):
  kept=_retain_tail(self[..],w,pred)
  truncate(kept)
 
+/// Keeps the first element of each consecutive run and drops the rest. Capacity stays unchanged.
+/// Calls `same(&last_kept,&next)` in order. Equal elements in separate runs stay separate.
+Vec<T>.dedup_by(same Fn(const *T,const *T) bool uses io net) uses ..same:
+ if len<2: return
+ w=1
+ for r in 1..len:
+  if same(&self[w-1] as const *T,&self[r] as const *T): continue
+  if w!=r: slot.swap_at(self[..],w,r)
+  w++
+ truncate(w)
+
 /// In-place O(n log n) branchless block-introsort (zero allocation).
 Vec<T>.sort_by(cmp Fn(const *T,const *T) int uses io net) uses ..cmp:
  if len<=1||T.size==0: return

@@ -25,3 +25,15 @@ test "Vec swaps zero-sized owners with no storage":
  v.swap(1,0);v.swap(1,1)
  assert(v.len==2&&v.cap==3&&_zst_drops==0)
  v.close();assert(_zst_drops==2)
+
+test "Vec.dedup_by compares with the last kept owner and drops each duplicate once":
+ drops uint[7]
+ v=vec.with_cap<_Owner>(7)
+ for i,n in [1,2,3,3,1,4,4]: v.push(_Owner{name=str.repeat("x",n) drops=drops.ptr as uint key=i})
+ gap=1
+ v.dedup_by(|a,b|b.name.len>=a.name.len&&b.name.len-a.name.len<=gap)
+ assert(v.len==4&&v.cap==7)
+ for i,k in [0,2,4,5]: assert(v[i].key==k&&drops[k]==0)
+ assert(drops[1]==1&&drops[3]==1&&drops[6]==1)
+ v.close()
+ for d in drops: assert(d==1)
