@@ -89,25 +89,45 @@ _head() uint uses sync:
   while _writers.load()==1: _=0
  0
 
+_writer(fd int) _Line uses alloc sync: _Line{=fd refs=1 mu=sync.mutex()}
+
 _new_line(fd int) uint uses alloc sync:
  slot=raw.storage<mem.Uninit<_Line>>(1)
- slot.write(_Line{=fd refs=1 mu=sync.mutex()})
+ slot.write(_writer(fd))
  slot.borrow_live() as uint
 
-// The first two distinct descriptors keep their mutexes. Slots fill in
-// order and never change, so no active descriptor can move between locks.
+// The first descriptor keeps its mutex. Other writers try one of eight
+// permanent slots before using the active list. Check the winner of a
+// racing insertion so a descriptor can never move between mutexes.
+struct _Writers: first _Line,slots sync.Atomic[8]
 mut _first sync.Atomic=sync.atomic(0)
-mut _second sync.Atomic=sync.atomic(0)
 
-_cached(second bool,fd int) *_Line uses alloc sync:
- addr=if second: _second.load() else: _first.load()
- if addr!=0: return _line(addr)
+_install(fd int) uses alloc sync:
+ store=raw.storage<mem.Uninit<_Writers>>(1)
+ store.write(_Writers{first=_writer(fd) slots=[
+  sync.atomic(0),sync.atomic(0),sync.atomic(0),sync.atomic(0),
+  sync.atomic(0),sync.atomic(0),sync.atomic(0),sync.atomic(0)
+ ]})
+ fresh=store.borrow_live()
+ if _first.cas(0,fresh as uint)!=0: raw.retire(&fresh,0,1)
+
+_table(fd int) *_Writers uses alloc sync:
+ addr=_first.load()
+ if addr==0:
+  _install(fd)
+  addr=_first.load()
+ // Only _install publishes this address. The winning table lives for the process.
+ trust {addr as *_Writers}
+
+_claim(slot *sync.Atomic,fd int) uint uses alloc sync:
+ addr=slot.load()
+ if addr!=0: return addr
  fresh=_new_line(fd)
- old=if second: _second.cas(0,fresh) else: _first.cas(0,fresh)
- if old==0: return _line(fresh)
+ old=slot.cas(0,fresh)
+ if old==0: return fresh
  spare=_line(fresh)
  raw.retire(&spare,0,1)
- _line(old)
+ old
 
 _enqueue(fd int) *_Line uses alloc sync:
  w=_line(_new_line(fd))
@@ -144,10 +164,13 @@ _send_line(w *_Line,s str) bool uses io sync:
 
 _write_line(fd int,s str) bool uses alloc io sync:
  if fd<0||s.len==0: return io.write_all_fd(fd,s)
- a=_cached(false,fd)
+ t=_table(fd)
+ if t.first.fd==fd: return _send_line(&t.first,s)
+ // Mix the next three bits into the index for aligned handles.
+ key=fd as uint
+ key^=key>>3
+ a=_line(_claim(&t.slots[key&7],fd))
  if a.fd==fd: return _send_line(a,s)
- b=_cached(true,fd)
- if b.fd==fd: return _send_line(b,s)
  w=_enqueue(fd)
  ok=_send_line(w,s)
  if _dequeue(w): raw.retire(&w,0,1)

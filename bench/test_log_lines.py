@@ -27,12 +27,22 @@ _long(fd int) uses alloc io sync:
  event=log.event("info",msg.as_str())
  event.emit_fd(fd)
 
-main() int uses alloc io sync:
+main() int uses alloc io mem sync:
  fd=str.parse_u64(arg(1))? as int
  other=str.parse_u64(arg(2))? as int
- for i in 0..str.parse_u64(arg(3))?:
+ warm=str.parse_u64(arg(3))?
+ for i in 0..warm:
   prime=log.event("info","warm")
   prime.emit_fd(2-(i as int))
+ if warm==2:
+  // Fill every slot so the pipe writers must use the active list.
+  files int[24]
+  for i..files.len:
+   files[i]=open_fd("/dev/null",1,0)
+   assert(files[i]>=0)
+   prime=log.event("info","warm")
+   prime.emit_fd(files[i])
+  for f in files: assert(close_fd(f as uint)==0)
  writer=par.go_void(_long,fd)?
  start byte[1]
  assert(io.read_stdin_bytes(start[..])? ==1)
