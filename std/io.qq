@@ -14,7 +14,8 @@ pkg write_some_fd(fd uint,data str) uint!write uses io:
  n>0&&(n as uint)<=data.len else write
  n as uint
 
-_write_all(fd uint,s str) bool uses io:
+// The caller has already checked that the descriptor is nonnegative.
+pkg write_all_span(fd uint,s str) bool uses io:
  off=0
  while off<s.len:
   n=write_some_fd(fd,s[off..]) !write: return false
@@ -22,22 +23,22 @@ _write_all(fd uint,s str) bool uses io:
  true
 
 /// Writes all bytes of `s` to `fd`, looping on short writes (`false` on invalid `fd` or error).
-write_all_fd(fd int,s str) bool uses io: if fd<0: false else: _write_all(fd as uint,s)
+write_all_fd(fd int,s str) bool uses io: if fd<0: false else: write_all_span(fd as uint,s)
 
 /// Writes up to `data.len` bytes to stdout (fd 1), returning bytes written or failing `write`.
 write_stdout_bytes(data const []byte) uint!write uses io: write_some_fd(1,data as str)?
 
 /// Writes all of `s` to stdout, retrying short writes. On `write`, a prefix may have been written.
-write_stdout(s str)!write uses io: _write_all(1,s) else write
+write_stdout(s str)!write uses io: write_all_span(1,s) else write
 
 /// Prints `s` without a trailing newline. Use `write_stdout` to check for errors.
-print(s str) uses io: _=_write_all(1,s)
+print(s str) uses io: _=write_all_span(1,s)
 
 /// Writes `s` + `\n` to stdout and flushes stdout (no block-buffering stall on pipes).
 println(s str) uses io: puts(s)
 
 /// Writes `s` to stderr without a trailing newline (loops on short writes).
-eprint(s str) uses io: _=_write_all(2,s)
+eprint(s str) uses io: _=write_all_span(2,s)
 
 /// Writes `s` + `\n` to stderr and flushes stderr.
 eprintln(s str) uses io: eputs(s)

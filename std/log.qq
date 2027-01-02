@@ -76,10 +76,13 @@ iface Sink: write(data str.Buf) bool uses alloc io sync
 mut _writers sync.Atomic=sync.atomic(0)
 struct _Line: fd int,refs,older uint,mu sync.Mutex
 
-// A cached entry lives for the process. Follow other links only while
-// holding the list lock. Pin each entry before waiting and through unlock.
-// The mutex handle never changes until the last reference is unlinked.
-_line(addr uint) *_Line: trust {addr as *_Line}
+// Only _first holds a table address. Slots and list links hold writer addresses.
+// Pass a nonzero, published address of the matching type, never the busy marker.
+// Cached writers live for the process. Follow list links under the list lock
+// and pin each writer before waiting on its mutex and through unlock.
+_published<T>(addr uint) *T:
+ if T.type_id!=_Line.type_id&&T.type_id!=_Writers.type_id: comptime_error("expected a log writer or table")
+ trust {addr as *T}
 
 // Aligned allocations leave 1 free to mark the list busy.
 _head() uint uses sync:
@@ -91,59 +94,44 @@ _head() uint uses sync:
 
 _writer(fd int) _Line uses alloc sync: _Line{=fd refs=1 mu=sync.mutex()}
 
-_new_line(fd int) uint uses alloc sync:
- slot=raw.storage<mem.Uninit<_Line>>(1)
- slot.write(_writer(fd))
- slot.borrow_live() as uint
-
 // The first descriptor keeps its mutex. Other writers try one of eight
 // permanent slots before using the active list. Check the winner of a
 // racing insertion so a descriptor can never move between mutexes.
 struct _Writers: first _Line,slots sync.Atomic[8]
 mut _first sync.Atomic=sync.atomic(0)
 
-_install(fd int) uses alloc sync:
+_install(fd int) uint uses alloc sync:
  store=raw.storage<mem.Uninit<_Writers>>(1)
  store.write(_Writers{first=_writer(fd) slots=[
   sync.atomic(0),sync.atomic(0),sync.atomic(0),sync.atomic(0),
   sync.atomic(0),sync.atomic(0),sync.atomic(0),sync.atomic(0)
  ]})
  fresh=store.borrow_live()
- if _first.cas(0,fresh as uint)!=0: raw.retire(&fresh,0,1)
-
-_table(fd int) *_Writers uses alloc sync:
- addr=_first.load()
- if addr==0:
-  _install(fd)
-  addr=_first.load()
- // Only _install publishes this address. The winning table lives for the process.
- trust {addr as *_Writers}
-
-_claim(slot *sync.Atomic,fd int) uint uses alloc sync:
- addr=slot.load()
- if addr!=0: return addr
- fresh=_new_line(fd)
- old=slot.cas(0,fresh)
- if old==0: return fresh
- spare=_line(fresh)
- raw.retire(&spare,0,1)
+ addr=fresh as uint
+ old=_first.cas(0,addr)
+ if old==0: return addr
+ raw.retire(&fresh,0,1)
  old
 
-_enqueue(fd int) *_Line uses alloc sync:
- w=_line(_new_line(fd))
+// The caller supplies a private writer. Leave slot pointing to the pinned
+// writer for its descriptor. Retire a duplicate after releasing the list lock.
+_enqueue(slot **_Line) uses alloc sync:
+ w=*slot
+ // A fresh writer already has one pin and a null link.
+ if _writers.cas(0,w as uint)==0: return
  head=_head()
  cur=head
  while cur!=0:
-  p=_line(cur)
-  if p.fd==fd:
+  p=_published<_Line>(cur)
+  if p.fd==w.fd:
    p.refs++
    _writers.store(head)
-   raw.retire(&w,0,1)
-   return p
+   raw.retire(slot,0,1)
+   *slot=p
+   return
   cur=p.older
  w.older=head
  _writers.store(w as uint)
- w
 
 _dequeue(w *_Line) bool uses sync:
  head=_head()
@@ -152,26 +140,45 @@ _dequeue(w *_Line) bool uses sync:
  if last:
   if head==(w as uint): head=w.older
   else:
-   p=_line(head)
-   while p.older!=(w as uint): p=_line(p.older)
+   p=_published<_Line>(head)
+   while p.older!=(w as uint): p=_published<_Line>(p.older)
    p.older=w.older
  _writers.store(head)
  last
 
 _send_line(w *_Line,s str) bool uses io sync:
  g=w.mu.guard()
- io.write_all_fd(w.fd,s)
+ io.write_all_span(w.fd as uint,s)
 
 _write_line(fd int,s str) bool uses alloc io sync:
- if fd<0||s.len==0: return io.write_all_fd(fd,s)
- t=_table(fd)
+ if fd<0: return false
+ if s.len==0: return true
+ first=_first.load()
+ if first==0: first=_install(fd)
+ // The winning table lives for the process.
+ t=_published<_Writers>(first)
  if t.first.fd==fd: return _send_line(&t.first,s)
  // Mix the next three bits into the index for aligned handles.
  key=fd as uint
  key^=key>>3
- a=_line(_claim(&t.slots[key&7],fd))
- if a.fd==fd: return _send_line(a,s)
- w=_enqueue(fd)
+ slot=&t.slots[key&7]
+ addr=slot.load()
+ if addr!=0:
+  a=_published<_Line>(addr)
+  if a.fd==fd: return _send_line(a,s)
+ entry=raw.storage<mem.Uninit<_Line>>(1)
+ entry.write(_writer(fd))
+ if addr==0:
+  fresh=entry.borrow_live()
+  old=slot.cas(0,fresh as uint)
+  if old==0: return _send_line(fresh,s)
+  winner=_published<_Line>(old)
+  if winner.fd==fd:
+   raw.retire(&fresh,0,1)
+   return _send_line(winner,s)
+ // A different descriptor owns the slot. Reuse our unpublished writer.
+ w=entry.borrow_live()
+ _enqueue(&w)
  ok=_send_line(w,s)
  if _dequeue(w): raw.retire(&w,0,1)
  ok
@@ -298,3 +305,18 @@ test "log replaces malformed bytes and keeps the rest of the JSON line":
  assert(e.emit_to(&sink))
  line=out.as_str()
  assert(json.validate(line)&&str.ends_with(line,",\"lvl\":\"i�\",\"msg\":\"雪�\\\"\\n☀\",\"k�\":\"ok\\\\��\",\"���\":7}\n"))
+
+test "overlapping log writes share one writer until the last release":
+ // A negative descriptor never reaches the list through the public sink.
+ a=raw.storage<mem.Uninit<_Line>>(1)
+ b=raw.storage<mem.Uninit<_Line>>(1)
+ a.write(_writer(-1))
+ b.write(_writer(-1))
+ first=a.borrow_live()
+ second=b.borrow_live()
+ _enqueue(&first)
+ _enqueue(&second)
+ assert(first==second)
+ assert(!_dequeue(first))
+ assert(_dequeue(second))
+ raw.retire(&second,0,1)
