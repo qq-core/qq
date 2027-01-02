@@ -1,0 +1,67 @@
+import ast
+import mir2/ir
+import x64_asm: Fix,FX_TRAP,FX_RT,RT_MEMMOVE,RT_MEMZERO
+
+const EXAMPLE=r"struct Row: marker byte,a uint,n i16,valid bool,last uint
+get(rows const []Row,i uint) uint:
+ r=rows[i]
+ r.last
+first(i uint,rows const []Row) i16:
+ r Row=rows[i]
+ return r.n
+direct(rows const []Row,i uint) uint: rows[i].a
+mutable(rows []Row,i uint) uint: rows[i].a
+offset(rows const []Row,i uint) uint: rows[i+1].a
+updated(rows const []Row,i uint) uint:
+ r=rows[i]
+ r.last+=1
+ r.last
+packed struct Wire: marker byte,a uint
+wire(rows const []Wire,i uint) uint: rows[i].a
+main() uses io:
+ f fn(const []Row,uint) uint=get
+ h fn(const []Row,uint) uint=direct
+ g fn(uint,const []Row) i16=first
+ rows=[Row{n=-7 a=1 last=99},Row{n=37 a=500 last=83}]
+ i=arg(1).len
+ print_u(f(rows[..],i))
+ print_i(g(i,rows[..]) as int)
+ print_u(h(rows[..],i))
+"
+
+test "MirV2 returns a checked record field with the view in either argument register":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="row.qq" src=EXAMPLE})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==3)
+  assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+test "MirV2 retains the index site and declines unrelated record reads":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="row.qq" src=EXAMPLE})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ checked=0
+ for i..sm.fns.len:
+  name=sm.fns[i].name
+  ok=name in "get","first","direct"
+  if !ok&&!(name in "mutable","wire","offset","updated"): continue
+  checked++
+  local_copy=name!="direct"
+  fix=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=8}
+  use body=mirv2_x64_project.select(&sm,i,text,[fix]) else:
+   assert(!ok)
+   continue
+  assert(ok&&body.fixes.len==1&&body.fixes[0].a==fix.a)
+  assert(mirv2_x64_project.select(&sm,i,text[..body.code.len],[fix])==none)
+  move=Fix{kind=FX_RT a=RT_MEMMOVE off=16}
+  assert((mirv2_x64_project.select(&sm,i,text,[fix,move])!=none)==local_copy)
+  move.a=RT_MEMZERO
+  assert(mirv2_x64_project.select(&sm,i,text,[fix,move])==none)
+  bare=false
+  fix.a=trap_table.key(ir.TRAP_BOUNDS,0,99,&bare)
+  assert(mirv2_x64_project.select(&sm,i,text,[fix])==none)
+ assert(checked==7)

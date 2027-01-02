@@ -60,6 +60,8 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
    g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]]): bodies.push(b)
   elif stops[i]==starts[i]:
    if b=records.select(g.sm,i,g.a.code.as_str()[start..ends[i]]): bodies.push(b)
+  elif b=mirv2_x64_project.select(g.sm,i,g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]]):
+   bodies.push(b)
   elif stops[i]-starts[i]>=2:
    if b=mirv2_x64_predicate.select(g.sm,&native.table,i,start,
     g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]],g.ro.as_str()): bodies.push(b)

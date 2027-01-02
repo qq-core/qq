@@ -1,0 +1,125 @@
+/// Return one field of a checked record element. The complete function
+/// has no intervening writes, escapes or other uses of the record.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/storage: Storage
+import mir2/signatures: VIEW_SHARED,BY_VALUE
+import mir2/mir2_snapshot
+import mirv2_bridge_expr: scalar,location
+import mir_bridge: Body
+import x64_asm.*
+
+struct Read: root,ty,index,field uint
+
+_source(sm *Sema,fid uint) ?Read:
+ f=sm.fns[fid]
+ if f.par_n!=2||!(f.body_n in 1,2)||f.decl==0||f.fallible||!types.integer_or_bool(scalar(f.ret)): return none
+ if !mirv2_bridge_calls.eligible(sm,fid,false)||(f.decl_eff|f.inf_eff)!=0: return none
+ root=if sm.fparams[f.par_s].ty==T_U64: 1 else: 0
+ view=sm.fparams[f.par_s+root].ty
+ if !sm.is_const_slice(view)||sm.fparams[f.par_s+1-root].ty!=T_U64: return none
+ ty=sm.elem_ty(view)
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return none
+ last=sm.ctx.ids[f.body_s+f.body_n-1]
+ st=sm.ctx.stmts[last]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO||drop_plan.stmt_acts(sm,last).1!=0: return none
+ e=sm.ctx.exprs[st.a]
+ info=sm.einfo[st.a]
+ if e.kind!=EK_FIELD||info.rk!=RK_FIELD||info.r3!=0||info.ty!=f.ret: return none
+ if info.r1!=sm.tys[ty].a||sm.einfo[e.a].ty!=ty: return none
+ index=e.a
+ if f.body_n==2:
+  id=sm.ctx.ids[f.body_s]
+  first=sm.ctx.stmts[id]
+  si=sm.sinfo[id]
+  if first.kind==SK_DECL: index=first.b
+  elif first.kind==SK_ASSIGN&&si.is_new: index=first.c
+  else: return none
+  if si.var_ty!=ty||si.var_id<2||!bk_util.is_local(sm,e.a,si.var_id)||drop_plan.stmt_acts(sm,id).1!=0: return none
+ if index==NO: return none
+ at=sm.ctx.exprs[index]
+ if at.kind!=EK_INDEX||at.flag||sm.einfo[index].rk!=RK_NONE||sm.einfo[index].ty!=ty: return none
+ if !bk_util.is_local(sm,at.a,root)||!bk_util.is_local(sm,at.b,1-root): return none
+ if sm.einfo[at.a].ty!=view||sm.einfo[at.b].ty!=T_U64: return none
+ for id in [st.a,e.a,index,at.a,at.b]:
+  if sm.einfo[id].fallible||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return none
+ Read{=root =ty =index field=st.a}
+
+_at(sm *Sema,id uint) ir.SourceLoc:
+ e=sm.ctx.exprs[id]
+ location(e.file,e.line,e.col)
+
+// A direct field access has the same value semantics as a fresh local.
+// Replay the copy and the projection with the same nominal layout.
+Read.lower(sm *Sema) ?ir.Mir uses alloc mem:
+ use layouts=Storage{}
+ tag=mirv2_bridge_record.element_type(sm,&layouts,ty) else: return none
+ use table=signatures.new(1)
+ params=[types.U64 as uint,types.U64]
+ modes=[BY_VALUE,BY_VALUE]
+ params[root]=tag
+ modes[root]=VIEW_SHARED
+ result=scalar(sm.einfo[field].ty)
+ if !table.define_borrows(0,params[..],modes[..],result): return none
+ use m=ir.Mir{=result}
+ entry=m.start([types.U64])
+ at=sm.ctx.exprs[index]
+ m.code[0].loc=_at(sm,at.b)
+ v=m.view(ir.VIEW_ARG,ir.View{=root element=tag formal=true read_only=true},_at(sm,at.a))
+ loc=_at(sm,index)
+ row=m.place(ir.PLACE_INDEX,ir.Place{=root ty=tag base=v item=0 formal=true read_only=true},loc)
+ slot=m.slot(tag)
+ dst=m.root(slot)
+ _=m.add(ir.Inst{op=ir.COPY x=dst y=row =loc})
+ site=_at(sm,field)
+ col=m.place(ir.PLACE_FIELD,ir.Place{base=dst item=sm.einfo[field].r2 ty=result},site)
+ value=m.add(ir.Inst{op=ir.LOAD ty=result x=col loc=site})
+ m.finish(entry,ir.Term{kind=ir.RET =value loc=site})
+ mir2_snapshot.project(&m,&table,0,&layouts)
+
+// The index remains in its argument register until the unsigned check.
+// The field ordinal comes from the verified load, its offset from the ABI.
+Read.emit(sm *Sema,m const *ir.Mir,key uint,a *Asm) bool uses alloc:
+ if m.code.len!=5||m.blocks[0].term.value!=4||m.code[4].op!=ir.LOAD||m.code[4].x!=3: return false
+ if m.code[1].op!=ir.VIEW_ARG||m.code[2].op!=ir.PLACE_INDEX||m.code[3].op!=ir.PLACE_FIELD: return false
+ row=m.places[m.code[2].x]
+ col=m.places[m.code[3].x]
+ if row.root!=root||row.item!=0||row.base!=1||col.base!=2: return false
+ loc=m.code[2].loc
+ bare=false
+ if key>=256&&(trap_table.key(ir.TRAP_BOUNDS,loc.file,loc.line,&bare)!=key||bare): return false
+ record=sm.structs[sm.tys[ty].a]
+ if col.item>=record.f_n: return false
+ member=sm.sfields[record.f_s+col.item]
+ size=sm.ty_size(ty)
+ width=sm.ty_size(member.ty)
+ if size>0x7fff_ffff||!(width in 1,2,4,8)||member.off>size||width>size-member.off: return false
+ if scalar(member.ty)!=m.code[4].ty: return false
+ src=x64_rt_linux.arg_reg(false,root)
+ k=x64_rt_linux.arg_reg(false,1-root)
+ a.load(RCX,src,8,8)
+ a.cmp(k,RCX)
+ branch=a.jcc_rel32(CC_AE)
+ a.add_fix(FX_TRAP,branch,key)
+ scaled,shift=mirv2_x64_index.scale(a,k,RCX,size)
+ a.load(RAX,src,0,8)
+ if types.signed(m.code[4].ty): a.load_s_idx(RAX,RAX,scaled,shift,member.off as int,width)
+ else: a.load_idx(RAX,RAX,scaled,shift,member.off as int,width)
+ a.ret_()
+ !a.overflow
+
+pkg select(sm *Sema,fid uint,text str,fixes const []Fix) ?Body uses alloc mem:
+ if !(fixes.len in 1,2): return none
+ fix=fixes[0]
+ if fix.kind!=FX_TRAP||(fix.a&255)!=ir.TRAP_BOUNDS: return none
+ // Large local copies call the runtime after the check. The verified
+ // projection eliminates that copy and no other call.
+ if fixes.len==2:
+  if fixes[1].kind!=FX_RT||fixes[1].a!=RT_MEMMOVE||sm.fns[fid].body_n!=2: return none
+ read=_source(sm,fid) else: return none
+ use m=read.lower(sm) else: return none
+ use a=Asm{}
+ if !read.emit(sm,&m,fix.a,&a)||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ Body{=fid code=a.code.take() fixes=a.fixes.take()}
