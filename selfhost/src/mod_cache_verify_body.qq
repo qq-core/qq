@@ -306,7 +306,8 @@ pkg same(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool use
    // The scalar walk rejects every access to the receiver.
    if b.recv!=NO:
     returned=false
-    if !edit.fixed_int||edit.calls||!mod_cache_x64_proof.candidate(live,edit,&returned): return false
+    if !edit.fixed_int&&!edit.line_end: return false
+    if edit.calls||!mod_cache_x64_proof.candidate(live,edit,&returned): return false
   a.body_s=b.body_s
   a.line=b.line
   a.col=b.col

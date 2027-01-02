@@ -79,7 +79,7 @@ pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Or
 // and every executable position. Only the lowered mask can exclude its body.
 _unused(state const *mod_cache_reach.State) bool:
  id=state.parts.candidate
- if !state.parts.fixed_int||id==0||id>state.origin.functions: return false
+ if !state.parts.stable_int||id==0||id>state.origin.functions: return false
  state.origin.functions<=state.mask.fn_live.len&&!state.mask.fn_live[id-1]
 
 pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,

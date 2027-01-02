@@ -14,7 +14,7 @@ pkg struct Plan:
  reads Vec<mod_cache_scalar_edit.Read>
  dirty,key,saved str
  calls impact.Calls
- requested,equal,ready,mir,mir_image,fixed_int,isolated bool
+ requested,equal,ready,mir,mir_image,stable_int,isolated bool
  leaf Leaf
  proof,candidate uint
  raw Buf
@@ -44,7 +44,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  if live.fn_undo.len==0&&!equal: return
  target=0
  leaf=Leaf{}
- fixed_int=false
+ stable_int=false
  // A single equivalent string edit already matched all surrounding bytes.
  isolated=equal&&!arm&&live.fn_undo.len==1
  if edit=edits:
@@ -57,10 +57,11 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
    // their return facts just like other call-free scalar bodies.
    scalar=if arm: f.ret in tys.T_U64,tys.T_STR else: edit.scalar()||returned
    if scalar&&!edit.calls:
-    fixed_int=!arm&&edit.fixed_int
+    // A final integer can change width without moving any executable column.
+    stable_int=!arm&&(edit.fixed_int||edit.line_end)
     // Other scalar tokens already matched every byte outside the site.
     if !arm&&!edit.div_checks&&edit.sites.len==1:
-     isolated=if fixed_int: edit.isolated else: live.saved_src.len==sm.ctx.files[live.file].src.len
+     isolated=if edit.fixed_int: edit.isolated else: live.saved_src.len==sm.ctx.files[live.file].src.len
     leaf=Leaf{row.old.body_s,f.body_s,row.old.body_n}
  if !equal&&target==0&&mod_cache_x64_proof.comparison(live):
   target=live.fn_undo[0].fid+1
@@ -70,7 +71,7 @@ pkg mark(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits) uses alloc me
  if edit=edits:
   if arm: parts.reads.extend_slice(edit.reads[..])
  parts.candidate=target
- parts.fixed_int=fixed_int
+ parts.stable_int=stable_int
  parts.isolated=isolated
  parts.leaf=leaf
  parts.equal=equal

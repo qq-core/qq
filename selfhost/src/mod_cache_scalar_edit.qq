@@ -34,7 +34,7 @@ pkg struct Edits:
  widths query_cache.Counts
  literals,operators map.U64Map
  text TextSite
- local,spelling,calls,div_checks,fixed_int,isolated,arm_result bool
+ local,spelling,calls,div_checks,fixed_int,line_end,isolated,arm_result bool
 
 _pos(e Expr) uint: (e.line<<32)|e.col
 

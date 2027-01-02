@@ -68,7 +68,6 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
   if d.kind!=ast.DK_FN: return
   if blocked.len!=0&&(d.a>=blocked.len||(blocked[d.a]&~FIXED)!=0): return
   fd=pair.ctx.fndecls[d.a]
-  if resized&&fd.recv.len!=0: return
   if serve_inc.integer_body(&pair.ctx,fd,&t): kind=t.kind
   return
 
@@ -76,7 +75,7 @@ pkg Literal.accept(edits const *mod_cache_scalar_edit.Edits) bool:
  if !required: return true
  if kind==tok.TK_STR: return edits.text_row!=0&&edits.text.kind==ast.EK_STR
  if kind!=tok.TK_INT||edits.sites.len!=1||edits.sites[0].kind!=ast.EK_INT: return false
- if resized: !edits.fixed_int&&edits.changed_line!=0 else: edits.fixed_int
+ if resized: edits.line_end&&!edits.fixed_int&&edits.changed_line!=0 else: edits.fixed_int
 
 pkg Literal.checked(live *serve_inc.Live,edits const *mod_cache_scalar_edit.Edits) bool uses alloc mem io:
  if !required: return true

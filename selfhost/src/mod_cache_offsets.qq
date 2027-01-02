@@ -3,7 +3,7 @@ import ast.*
 import mod_cache_scalar_edit: Move,Moves
 
 struct Span: line,col,start,len,value uint,kind byte
-struct Site: literal,symbol Span,text uint
+struct Site: literal,symbol Span,text uint,line_end bool
 struct Splice:
  prefix,before_end,after_end uint
  first,last Site
@@ -168,7 +168,9 @@ Splice.capture(tokens const []tok.Tok,edited bool):
   if t.len==0||t.start+t.len<stop: continue
   if t.kind==tok.TK_STR: site.text=i+1
   x=_span(t)
-  if x.kind!=0: site.literal=x
+  if x.kind!=0:
+   site.literal=x
+   site.line_end=i+1<tokens.len&&tokens[i+1].kind==tok.TK_NL
   elif t.start+t.len==stop: site.symbol=x
  if edited: last=site
  else: first=site
@@ -216,7 +218,9 @@ Splice._scalar(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) boo
   if x.start!=y.start||x.col!=y.col||x.len+after_end!=y.len+before_end: return false
   if !_shift(old,fresh,&edits.moves,a.line,x.col+x.len,y.col+y.len): return false
   // The splice changed the width of just this token. Other lines keep their columns.
-  if !equal: edits.changed_line=a.line
+  if !equal:
+   edits.changed_line=a.line
+   edits.line_end=a.kind==EK_INT&&first.line_end&&last.line_end
   edits.spelling=literal&&equal
   return true
  false

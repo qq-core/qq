@@ -160,16 +160,18 @@ sum(s str) uint:
         require((trial.records() == seed) == earlier, "expected only the earlier field loop to keep its locations")
 
 
-def unused_method(trial):
-    source = """struct Left: n uint
+def unused_scalar(trial, method, errors):
+    name = "Right.adjust" if method else "adjust"
+    call = "core.Right{}.adjust(v)" if method else "core.adjust(v)"
+    source = f"""struct Left: n uint
 struct Right: n uint
 Left.adjust(x uint) uint: x
-Right.adjust(x uint) uint: x+4
+{name}(x uint) uint: x+4
 """
-    entry = """import core
-read(n uint) uint!bad(uint): fail bad(n)
-main() uint: core.Left{}.adjust(7)
-"""
+    entry = "import core\n"
+    if errors:
+        entry += "read(n uint) uint!bad(uint): fail bad(n)\n"
+    entry += "main() uint:\n v=7\n" + " v=v^3\n" * 512 + " core.Left{}.adjust(v)\n"
     change(trial.main, entry)
     change(trial.core, source)
     build(trial, 7)
@@ -177,9 +179,16 @@ main() uint: core.Left{}.adjust(7)
     require(len(seed) == 3, "missing checked records")
     change(trial.core, source.replace("x+4", "x+5"))
     build(trial, 7)
-    require(trial.records() == seed, "unused method replaced the checked graph")
-    change(trial.main, entry.replace("Left", "Right"))
-    build(trial, 12)
+    require(trial.records() == seed, "unused function replaced the checked graph")
+    image, = trial.cache.rglob("*.x64edit")
+    previous = image.read_bytes()
+    change(trial.core, source.replace("x+4", "x+13"))
+    build(trial, 7)
+    require(trial.records() == seed, "wider integer result replaced the checked graph")
+    require(image.stat().st_size == 96, "wider unused function duplicated the original image")
+    require(image.read_bytes() != previous, "wider integer kept the previous image reference")
+    change(trial.main, entry.replace("core.Left{}.adjust(v)", call))
+    build(trial, 20)
     change(trial.core, source)
     build(trial, 11)
 
@@ -435,7 +444,9 @@ def main():
         ("operator bounds", operator_bounds, ()),
         ("elif bounds", elif_bounds, ()),
         ("scalar", scalar, ()),
-        ("unused method", unused_method, ()),
+        ("unused method", unused_scalar, (True, True)),
+        ("unused method without errors", unused_scalar, (True, False)),
+        ("unused function", unused_scalar, (False, False)),
         ("decimal width", width, ()),
         ("integer result", integer_result, ()),
         ("string result", string_result, ()),
