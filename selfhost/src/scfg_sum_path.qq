@@ -64,7 +64,7 @@ pkg struct SumWalk:
  globals Vec<ScfgReturnGlobal>
  loc Vec<SumMask>
  cur ScfgFnSum
- has_calls,changed,in_defer bool
+ has_calls,changed,in_defer,in_postcondition bool
 
 pkg SumWalk.close() uses alloc:
  origins.close()

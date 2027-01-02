@@ -145,10 +145,11 @@ pkg generated_partial(
   break
  ScfgSpan{}
 
-pkg finish_close(w *SumWalk, f FnInfo) uses alloc mem:
+pkg finish_close(w *SumWalk) uses alloc mem:
  w.cur.close_p|=1; w.cur.mut_p|=1; w.cur.mut_self_fmask|=1<<63
  // The boxed pointer owns its storage. Only the payload can close a borrowed field.
  sm=w.sm
+ f=&sm.fns[w.fid]
  if f.recv>=sm.structs.len||sm.structs[f.recv].orig_mod!=f.module: return
  elem=safety_flags.box_payload(sm,f.recv)
  if elem==NO: return

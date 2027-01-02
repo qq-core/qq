@@ -160,10 +160,8 @@ _requirement_shape(sm const *Sema, eid uint) bool:
  _linear_body(sm,d.eb_s,d.eb_n,&budget)
 
 // Requirement exits count even though an unchecked build can skip the condition.
-pkg requirement_supported(w *SumWalk, eid uint) bool uses alloc:
- if _requirement_shape(w.sm,eid): return true
- _record_exit(w)
- false
+pkg requirement_exit(w *SumWalk,eid uint) uses alloc:
+ if !_requirement_shape(w.sm,eid): _record_exit(w)
 
 pkg record_guard_exit(w *SumWalk,before Closed,saved const *Vec<SumMask>,completed bool) uses alloc:
  scfg_sum_transfer.record_exit(w,completed)

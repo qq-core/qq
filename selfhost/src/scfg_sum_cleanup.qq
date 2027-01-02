@@ -205,7 +205,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
  if cut: w.exits=CloseExits{}
  use skipped=vec.new<DeferredExit>()
  for i..n:
-  if w.index.depth!=0&&w.closed.unreachable: break
+  if (cut||w.index.depth!=0)&&w.closed.unreachable: break
   sm=w.sm;sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind
   prior=w.closed
   is_t=res_ty!=NO&&res_ty!=T_VOID&&i+1==n
@@ -231,12 +231,19 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
    exit=exit_operand(st)
    truth ?bool=none
    if k==SK_GUARD:
-    _=expr_masks(w,st.a);truth=scfg_sum_counted.truth(w.sm,&w.index,st.a)
+    condition=sm.ctx.exprs[st.a]
+    truth=if cut&&condition.kind==EK_BOOL: condition.flag else: scfg_sum_counted.truth(sm,&w.index,st.a)
+    _=expr_masks(w,st.a)
     if truth??false: continue
    before=w.closed
-   if exit.value!=NO:
+   scan=exit.value!=NO||exit.returns&&w.sm.fns[w.fid].ens_n!=0
+   if scan:
     use saved=guard_locals(w,k==SK_GUARD)
-    if exit.returns {pm=payload_masks(w,exit.value,w.sm.fns[w.fid].ret);record_return(w,pm)} else {_=expr_masks(w,exit.value)}
+    if exit.returns:
+     pm=payload_masks(w,exit.value,w.sm.fns[w.fid].ret)
+     if exit.value!=NO&&!w.closed.unreachable: record_return(w,pm)
+     postconditions(w,pm)
+    else: _=expr_masks(w,exit.value)
     if k==SK_GUARD:
      completed=false
      if !w.in_defer&&w.defers.len!=0:
@@ -249,7 +256,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
      record_guard_exit(w,before,&saved,completed)
      if !cut: continue
    if cut&&k==SK_GUARD:
-    if exit.value==NO:
+    if !scan:
      if st.b in GK_BREAK,GK_CONT: record_transfer(w,st.b==GK_CONT)
      elif st.b in GK_RETURN,GK_FAIL: record_exit(w)
     if !(truth??true): w.closed=dead_close()
@@ -293,6 +300,9 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
     for j..ui.extra {lid=w.sm.tids[ui.var_id+j];scfg_nested.bind_mask(w,lid,m)}
   if !cut: close_branch(w,w.sm.ctx.stmts[sid],prior)
   elif return_flow.function_result_exits(w.sm,s+i,1) {w.closed=dead_close();break}
+ // A deferred body can also run at depth one, including on a failed return.
+ if w.depth==1&&!w.in_defer&&!w.closed.unreachable&&w.sm.fns[w.fid].ens_n!=0:
+  if cut||!return_flow.function_result_exits(w.sm,s,n): postconditions(w,last)
  w.depth--
  if w.defers.len>mark:
   _run_defers(w,mark,w.depth,conditional,&skipped)

@@ -56,6 +56,11 @@ impl Checker<'_> {
                 self.diags.items.truncate(mark);
                 while ctx.try_edits.last().is_some_and(|e| e.2 >= mark) { ctx.try_edits.pop(); }
             }
+            // Record the settled body even if an earlier diagnostic suppressed result checking.
+            let (fid, _, _, ens, body) = &self.fn_bodies[i];
+            if !ens.is_empty() && self.function_result_exits(arena, body) {
+                self.drops.implicit.postcondition_exits.insert(*fid);
+            }
         }
     }
 
@@ -126,16 +131,9 @@ impl Checker<'_> {
         if let Some(span) = ctx.empty_return && ret != self.types.void && ret != self.types.error && self.diags.items.len() == before {
             self.diags.error("E116", span, format!("missing return value of type '{}'", self.types.display(ret)));
         }
-        // A partial match may default to zero only if that will not fabricate an owner.
-        // A void tail must always transfer control instead of falling through.
-        if report && ret != self.types.void && ret != self.types.error && self.diags.items.len() == before
-            && !self.block_exits(arena, &body, tail_ty != self.types.void)
-            && (tail_ty == self.types.void || self.requires_value(ret, true) || self.zero_closes(ret, &mut Vec::new()))
-            && (ret_inferred || !self.function_result_exits(arena, &body))
-        {
-            self.missing_result(arena, fi, sig_span, &body, tail_ty != self.types.void);
+        if report && self.diags.items.len() == before {
+            self.check_result_paths(arena, fid, &body, tail_ty != self.types.void);
         }
-
         self.check_ens(arena, ctx, &ens, ret);
 
         (self.fn_bodies[bi].2, self.fn_bodies[bi].3, self.fn_bodies[bi].4) = (reqs, ens, body);

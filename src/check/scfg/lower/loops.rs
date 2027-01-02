@@ -1,15 +1,11 @@
 //! Loop guards, per-item invariants and cleanup edges.
 use super::*;
 
-impl<'a> Walker<'a> {
-    fn invariants(&mut self, invs: &[ExprId]) {
-        for &id in invs { self.condition(id); }
-    }
-
-    // Only use exact, nontrapping arithmetic to prune the already lowered range edge.
-    fn range_bound(&self, id: ExprId, depth: u8) -> Option<u64> {
-        if self.c.ty_of(id) != self.c.types.u64_ { return None; }
-        match (self.expr(id), self.c.expr_res.get(&id)) {
+impl Checked {
+    // Only use exact, nontrapping arithmetic for loop reachability.
+    pub(in super::super) fn range_bound(&self, id: ExprId, depth: u8) -> Option<u64> {
+        if self.ty_of(id) != self.types.u64_ { return None; }
+        match (self.program.arena.get_expr(id).0, self.expr_res.get(&id)) {
             (Expr::Int(n), _) | (Expr::Ident(_), Some(ExprRes::Const(n))) => Some(*n),
             (Expr::Binary { op, lhs, rhs }, _) if depth != 0
                 && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) => {
@@ -28,10 +24,18 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn empty_range(&self, sid: StmtId) -> bool {
-        let Stmt::ForRange { start, end, inclusive, .. } = *self.stmt_ref(sid).0 else { return false };
-        let (Some(lo), Some(hi)) = (self.range_bound(start, 8), self.range_bound(end, 8)) else { return false };
-        lo > hi || (lo == hi && !inclusive)
+    pub(in super::super) fn range_nonempty(&self, sid: StmtId) -> Option<bool> {
+        let Stmt::ForRange { start, end, inclusive, .. } = *self.program.arena.get_stmt(sid).0 else {
+            return None;
+        };
+        let (lo, hi) = (self.range_bound(start, 8)?, self.range_bound(end, 8)?);
+        Some(lo < hi || lo == hi && inclusive)
+    }
+}
+
+impl<'a> Walker<'a> {
+    fn invariants(&mut self, invs: &[ExprId]) {
+        for &id in invs { self.condition(id); }
     }
 
     pub(super) fn loop_stmt(
@@ -76,7 +80,7 @@ impl<'a> Walker<'a> {
         if let Loop::While(e, _) = kind {
             self.stmt_op(sid, cond.guard(e, body_bb, done));
         } else if !empty_iter {
-            let enter = if self.empty_range(sid) { done } else { body_bb };
+            let enter = if self.c.range_nonempty(sid) == Some(false) { done } else { body_bb };
             let mut edge = jump(enter, done).data(SC_NO, cond.place, SC_NO);
             if enter != done && invs.is_empty()
                 && let Stmt::ForRange { end, inclusive: false, .. } = *self.stmt_ref(sid).0

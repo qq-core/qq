@@ -158,7 +158,7 @@ def suites(c):
         ("test_scfg_pointer_identity", c.sh),
         ("test_scfg_projection_cleanup", c.sh),
         ("test_scfg_projection_warnings", c.pair),
-        ("test_scfg_propagation_exits", c.sh),
+        ("test_scfg_propagation_exits", c.pair),
         ("test_scfg_ptr_index_store", c.sh),
         ("test_scfg_rel", c.pair),
         ("test_scfg_retained_call_diagnostic", c.pair),

@@ -15,6 +15,22 @@ impl Checker<'_> {
             && self.operand_exits(arena, id, ExitContext::Coalesce)
     }
 
+    pub(super) fn check_result_paths(
+        &mut self, arena: &Arena, fid: FnId, body: &[StmtId], has_tail: bool,
+    ) {
+        let fi = fid.0 as usize;
+        let sig = &self.fns[fi];
+        let ret = sig.ret;
+        // A partial match may default to zero only if that will not fabricate an owner.
+        // A void tail must always transfer control instead of falling through.
+        let missing = ret != self.types.void && ret != self.types.error
+            && !self.block_exits(arena, body, has_tail)
+            && (!has_tail || self.requires_value(ret, true) || self.zero_closes(ret, &mut Vec::new()));
+        if missing && (sig.ret_inferred || !self.function_result_exits(arena, body)) {
+            self.missing_result(arena, fi, sig.span, body, has_tail);
+        }
+    }
+
     pub(super) fn function_result_exits(&self, arena: &Arena, body: &[StmtId]) -> bool {
         self.operand_block_exits(arena, body, ExitContext::FunctionResult)
     }

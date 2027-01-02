@@ -88,7 +88,15 @@ _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
   val=_expr_masks(w, ex.a); val.sa=0
   if (val.b & 2)!=0: val.p0f=1<<63
   return val
- if k in EK_TRY,EK_UNARY { val=_expr_masks(w,if k==EK_UNARY: ex.b else: ex.a); if k==EK_TRY { propagate_exit(w,eid,ex.a) }; return val }
+ if k==EK_UNARY: return _expr_masks(w,ex.b)
+ if k==EK_TRY:
+  optional=ei.rk==RK_OPT_TRY&&!sm.fns[w.fid].is_test
+  val=_expr_masks(w,ex.a)
+  continuing=w.closed
+  if optional: postconditions(w,SumMask{})
+  propagate_exit(w,eid,ex.a)
+  w.closed=continuing
+  return val
  if k==EK_CAST: return _payload_masks(w, ex.b, cast_payload_type(sm,ex.b,ei.ty))
  if k==EK_INDEX:
   val=_expr_masks(w, ex.a); _=_expr_masks(w, ex.b); val.sa=0
@@ -359,6 +367,26 @@ _stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
 pkg scan_match_payload(w *SumWalk, eid,ty uint) SumMask uses alloc: _payload_masks(w,eid,ty)
 pkg scan_match_body(w *SumWalk, start,n,ty uint) SumMask uses alloc: _stmts_scan(w,start,n,ty)
 
+// The clause can run, but an unchecked build can skip it.
+_contract(w *SumWalk,eid uint) uses alloc:
+ skipped=w.closed
+ w.depth++
+ _=_expr_masks(w,eid)
+ w.depth--
+ joined=common_closes(w,skipped)
+ w.closed=joined
+
+pkg postconditions(w *SumWalk,result SumMask) uses alloc:
+ f=w.sm.fns[w.fid]
+ // Diagnostic recovery can visit a return inside an already active postcondition.
+ if f.ens_n==0||w.closed.unreachable||w.in_postcondition: return
+ use saved=guard_locals(w,true)
+ if f.ret_lid<w.loc.len: w.loc[f.ret_lid]=result
+ w.in_postcondition=true
+ for i..f.ens_n: _contract(w,w.sm.ctx.ids[f.ens_s+i])
+ w.in_postcondition=false
+ for lid..saved.len {w.loc[lid]=saved[lid]}
+
 /// Build closed-world monotone interprocedural summaries for all functions and interfaces.
 build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
  nf=sm.fns.len; nim=sm.imethods.len
@@ -428,21 +456,23 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
    for pi..nloc:
     if pi<f.par_n { m=param_mask(&w,pi+1); w.loc.push(m) }
     else: w.loc.push(SumMask{})
+   closes=is_close_fn(f)
    scfg_drop_mut.effects(&w)
    for i..f.req_n:
     eid=sm.ctx.ids[f.req_s+i]
-    if requirement_supported(&w,eid): _=_expr_masks(&w,eid)
-    w.closed=common_closes(&w,Closed{})
+    requirement_exit(&w,eid)
+    _contract(&w,eid)
    tm=_stmts_scan(&w, f.body_s, f.body_n, f.ret)
-   if is_close_fn(f): scfg_drop_mut.finish_close(&w,f)
+   if closes: scfg_drop_mut.finish_close(&w)
    finish_closes(&w)
    if w.has_calls: has_calls[fid]=1
    if f.ret!=T_VOID && (is_view_ty(sm, f.ret) || is_owns_ty(sm, f.ret)): _returned(&w, tm)
    if w.cur.ret_b==1 && (w.cur.mut_p&1)!=0: detach_buffer(&w)
    if const_validation:
-    cell=(f.name in "set","replace","swap")&&safety_flags.is_cell_method(sm,fid,f.name)
+    name=sm.fns[fid].name
+    cell=(name in "set","replace","swap")&&safety_flags.is_cell_method(sm,fid,name)
     writes_receiver=((w.cur.mut_p|w.cur.scalar_mut)&1)!=0
-    shared=if cell&&f.name=="swap": 3 elif cell||(writes_receiver&&validate_const.sync_call(sm,fid,false)): 1 else: 0
+    shared=if cell&&name=="swap": 3 elif cell||(writes_receiver&&validate_const.sync_call(sm,fid,false)): 1 else: 0
     // Synchronized content writes leave the handle unchanged.
     w.cur.mut_p&=~shared
     w.cur.scalar_mut&=~shared

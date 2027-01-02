@@ -132,6 +132,9 @@ impl Walk<'_> {
             self.depth += 1;
             self.expr(filter);
             self.depth -= 1;
+            let truth = self.truth(filter);
+            if truth != Some(true) { self.close.transfer(true, &mut self.origins); }
+            self.close.current.unreachable |= truth == Some(false);
         }
         let out = self.stmts(body, result);
         self.locals.truncate(scope);
@@ -139,19 +142,27 @@ impl Walk<'_> {
     }
 
     fn if_masks(&mut self, parts: IfParts<'_>, result: Option<TyId>) -> Mask {
-        let m = self.expr(parts.cond);
-        let entry = self.close.current;
-        let mut out = self.scoped(parts.then_body, result, parts.cond_bind.clone(), m);
-        let mut common = self.close.current;
-        for (bind, condition, body) in parts.elifs {
+        let first = (parts.cond_bind, parts.cond, parts.then_body);
+        let rest = parts.elifs.iter().map(|(bind, id, body)| (bind, *id, body.as_slice()));
+        let mut out = EMPTY;
+        let mut common = None;
+        for (bind, condition, body) in std::iter::once(first).chain(rest) {
+            let m = self.expr(condition);
+            let truth = if bind.is_none() { self.counted_truth(condition) } else { None };
+            if truth == Some(false) { continue; }
+            let entry = self.close.current;
+            let value = self.scoped(body, result, bind.clone(), m);
+            out = join(out, value, &mut self.origins);
+            let edge = self.close.current;
+            let joined = common.map_or(edge, |prior| edge.intersect(prior, &mut self.origins));
+            if truth == Some(true) { self.close.current = joined; return out; }
+            common = Some(joined);
             self.close.current = entry;
-            let m = self.expr(*condition);
-            out = join(out, self.scoped(body, result, bind.clone(), m), &mut self.origins);
-            common = common.intersect(self.close.current, &mut self.origins);
         }
-        self.close.current = entry;
         let other = self.stmts(parts.else_body, result);
-        self.close.current = common.intersect(self.close.current, &mut self.origins);
+        if let Some(edge) = common {
+            self.close.current = edge.intersect(self.close.current, &mut self.origins);
+        }
         join(out, other, &mut self.origins)
     }
 
@@ -242,8 +253,8 @@ impl Walk<'_> {
                 }
                 if bits | n.1 == 0 && n.5 == NONE && n.6 == NONE && n.7 == NONE { base } else { join(base, n, &mut self.origins) }
             }
-            Expr::Binary { lhs, rhs, op } => self.binary_masks(lhs, rhs, matches!(op, crate::ast::BinOp::LogAnd | crate::ast::BinOp::LogOr)),
-            Expr::Coalesce { lhs, rhs } => self.binary_masks(lhs, rhs, true),
+            Expr::Binary { lhs, rhs, op } => self.binary_masks(lhs, rhs, Some(op)),
+            Expr::Coalesce { lhs, rhs } => self.binary_masks(lhs, rhs, None),
             Expr::ArrayLit(ref vals) => {
                 let elem = match self.c.types.get(self.c.ty_of(id)) { Ty::Array { inner, .. } | Ty::Slice { inner, .. } => Some(*inner), _ => None };
                 vals.iter().copied().fold(EMPTY, |m, v| join(m, self.payload(v, elem), &mut self.origins))
@@ -292,9 +303,10 @@ impl Walk<'_> {
         self.depth += 1;
         let mut last = EMPTY;
         for (i, sid) in body.iter().copied().enumerate() {
+            if self.close.current.unreachable { break; }
+            if self.depth == 1 { self.locals.body_scope = self.locals.len(); }
             let st = c.program.arena.get_stmt(sid).0;
             let is_tail = result.is_some() && i + 1 == body.len();
-            let before = self.close.current;
             last = match *st {
                 Stmt::Expr(e) if is_tail => self.payload(e, result),
                 Stmt::Expr(e) => self.statement_expr(e, &body[i + 1..]),
@@ -330,14 +342,14 @@ impl Walk<'_> {
                     }
                     EMPTY
                 }
-                Stmt::Return(Some(e)) => {
-                    let m = self.payload(e, Some(self.sig.ret));
-                    self.returned(m);
-                    EMPTY
-                }
+                Stmt::Return(value) => { self.successful_return(value); EMPTY }
                 Stmt::Fail(_) => { self.failure_payload(sid); EMPTY }
                 Stmt::Guard { cond, ref action } => { self.guard(sid, cond, action); EMPTY }
-                Stmt::Return(None) | Stmt::Break | Stmt::Continue => EMPTY,
+                Stmt::Break | Stmt::Continue => {
+                    self.close.transfer(matches!(st, Stmt::Continue), &mut self.origins);
+                    self.close.current.unreachable = true;
+                    EMPTY
+                }
                 Stmt::If {
                     ref cond_bind, cond, ref then_body, ref elifs, ref else_body,
                 } => {
@@ -345,20 +357,30 @@ impl Walk<'_> {
                 }
                 Stmt::While { ref bind, cond, ref body, .. } => {
                     let cond_value = self.expr(cond);
-                    let _ = self.scoped(body, None, bind.clone(), cond_value);
+                    let truth = self.truth(cond);
+                    self.loop_body(truth, truth == Some(true), |w| {
+                        w.scoped(body, None, bind.clone(), cond_value);
+                    });
                     EMPTY
                 }
                 Stmt::ForRange { ref var, start, end, ref body, filter, .. } => {
                     let _ = self.expr(start);
                     let _ = self.expr(end);
-                    let _ = self.scoped_with_filter(body, None, Some(var.clone()), EMPTY, filter);
+                    self.range_body(sid, |w| {
+                        w.scoped_with_filter(body, None, Some(var.clone()), EMPTY, filter);
+                    });
                     EMPTY
                 }
                 Stmt::ForIter { iter, ref body, ref var, ref idx_var, filter, .. } => {
                     let _ = self.expr(iter);
-                    if !matches!(c.types.get(c.ty_of(iter)), Ty::Array { len: 0, .. }) {
-                        let _ = self.scoped_with_filter(body, None, idx_var.iter().chain(Some(var)).cloned(), EMPTY, filter);
-                    }
+                    let enters = match c.types.get(c.ty_of(iter)) {
+                        Ty::Array { len, .. } => Some(*len != 0),
+                        _ => None,
+                    };
+                    self.loop_body(enters, false, |w| {
+                        let names = idx_var.iter().chain(Some(var)).cloned();
+                        w.scoped_with_filter(body, None, names, EMPTY, filter);
+                    });
                     EMPTY
                 }
                 Stmt::Match { scrut, ref arms } => {
@@ -385,12 +407,12 @@ impl Walk<'_> {
                     EMPTY
                 }
             };
-            match st {
-                Stmt::Return(_) | Stmt::Fail(_) => self.close.exit(&mut self.origins),
-                Stmt::While { .. } | Stmt::ForIter { .. } | Stmt::ForRange { .. } => self.close.current = before.intersect(self.close.current, &mut self.origins),
-                _ => {}
+            if matches!(st, Stmt::Return(_) | Stmt::Fail(_)) {
+                self.close.exit(&mut self.origins);
+                self.close.current.unreachable = true;
             }
         }
+        if self.depth == 1 && !self.close.current.unreachable { self.postconditions(last, true); }
         self.depth -= 1;
         self.locals.truncate(scope);
         last

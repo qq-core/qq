@@ -4,6 +4,7 @@ use crate::ast::{Arena, CatchArm};
 use super::super::summary::{ClosePath, MUST_CLOSE};
 use crate::types::FnId;
 
+mod counted;
 pub(super) mod stability;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +12,7 @@ pub(super) struct Closed {
     low: u64, high: Sources,
     // Direct closes can be undone by replacing the same owner before exit.
     pending: u64, pending_high: Sources,
+    pub(super) unreachable: bool,
 }
 
 impl Closed {
@@ -24,7 +26,10 @@ impl Closed {
     }
 
     pub(super) fn intersect(self, other: Self, origins: &mut Origins) -> Self {
+        if self.unreachable { return other; }
+        if other.unreachable { return self; }
         Self {
+            unreachable: false,
             low: self.low & other.low, high: origins.intersect(self.high, other.high),
             pending: self.pending | other.pending, pending_high: origins.join(self.pending_high, other.pending_high),
         }
@@ -35,10 +40,31 @@ impl Closed {
 pub(super) struct Flow {
     pub current: Closed,
     exits: Option<Closed>,
+    transfers: Transfers,
+    indices: counted::Indices,
+    in_postcondition: bool,
     param0_stable: Option<bool>,
 }
 
+struct Transfers {
+    breaks: Closed,
+    continues: Closed,
+}
+
+impl Default for Transfers {
+    fn default() -> Self {
+        let dead = Closed { unreachable: true, ..Closed::default() };
+        Self { breaks: dead, continues: dead }
+    }
+}
+
 impl Flow {
+    pub(super) fn transfer(&mut self, continuing: bool, origins: &mut Origins) {
+        let t = &mut self.transfers;
+        let edge = if continuing { &mut t.continues } else { &mut t.breaks };
+        *edge = edge.intersect(self.current, origins);
+    }
+
     fn at_exit(&self, origins: &mut Origins) -> Closed {
         match self.exits {
             Some(prior) => prior.intersect(self.current, origins),
@@ -70,26 +96,50 @@ impl Walk<'_> {
         }
     }
 
+    // Break leaves this loop. A continue can reach exhaustion except in a literal infinite loop.
+    pub(super) fn loop_body(&mut self, enters: Option<bool>, infinite: bool, visit: impl FnOnce(&mut Self)) {
+        if enters == Some(false) { return; }
+        let entry = self.close.current;
+        let outer = std::mem::take(&mut self.close.transfers);
+        visit(self);
+        let edges = std::mem::replace(&mut self.close.transfers, outer);
+        let mut normal = edges.breaks;
+        if !infinite {
+            let next = edges.continues.intersect(self.close.current, &mut self.origins);
+            normal = normal.intersect(next, &mut self.origins);
+        }
+        if enters.is_none() { normal = normal.intersect(entry, &mut self.origins); }
+        self.close.current = normal;
+    }
+
+    pub(super) fn truth(&self, id: ExprId) -> Option<bool> {
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::Bool(value) => Some(*value),
+            _ => self.counted_truth(id),
+        }
+    }
+
     pub(super) fn guard(&mut self, sid: StmtId, cond: ExprId, action: &GuardAction) {
         self.expr(cond);
+        let truth = self.truth(cond);
+        if truth == Some(true) { return; }
         let (value, returns) = match *action {
             GuardAction::Fail(_) => (self.c.program.arena.fail_payloads.get(&sid).copied(), false),
             GuardAction::Return(value) => (value, true),
-            GuardAction::Break | GuardAction::Continue => return,
+            GuardAction::Break | GuardAction::Continue => {
+                self.close.transfer(matches!(action, GuardAction::Continue), &mut self.origins);
+                self.close.current.unreachable |= truth == Some(false);
+                return;
+            }
         };
         let continuing = self.close.current;
         // Keep effects from the exit without changing the surviving branch's bindings.
         let locals = value.map(|_| self.locals.snapshot());
-        if let Some(value) = value {
-            if returns {
-                let result = self.payload(value, Some(self.sig.ret));
-                self.returned(result);
-            } else {
-                self.expr(value);
-            }
-        }
+        if returns { self.successful_return(value); }
+        else if let Some(value) = value { self.expr(value); }
         self.close.exit(&mut self.origins);
         self.close.current = continuing;
+        self.close.current.unreachable |= truth == Some(false);
         if let Some(locals) = locals { self.locals.restore(locals); }
     }
 
@@ -105,7 +155,7 @@ impl Walk<'_> {
             if slots.next().is_some() || slot as usize > self.sig.params.len() || self.store_path(base, slot) != 0 { return false; }
         }
         let low = source.0 & !(1 << 63);
-        let effect = Closed { low, high: source.5, pending: low, pending_high: source.5 };
+        let effect = Closed { low, high: source.5, pending: low, pending_high: source.5, unreachable: false };
         self.close.current.accumulate(effect, &mut self.origins);
         true
     }
@@ -332,30 +382,78 @@ fn requirement_shape(c: &Checked, id: ExprId) -> bool {
 }
 
 impl Walk<'_> {
+    // An unchecked build can skip the clause. Its blocks are nested scopes.
+    fn contract(&mut self, id: ExprId) {
+        let skipped = self.close.current;
+        self.depth += 1;
+        self.expr(id);
+        self.depth -= 1;
+        self.close.current = skipped.intersect(self.close.current, &mut self.origins);
+    }
+
     pub(super) fn requirements(&mut self) {
         let Some((fid, _, requirements, _, _)) = self.c.fn_bodies.get(self.fid as usize) else { return };
         if *fid != self.sig.id { return; }
+        self.locals.body_scope = self.locals.len();
         for &req in requirements {
-            // An unchecked build can reach the body without running the requirement.
-            if requirement_shape(self.c, req) { self.expr(req); }
-            else { self.close.exit(&mut self.origins); }
-            self.close.current = self.close.current.intersect(Closed::default(), &mut self.origins);
+            if !requirement_shape(self.c, req) { self.close.exit(&mut self.origins); }
+            self.contract(req);
         }
+    }
+
+    pub(super) fn successful_return(&mut self, value: Option<ExprId>) {
+        let result = if let Some(id) = value {
+            let result = self.payload(id, Some(self.sig.ret));
+            if self.close.current.unreachable { return; }
+            self.returned(result);
+            result
+        } else { EMPTY };
+        self.postconditions(result, false);
+    }
+
+    pub(super) fn postconditions(&mut self, result: Mask, tail: bool) {
+        let Some((fid, _, _, ensures, _)) = self.c.fn_bodies.get(self.fid as usize) else { return };
+        if *fid != self.sig.id || ensures.is_empty() || self.close.current.unreachable { return; }
+        // Diagnostic recovery can visit a return inside an already active postcondition.
+        if self.close.in_postcondition { return; }
+        if tail && self.c.drops.implicit.postcondition_exits.contains(fid) { return; }
+        if tail { self.locals.body_scope = self.locals.len(); }
+        // A result binding can reuse a nested loop index slot.
+        let indices = std::mem::take(&mut self.close.indices);
+        let saved = self.locals.postcondition_scope();
+        if self.sig.ret != self.c.types.void { self.locals.push(("ret".into(), result, false)); }
+        self.close.in_postcondition = true;
+        for &id in ensures { self.contract(id); }
+        self.close.in_postcondition = false;
+        self.close.indices = indices;
+        self.locals.restore(saved);
     }
 
     pub(super) fn try_operand(&mut self, id: ExprId, inner: ExprId) -> Mask {
         let value = self.expr(inner);
-        if self.c.expr_err.contains_key(&inner) || matches!(self.c.expr_res.get(&id), Some(ExprRes::OptTry)) {
+        let optional = matches!(self.c.expr_res.get(&id), Some(ExprRes::OptTry));
+        if optional || self.c.expr_err.contains_key(&inner) {
+            // Optional propagation returns none successfully. A test raises the none tag instead.
+            let continuing = self.close.current;
+            if optional && !self.sig.is_test { self.postconditions(EMPTY, false); }
             self.close.exit(&mut self.origins);
+            self.close.current = continuing;
         }
         value
     }
 
-    pub(super) fn binary_masks(&mut self, lhs: ExprId, rhs: ExprId, optional_rhs: bool) -> Mask {
+    pub(super) fn binary_masks(&mut self, lhs: ExprId, rhs: ExprId, op: Option<crate::ast::BinOp>) -> Mask {
+        use crate::ast::BinOp;
         let left = self.expr(lhs);
+        let run = match op {
+            None => None,
+            Some(op @ (BinOp::LogAnd | BinOp::LogOr)) => self.counted_truth(lhs).map(|v| v == (op == BinOp::LogAnd)),
+            _ => Some(true),
+        };
+        if run == Some(false) { return left; }
         let skipped = self.close.current;
         let right = self.expr(rhs);
-        if optional_rhs { self.close.current = skipped.intersect(self.close.current, &mut self.origins); }
+        if run.is_none() { self.close.current = skipped.intersect(self.close.current, &mut self.origins); }
         join(left, right, &mut self.origins)
     }
 

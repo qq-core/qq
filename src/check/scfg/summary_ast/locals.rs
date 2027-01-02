@@ -6,11 +6,13 @@ enum Value { Inline(Mask), Retained(usize) }
 
 #[derive(Default)]
 pub(super) struct Locals {
+    pub body_scope: usize,
     visible: Vec<(String, Value, bool)>,
     retained: Vec<Mask>,
 }
 
 pub(super) struct Saved {
+    nested: Vec<(String, Value, bool)>,
     visible: Vec<Mask>,
     retained: Vec<Mask>,
 }
@@ -65,11 +67,20 @@ impl Locals {
     pub(super) fn captured_mut(&mut self, binding: usize) -> &mut Mask { &mut self.retained[binding] }
 
     pub(super) fn snapshot(&self) -> Saved {
-        Saved { visible: (0..self.visible.len()).map(|id| self.mask(id)).collect(), retained: self.retained.clone() }
+        let visible = (0..self.visible.len()).map(|id| self.mask(id)).collect();
+        Saved { nested: Vec::new(), visible, retained: self.retained.clone() }
+    }
+
+    // A postcondition sees function locals, even on a return from a nested block.
+    pub(super) fn postcondition_scope(&mut self) -> Saved {
+        let nested = self.visible.split_off(self.body_scope);
+        Saved { nested, ..self.snapshot() }
     }
 
     pub(super) fn restore(&mut self, saved: Saved) {
+        self.visible.truncate(saved.visible.len());
         self.retained[..saved.retained.len()].copy_from_slice(&saved.retained);
         for (id, mask) in saved.visible.into_iter().enumerate() { *self.mask_mut(id) = mask; }
+        self.visible.extend(saved.nested);
     }
 }

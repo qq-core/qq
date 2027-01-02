@@ -120,6 +120,8 @@ pub(crate) enum FieldUse { Copy, Receiver }
 #[derive(Default)]
 pub(crate) struct Plans {
     pub owners: Vec<Owner>,
+    // Skip the implicit postcondition before cleanup when every result exits explicitly.
+    pub(super) postcondition_exits: super::fx::FxSet<FnId>,
     pub(super) catch_types: FxMap<Arm, TyId>,
     pub(super) discarded: FxMap<ExprId, Vec<(Option<usize>, FnId)>>,
     pub temps: FxMap<ExprId, (FnId, Temp)>,
@@ -428,6 +430,7 @@ impl Checker<'_> {
             let sum = self.compute_summaries(arena);
             let plans = &mut self.drops.implicit;
             *plans = Plans {
+                postcondition_exits: std::mem::take(&mut plans.postcondition_exits),
                 catch_types: std::mem::take(&mut plans.catch_types),
                 discarded: std::mem::take(&mut plans.discarded),
                 temps: global_temps,
