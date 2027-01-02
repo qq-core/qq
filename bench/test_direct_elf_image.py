@@ -10,15 +10,10 @@ import subprocess
 import sys
 import tempfile
 
-from direct_host import direct_runner, require_output, strace_can_trace, verified_artifact
+from direct_host import LOADERS, direct_runner, require_output, strace_can_trace, verified_artifact
 from validate_bins import _objdump_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
-LOADERS = {
-    "x86_64-linux": "/lib64/ld-linux-x86-64.so.2",
-    "aarch64-linux": "/lib/ld-linux-aarch64.so.1",
-    "riscv64-linux": "/lib/ld-linux-riscv64-lp64d.so.1",
-}
 TARGETS = tuple(LOADERS)
 VERSION_LIBRARY = "libqq_elf_versions.so.1"
 SYSTEM_CLIENT = r'''extern struct ssl_method_st

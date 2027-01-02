@@ -1,10 +1,85 @@
 """Exercise the same stderr and status rules in the direct tracker and the runtime matrix."""
 from functools import partial
+import json
 import os
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from tools import direct_burndown as tracker
+from bench import direct_host as package_host
+from direct_host import LOADERS, OutputMismatch, missing_loader
+
+
+LOADER = "qemu-aarch64: Could not open '/lib/ld-linux-aarch64.so.1': No such file or directory"
+
+
+def driver_checks(work, target, runner):
+    source = work / "driver.qq"
+    source.write_text('test "one": assert(true)\ntest "two": assert(true)\n', encoding="utf-8")
+    path = Path(os.path.relpath(source, tracker.ROOT)).as_posix()
+    line = LOADER + "\n"
+    for stderr, status, matched in ((line * 2, 255, True), (line, 255, False), (line * 2, 7, False),
+                                    (line * 2 + "extra", 255, False), (line + line.upper(), 255, False)):
+        cases = [dict(file=path, name=name, ok=False, detail=f"exit={code}")
+                 for name, code in (("one", 255), ("two", status))]
+        payload = dict(target=target, release=True, backend_verified=True, verified_drivers=1,
+                       total=2, passed=0, failed=2, cases=cases)
+        response = CompletedProcess([], 1, json.dumps(payload).encode(), stderr.encode())
+        report = tracker.Report("qq", work, {target: runner})
+        with patch.object(tracker.subprocess, "run", return_value=response) as run:
+            tracker.run_tests(report, target, "tests", [source], {})
+            run.assert_called_once()
+        expected = [("missing loader", LOADER) if matched else ("test failure", c["detail"]) for c in cases]
+        if [(g["cluster"], g["detail"]) for g in report.gaps] != expected:
+            raise AssertionError(report.gaps)
+
+
+def loader_checks(work):
+    target = "aarch64-linux"
+    runner = tracker.direct_qemu.QemuRunner(str(work / "loader" / "qemu-aarch64"))
+    runner.missing.parent.mkdir()
+    line = LOADER + "\n"
+    exact = OutputMismatch("guest", 255, b"", line.encode())
+
+    def classify(error, arch=target, command=runner):
+        return tracker.runtime_failure(error, "guest.qq", target=arch, runner=command)
+
+    # A guest with the same output and status is still a program failure.
+    if classify(exact) != "output/guest" or missing_loader(target, runner, line):
+        raise AssertionError("no ELF evidence")
+    runner.missing.write_bytes(LOADERS["riscv64-linux"].encode())
+    if classify(exact) != "output/guest" or missing_loader(target, runner, line):
+        raise AssertionError("wrong ELF interpreter")
+    runner.missing.write_bytes(LOADERS[target].encode())
+    if classify(exact) != "missing loader":
+        raise AssertionError("missing interpreter")
+    driver_checks(work, target, runner)
+    for detect in (missing_loader, package_host.missing_loader):
+        if not detect(target, runner, line, status=255) or detect(target, tuple(runner), line, status=255):
+            raise AssertionError(detect.__module__)
+    for status, out, err in ((7, "", line), (255, line, ""), (255, "text", line), (255, "", " " + line),
+                             (255, "", line.replace("aarch64.so", "demo.so")), (255, "", line + "\n")):
+        if classify(OutputMismatch("guest", status, out, err)) != "output/guest":
+            raise AssertionError((status, out, err))
+    if classify(exact, command=tuple(runner)) != "output/guest":
+        raise AssertionError("runner name alone")
+    if classify(exact, command=()) != "output/guest" or classify(exact, "riscv64-linux") != "output/guest":
+        raise AssertionError("wrong runner")
+
+    # An implicit target gives no evidence of the requested interpreter.
+    profiles = (("default", ()), ("release", ("--release",)), ("explicit", ("-t", target)))
+    case = tracker.matrix.Case("implicit", "runtime", "run", "pass", "main(): return", profiles=profiles)
+    steps = [CompletedProcess([], 0, "", ""), CompletedProcess([], 255, "", line)]
+    with patch("safety_matrix_eval._run_cmd", side_effect=steps * len(profiles)):
+        result = tracker.matrix.eval_run("qq", case, "implicit.qq", str(work), {}, runner_override=runner)
+    if result.summary != "default:rc=255, release:rc=255, explicit:loader":
+        raise AssertionError(result)
 
 
 def protocol():
+    with TemporaryDirectory() as tmp:
+        loader_checks(Path(tmp))
     parse = tracker.matrix._parse_trap
     trace = "qq trap 0x01 (assert)\r\n" + "  in f (demo (test).qq:3)\r\n" * 64 + "  ... (stack truncated)\r\n"
     if tracker.matrix._parse_trap(trace) != 1 or tracker.matrix._parse_trap(trace + "example\n") is not None:
@@ -100,14 +175,18 @@ def smoke(qq, work, source, target):
     short_hex = loud + ' eputs("qq trap 0x5")\n exit(1)\n'
     raw = loud + ' puts("\\x80")\n eputs("\\xff")\n assert(false)\n'
     trailing = loud + ' eputs("qq trap 0x05 (bounds) at demo.qq:1 trailing")\n exit(1)\n'
-    loader = "qemu-aarch64: Could not open '/lib/ld-linux.so': No such file or directory"
-    example = loud + f' eputs("{loader}")\n exit(7)\n'
+    example = f'main() uses io:\n eputs("{LOADER}")\n exit(255)\n'
+    source.write_text(f'test "loader":\n puts("{LOADER}")\n exit(7)\n', encoding="utf-8")
+    driver = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
+    tracker.run_tests(driver, target, "tests", [source], child)
+    if driver.result()["clusters"] != {"test failure": 1}:
+        raise AssertionError(driver.result())
     oracle = partial(tracker.direct_programs.exercise, source, target)
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
-    for text in (code, missing, wrong_exit, quoted, short_hex, carriage):
+    for text in (code, missing, wrong_exit, quoted, short_hex, carriage, example):
         source.write_text(text, encoding="utf-8")
         tracker.run_binary(programs, target, "program", str(source), oracle, child)
-    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 5}:
+    if programs.result()["clusters"] != {"trap/0x01": 1, "output/entry": 6}:
         raise AssertionError(programs.result())
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     fixtures = (

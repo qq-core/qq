@@ -2,35 +2,47 @@
 from collections import Counter
 import json
 from pathlib import Path
-import re
 import subprocess
 
-from direct_host import OutputMismatch, unique_fields
+from direct_host import OutputMismatch, missing_loader, unique_fields
+from mir_driver import json_path
 from safety_matrix_eval import _parse_trap
-
-LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
 
 def runtime_diagnostic(stderr, default, *, status=None, framed=False):
-    # Verified test drivers report a failed case without its individual exit code.
-    if LOADER.fullmatch(stderr.strip()):
-        return "missing loader"
     if (trap := _parse_trap(stderr, profile="direct", status=status, framed=framed)) is not None:
         return f"trap/0x{trap:02x}"
     return default
 
 
-def runtime_failure(error, source, *, framed=False):
+def runtime_failure(error, source, *, framed=False, target=None, runner=()):
     if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
         return "timeout"
     default = "output/" + Path(source).stem
     if isinstance(error, OutputMismatch) and error.status:
+        if missing_loader(target, runner, error.stderr, status=error.status, has_stdout=error.has_stdout):
+            return "missing loader"
         return runtime_diagnostic(error.stderr, default, status=error.status, framed=framed)
     return default
 
 
 def excerpt(text, half=400):
     return text if len(text) <= 2 * half else text[:half - 5] + "\n...\n" + text[-half:]
+
+
+def driver_loader(target, runner, stderr, cases):
+    # The same verified image runs once per case. Older drivers give only a
+    # shared diagnostic, which the tracker checks again on isolated replays.
+    if not stderr.startswith("qemu-") or any(c["ok"] or c.get("skipped") for c in cases):
+        return ""
+    if any(c.get("detail") for c in cases):
+        if not all(c.get("detail") == "exit=255" for c in cases):
+            return ""
+        line = stderr.partition("\n")[0] + "\n"
+        if len(stderr) != len(line) * len(cases) or stderr.count(line) != len(cases):
+            return ""
+        stderr = line
+    return stderr.rstrip("\n") if missing_loader(target, runner, stderr) else ""
 
 
 class Report:
@@ -59,6 +71,11 @@ class Report:
             self.gaps.append(gap)
         else:
             counts["passed"] += 1
+
+    def driver_results(self, p, path, target, stderr):
+        cases, verified, entry = parse_tests(p, path, target, self.release)
+        loader = driver_loader(target, self.targets[target], stderr, cases) if verified else ""
+        return cases, verified, entry, loader
 
     def driver_error(self, target, suite, label, expected, detail, cluster):
         for name in expected.elements() if expected else [""]:
@@ -106,9 +123,10 @@ def parse_tests(p, path, target, release):
             or data.get("backend_verified", False) is not bool(drivers)):
         raise ValueError("missing or inconsistent test driver verification")
     # Child output shares the compiler's stderr and can contain example diagnostics.
+    filename = json_path(path)
     cases = data.get("cases", [])
     if not isinstance(cases, list) or not all(
-            isinstance(row, dict) and row.get("file") == path and isinstance(row.get("name"), str)
+            isinstance(row, dict) and row.get("file") == filename and isinstance(row.get("name"), str)
             and isinstance(row.get("ok"), bool) and not (row["ok"] and row.get("skipped"))
             and isinstance(row.get("skipped", False), bool) and isinstance(row.get("detail", ""), str)
             for row in cases):

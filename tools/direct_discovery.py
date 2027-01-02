@@ -17,6 +17,43 @@ from mir_driver import declared_tests
 _ENTRY_NAME = attrgetter("name")
 
 
+class Filters:
+    """Track all requested inputs, including several terms that select the same source."""
+
+    def __init__(self, root, sdk, terms):
+        self.unmatched = set(terms or ())
+        self.paths = {}
+        self.fragments = []
+        folders = (root / "tests", root / "std", root / "selfhost", root / "bench/apps")
+        if not root.is_relative_to(sdk):
+            folders += (sdk,)
+        for term in self.unmatched:
+            if not term:
+                raise ValueError("empty filter")
+            item = Path(term)
+            path = Path(os.path.abspath(root / item))
+            # A file copied from a report must not match a nested fixture with the same suffix.
+            reported = item.is_absolute() or ".." in item.parts or any(path.is_relative_to(f) for f in folders)
+            if reported and normcase(path.name).endswith(".qq"):
+                self.paths.setdefault(path, []).append(term)
+            else:
+                self.fragments.append(term)
+
+    def select(self, name, path=None, *, require_tests=False):
+        if not self.paths and not self.fragments:
+            return not require_tests or bool(declared_tests(path))
+        files = self.paths.get(path, ())
+        parts = self.fragments and [term for term in self.fragments if term in name]
+        if not (files or parts) or (require_tests and not declared_tests(path)):
+            return False
+        self.unmatched.difference_update(files, parts)
+        return True
+
+    def check(self):
+        if self.unmatched:
+            raise ValueError("no matching cases for " + ", ".join(map(repr, sorted(self.unmatched))))
+
+
 def _walk(folder):
     pending = [folder]
     while pending:
@@ -94,7 +131,12 @@ def _query(compiler, child, command, *args):
     if p.returncode and not (command == "sym" and p.returncode == 1 and not p.stderr):
         detail = (p.stderr or p.stdout).decode(errors="replace")
         raise ValueError(f"{command} exited {p.returncode}: {detail}")
-    data = json.loads(p.stdout, object_pairs_hook=unique_fields)
+    raw = p.stdout
+    if rb"\u00" in raw and os.name == "posix":
+        # sym and sigs emit UTF-8 literally and escape invalid bytes. Recover those bytes
+        # before JSON decoding so we reopen the defining file. Skip escaped backslashes.
+        raw = re.sub(rb"\\\\|\\u00([89a-f][0-9a-f])", lambda m: rb"\udc" + m[1] if m[1] else m[0], raw)
+    data = json.loads(raw, object_pairs_hook=unique_fields)
     if p.returncode:
         if data == {"ok": False, "err": "not found", "query": "main"} and data["ok"] is False:
             return []
@@ -102,6 +144,10 @@ def _query(compiler, child, command, *args):
     if not data:
         raise ValueError(f"empty {command} response")
     return data
+
+
+def _source_path(text):
+    return Path(os.fsdecode(text.encode("utf-8", "surrogateescape")))
 
 
 def has_main(compiler, source, child):
@@ -117,7 +163,7 @@ def has_main(compiler, source, child):
             raise ValueError("invalid main symbol")
         if kind != "fn":
             continue
-        path = Path(match["file"])
+        path = _source_path(match["file"])
         if path.is_relative_to("std"):
             path = Path(child["QQ_STD"]) / path.relative_to("std")
         # Local package paths can contain .. while sigs reports the resolved path.
@@ -138,7 +184,7 @@ def has_main(compiler, source, child):
             if (type(fn["line"]) is not int or not isinstance(params, list)
                     or not all(isinstance(p, str) and p for p in params)):
                 raise ValueError("invalid entry signature")
-            locations[Path(module["file"]), fn["line"]] -= 1
+            locations[_source_path(module["file"]), fn["line"]] -= 1
             if not params:
                 entry = True
     if any(locations.values()):

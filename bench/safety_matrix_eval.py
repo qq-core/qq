@@ -12,10 +12,10 @@ from typing import Optional
 
 if __package__:
     from .cases import Case, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from .direct_host import direct_runner, verified_artifact
+    from .direct_host import direct_runner, missing_loader, verified_artifact
 else:
     from cases import Case, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from direct_host import direct_runner, verified_artifact
+    from direct_host import direct_runner, missing_loader, verified_artifact
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -244,7 +244,8 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 details.append("[interp] run timeout")
                 continue
         else:
-            profile = flags[1] if flags[:2] in (("-t", "native"), ("-t", "wasm32-wasi")) else "direct"
+            target = flags[1] if len(flags) > 1 and flags[0] == "-t" else ""
+            profile = target if target in ("native", "wasm32-wasi") else "direct"
             out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
             verify = runner_override is not None and "--verify-output" in flags
             proof = ["--receipt", "-"] if verify else []
@@ -284,6 +285,11 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 except OSError:
                     pass
 
+        if profile == "direct" and missing_loader(target, runner, diagnostic, status=rp.returncode,
+                                                  has_stdout=bool(rp.stdout)):
+            failures.append(f"{pname}:loader")
+            details.append(f"[{pname}] missing loader:\n{diagnostic.rstrip()}")
+            continue
         rout = (rp.stdout + "\n" + diagnostic).strip()
         tc = _parse_trap(diagnostic, profile=profile, status=rp.returncode, framed=framed)
         if want_trap is None:

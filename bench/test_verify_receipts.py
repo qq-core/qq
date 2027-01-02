@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -154,6 +155,19 @@ class ReceiptSchema(unittest.TestCase):
         other = dict(row, cases=[dict(c, file=str(sibling)) for c in row["cases"]])
         with patch("mir_driver.run", side_effect=map(json.dumps, (row, other))):
             self.assertEqual(run_tests("qq", self.target, [str(source), str(sibling)], verify_output=True), 4)
+        if sys.platform == "linux":
+            raw = source.with_name(os.fsdecode(b"caf\xe9.qq"))
+            utf8 = source.with_name(os.fsdecode(b"caf\xc3\xa9.qq"))
+            for item in (raw, utf8):
+                item.write_bytes(source.read_bytes())
+            cases = [dict(c, file=str(source.with_name("café.qq"))) for c in row["cases"]]
+            report = json.dumps(dict(row, cases=cases))
+            self.assertEqual(check_tests(report, [str(raw)], "interp", verify_output=False), 2)
+            with patch("mir_driver.run", return_value=report):
+                self.assertEqual(run_tests("qq", self.target, [str(raw), str(utf8)], verify_output=True), 4)
+            merged = dict(row, cases=cases * 2, total=4, passed=4)
+            with self.assertRaises(ValueError):
+                check_tests(json.dumps(merged), [str(raw), str(utf8)], self.target, verify_output=False)
         for change in (dict(cases=[case], passed=1, total=1),
                        dict(backend_verified=False), dict(verified_drivers=True), dict(target="wasm32")):
             with self.subTest(change=change), self.assertRaises(ValueError):

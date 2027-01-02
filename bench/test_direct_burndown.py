@@ -51,11 +51,13 @@ def reports(work):
     failures = {
         "riscv64-linux": b"backend does not support extern calls",
         "x86_64-windows": b"qq: cannot select a Windows DLL for 'dlopen', specify one provider with -l",
-        "aarch64-linux": b"qemu-aarch64: Could not open '/lib/ld-linux-aarch64.so.1': No such file or directory",
+        "aarch64-linux": b"qemu-aarch64: Could not open '/lib/ld-linux-aarch64.so.1': No such file or directory\n",
     }
     for target, error in failures.items():
-        report.targets[target] = ()
         compiled = target == "aarch64-linux"
+        report.targets[target] = tracker.direct_qemu.QemuRunner(str(work / "qemu-aarch64")) if compiled else ()
+        if compiled:
+            report.targets[target].missing.write_bytes(tracker.direct_qemu.LOADERS[target].encode())
         isolated = dict(total=1, passed=0, failed=1, cases=[two])
         responses = [
             CompletedProcess([], 1, payload(blocked, target, built=compiled), error),
@@ -75,8 +77,6 @@ def reports(work):
     if [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] != [path + " / two"]:
         raise AssertionError
 
-    # A file-level failure is a single synthetic row even with many real cases.
-    # A verified driver cannot use that convention to omit a user test.
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     for phase, built in (("<check>", False), ("<parse>", False), ("<check>", True), ("<other>", False)):
         rows = dict(total=1, passed=0, failed=1, cases=[dict(two, name=phase)])
@@ -386,8 +386,9 @@ def cross_prefix(work):
     with qemu.drivers(targets, roots) as (runners, directory):
         if runners["x86_64-linux"] != ():
             raise AssertionError
-        for kind in (1, 3):
-            image = bytearray(208)
+        for kind in (1, 3, 1):
+            image = bytearray(208) + qemu.LOADERS[target].encode() + b"\0"
+            image[152], image[176] = 208, len(image) - 208
             image[:6] = b"\x7fELF\x02\x01"
             image[32], image[54], image[56], image[144] = 80, 64, 2, kind
             binary.write_bytes(image)

@@ -1,5 +1,6 @@
 """Check compiler test reports and verify MIR host drivers."""
 from collections import Counter
+import os
 import re
 from time import monotonic
 
@@ -52,6 +53,18 @@ def _after_format(text, i):
     return i
 
 
+def json_label(raw):
+    # sigs.push_jstr keeps UTF-8 spans and escapes each invalid byte as \u00xx.
+    text = raw.decode("utf-8", "surrogateescape")
+    if text.isascii():
+        return text
+    return re.sub("[\udc80-\udcff]", lambda m: chr(ord(m[0]) - 0xdc00), text)
+
+
+def json_path(path):
+    return json_label(os.fsencode(path))
+
+
 def case_names(source, *, stage0=False, titles=None):
     text = source.read_bytes()
     if b"test" not in text:
@@ -72,9 +85,7 @@ def case_names(source, *, stage0=False, titles=None):
             title = match["raw"]
             if title is None:
                 title = re.sub(rb"\\(x[\da-fA-F]{2}|.)", unescape, match["name"])
-            # sigs.push_jstr keeps UTF-8 spans and escapes each invalid byte as \u00xx.
-            name = title.decode("utf-8", "surrogateescape")
-            label = re.sub("[\udc80-\udcff]", lambda m: chr(ord(m[0]) - 0xdc00), name)
+            label = json_label(title)
             if titles is not None:
                 titles.append((label, title))
             # Stage 0 replaces invalid UTF-8. Selfhost encodes each invalid byte separately.
@@ -86,9 +97,14 @@ def declared_tests(source, *, titles=None):
 
 
 def check_tests(raw, files, target, *, verify_output, release=True):
-    expected = Counter((p, name) for p in files for name in case_names(ROOT / p, stage0=target == "interp"))
-    if not expected or {p for p, _ in expected} != set(files):
-        raise ValueError(f"missing tests in {files}")
+    stage0 = target == "interp"
+    expected = Counter()
+    for source in files:
+        path = json_path(source)
+        expected.update((path, name) for name in case_names(ROOT / source, stage0=stage0))
+    # A combined report cannot distinguish two files that have the same JSON spelling.
+    if not expected or len({path for path, _ in expected}) != len(files):
+        raise ValueError(f"missing tests or ambiguous filenames in {files}")
     return check_test_report(raw, expected, target, verify=verify_output, release=release, label="qq test")
 
 

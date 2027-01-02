@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 if __package__:
     from .verify_receipts import check_receipt_schema, unique_fields, verified_wasm
@@ -16,6 +17,43 @@ else:
     from verify_receipts import check_receipt_schema, unique_fields, verified_wasm
 
 SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
+LOADERS = {
+    "x86_64-linux": "/lib64/ld-linux-x86-64.so.2",
+    "aarch64-linux": "/lib/ld-linux-aarch64.so.1",
+    "riscv64-linux": "/lib/ld-linux-riscv64-lp64d.so.1",
+}
+
+
+class QemuRunner(NamedTuple):
+    wrapper: str
+
+    @property
+    def missing(self):
+        return Path(self.wrapper + ".missing")
+
+
+def missing_loader(target, runner, stderr, *, status=None, has_stdout=False):
+    # A program can print the same message and exit with the same status as QEMU.
+    if has_stdout or status not in (None, 255) or not stderr.startswith("qemu-"):
+        return False
+    # The tracker and the package can import the same runner under different module names.
+    probe = getattr(runner, "missing", None)
+    if not isinstance(probe, Path) or not isinstance(runner, tuple) or len(runner) != 1:
+        return False
+    target = canonical_target(target)
+    if target not in LOADERS:
+        return False
+    tool = "qemu-" + target.partition("-")[0]
+    names = (tool, tool + "-static")
+    if Path(runner[0]).name not in names:
+        return False
+    try:
+        if probe.read_bytes() != os.fsencode(LOADERS[target]):
+            return False
+    except FileNotFoundError:
+        return False
+    return any(stderr == f"{name}: Could not open '{LOADERS[target]}': No such file or directory\n"
+               for name in names)
 
 
 class MissingDependency(ImportError):
@@ -113,6 +151,7 @@ class OutputMismatch(RuntimeError):
         shown = repr(stderr) if len(stderr) <= 160 else f"{stderr[:80]!r} ... {stderr[-80:]!r}"
         super().__init__(f"{name}: exit {status}, stdout {stdout[:160]!r}, stderr {shown}")
         self.status = status
+        self.has_stdout = bool(stdout)
         self.stderr = stderr.decode(errors="replace") if isinstance(stderr, bytes) else stderr
 
 

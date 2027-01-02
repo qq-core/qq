@@ -268,15 +268,25 @@ def entry_inputs(root, qq):
         return
     args = Namespace(bin=qq.resolve(), target=[target], std=tracker.ROOT / "std", wine=None, suite=["tests"],
                      dev=False, filter=["driver.qq", "bridge.qq", "generic.qq", "method.qq", "foreign.qq"])
+    names = {f"tests/qq/{file}.qq" for file in ("driver", "bridge")}
+    total = 1
+    if sys.platform == "linux":
+        # Both filenames read as café.qq in JSON. Only the requested file has a program entry.
+        raw = fixtures / os.fsdecode(b"caf\xe9.qq")
+        raw.write_bytes(b'main() int: 29\ntest "byte path": assert(true)\n')
+        (fixtures / os.fsdecode(b"caf\xc3\xa9.qq")).write_bytes(b'main<T>(x T) T: x\ntest "other": assert(false)\n')
+        path = raw.relative_to(root).as_posix()
+        args.filter.append(path)
+        names.add(path)
+        total += 1
     with patch.object(tracker, "ROOT", root):
         result = tracker.analyze(args)
         # A project uses the build graph even when the test driver reports an entry flag.
         (root / "qq.toml").write_text('name="example"\nentry="tests/qq/driver.qq"\n', encoding="utf-8")
         project = tracker.analyze(args)
-    counts = {target + "/tests": {"passed": 1, "total": 1},
-              target + "/test program builds": {"passed": 2, "total": 2},
-              target + "/test program runs": {"passed": 0, "total": 2}}
-    names = {f"tests/qq/{file}.qq" for file in ("driver", "bridge")}
+    counts = {target + "/tests": {"passed": total, "total": total},
+              target + "/test program builds": {"passed": len(names), "total": len(names)},
+              target + "/test program runs": {"passed": 0, "total": len(names)}}
     for run in (result, project):
         if (run["counts"] != counts or run["blocked"] or run["build_only"]
                 or {g["name"] for g in run["gaps"] if "exit 29," in g["detail"]} != names):
@@ -331,6 +341,31 @@ def compiler_inputs(root):
         raise AssertionError(report.result())
     if [case["name"] for case in cases] != ['selfhost/case.qq / title "# and "quotes"\nraw\\n']:
         raise AssertionError(report.result())
+
+    # A stale path must not select a nested fixture. Only files declaring compiler tests count.
+    nested = src / "fixtures/selfhost/literal.qq"
+    nested.parent.mkdir(parents=True)
+    nested.write_bytes((src / "case.qq").read_bytes())
+    sources["selfhost"].append(nested)
+    args.filter = ["case.qq", "selfhost/case.qq", "./selfhost/case.qq"]
+    with patch.object(tracker, "ROOT", root):
+        overlap = tracker.Report("qq", report.sdk, {target: None})
+        tracker.sweep(args, overlap, sources)
+        if overlap.blocked != report.blocked:
+            raise AssertionError(overlap.result())
+        stale = ["missing.qq", "selfhost/literal.qq"]
+        for terms, errors in ((stale, stale), ([""], ["empty filter"])):
+            args.filter = ["case.qq", *terms]
+            partial = tracker.Report("qq", report.sdk, {target: None})
+            try:
+                tracker.sweep(args, partial, sources)
+            except ValueError as error:
+                message = str(error)
+                if (not all(t in message for t in errors) or "case.qq" in message
+                        or partial.blocked or partial.counts):
+                    raise AssertionError((error, partial.result())) from error
+            else:
+                raise AssertionError(f"accepted invalid compiler test filters {terms}")
 
     denied = src / "nested"
     denied.mkdir()
