@@ -74,8 +74,8 @@ main() uint uses state mem:
  value ?void=none
  answer=0
  value,answer=pair()
- result = match load(where(&n,8)):
-  _: answer
+ load(where(&n,8))
+ result = answer
  if value==none||seen!=12345678||n!=23: return 2
  result
 """),
