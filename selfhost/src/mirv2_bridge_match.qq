@@ -2,6 +2,7 @@
 import ast: NO,PK_INT,PK_CHAR,PK_RANGE,PK_VAR,PK_WILD,SK_EXPR,MatchArm
 import mir2/ir
 import mir2/types
+import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 
 struct Dispatch: ranged,partial bool
@@ -92,13 +93,14 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc,slot uint=NO) ?uin
  sid=b.sm.ctx.ids[first+count-1]
  if drop_plan.stmt_acts(b.sm,sid).1!=0: return none
  st=b.sm.ctx.stmts[sid]
- if st.kind==ast.SK_MATCH:
-  wanted=mirv2_bridge_expr.scalar(ty)
-  if wanted!=types.VOID:
-   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
-   return _lower(b,st.a,st.b,st.c,false,wanted,at,ty)
  value=NO
- if st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
+ if st.kind==ast.SK_MATCH:
+  tag=if slot==NO: mirv2_bridge_expr.scalar(ty) as uint else: b.m.slots[slot]
+  if tag==types.VOID: return none
+  at=mirv2_bridge_expr.location(st.file,st.line,st.col)
+  value=_lower(b,st.a,st.b,st.c,false,tag,at,ty) else: return none
+  if b.block==NO: return NO
+ elif st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
   value=mirv2_bridge_logic.branches(b,st.a,ty,at) else: return none
  elif st.kind!=SK_EXPR:
@@ -115,17 +117,20 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc,slot uint=NO) ?uin
  _=b.m.add(ir.Inst{op=ir.COPY x=dst y=value =loc})
  NO
 
-// A match with no selected arm leaves its scalar result zero-initialized.
+// A missing arm supplies the zero value of the result type.
 // A statement simply continues, while a function tail returns the zero.
-_miss(b *Builder,tail bool,wanted byte,loc ir.SourceLoc) ?Target uses alloc:
+_miss(b *Builder,tail bool,wanted byte,slot uint,loc ir.SourceLoc) ?Target uses alloc:
  entry=b.begin()
  ty=if tail: mirv2_bridge_expr.scalar_tag(b.m.result) else: wanted
  if tail&&ty==types.VOID: return none
+ if slot!=NO:
+  dst=b.m.root(slot)
+  _=b.m.add(ir.Inst{op=ir.ZERO x=dst =loc})
  result=if ty==types.VOID: NO else: b.m.add(ir.Inst{op=ir.LIT =ty =loc})
  if tail: b.ret(result,loc)
  Target{=entry end=b.block =result}
 
-_lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,expected uint=NO) ?uint uses alloc mem:
+_lower(b *Builder,scrut,first,count uint,tail bool,tag uint,loc ir.SourceLoc,expected uint=NO) ?uint uses alloc mem:
  source=b.sm.einfo[scrut].ty
  ty=mirv2_bridge_expr.scalar(source)
  if source>=b.sm.tys.len: return none
@@ -141,9 +146,11 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
  else:
   value=mirv2_bridge_expr.lower(b,scrut) else: return none
   if b.m.code[value].ty!=ty: return none
- valued=wanted!=types.VOID
- // Every arm starts with a home for operands evaluated before the switch.
+ wanted=mirv2_bridge_expr.scalar_tag(tag)
+ valued=tag!=types.VOID
+ // Allocate after spills and enclosing locals so the join lists slots in order.
  if valued: mirv2_bridge_logic.spill(b,loc)
+ slot=if tag>=AGGREGATE_BASE: b.m.slot(tag) else: NO
  dispatch=b.block
  use tests=Vec<Test>{}
  if plan.ranged: _tests(b,value,patterns[..],&tests,loc)
@@ -154,14 +161,14 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
   entry=if patterns.len==0&&labels.len==0: dispatch else: b.begin()
   result=NO
   if valued:
-   result=arm_value(b,arm.b_s,arm.b_n,expected,loc) else: return none
+   result=arm_value(b,arm.b_s,arm.b_n,expected,loc,slot) else: return none
   else:
    if !b.sequence(arm.b_s,arm.b_n,tail): return none
    if tail&&b.block!=NO: return none
   targets.push(Target{=entry end=b.block =result})
   b.initialized.len=before
  if plan.partial:
-  miss=_miss(b,tail,wanted,loc) else: return none
+  miss=_miss(b,tail,wanted,slot,loc) else: return none
   targets.push(miss)
  fallback=targets[targets.len-1].entry
  // A lone wildcard still evaluates the subject and opens a scope, but needs no switch.
@@ -190,16 +197,20 @@ _lower(b *Builder,scrut,first,count uint,tail bool,wanted byte,loc ir.SourceLoc,
  join=NO
  for target in targets:
   if target.end==NO: continue
-  if join==NO: join=if valued: b.begin([wanted]) else: b.begin()
-  if valued: b.jump(target.end,join,loc,[target.result])
+  if join==NO:
+   // Each continuing edge has written the same slot, including a miss.
+   if slot!=NO: b.initialize(slot)
+   join=if wanted!=types.VOID: b.begin([wanted]) else: b.begin()
+  if wanted!=types.VOID: b.jump(target.end,join,loc,[target.result])
   else: b.jump(target.end,join,loc)
- if valued&&join!=NO: b.m.blocks[join].first else: NO
+ if !valued||join==NO: return NO
+ if slot==NO: b.m.blocks[join].first else: b.m.root(slot)
 
 pkg lower(b *Builder,sid uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  _lower(b,st.a,st.b,st.c,tail,types.VOID,loc)!=none
 
-pkg value(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
+pkg value(b *Builder,eid,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[eid]
- value=_lower(b,ex.a,ex.b,ex.c,false,ty,loc,b.sm.einfo[eid].ty) else: return none
+ value=_lower(b,ex.a,ex.b,ex.c,false,tag,loc,b.sm.einfo[eid].ty) else: return none
  if value!=NO: value else: none

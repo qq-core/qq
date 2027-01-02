@@ -208,3 +208,36 @@ main() int:
   assert(copy.op==ir.COPY&&body.places[body.code[copy.x].x].root==slot)
  body.code[no.end-1].x=body.code[no.end-1].y
  assert(verify.check_body(&body,&funcs.table,sm.main_fn,&layouts)!=none)
+
+test "a partial match writes one record on the hit and zeroes it on the miss":
+ src=r"struct Pair: x,y int
+main() int:
+ k int=7
+ p Pair=match k { 0 => Pair{18,24},1 => return 12 }
+ p.x+(match k {
+  0 => p,
+  _ => {
+   local=Pair{0,42}
+   match k { 7 => local }
+  }
+ }).y
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="match.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use layouts=storage.Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table,&layouts)
+ dispatch=body.blocks[0].term
+ assert(dispatch.kind==ir.SWITCH)
+ hit=body.blocks[body.successor(dispatch,0).target]
+ miss=body.blocks[dispatch.yes.target]
+ assert(body.blocks[body.successor(dispatch,1).target].term.kind==ir.RET)
+ assert(hit.term.kind==ir.JUMP&&miss.term.kind==ir.JUMP&&hit.term.yes.target==miss.term.yes.target)
+ join=body.blocks[hit.term.yes.target]
+ assert(join.params==0&&join.init.count==2)
+ slot=body.init_slots[join.init.first+1]
+ copy=body.code[hit.end-1]
+ zero=body.code[miss.end-1]
+ assert(copy.op==ir.COPY&&zero.op==ir.ZERO)
+ assert(body.places[body.code[copy.x].x].root==slot&&body.places[body.code[zero.x].x].root==slot)
