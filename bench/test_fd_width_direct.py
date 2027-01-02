@@ -11,8 +11,8 @@ import tempfile
 from pathlib import Path
 
 from direct_host import direct_runner
-from direct_linux import ROOT, TARGETS
-from verify_receipts import build_probe, replay_receipt
+from direct_linux import ROOT, TARGETS, build_host_probe
+from verify_receipts import replay_receipt
 from verify_wasm_node import build_launcher, node_command
 
 POSIX_FD_SRC = """import std/io
@@ -335,7 +335,7 @@ def main() -> int:
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_fd_width_direct_") as td:
         temp = Path(td).resolve()
-        probe = build_probe(compiler, ROOT, temp, settings)
+        probe = build_host_probe(compiler, temp, settings)
         for target in TARGETS:
             run_posix_target(compiler, probe, target, direct_runner(target, ROOT), temp / target, settings)
         source = temp / "fd_wasm.qq"

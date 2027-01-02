@@ -1,14 +1,13 @@
 """Build and run the verified Node Wasm artifact shared by the runtime tests."""
 
 import json
-from pathlib import Path
 import subprocess
 
-from direct_host import unique_fields
+from direct_host import build_verified, unique_fields
+from direct_linux import ROOT, host_target
 from verify_receipts import check_receipt_schema, replay_counts
 
 
-ROOT = Path(__file__).resolve().parents[1]
 TARGET = "wasm32"
 LAUNCHER_SOURCE = """import wasm_node
 
@@ -21,11 +20,16 @@ main() uses io alloc mem:
 def build_launcher(qq, tmp, settings):
     source, launcher = tmp / "launcher.qq", tmp / "launcher"
     source.write_text(LAUNCHER_SOURCE, encoding="utf-8")
-    subprocess.run(
-        [qq, "build", "--release", "-t", "native", "-O2", "-o", launcher,
-         ROOT / "selfhost/src/wasm_node.qq", source],
-        cwd=ROOT, env=settings, check=True, timeout=60,
-    )
+    # The compiler module must be first to resolve its package imports.
+    module = ROOT / "selfhost/src/wasm_node.qq"
+    target = host_target()
+    if target is None:
+        subprocess.run(
+            [qq, "build", "--release", "-t", "native", "-O2", "-o", launcher, module, source],
+            cwd=ROOT, env=settings, check=True, timeout=60,
+        )
+    else:
+        build_verified(qq, target, source, launcher, "--release", module, cwd=ROOT, env=settings)
     return launcher
 
 

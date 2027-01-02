@@ -7,12 +7,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
-from verify_receipts import build_probe
+from direct_linux import ROOT, build_host_probe
 from verify_wasm_node import build_launcher, node_command, verify_image
 
 
-ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/os
 import std/str
 
@@ -51,8 +49,7 @@ def check_environment(qq, fixture, text, settings):
         work = Path(directory).resolve()
         source = work / f"{fixture}.qq"
         source.write_text(text, encoding="utf-8")
-        direct = direct_runner("x86_64-linux", ROOT) == ()
-        probe = build_probe(qq, ROOT, work, settings, direct=direct)
+        probe = build_host_probe(qq, work, settings)
         launcher = build_launcher(qq, work, settings)
         for release in (False, True):
             profile = "release" if release else "dev"

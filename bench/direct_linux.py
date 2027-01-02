@@ -7,9 +7,20 @@ import time
 
 from direct_host import (OutputMismatch, canonical_target, direct_runner, early_status, source_facts,
                          verified_artifact as fixture_receipt)
+from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
+
+
+def host_target():
+    """Return a Linux target whose binaries run without a command prefix."""
+    return next((t for t in TARGETS if direct_runner(t, ROOT) == ()), None)
+
+
+def build_host_probe(qq, work, settings):
+    target = host_target()
+    return build_probe(qq, ROOT, work, settings, direct=target is not None, target=target)
 
 
 def probe_targets(parser):
