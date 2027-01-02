@@ -118,7 +118,7 @@ Config._build(file str,first,n uint) int uses io alloc mem:
  dir=fs.temp_dir_new("qq_bench_") !_: return _error("build","cannot create temporary directory")
  defer _=fs.remove_all(dir)
  bin=pkg_cache.join_raw(&sp,dir.as_str(),if win: "bench.exe" else: "bench")
- default_target=if target.len==0: main.default_build_target() else: ""
+ default_target=if target.len>0: "" elif cpu.len>0: "native" else: main.default_build_target()
  receipt_file=if default_target=="aarch64": pkg_cache.join_raw(&sp,dir.as_str(),"build.json") else: ""
  use args=vec.with_cap<str>(9)
  for a in [exe,"build","--release"]: args.push(a)
