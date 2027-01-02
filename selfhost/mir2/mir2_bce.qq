@@ -28,6 +28,28 @@ _masked_range(sign,mask uint) Range:
  Range{lo=sign&~mask hi=sign|mask fixed=~mask}
 
 _range(m const *Mir,name const []uint,id uint,exact bool=false,shift bool=false) Range:
+ if shift:
+  v=m.code[id]
+  if v.op in ADD,SUB:
+   a=_field(m,name,name[v.x],true,true)
+   b=_field(m,name,name[v.y],true,true)
+   high=(~(0 as uint))>>(64-width(v.ty))
+   // Adding or subtracting two biased values leaves one sign bias
+   // to restore. Subtraction reaches its minimum at the upper subtrahend.
+   lo=if v.op==ADD: a.lo+b.lo else: a.lo-b.hi
+   if signed(v.ty): lo^=(1 as uint)<<(width(v.ty)-1)
+   lo&=high
+   // Only the common fixed suffix is independent of carries.
+   fixed=a.fixed&b.fixed&high
+   fixed&=~(fixed+1)
+   x=a.hi-a.lo
+   y=b.hi-b.lo
+   if x<=high-lo&&y<=high-lo-x: return Range{=lo hi=lo+x+y =fixed}
+   // The interval crosses the order boundary. Keep just its residue.
+   return Range{lo=lo&fixed hi=(lo&fixed)|(high&~fixed) =fixed}
+ _field(m,name,id,exact,shift)
+
+_field(m const *Mir,name const []uint,id uint,exact,shift bool) Range:
  v=m.code[id]
  // Flip the sign bit to compare the endpoints in unsigned order.
  sign=if signed(v.ty): (1 as uint)<<(width(v.ty)-1) else: 0
@@ -346,7 +368,7 @@ Choices.decide(m const *Mir,g const *Flow,name,dom const []uint,block uint,reduc
    if take=cmp.bits(m,name,false):
     masks.push(block)
     return take
-  if (left in SHL,SHR)||(right in SHL,SHR):
+  if (left in SHL,SHR,ADD,SUB)||(right in SHL,SHR,ADD,SUB):
    if take=cmp.bits(m,name,true):
     shifts.push(Decision{=block yes=take})
     return none

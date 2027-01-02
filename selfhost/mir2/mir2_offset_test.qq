@@ -1,0 +1,49 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+struct Offset: op,cmp byte,left,right,limit uint,constant,keep,reverse bool
+
+_pair(ty byte,w Offset) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ a=m.add(Inst{op=LIT =ty x=w.left})
+ b=m.add(Inst{op=LIT =ty x=w.right})
+ x=m.add(Inst{op=BIT_AND =ty y=a})
+ y=if w.constant: b else: m.add(Inst{op=BIT_AND =ty x=1 y=b})
+ value=m.add(Inst{op=w.op =ty x=if w.reverse: y else: x y=if w.reverse: x else: y})
+ limit=m.add(Inst{op=LIT =ty x=w.limit})
+ cond=m.add(Inst{op=w.cmp ty=BOOL x=value y=limit})
+ ok=m.edge(1,[value])
+ bad=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=cond yes=ok no=bad})
+ hit=m.start([ty])
+ m.finish(hit,Term{kind=RET value=m.blocks[hit].first})
+ miss=m.start([])
+ m.finish(miss,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=8 col=1}})
+ m
+
+test "offset guards distinguish a wrapped interval from one that crosses the order boundary":
+ for ty in [U8,I8,U16,I16,U32,I32,U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  all=(~(0 as uint))>>(64-width(ty))
+  top=if signed(ty): all>>1 else: all
+  for w in [
+   Offset{op=ADD cmp=LE left=15 right=7 limit=22},
+   Offset{op=ADD cmp=LT left=15 right=7 limit=22 keep=true},
+   Offset{op=SUB cmp=GE left=15 right=23 limit=8 constant=true reverse=true},
+   Offset{op=SUB cmp=LE left=15 right=7 limit=15 keep=!signed(ty)},
+   Offset{op=SUB cmp=LE left=15 right=16 limit=all constant=true},
+   Offset{op=ADD cmp=LE left=15 right=top-7 limit=top-1 constant=true keep=true},
+   Offset{op=ADD cmp=NE left=all-3 right=all-7 limit=2},
+   Offset{op=SUB cmp=NE left=all-3 right=all-7 limit=4 keep=true},
+   Offset{op=ADD cmp=LE left=all right=all limit=1 keep=true}]:
+   use m=_pair(ty,w)
+   use original=_pair(ty,w)
+   check(&m,&table)
+   assert((m.blocks[0].term.kind==BRANCH)==w.keep)
+   for x in [0,1,4,7,8,15,top,top^all,all]:
+    for y in [0,1,2,7,top,all]:
+     assert(run(&m,[x,y])==run(&original,[x,y]))
