@@ -1,11 +1,11 @@
 /// Check scoped view descriptors without treating them as ordinary values.
 import ir.*
-import types: VOID,U64
+import types: VOID,U64,U8
 import storage: Storage,ARRAY
 import signatures: view_mode,can_write,VIEW_SHARED
 import verify_graph: Issue
 
-pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN,ARG_BYTES
+pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN,ARG_BYTES,VIEW_TEXT
 
 _range(m const *Mir,b Block,d const *View,id uint,modes const []byte,layouts ?const *Storage,
  initialized const []uint,stamp uint) ?Issue:
@@ -25,17 +25,27 @@ _range(m const *Mir,b Block,d const *View,id uint,modes const []byte,layouts ?co
 
 pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
  layouts ?const *Storage,initialized const []uint,stamp uint) ?Issue:
- if v.y!=0: return Issue.instruction
  if v.op==ARG_BYTES:
   if v.ty!=VOID||m.byte_span(v.x)==none: return Issue.instruction
+  if v.y!=0:
+   table=layouts else: return Issue.instruction
+   if !table.is_text(v.y): return Issue.instruction
   return none
+ if v.y!=0: return Issue.instruction
  if v.op==VIEW_LEN:
   if v.ty!=U64||prior_view(m,b,v.x,id)==none: return Issue.instruction
   return none
  if v.ty!=VOID||v.x>=m.views.len: return Issue.instruction
  d=&m.views[v.x]
  if v.op==VIEW_RANGE: return _range(m,b,d,id,modes,layouts,initialized,stamp)
- if !d.formal||d.root>=modes.len||d.base!=0||d.lo!=0||d.hi!=0: return Issue.instruction
+ if d.base!=0||d.lo!=0||d.hi!=0: return Issue.instruction
+ if v.op==VIEW_TEXT:
+  if d.formal||!d.read_only||d.element!=U8||d.root>=m.slots.len: return Issue.instruction
+  table=layouts else: return Issue.instruction
+  if !table.is_text(m.slots[d.root]): return Issue.instruction
+  if initialized[d.root]!=stamp: return Issue.uninitialized_load
+  return none
+ if !d.formal||d.root>=modes.len: return Issue.instruction
  mode=modes[d.root]
  if v.op==VIEW_PARAM&&mode!=VIEW_SHARED: return Issue.instruction
  if !view_mode(mode)||d.element!=params[d.root]||d.read_only==can_write(mode): return Issue.instruction

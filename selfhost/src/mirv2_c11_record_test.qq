@@ -234,6 +234,50 @@ _mismatched_parameter(sm *tys.Sema,m const *ir.Mir,table const *signatures.Signa
  assert(!mirv2_c11.emit(&g,m,table,fid,1,layouts))
  assert(g.out.len==0&&g.eb.len==0)
 
+test "MirV2 C11 checks borrowed array lengths and optional elements in callers and callees":
+ src=r"struct Row: items uint[3],saved ?uint
+step(items const *[3]uint,saved *?uint,i uint) uint:
+ old=*saved ??9
+ *saved=(*items)[i]+old
+ old
+main() uint:
+ row=Row{items=[2,5,7] saved=none}
+ old=step(&row.items,&row.saved,1)
+ old+(row.saved ??0)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="borrowed.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _=_strict_c(&sm,2)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ step=ast.NO
+ for i,f in sm.fns:
+  if f.name=="step": step=i
+ assert(step!=ast.NO)
+ first=sm.fns[step].par_s
+ array=sm.elem_ty(sm.fparams[first].ty)
+ opt=sm.elem_ty(sm.fparams[first+1].ty)
+ for fid in [step,sm.main_fn]:
+  layouts.begin_body()
+  use m=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,fid,&table,&m,&layouts))
+  sm.tys[array].b++
+  _borrowed(&sm,&m,&table,fid,&layouts,false)
+  sm.tys[array].b--
+  sm.tys[opt].a=tys.T_I64
+  _borrowed(&sm,&m,&table,fid,&layouts,false)
+  sm.tys[opt].a=tys.T_U64
+  _borrowed(&sm,&m,&table,fid,&layouts,true)
+
+_borrowed(sm *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,fid uint,layouts const *Storage,expect bool) uses alloc mem:
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ cgen.w(&g,"keep")
+ assert(mirv2_c11.emit(&g,m,table,fid,sm.ctx.files.len,layouts)==expect)
+ if !expect: assert(g.out.as_str()=="keep"&&g.eb.len==0)
+
 test "MirV2 C11 preserves nominal identity through nested field borrows":
  src=r"enum State: pending,done
 struct Pair: left,right uint

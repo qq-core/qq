@@ -157,3 +157,61 @@ test "a checked byte read keeps the index live and verifies its full span":
  m.code[id].x=0
  m.byte_spans[0].first=1
  _reject(&m,&sigs,none,Issue.instruction,b,id)
+
+test "only initialized text opens a shared byte view and the view cannot escape as text":
+ use layouts=Storage{}
+ text=layouts.text()
+ use table=signatures.new(1)
+ table.define(0,[],text)
+ use m=Mir{result=text}
+ slot=m.slot(text)
+ block=m.start([])
+ lit=m.arg_bytes("hi",_at(),text)
+ root=m.root(slot)
+ copy=m.add(Inst{op=COPY x=root y=lit})
+ view=m.view(VIEW_TEXT,View{root=slot element=U8 read_only=true})
+ _=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ value=m.capture(root)
+ m.finish(block,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ m.blocks[block].term.value=view
+ _reject(&m,&table,&layouts,Issue.terminator,block,0)
+ m.blocks[block].term.value=value
+ m.views[0].read_only=false
+ _reject(&m,&table,&layouts,Issue.instruction,block,view)
+ m.views[0].read_only=true
+ m.code[copy]=Inst{op=LIT ty=U64}
+ _reject(&m,&table,&layouts,Issue.uninitialized_load,block,view)
+ m.code[lit].y=U64
+ _reject(&m,&table,&layouts,Issue.instruction,block,lit)
+
+test "a checked range can retain immutable text but not a local byte array":
+ use layouts=Storage{}
+ text=layouts.text()
+ bytes=layouts.array(U8,2) else:
+  assert(false)
+  return
+ use table=signatures.new(1)
+ table.define(0,[],text)
+ use m=Mir{result=text}
+ slot=m.slot(text)
+ buf=m.slot(bytes)
+ block=m.start([])
+ lit=m.arg_bytes("ab",_at(),text)
+ root=m.root(slot)
+ _=m.add(Inst{op=COPY x=root y=lit})
+ view=m.view(VIEW_TEXT,View{root=slot element=U8 read_only=true})
+ local=m.root(buf)
+ _=m.add(Inst{op=ZERO x=local})
+ lo=m.add(Inst{op=LIT ty=U64})
+ hi=m.add(Inst{op=LIT ty=U64 x=1})
+ part=m.view(VIEW_RANGE,View{root=slot element=U8 base=view =lo =hi read_only=true},_at())
+ other=m.view(VIEW_RANGE,View{root=buf element=U8 base=local =lo =hi read_only=true},_at())
+ value=m.add(Inst{op=CAPTURE x=part y=text})
+ m.finish(block,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ m.code[value].x=other
+ _reject(&m,&table,&layouts,Issue.instruction,block,value)
+ m.code[value].x=part
+ m.code[value].y=bytes
+ _reject(&m,&table,&layouts,Issue.instruction,block,value)

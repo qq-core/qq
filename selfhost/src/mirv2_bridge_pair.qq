@@ -1,4 +1,4 @@
-/// Lower scalar tuple results through the record ABI.
+/// Lower tuple results through the record ABI.
 import ast.*
 import tys.*
 import mir2/ir
@@ -8,7 +8,7 @@ import mir2/signatures: Signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
-pkg fields(sm const *Sema,ty uint) ?ir.Span:
+pkg fields(sm const *Sema,ty uint,text bool=false) ?ir.Span:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||sm.tys[ty].a>=sm.structs.len: return none
  sid=tuple_chk.tuple_sid(sm,ty)
  if sid==NO: return none
@@ -17,7 +17,8 @@ pkg fields(sm const *Sema,ty uint) ?ir.Span:
  if count<2||info.is_opaque||info.is_packed: return none
  if first>sm.sfields.len||count>sm.sfields.len-first: return none
  for i in first..first+count:
-  if scalar(sm.sfields[i].ty)==types.VOID: return none
+  member=sm.sfields[i].ty
+  if scalar(member)==types.VOID&&!(text&&member==T_STR): return none
  ir.Span{=first =count}
 
 // Native projection only handles pairs. C11 uses the full record layout.
@@ -40,10 +41,15 @@ pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
  if registered=table.layout_source(result):
   if registered!=source: return false
  layout=table.lookup(result) else: return false
- span=fields(sm,source) else: return false
+ text=table.source_layout(T_STR)
+ span=fields(sm,source,text!=none) else: return false
  if layout.kind!=RECORD||layout.fields.count!=span.count: return false
  for i..span.count:
-  if table.field(result,i)!=(scalar(sm.sfields[span.first+i].ty) as uint): return false
+  ty=sm.sfields[span.first+i].ty
+  if ty==T_STR:
+   tag=text else: return false
+   if !table.is_text(tag)||table.field(result,i)!=tag: return false
+  elif table.field(result,i)!=(scalar(ty) as uint): return false
  true
 
 // Evaluate the entire tuple before rebinding. A discard skips only the field load.
@@ -53,7 +59,7 @@ pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  eid=sm.ctx.stmts[sid].c
  if si.var_id==NO||si.extra!=sm.ctx.stmts[sid].b||sm.einfo[eid].ty!=si.var_ty: return false
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0||drop_plan.unp_drops_of(sm,sid).1!=0: return false
- span=fields(sm,si.var_ty) else: return false
+ span=fields(sm,si.var_ty,text=true) else: return false
  if span.count!=si.extra: return false
  live=b.initialized.len
  ex=sm.ctx.exprs[eid]
@@ -71,6 +77,19 @@ pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
   if lid==NO: continue
   if lid>=b.slots.len||drop_plan.rep_act(b.sm,sid,i).kind!=drop_plan.REP_NONE: return false
   source=b.sm.sfields[span.first+i].ty
+  if source==T_STR:
+   tag=mirv2_bridge_record.storage_type(b,source) else: return false
+   field=b.m.place(ir.PLACE_FIELD,ir.Place{root=slot ty=tag =base item=i},loc)
+   if b.sm.unpack_new(si,i):
+    if b.slots[lid]!=NO: return false
+    copy=mirv2_bridge_record.copy_slot(b,field,tag,loc)
+    b.slots[lid]=copy
+   else:
+    dst=b.slots[lid]
+    if dst==NO||b.m.slots[dst]!=tag||b.sm.unpack_ty(si,i)!=source: return false
+    root=b.m.root(dst)
+    _=b.m.add(ir.Inst{op=ir.COPY x=root y=field =loc})
+   continue
   ty=scalar(source)
   field=b.m.place(ir.PLACE_FIELD,ir.Place{root=slot =ty =base item=i},loc)
   value=b.m.add(ir.Inst{op=ir.LOAD =ty x=field =loc})

@@ -117,10 +117,8 @@ _abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *S
   value=if mode==BY_VALUE: ty else: sm.elem_ty(ty)
   if record:
    storage=layouts else: return false
-   if storage.layout_source(tag)!=value||value>=sm.tys.len: return false
-   if mode==BY_VALUE:
-    if !mirv2_c11_place.compatible(sm,storage,value,tag): return false
-   elif sm.tys[value].kind!=tys.K_STRUCT: return false
+   if mode!=BY_VALUE&&value==tys.T_STR: return false
+   if storage.layout_source(tag)!=value||!mirv2_c11_place.compatible(sm,storage,value,tag): return false
   elif mirv2_bridge_expr.scalar(value)!=tag: return false
  true
 
@@ -198,14 +196,15 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   ir.CALL_INDIRECT: true
   ir.COPY:
    src=m.code[v.y].op
-   src in ir.FN_REF,ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
+   src in ir.ARG_BYTES,ir.FN_REF,ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
    // Validate the nested layout even for forwarded and discarded results.
    if v.y!=0&&!mirv2_c11_place.mark(required,layouts,v.y): return false
    _abi(g,table,callee,layouts)&&!table.entries[callee].fallible
-  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE
-  ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES,ir.BYTE_LOAD: true
+  ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE,ir.VIEW_TEXT
+  ir.ARG_BYTES: v.y==0||mirv2_c11_place.mark(required,layouts,v.y)
+  ir.VIEW_ARG,ir.VIEW_TEXT,ir.VIEW_LEN,ir.VIEW_WORD,ir.BYTE_LOAD: true
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
@@ -252,6 +251,12 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs,reads const 
  match v.op:
   ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
   ir.VIEW_WORD: mirv2_c11_place.view_word(g,m,v,id)
+  ir.VIEW_TEXT:
+   w(g,"qqt_str ")
+   name(g,id)
+   wb(g,'=')
+   mirv2_c11_place.slot(g,m.views[v.x].root)
+   w(g,";\n")
   ir.ARG_BYTES:
    span=m.byte_spans[v.x]
    w(g,"qqt_str ")

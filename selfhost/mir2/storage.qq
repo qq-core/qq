@@ -12,6 +12,7 @@ const POINTER byte=5
 const RECEIVER byte=6
 const OWNER byte=7
 pkg const OPAQUE_ELEMENT byte=8
+const TEXT byte=9
 
 /// Fields describe members or function inputs. Element holds a type, result, cleanup ID or opaque source key.
 struct Layout: kind byte,fields Span,element,length uint,zeroable,read_only bool
@@ -48,7 +49,7 @@ Storage.register(tags const []uint) bool uses alloc:
  for key,tag in tags:
   if tag==VOID: continue
   i=tag-AGGREGATE_BASE
-  if i>=count||!(_layouts[i].kind in RECORD,OPTIONAL,ARRAY)||_fields[first+i]!=0:
+  if i>=count||!(_layouts[i].kind in RECORD,OPTIONAL,ARRAY,TEXT)||_fields[first+i]!=0:
    _fields.truncate(first)
    return false
   _fields[first+i]=key+1
@@ -115,7 +116,16 @@ Storage.owner(fields const []uint,cleanup uint) ?uint uses alloc:
  _layouts.push(Layout{kind=OWNER fields=members element=cleanup})
  _last_id()
 
-_value_layout(kind byte) bool: kind in RECORD,ARRAY,OPTIONAL,FUNCTION
+_value_layout(kind byte) bool: kind in RECORD,ARRAY,OPTIONAL,FUNCTION,TEXT
+
+/// An immutable string descriptor can be copied. A scoped view cannot become one.
+Storage.text() uint uses alloc:
+ _layouts.push(Layout{kind=TEXT zeroable=true})
+ _last_id()
+
+Storage.is_text(tag uint) bool:
+ l=lookup(tag) else: return false
+ l.kind==TEXT
 
 Storage._member_type(ty uint,allow_pointer bool=false) bool:
  if numeric_or_bool_type(ty): return true

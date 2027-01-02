@@ -185,3 +185,35 @@ main() int:
  for inst in body.code:
   if inst.op==ir.LOAD&&body.code[inst.x].op==ir.PLACE_INDEX: reads++
  assert(reads==1)
+
+test "optional string pairs retain their byte views through guarded unpack":
+ src=r#"pair(s str) ?(str,str):
+ if s.len==0: return none
+ (s,s)
+
+main() int:
+ a,b=pair("ab") else return 1
+ if a=="ab"&&b=="ab": 42 else: 2
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pair.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0 as uint
+ text=cgen.emit_c_ex(&sm,sm.main_fn,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==2)
+
+test "a pair of string ranges keeps the checked offsets through forwarding":
+ src=r#"parts(s str) (str,str): (s[..1],s[1..])
+width(s str) int: s.len as int
+main() int:
+ a,b=parts("abcd")
+ t=b[1..]
+ if a=="a"&&t=="cd": return width(t[..1])
+ 0
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="ranges.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0 as uint
+ text=cgen.emit_c_ex(&sm,sm.main_fn,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==3)

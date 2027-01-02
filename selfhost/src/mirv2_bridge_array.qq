@@ -11,7 +11,7 @@ import mir2/signatures: VIEW_SHARED,VIEW_MUTABLE,MUTABLE
 
 pkg index_place(b *Builder,base,element,index uint,loc ir.SourceLoc) uint uses alloc:
  src=b.m.code[base]
- if src.op in ir.VIEW_ARG,ir.VIEW_RANGE:
+ if src.op in ir.VIEW_ARG,ir.VIEW_RANGE,ir.VIEW_TEXT:
   d=b.m.views[src.x]
   return b.m.place(ir.PLACE_INDEX,ir.Place{root=d.root ty=element =base item=index formal=d.formal read_only=d.read_only},loc)
  p=b.m.places[src.x]
@@ -71,11 +71,21 @@ pkg base(b *Builder,origin,home uint) ?uint uses alloc:
 // These are absent for an entire formal, which can be rebuilt in any block.
 pkg struct ViewAt: id,origin,lo,hi,home uint
 
-_whole(b *Builder,eid uint) ?ViewAt uses alloc:
- id=formal(b,eid) else: return none
- ex=&b.sm.ctx.exprs[eid]
- b.m.code[id].loc=location(ex.file,ex.line,ex.col)
- ViewAt{=id origin=eid lo=NO hi=NO home=NO}
+// Snapshot the descriptor before any later operand can reassign its source.
+// Each successor reopens that same slot without evaluating the field again.
+_whole(b *Builder,origin uint,home uint=NO) ?ViewAt uses alloc mem:
+ if home!=NO:
+  id=base(b,origin,home) else: return none
+  return ViewAt{=id =origin lo=NO hi=NO =home}
+ ex=&b.sm.ctx.exprs[origin]
+ loc=location(ex.file,ex.line,ex.col)
+ if id=formal(b,origin):
+  b.m.code[id].loc=loc
+  return ViewAt{=id =origin lo=NO hi=NO home=NO}
+ if b.sm.einfo[origin].ty!=T_STR: return none
+ slot=mirv2_bridge_record.snapshot(b,origin,T_STR,loc) else: return none
+ id=b.m.view(ir.VIEW_TEXT,ir.View{root=slot element=types.U8 read_only=true},loc)
+ ViewAt{=id origin=id lo=NO hi=NO home=slot}
 
 pkg struct LocalView: lid,block,lo,hi uint,view ViewAt
 
@@ -123,6 +133,9 @@ _reassigned(b *Builder,lid uint) bool uses alloc:
 
 pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
  if eid==NO: return false
+ if si.var_ty==T_STR:
+  if table=b.layouts:
+   if table.source_layout(T_STR)!=none: return mirv2_bridge_record.local(b,si,eid,loc)
  lid=si.var_id
  if lid>=b.slots.len||b.slots[lid]!=NO: return false
  element=scalar(b.sm.elem_ty(si.var_ty))
@@ -144,7 +157,9 @@ pkg local(b *Builder,si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
 // Keep the backing place fixed across branches. Each alias owns its bounds.
 // Different fields or indices can share a root without naming the same array.
 pkg rebind(b *Builder,left,right uint,loc ir.SourceLoc) bool uses alloc mem:
- row=_find_local(b,left) else: return false
+ row=_find_local(b,left) else:
+  if b.sm.einfo[left].ty!=T_STR: return false
+  return mirv2_bridge_record.copy_assign(b,left,right,loc)
  saved=b.view_locals[row]
  if saved.lo==NO: return false
  live=b.initialized.len
@@ -178,7 +193,7 @@ pkg slice_view(b *Builder,eid uint,loc ir.SourceLoc,whole bool=false,write bool=
    view=binding.view
    if view.lo==NO:
     if binding.block==b.block: return view
-    return _whole(b,view.origin)
+    return _whole(b,view.origin,view.home)
    lo,hi=(view.lo,view.hi)
    if binding.block!=b.block:
     // Keep the two absolute endpoints saved at the declaration.
@@ -257,7 +272,7 @@ pkg hold(b *Builder,view ViewAt) Pending uses alloc:
 pkg resume(b *Builder,saved Pending) ?ViewAt uses alloc mem:
  view=saved.view
  if b.block==saved.block: return view
- if view.lo==NO: return _whole(b,view.origin)
+ if view.lo==NO: return _whole(b,view.origin,view.home)
  loc=b.m.code[view.id].loc
  lo=mirv2_bridge_logic.read(b,saved.top,loc)
  hi=mirv2_bridge_logic.read(b,saved.top+1,loc)

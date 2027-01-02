@@ -36,6 +36,15 @@ pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const [
  if v.op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG:
   if _definition(m,b,v,id,params,modes,layouts): return none
   return Issue.instruction
+ // A range keeps its verified root through every subrange. Only a string
+ // descriptor can outlive this frame. An array of bytes remains a borrow.
+ if v.op==CAPTURE&&v.y!=0:
+  d=prior_view(m,b,v.x,id) else: return Issue.instruction
+  if v.ty!=VOID||m.code[v.x].op!=VIEW_RANGE||d.formal||!d.read_only||d.element!=U8: return Issue.instruction
+  table=layouts else: return Issue.instruction
+  if d.root>=m.slots.len||m.slots[d.root]!=v.y||!table.is_text(v.y): return Issue.instruction
+  if initialized[d.root]!=stamp: return Issue.uninitialized_load
+  return none
  dst=prior_place(m,b,v.x,id) else: return Issue.instruction
  if is_owner(dst.ty,layouts): return Issue.ownership
  // A receiver can be reborrowed or projected, never copied or captured.

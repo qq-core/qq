@@ -102,7 +102,7 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
  elif plan.source!=NO:
   index=b.load_slot(plan.index,loc)
   base=NO
-  if plan.formal||plan.offset!=none:
+  if plan.formal||plan.home!=NO||plan.offset!=none:
    base=mirv2_bridge_array.base(b,plan.source,plan.home) else: return false
   else: base=b.m.root(plan.source)
   if offset=plan.offset:

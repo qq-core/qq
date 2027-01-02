@@ -65,13 +65,15 @@ const FNEG byte=28
 const FLOAT_CAST byte=29
 /// Copy an incoming aggregate parameter to a mutable local root.
 const ARG_COPY byte=30
-/// Capture an initialized aggregate value at its source evaluation position.
+/// Capture an initialized aggregate place, or a checked range with text layout y.
 const CAPTURE byte=31
 /// Access a borrowed formal parameter without making its address a value.
 const PLACE_ARG byte=34
 const OPT_NONE byte=32
 const OPT_SOME byte=33
 const VIEW_ARG byte=35
+/// Read the descriptor in an initialized text slot into a block-local byte view.
+const VIEW_TEXT byte=59
 /// Check lo <= hi <= base length before making the descriptor.
 const VIEW_RANGE byte=36
 const VIEW_LEN byte=37
@@ -182,9 +184,9 @@ Mir.save_bytes(data const []byte) uint uses alloc:
 Mir.load_byte(span,index uint,loc SourceLoc) uint uses alloc:
  add(Inst{op=BYTE_LOAD ty=types.U8 x=span y=index =loc})
 
-Mir.arg_bytes(data const []byte,loc SourceLoc) uint uses alloc:
+Mir.arg_bytes(data const []byte,loc SourceLoc,text uint=0) uint uses alloc:
  span=save_bytes(data)
- add(Inst{op=ARG_BYTES x=span =loc})
+ add(Inst{op=ARG_BYTES x=span y=text =loc})
 
 Mir.init_bytes(root uint,data const []byte,loc SourceLoc) uint uses alloc:
  span=save_bytes(data)
@@ -220,7 +222,7 @@ pkg prior_place(m const *Mir,b Block,id,limit uint) ?const *Place:
 pkg prior_view(m const *Mir,b Block,id,limit uint) ?const *View:
  if !earlier(b,id,limit): return none
  v=&m.code[id]
- if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL,VIEW_PARAM)||v.x>=m.views.len: return none
+ if !(v.op in VIEW_ARG,VIEW_RANGE,VIEW_CALL,VIEW_PARAM,VIEW_TEXT)||v.x>=m.views.len: return none
  &m.views[v.x]
 
 pkg prior_type(m const *Mir,b Block,id,limit uint) byte:
@@ -233,9 +235,10 @@ pkg prior_abi_type(m const *Mir,b Block,id,limit uint) uint:
  if v.ty==ERROR_TAG: return VOID
  if v.ty!=VOID: return v.ty
  if v.op==CAPTURE:
+  if v.y!=0: return v.y
   p=prior_place(m,b,v.x,id) else: return VOID
   return p.ty
- if v.op==CALL: return v.y
+ if v.op in CALL,ARG_BYTES: return v.y
  if v.op in OPT_NONE,OPT_SOME,FN_REF: return v.x
  VOID
 

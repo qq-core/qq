@@ -27,7 +27,7 @@ _immediate(v const *Inst,op byte) bool:
 _reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint,word_immediates bool) bool:
  v=&m.code[id]
  match v.op:
-  PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,VIEW_PARAM,FN_REF,OPT_NONE,GLOBAL_LOAD: return true
+  PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,VIEW_TEXT,VIEW_PARAM,FN_REF,OPT_NONE,GLOBAL_LOAD: return true
   POPCNT,CLZ,CTZ,BSWAP,INT_CAST,FNEG,FLOAT_CAST,LOAD,ZERO,ARG_COPY,CAPTURE,VIEW_LEN,INIT_BYTES,INIT_TABLE,OWNER_DROP:
    life[v.x].last=id
   ADD,SUB,MUL,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR:

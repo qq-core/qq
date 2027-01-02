@@ -1,7 +1,7 @@
 /// Emit local C11 storage for verified records, fixed arrays and optionals.
 import cgen.*
 import mir2/ir
-import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER,FUNCTION
+import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER,FUNCTION,TEXT
 import mir2/signatures: Signatures,SHARED,VIEW_SHARED
 import mirv2_c11_ops: scalar,name
 import std/vec
@@ -17,6 +17,7 @@ pkg compatible(sm const *Sema,layouts const *Storage,ty,tag uint) bool:
  if (sm as uint)==0||(sm.ctx as uint)==0||ty>=sm.tys.len: return false
  info=layouts.lookup(tag) else: return false
  t=sm.tys[ty]
+ if ty==tys.T_STR: return info.kind==TEXT
  if t.kind==K_ARRAY:
   return info.kind==ARRAY&&t.b==info.length&&_key(layouts,t.a)==info.element
  if t.kind==K_OPT: return info.kind==OPTIONAL&&_key(layouts,t.a)==info.element
@@ -49,6 +50,8 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
   if source=layouts.layout_source(ty):
    if !compatible(g.sm,layouts,source,ty): return false
   match info.kind:
+   TEXT:
+    if layouts.layout_source(ty)==none: return false
    FUNCTION:
     if layouts.function_inputs(ty,info.element)==none: return false
    OWNER:
@@ -255,7 +258,7 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage,
   if base.op==ir.VIEW_RANGE:
    source=_root_data(m,p.base)
    offset=p.base
-  elif base.op!=ir.VIEW_ARG:
+  elif !(base.op in ir.VIEW_ARG,ir.VIEW_TEXT):
    info=layouts.lookup(m.places[base.x].ty) else: return
    length=info.length
   checked=_check_index(g,m,v.loc,p.item,length)
@@ -292,7 +295,7 @@ pkg project(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage,
 
 pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  ty=match v.op:
-  ir.CAPTURE: m.places[m.code[v.x].x].ty
+  ir.CAPTURE: if v.y!=0: v.y else: m.places[m.code[v.x].x].ty
   ir.CALL: v.y
   _: v.x
  _type(g,layouts,ty)
@@ -309,7 +312,9 @@ pkg value(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses
   ir.FN_REF:
    w(g,"qqf_")
    wu(g,v.y)
-  ir.CAPTURE: write(g,m,v.x)
+  ir.CAPTURE:
+   if v.y!=0: argument(g,m,v.x,tys.T_STR)
+   else: write(g,m,v.x)
  w(g,";\n")
 
 pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc mem:
@@ -322,17 +327,20 @@ pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc 
    w(g,"){0}")
   ir.ARG_COPY: formal(g,v.y)
   ir.COPY:
-   if m.code[v.y].op in ir.FN_REF,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
+   if m.code[v.y].op in ir.ARG_BYTES,ir.FN_REF,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
    else: write(g,m,v.y)
   _: name(g,v.y)
  w(g,";\n")
 
-_base_view(m const *ir.Mir,id uint) bool: m.code[id].op in ir.VIEW_ARG,ir.VIEW_RANGE
+_base_view(m const *ir.Mir,id uint) bool: m.code[id].op in ir.VIEW_ARG,ir.VIEW_RANGE,ir.VIEW_TEXT
 
 _extent(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
  if v.op==ir.VIEW_ARG:
   formal(g,m.views[v.x].root)
+  w(g,".len")
+ elif v.op==ir.VIEW_TEXT:
+  name(g,id)
   w(g,".len")
  else:
   w(g,"qqmv_len_")
@@ -344,6 +352,9 @@ _data(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
   d=m.views[v.x]
   formal(g,d.root)
   w(g,if d.read_only&&d.element!=types.U8: ".view" else: ".ptr")
+ elif v.op==ir.VIEW_TEXT:
+  name(g,id)
+  w(g,".ptr")
  else:
   write(g,m,id)
   w(g,".d")
@@ -375,7 +386,7 @@ pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
   wb(g,'=')
  // An empty input may have a null data pointer. Preserve it for a zero offset.
  base=_root_data(m,id)
- borrowed=m.code[base].op==ir.VIEW_ARG
+ borrowed=m.code[base].op in ir.VIEW_ARG,ir.VIEW_TEXT
  if borrowed:
   _offset(g,m,id)
   wb(g,'?')

@@ -21,6 +21,9 @@ pkg parameter(sm *Sema,source uint,layouts ?*Storage) (uint,byte):
  if sm.is_ptr(source):
   mode=if sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
   return (mirv2_bridge_record.pointee(sm,layouts,source),mode)
+ if source==T_STR:
+  if table=layouts:
+   if tag=table.source_layout(source): return (tag,signatures.BY_VALUE)
  if sm.is_slice_like(source): return (scalar(sm.elem_ty(source)) as uint,view_mode(sm,source))
  if table=layouts:
   if tag=table.source_layout(source):
