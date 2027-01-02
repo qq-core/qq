@@ -20,6 +20,14 @@ def native_target():
     return next((t for t in tracker.TARGETS if tracker.direct_runner(t, tracker.ROOT) == ()), "x86_64-linux")
 
 
+def runner_aliases():
+    with (patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="x86_64"),
+          patch("shutil.which", side_effect={"qemu-riscv64-static": "/tools/qemu-riscv64-static"}.get)):
+        for target in ("riscv64-linux", "rv64-linux"):
+            if tracker.direct_runner(target, tracker.ROOT) != ("/tools/qemu-riscv64-static",):
+                raise AssertionError(f"missed static QEMU runner for {target}")
+
+
 def slab_inputs():
     from test_linux_slab import limit_heap
 
@@ -434,6 +442,7 @@ def main():
         if sys.platform == "linux":
             failed_children(Path(tmp))
             reactor_inputs(Path(tmp))
+        runner_aliases()
         slab_inputs()
         platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
