@@ -1,6 +1,7 @@
 /// Validate typed error boundaries before adding internal result pointers.
 import ast.*
 import tys.*
+import mod_cache_io as disk
 
 pkg const CONSUMED=1 as byte
 pkg const FORWARD=2 as byte
@@ -116,7 +117,7 @@ _prepare_payloads(sm *Sema) bool uses alloc mem io:
  use empty=reach.Reach{}
  use todo=vec.new<uint>()
  first=err_entry.adapt(sm)
- use visits=mod_cache_payload.open(sm)
+ use visits=_open_visits(sm)
  use sites=Sites{flow=vec.zeros<byte>(sm.einfo.len) test_start=first}
  // Visit globals first. They have no caller frame for a typed result.
  for i..sm.globals.len+sm.fns.len:
@@ -141,3 +142,60 @@ _prepare_payloads(sm *Sema) bool uses alloc mem io:
  for fid..sm.fns.len: if typed_fn(sm,sm.fns[fid]): err_lower.signature(sm,fid)
  visits.save(sm)
  true
+
+_VISIT_KIND="xpayload"
+_VISIT_LIMIT=4<<20
+
+struct Visits: key str,bits Buf,file uint
+
+Visits.close() uses alloc: bits.close()
+
+// The native body proof records every rechecked function before lowering.
+// Keep the entire edited module in the walk, including specializations.
+_edited_body(sm const *Sema) bool:
+ plan=&sm.reach_state.parts
+ if plan.dirty.len!=sm.fns.len||plan.file>=sm.ctx.files.len: return false
+ seen=false
+ for fid,on in plan.dirty:
+  if on==0: continue
+  if on!=1||seen||sm.fns[fid].file!=plan.file: return false
+  seen=true
+ seen
+
+_open_visits(sm *Sema) Visits uses alloc mem io:
+ n=sm.fns.len
+ origin=sm.reach_state.origin
+ if !sm.reach_state.parts.requested: return Visits{}
+ // An entry or test wrapper changes the set of checked bodies.
+ if n!=origin.functions||n>_VISIT_LIMIT||!mod_cache_reach.eligible(sm,sm.main_fn): return Visits{}
+ if origin.edited&&!_edited_body(sm): return Visits{}
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-native-payload-visits-v1")
+ h.update_bytes(origin.stamp.digest[..])
+ disk.num(&h,sm.main_fn)
+ disk.num(&h,n)
+ disk.num(&h,sm.globals.len)
+ key=disk.digest(&sm.ctx.sp,&h)
+ // Separate emissions of the same checked graph share its complete walk.
+ bits=disk.read(&sm.ctx.sp,key,_VISIT_KIND,n)
+ if bits.len==n:
+  for i..n:
+   if bits[i]>1 {bits.close();return Visits{}}
+  return Visits{=bits file=if origin.edited: sm.reach_state.parts.file else: ast.NO}
+ bits.close()
+ if origin.edited: return Visits{}
+ Visits{=key bits=str.buf_with_cap(n)}
+
+Visits.skip(sm const *Sema,fid uint) bool:
+ if key.len!=0||fid>=bits.len||bits[fid]!=0: return false
+ f=&sm.fns[fid]
+ f.decl!=0&&!f.is_test&&f.file!=file&&f.module!=file
+
+Visits.record(sites const *Sites) uses alloc:
+ if key.len==0: return
+ live=sites.has_flow||sites.calls.len+sites.handlers.len+sites.failures.len+sites.optional.len!=0
+ bits.push_byte(live as byte)
+
+// Only a complete original walk supplies evidence for later edits.
+Visits.save(sm *Sema) uses alloc mem io:
+ if key.len!=0&&bits.len==sm.fns.len: disk.write(&sm.ctx.sp,key,_VISIT_KIND,bits.as_str())
