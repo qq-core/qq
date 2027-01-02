@@ -167,7 +167,13 @@ impl Checker<'_> {
         if ctx.in_defer && ctx.report { self.diags.error("E116", span, "'fail' cannot exit a 'defer' block"); }
         self.register_tag_checked(tag, span, ctx.report);
         let ty = arena.fail_payloads.get(&sid).map(|&e| {
-            let declared = ctx.fn_id.and_then(|fid| self.fns[fid.0 as usize].errs_explicit.as_ref()?.member(tag));
+            let declared = ctx.fn_id.and_then(|fid| {
+                let errors = self.fns[fid.0 as usize].errs_explicit.as_ref().or_else(|| {
+                    let &ty = self.erased.callback_error_types.get(&fid)?;
+                    self.callback_tags(ty).or_else(|| self.invoke_errors(ty))
+                });
+                errors?.member(tag)
+            });
             let expected = declared.and_then(|(ty, _)| ty);
             let ty = self.check_expr(arena, ctx, e, expected);
             if ty == self.types.void {

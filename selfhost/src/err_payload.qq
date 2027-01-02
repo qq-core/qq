@@ -328,6 +328,9 @@ _fail_registered(fc *FnCtx,tag str,id uint,loc SourceLoc) uses alloc mem io:
   sm=fc.sm
   f=sm.fns[fc.fn_id]
   if f.has_err_exp: slot=find_slot(sm,f.exp_e_s,f.exp_e_n,tag)
+  elif t=sm.erased.callback_error_types.get(fc.fn_id):
+   contract=if sm.tys[t].kind in K_CLOSURE,K_FNPTR: borrowed_call.contract(sm,t) else: erased.contract(sm,t)
+   if c=contract: if c.closed: slot=find_slot(sm,c.start,c.n,tag)
  expected=if slot==NO: NO else: ty(fc.sm,slot)
  t=cexpr.check_expr(fc,id,expected)
  if t==T_VOID:

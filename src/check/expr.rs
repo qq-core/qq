@@ -322,7 +322,10 @@ impl Checker<'_> {
             Expr::Lambda { params, body, move_captures } => {
                 let ty = if *move_captures { self.check_owned_lambda(arena, ctx, id, params, body, exp_in) }
                     else { self.check_lambda(arena, ctx, id, params, body, expected) };
-                if ctx.report && !ctx.in_probe { self.remember_callback_error_type(id, ty, exp_in); }
+                // OwnedFn conversion checks the inferred errors before the body reports diagnostics.
+                if !ctx.in_probe && (ctx.report || *move_captures) {
+                    self.remember_callback_error_type(id, ty, exp_in);
+                }
                 ty
             }
         };

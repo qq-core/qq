@@ -365,11 +365,31 @@ generic<T>(x T) T!bad(T)-bad: x
                 raise AssertionError((compiler, flags, fns))
 
 
+def callback_literals(case, compilers):
+    source = """narrow(cb fn(uint) uint!bad(byte)) uint: cb(0) catch { bad(b): b as uint }
+empty(cb Fn(uint) uint!bad(?byte)) uint: cb(0) catch { bad(n): (n ?? 8) as uint }
+own(cb OwnedFn(uint) uint!bad(byte)) uint uses alloc: cb(0) catch { bad(b): b as uint }
+main() uses alloc:
+ assert(narrow(|x| { if x==0: fail bad(7) else: x })==7)
+ assert(empty(|x| { if x==0: fail bad(none) else: x })==8)
+ assert(own(move |x| { if x==0: fail bad(9) else: x })==9)
+"""
+    case.write_text(source)
+    for compiler in compilers:
+        run(compiler, "run", "-t", "interp", "--warn-leaks", case)
+    case.write_text(source.replace("bad(9)", "bad(300)"))
+    for compiler in compilers:
+        error, = json.loads(run(compiler, "check", "--json", case, status=1))["errors"]
+        if error["code"] != "E116" or "300 out of range for 'byte'" not in error["msg"]:
+            raise AssertionError(error)
+
+
 def check(*compilers):
     if not __debug__:
         raise SystemExit("test_err_payload.py requires Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
+        callback_literals(case, compilers)
         empty_errors(case, compilers)
         bare_aliases(case, compilers)
         alias_recovery(case, compilers)
