@@ -417,7 +417,7 @@ H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
    (ps.len%6)==0 else badh2;o=0
    while o<=ps.len&&ps.len-o>=6:
     id=((ps[o] as uint)<<8)|(ps[o+1] as uint);val=read_u32_be(ps,o+2);o+=6
-    if (id==SET_PUSH&&val!=0)||(id==SET_NO_RFC7540&&val>1)||(id==SET_INIT_WIN&&val>_MAX_WIN): fail badh2
+    if (id==SET_PUSH&&val!=0)||(id==SET_INIT_WIN&&val>_MAX_WIN): fail badh2
     if id==SET_INIT_WIN:
      delta=(val as int)-(peer_init_win as int)
      if track_stream_window:
@@ -425,7 +425,10 @@ H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
       *stream_win+=delta
      peer_init_win=val as word
     elif id==SET_MAX_STREAMS: _paused=val==0
-    elif id==SET_NO_RFC7540&&!_peer_started: _peer_ignores_priority=val==1
+    elif id==SET_NO_RFC7540:
+     // RFC 9218 §2.1 fixes the value after the first SETTINGS frame.
+     if val>1||(_peer_started&&_peer_ignores_priority!=(val==1)): fail badh2
+     _peer_ignores_priority=val==1
     // This static encoder only needs to signal the smallest pending reduction.
     elif id==SET_HDR_TBL&&val<_peer_table {_peer_table=val as word;_resize=true}
     elif id==SET_MAX_FRAME:
