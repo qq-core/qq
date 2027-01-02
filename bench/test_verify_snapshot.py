@@ -69,6 +69,29 @@ def check(qq, work):
     same = json.loads(run('--baseline', baseline, '--json'))
     require(same == dict(ok=True, regressions=[]), same)
 
+    # A new group on either side of the baseline and a new disproof inside it.
+    baseline.write_bytes(run('--snapshot', '--root-only'))
+    write('alpha() uint ens ret>0: 0\nscore(x uint) uint ens ret==x ens ret>0 ens ret!=x: x\nzulu() uint ens ret>0: 0')
+    diff = ('--baseline', baseline, '--root-only')
+    lost = [dict(file='src/main.qq', fn=name, kind='ens', proved_before=n, proved_after=n,
+                 disproved_before=0, disproved_after=1) for name, n in [('alpha', 0), ('score', 1), ('zulu', 0)]]
+    result = json.loads(run(*diff, '--json', code=1))
+    require(result == dict(ok=False, regressions=lost), result)
+    text = run(*diff, code=1)
+    require(text.count(b'disproved 0 -> 1') == 3, text)
+
+    # An insertion can shift a remaining disproof past an improved one.
+    write('score(x uint) uint ens ret==x ens ret!=x ens ret!=x: x')
+    baseline.write_bytes(run('--snapshot', '--root-only'))
+    for conditions in ('==x ==x ==x !=x', '==x !=x ==x ==x'):
+        write('score(x uint) uint ens ret' + ' ens ret'.join(conditions.split()) + ': x')
+        require(json.loads(run(*diff, '--json')) == same, conditions)
+    write('score(x uint) uint ens ret!=x ens ret==x ens ret==x ens ret==x: x')
+    result = json.loads(run(*diff, '--json', code=1))
+    order = dict(lost[1], proved_after=3, disproved_before=2, reason='obligation_order')
+    require(result == dict(ok=False, regressions=[order]), result)
+    baseline.write_bytes(raw)
+
     # Swap statuses within one kind so the proved count alone cannot find the loss.
     for body, ordinal, old, new in (
         ('score(x uint) uint ens ret>0 ens ret==x: x', 0, 'proved', 'unknown'),

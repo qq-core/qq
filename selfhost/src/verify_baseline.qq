@@ -79,26 +79,57 @@ Snapshot._read(src str,strings *Pool) bool uses alloc:
   if !_group(raw,strings): return false
  it.ok()
 
-// A different length can shift every ordinal. Allow removals, additions and
-// any transition involving an assumption before reporting an unavoidable loss.
+// Changes in length can shift every ordinal. A new disproof still needs
+// a corresponding disproof in the baseline, even after an insertion.
 _lost(a,b Group) bool:
  removed=if a.n>b.n: a.n-b.n else: 0
- added=if b.n>a.n: b.n-a.n else: 0
- a.proved>b.proved+b.assumed+removed||b.disproved>a.disproved+a.assumed+added
+ a.proved>b.proved+b.assumed+removed||b.disproved>a.disproved
 
 _regressed(from,to uint) bool:
- (from==ST_PROVED&&to in ST_UNKNOWN,ST_DISPROVED)||(from==ST_UNKNOWN&&to==ST_DISPROVED)
+ (from==ST_PROVED&&to==ST_UNKNOWN)||(from!=ST_DISPROVED&&to==ST_DISPROVED)
 
-// Match the shorter sequence in order. The earliest compatible status
-// leaves the largest suffix for every later obligation.
-_aligned(before,after const []byte) bool:
+struct _Block: reachable,unknown,disproved uint
+
+// Some old disproofs improved and others remain. Picking one greedily can
+// strand a later disproof. Bit i marks a match of the first i old statuses.
+_mixed(before,after const []byte) bool uses alloc:
+ use blocks=vec.filled<_Block>(before.len/64+1,_Block{})
+ blocks[0].reachable=1
+ for i,st in before:
+  bit=1<<(i%64)
+  if !_regressed(st,ST_UNKNOWN): blocks[i/64].unknown|=bit
+  if st==ST_DISPROVED: blocks[i/64].disproved|=bit
+ extra=after.len-before.len
+ for j,to in after:
+  carry=0
+  start=if j>extra: (j-extra)/64 else: 0
+  end=if j<before.len: (j+1)/64+1 else: blocks.len
+  for i in start..end:
+   b=blocks[i];take=b.reachable
+   if to==ST_DISPROVED: take&=b.disproved
+   elif to==ST_UNKNOWN: take&=b.unknown
+   // A match advances one bit. Only non-disproofs can be inserted.
+   next=(take<<1)|carry
+   if to!=ST_DISPROVED: next|=b.reachable
+   blocks[i].reachable=next
+   carry=take>>63
+ blocks[before.len/64].reachable&(1<<(before.len%64))!=0
+
+_aligned(before,after const []byte,old_d,new_d uint) bool uses alloc:
  growing=before.len<after.len
- i=0;j=0
+ // With equal disproof counts, reserve each disproof for its counterpart.
+ reserve=growing&&old_d==new_d
+ i=0;j=0;matched=0
  while i<before.len&&j<after.len:
-  if !_regressed(before[i],after[j]) {i++;j++}
+  hold=reserve&&before[i]==ST_DISPROVED&&after[j]!=ST_DISPROVED
+  if !hold&&!_regressed(before[i],after[j]):
+   if after[j]==ST_DISPROVED: matched++
+   i++;j++
   elif growing: j++
   else: i++
- if growing: i==before.len else: j==after.len
+ if !growing: return j==after.len
+ if i!=before.len: return false
+ matched==new_d||(old_d>new_d&&_mixed(before,after))
 
 _emit(buf *Buf,as_json,first bool,a,b Group,i,from,to uint,order_loss bool=false) uses io alloc:
  buf.clear()
@@ -150,15 +181,17 @@ _diff(old,now const *Snapshot,as_json bool) int uses io alloc:
  use buf=str.buf_new()
  ok=true
  i=0;j=0
- while i<old.groups.len&&j<now.groups.len:
-  a=old.groups[i];b=now.groups[j]
-  cmp=order(&a,&b)
-  if cmp<=0: i++
-  if cmp>=0: j++
-  if cmp!=0: continue
+ while j<now.groups.len:
+  b=now.groups[j]
+  cmp=if i<old.groups.len: order(&old.groups[i],&b) else: 1
+  if cmp<0 {i++;continue}
+  j++
+  if cmp>0&&b.disproved==0: continue
+  a=if cmp==0: old.groups[i] else: Group{file=b.file name=b.name kind=b.kind}
+  if cmp==0: i++
   if a.n!=b.n:
    counts=_lost(a,b)
-   if counts||!_aligned(old.statuses[a.start..a.start+a.n],now.statuses[b.start..b.start+b.n]):
+   if counts||!_aligned(old.statuses[a.start..a.start+a.n],now.statuses[b.start..b.start+b.n],a.disproved,b.disproved):
     _emit(&buf,as_json,ok,a,b,0,0,0,!counts)
     ok=false
    continue
