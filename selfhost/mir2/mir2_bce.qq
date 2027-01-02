@@ -248,10 +248,27 @@ pkg Choices.used_orders() bool: shifts.len==0&&orders.len!=0
 pkg Choices.restore_orders(m const *Mir):
  while orders.pop() as d: terms[d.block]=m.blocks[d.block].term
 
+// Find the first permitted value at or above a refined endpoint.
+// Keep the prefix above the highest conflicting bit. If that bit
+// must clear, carry into the next free bit of the prefix instead.
+_next(x,bits,fixed uint) uint:
+ diff=(x^bits)&fixed
+ if diff==0: return x
+ tail=(~0)>>clz(diff)
+ prefix=x&~tail
+ if (x&tail)>(bits&tail): prefix=(x|tail|fixed)+1
+ (prefix&~fixed)|(bits&fixed)
+
+// The original endpoints satisfy the fixed bits and bound the carry.
+// Complementing both endpoints turns the upper search into a lower one.
+Range.tighten(bits Range):
+ fixed=bits.fixed
+ lo=if lo>bits.lo&&lo<=bits.hi: _next(lo,bits.lo,fixed) else: bits.lo
+ hi=if hi<bits.hi&&hi>=bits.lo: ~_next(~hi,~bits.hi,fixed) else: bits.hi
+
 Test.bits(m const *Mir,name const []uint,shift bool) ?bool:
- a=_range(m,name,x,exact=true,shift=shift)
- b=_range(m,name,y,exact=true,shift=shift)
- // Both lower endpoints agree with their fixed bits before refinement.
+ a.tighten(_range(m,name,x,exact=true,shift=shift))
+ b.tighten(_range(m,name,y,exact=true,shift=shift))
  if (want in 2,5)&&((a.lo^b.lo)&a.fixed&b.fixed)!=0: return want==5
  known()
 
