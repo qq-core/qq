@@ -7,8 +7,8 @@ pkg power(v uint) uint:
 /// AArch64 can absorb a trailing shift. X16 holds a partial product.
 pkg a64(a *a64_asm.Asm,rd,rn,v uint,acc ?uint=none,sub bool=false,single bool=false) bool uses alloc:
  if v==0:
-  if acc==none: a.movz(rd,0,0)
-  return acc==none
+  if r=acc: a.mov_reg(rd,r) else: a.movz(rd,0,0)
+  return true
  t=ctz(v);odd=v>>t;p=power(odd)
  // A fused product must fit one shifted add before the accumulator.
  if p==0||acc!=none&&(p>odd||p>8): return false

@@ -85,3 +85,11 @@ test "AArch64 keeps a word write when the high half of X3 is unknown":
 test "AArch64 discards a double alias after writing the low word":
  // A write to S2 changes the value seen by the second read of D2.
  assert(_round_trip(0x1e260044,0x1e270082,0x9e660041,0xf90001e1,0x9e660041)==0x9e660041)
+
+test "AArch64 distinguishes NZCV literals from writes through an integer alias":
+ // CCMP writes NZCV. STR and STP update X2 as a base and LDP loads its second result into X2.
+ for mid in [0xfa410002,0xf8008444,0xa9811844,0xa8c108a4]:
+  words=[0x9e660042 as word,mid as word,0x9e670055 as word,0xfd0001f5 as word,0xd65f03c0 as word]
+  marks uint[6]
+  _=a64_fp_peep.peep_fp_opt(&words[0],&marks[0],5,0,0xffffffff,false,false)
+  assert(words[3]==(if mid==0xfa410002: 0xfd0001e2 else: 0xfd0001f5) as word)

@@ -393,10 +393,6 @@ try_mul_const(g *AGen,rd,rn,v,cty uint) bool uses alloc:
  if !mirv2_word_factor.a64(&g.a,rd,rn,v): return false
  if v!=0: norm_reg(g,rd,cty)
  true
-_madd_op(g *AGen,eid,tmp uint) uint uses alloc:
- pr=pinned_read(g,eid);if pr!=0: return pr
- c=a64_opt.const_u64(g.sm,eid);if c.ok {hr=find_hoisted(g,c.v);if hr!=0: return hr}
- _=try_emit_simple(g,eid,tmp);tmp
 _is_madd_op(g *AGen,eid uint) bool: pinned_read(g,eid)!=0||can_simple(g.sm,eid,g.sm.einfo[eid].ty)
 // The accumulator is either an expression or the destination of a compound update.
 _mul_acc(g *AGen,mul,addend,bits,rd uint,sub bool) bool uses alloc mem:
@@ -406,10 +402,10 @@ _mul_acc(g *AGen,mul,addend,bits,rd uint,sub bool) bool uses alloc mem:
  if !_is_madd_op(g,x)||!_is_madd_op(g,y)||(addend!=NO&&!_is_madd_op(g,addend)): return false
  c=a64_opt.const_u64(sm,y)
  if !c.ok {c=a64_opt.const_u64(sm,x);if c.ok {tmp=x;x=y;y=tmp}}
- a=if addend==NO: rd else: _madd_op(g,addend,17)
- b=_madd_op(g,x,14)
+ a=if addend==NO: rd else: _emit_pure_val(g,addend,17)
+ b=_emit_pure_val(g,x,14)
  if c.ok&&mirv2_word_factor.a64(&g.a,rd,b,c.v,a,sub): return true
- r=_madd_op(g,y,15)
+ r=_emit_pure_val(g,y,15)
  if sub: g.a.msub(rd,b,r,a) else: g.a.madd(rd,b,r,a)
  true
 /// Fuse only equal-width products. Narrowing before the addition must preserve the same low bits.
