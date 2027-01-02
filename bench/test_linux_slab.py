@@ -11,6 +11,7 @@ from direct_host import direct_runner, early_status, require_output
 from direct_linux import ROOT, TARGETS, check_release, programs, started, wait_ready
 
 CASE = ROOT / "tests/qq/linux_slab.qq"
+SLAB_TARGETS = ("x86_64-linux", "aarch64-linux")
 
 
 def limit_heap():
@@ -20,7 +21,7 @@ def limit_heap():
 
 
 def exercise(command, target, folder):
-    args = ["--check-reuse"] if target in ("x86_64-linux", "aarch64-linux") else []
+    args = ["--check-reuse"] if target in SLAB_TARGETS else []
     # The host address limit applies to a native process. QEMU also maps its
     # executable, translation cache and guest address space into that limit.
     native = len(command) == 1 and sys.platform == "linux"
@@ -45,15 +46,19 @@ def check(qq, target, out, references):
     print(f"{target} passed")
 
 
-def single_maps(qq, directory):
-    target = "x86_64-linux"
-    if sys.platform != "linux" or direct_runner(target, ROOT) != ():
+def single_maps(qq, directory, target):
+    if sys.platform != "linux" or direct_runner(target, ROOT) is None:
         return
     import resource
 
-    directory = directory / "single"
-    directory.mkdir()
     command, = programs(qq, directory, ["linux_maps"], targets=(target,))
+    if len(command) > 1:
+        # The emulator shares the host limit. Exercise the contents and ownership checks.
+        result = subprocess.run(command, input=b"x" * 7, capture_output=True, timeout=30)
+        require_output(target, result.returncode, result.stdout, result.stderr, b"READY\n" * 7 + b"ok\n")
+        print(f"{target} single-thread mappings passed under emulation")
+        return
+
     with started(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
         soft, hard = resource.prlimit(child.pid, resource.RLIMIT_AS)
 
@@ -97,7 +102,10 @@ def main():
     ap.add_argument("--qq", default=ROOT / "bin/qq", type=Path)
     qq = ap.parse_args().qq.resolve()
     with tempfile.TemporaryDirectory() as tmp:
-        single_maps(qq, Path(tmp))
+        single = Path(tmp) / "single"
+        single.mkdir()
+        for target in SLAB_TARGETS:
+            single_maps(qq, single, target)
         references = {}
         for target in TARGETS:
             check(qq, target, Path(tmp) / target, references)

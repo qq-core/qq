@@ -25,8 +25,14 @@ pkg const RECLAIMED = 40
 // demand for this class and takes just one slot.
 // The thread flag arms this pause under the class lock.
 pkg const PAUSE_REFILL=48
-// Only bin zero uses the last word, for one idle mapping on single-thread x86-64.
-pkg const MAP_SLOT=56
+// Bin zero can keep one idle mapping in its last word. Workers and hosted
+// calls can overlap. Signal-aware accept maps a separate gate.
+pkg map_slot(heap_off uint,kind Threading,signals bool) uint:
+ if kind==.single&&!signals: heap_off+56 else: 0
+
+pkg enum MapRequest: slab,direct,grow
+pkg const MAP_LIMIT=512*1024
+pkg const RLIMIT_AS=9
 pkg const MAX_KEEP = 4 * 1024 * 1024
 pkg const KEEP_SHIFT = 8
 pkg const FREE = 0

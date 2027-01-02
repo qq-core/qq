@@ -1,0 +1,63 @@
+/// Direct Linux AArch64 mappings. A spare owns the payload and its length header.
+import a64_asm.*
+import a64_linux: svc
+import a64_rt: emit_glob_addr
+import linux_abi.*
+
+// X9 requests a direct length, X1 a slab and X2 a remap. Only a direct
+// request can take a hit. A slab always needs fresh zero-filled pages.
+_prepare(a *Asm,slot uint,request linux_slab.MapRequest) uses alloc:
+ emit_glob_addr(a,6,slot)
+ a.ldr_uoff(0,6,8,0);empty=a.reserve()
+ if request==.slab: a.mov_reg(7,1)
+ a.ldur(1,0,-16)
+ if request==.direct:
+  a.cmp(9,1);miss=a.reserve()
+  a.str_uoff(31,6,8,0);a.ret()
+  a.patch_cc_here(miss,CC_NE)
+ a.sub_imm(0,0,16);svc(a,SYS_MUNMAP)
+ // Keep ownership on a failed release. Linux preserves X2, X6, X7 and X9.
+ failed=a.reserve()
+ a.str_uoff(31,6,8,0);a.patch_cbnz_here(failed,0)
+ if request==.slab: a.mov_reg(1,7)
+ a.patch_cbz_here(empty,0)
+
+pkg map(a *Asm,slot uint,direct bool) uses alloc:
+ if slot!=0: _prepare(a,slot,if direct: .direct else: .slab)
+ a.movz(0,0,0)
+ if direct: a.mov_reg(1,9)
+ a.movz(2,3,0);a.movz(3,0x22,0)
+ a.movn(4,0,0);a.movz(5,0,0)
+ svc(a,SYS_MMAP)
+
+// X0 is the payload and X12 its mapped length. A spare can block stack
+// growth, so retain it only when the current address limit is unlimited.
+pkg release(a *Asm,slot uint) uses alloc:
+ if slot!=0:
+  a.mov_imm64(1,linux_slab.MAP_LIMIT);a.cmp(12,1);large=a.reserve()
+  emit_glob_addr(a,6,slot)
+  a.ldr_uoff(1,6,8,0);full=a.reserve()
+  // Use the freed payload for both limit words. On error ignore them.
+  a.mov_reg(1,0);a.movz(0,linux_slab.RLIMIT_AS,0);svc(a,SYS_GETRLIMIT)
+  a.cmp_imm(0,0);a.mov_reg(0,1);failed=a.reserve()
+  a.ldr_uoff(1,0,8,0);a.adds_imm(31,1,1);limited=a.reserve()
+  a.str_uoff(0,6,8,0);a.ret()
+  a.patch_cc_here(limited,CC_NE);a.patch_cc_here(failed,CC_NE)
+  a.patch_cbnz_here(full,1);a.patch_cc_here(large,CC_HI)
+ a.sub_imm(0,0,16);a.mov_reg(1,12)
+ svc(a,SYS_MUNMAP);a.ret()
+
+// Realloc keeps the old payload in X19 and its mapped length in X21.
+_old(a *Asm) uses alloc:
+ a.sub_imm(0,19,16);a.mov_reg(1,21)
+
+pkg unmap_old(a *Asm) uses alloc:
+ _old(a);svc(a,SYS_MUNMAP)
+
+pkg remap(a *Asm,slot uint) uses alloc:
+ if slot!=0:
+  a.cmp(2,21);shrink=a.reserve()
+  _prepare(a,slot,.grow)
+  a.patch_cc_here(shrink,CC_LO)
+ _old(a)
+ a.mov_reg(20,2);a.movz(3,1,0);svc(a,SYS_MREMAP)

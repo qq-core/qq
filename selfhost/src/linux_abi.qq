@@ -43,6 +43,7 @@ pkg const SYS_FUTEX = 98
 pkg const SYS_NANOSLEEP = 101
 pkg const SYS_CLOCK_GETTIME = 113
 pkg const SYS_SCHED_GETAFFINITY = 123
+pkg const SYS_GETRLIMIT=163
 pkg const SYS_GETPID = 172
 pkg const SYS_KILL = 129
 pkg const SYS_SIGALTSTACK=132

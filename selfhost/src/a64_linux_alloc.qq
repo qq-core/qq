@@ -308,7 +308,7 @@ _take_slab_free(a *Asm,unlock uint) uses alloc:
  a.patch_cbz_here(two,1);a.patch_cbz_here(three,2)
 
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
-emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free bool) uint uses alloc:
+emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free bool,slot uint) uint uses alloc:
  p = a.pos()
  a.movz(9, 1, 1); a.cmp(0, 9); j_large = a.reserve() // size > 65536
  a.movz(12, 16, 0); a.cmp(0, 12); a.csel(12, 0, 12, CC_HI)
@@ -344,9 +344,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free
  // New zero-filled slab, sized for at least seven blocks.
  a.patch_cbz_here(j_chunk, 14)
  a.lsl_imm(1, 12, 3); a.movz(15, 1, 1); a.cmp(1, 15); a.csel(1, 15, 1, CC_LO)
- a.movz(0, 0, 0); a.movz(2, 3, 0)
- a.movz(3, 0x22, 0); a.movn(4, 0, 0); a.movz(5, 0, 0)
- svc(a, SYS_MMAP)
+ a64_linux_maps.map(a,slot,false)
  a.adds_imm(31, 0, 4095); j_oom0 = a.reserve()
  a.mov_reg(14, 0)
  // Retain one new slab per repeated burst, within the class budget.
@@ -366,9 +364,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free
  a.cmp_imm(0, 0); j_hi = a.reserve()
  a.add_imm(9, 0, 15); a.add_imm_lsl12(9, 9, 1)
  a.movn(10, 4095, 0); a.and_(9, 9, 10)
- a.movz(0, 0, 0); a.mov_reg(1, 9); a.movz(2, 3, 0)
- a.movz(3, 0x22, 0); a.movn(4, 0, 0); a.movz(5, 0, 0)
- svc(a, SYS_MMAP)
+ a64_linux_maps.map(a,slot,true)
  a.adds_imm(31, 0, 4095); j_oom1 = a.reserve()
  a.str_uoff(9, 0, 8, 0); a.add_imm(0, 0, 16); a.ret()
  a.patch_cc_here(j_hi, CC_MI); a.patch_cc_here(j_oom0, CC_HS); a.patch_cc_here(j_oom1, CC_HS)
@@ -380,7 +376,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,need_free
 /// The worker drain enters at the lock with X9 and X16 as head and tail,
 /// X12 as class and X17 as slab. For reclaimable slots the slow lock
 /// and its futex wait preserve the run length in X6.
-emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) (uint,uint) uses alloc:
+emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,slot uint) (uint,uint) uses alloc:
  p = a.pos()
  j_null = a.reserve()
  // X17 keeps the slab through the class lock. Only same-slab runs share a count.
@@ -412,7 +408,7 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) (uint,uint) uses a
  if threading==.workers&&SLAB_BATCHES: a.str_uoff(11,10,4,PAUSE_REFILL)
  _unlink(a, unlock); a.b((unlock as int) - (a.pos() as int))
  a.patch_cc_here(j_large, CC_HS)
- a.sub_imm(0, 0, 16); a.mov_reg(1, 12); svc(a, SYS_MUNMAP); a.ret()
+ a64_linux_maps.release(a,slot)
  a.bt.heap.add(elf64.FREE,p,a.pos())
  (p,if threading==.workers: shared else: ast.NO)
 
@@ -421,7 +417,7 @@ _realloc_alloc(a *Asm,pos uint) uses alloc:
  a.bl_pos(pos)
 
 /// `realloc(X0=ptr, X1=size) -> X0`: leaf in-place fast path for small fits, slab grow/shrink, `mremap` for large.
-emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc:
+emit_realloc(a *Asm,alloc_pos,free_pos,mm_pos,trap_pos,slot uint) uint uses alloc:
  p = a.pos()
  j_null = a.reserve()
  a.cbnz(1, 2); a.movz(1, 1, 0)
@@ -449,18 +445,17 @@ emit_realloc(a *Asm, alloc_pos, free_pos, mm_pos, trap_pos uint) uint uses alloc
  a.mov_reg(0,20);_realloc_alloc(a,alloc_pos);a.mov_reg(22,0)
  a.sub_imm(2, 21, 16); a.cmp(2, 20); a.csel(2, 20, 2, CC_HI)
  a.mov_reg(1, 19); a.bl_pos(mm_pos)
- a.sub_imm(0, 19, 16); a.mov_reg(1, 21); svc(a, SYS_MUNMAP)
+ a64_linux_maps.unmap_old(a)
  a.mov_reg(0, 22); j_done1 = a.reserve()
  // Large -> large via mremap (with alloc+copy+munmap fallback)
  a.patch_cc_here(j_l2l, CC_HI)
- a.sub_imm(0,19,16);a.mov_reg(1,21);a.mov_reg(20,2);a.movz(3,1,0)
- svc(a, SYS_MREMAP)
+ a64_linux_maps.remap(a,slot)
  a.adds_imm(31, 0, 4095); j_fb = a.reserve()
  a.str_uoff(20, 0, 8, 0); a.add_imm(0, 0, 16); j_done2 = a.reserve()
  a.patch_cc_here(j_fb, CC_HS); a.cmp(20, 21); j_shrink = a.reserve()
  a.sub_imm(0,20,16);_realloc_alloc(a,alloc_pos);a.mov_reg(22,0)
  a.mov_reg(1, 19); a.sub_imm(2, 21, 16); a.bl_pos(mm_pos)
- a.sub_imm(0, 19, 16); a.mov_reg(1, 21); svc(a, SYS_MUNMAP)
+ a64_linux_maps.unmap_old(a)
  a.mov_reg(0, 22); j_done3 = a.reserve()
  a.patch_cc_here(j_same, CC_EQ); a.patch_cc_here(j_shrink, CC_LO)
  a.mov_reg(0, 19)

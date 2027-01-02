@@ -51,13 +51,14 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  trap_pos = if need_trap: _emit_trap(a) else: NO
  mm_pos = if need_mm: _emit_memmove(a) else: NO
  lock_slow=if need_heap&&threading!=.single: a64_linux_alloc.emit_lock_slow(a) else: NO
- alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading,need_free) else: NO
- free_pos,drain_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: (NO,NO)
+ slot=if need_alloc&&need_free: linux_slab.map_slot(heap_off,threading,need_signal) else: 0
+ alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading,need_free,slot) else: NO
+ free_pos,drain_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,slot) else: (NO,NO)
  empty_imps = vec.new<str>()
  cstr_pos=if need_cstr: emit_cstr(a,trap_pos,false,&empty_imps,alloc_pos) else: NO
  empty_imps.close()
  if has_rt(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos
- if need_realloc: rpos[RT_REALLOC] = a64_linux_alloc.emit_realloc(a, alloc_pos, free_pos, mm_pos, trap_pos)
+ if need_realloc: rpos[RT_REALLOC]=a64_linux_alloc.emit_realloc(a,alloc_pos,free_pos,mm_pos,trap_pos,slot)
  if has_rt(used, RT_FREE): rpos[RT_FREE] = free_pos
  if has_rt(used, RT_WRITE_FD): rpos[RT_WRITE_FD] = _emit_sys_leaf(a, SYS_WRITE)
  if has_rt(used, RT_READ_FD): rpos[RT_READ_FD] = _emit_sys_leaf(a, SYS_READ)
