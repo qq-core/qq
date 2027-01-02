@@ -6,6 +6,6 @@ version = 1
 name = "sqlite"
 version = "0.1.0"
 source = "path:../sqlite"
-sha256 = "dd4ea37f3bbd8ae096255da391dceaf9e82979353de3fb3f6e8ecb2289a28961"
+sha256 = "830e5b208c50f43d3432be37bfe531b627a63646f4a107212110d6ba565ac36d"
 effects = "alloc io mem trust"
 deps = []

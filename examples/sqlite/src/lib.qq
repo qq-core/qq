@@ -20,7 +20,7 @@ type Error=_OpenOrPrepare|_StatementError|foreign_keys_unavailable|commit_failed
 /// SQLite storage class of a result cell.
 enum Kind: null,integer,text,real,blob
 // Store scalar bits or a byte offset into the shared buffer.
-struct _Cell: kind Kind,value,size uint
+struct _Cell: kind Kind,size u32,value uint
 
 /// Owns the result, including a copy of every text and blob value.
 struct Rows:
@@ -57,7 +57,7 @@ Rows.real(row,col uint) ?f64:
 Rows._view(row,col uint,expected Kind) ?str:
  if kind(row,col)!=expected: return none
  c=_cells[row*_cols+col]
- _pool.as_str()[c.value..c.value+c.size]
+ _pool.as_str()[c.value..c.value+c.size as uint]
 
 /// Borrows a UTF-8 string from the result.
 Rows.text(row,col uint) ?str: _view(row,col,Kind.text)
@@ -281,7 +281,7 @@ _cell(db *sqlite3,stmt *sqlite3_stmt,col i32,pool *str.Buf) _Cell!Error uses all
    if !blob&&!str.is_utf8(s): fail bad_text
    start=pool.len
    pool.push(s)
-   _Cell{kind=if blob: Kind.blob else: Kind.text value=start size=s.len}
+   _Cell{kind=if blob: Kind.blob else: Kind.text value=start size=n as u32}
   _: fail unsupported_type
 
 /// Opens a read-only connection for one statement. Copies the rows before closing it.
