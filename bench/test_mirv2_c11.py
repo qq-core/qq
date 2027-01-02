@@ -10,6 +10,26 @@ from test_shared_mir import ROOT
 
 
 SOURCES = {
+    "dns_getters": ("""import std/dns
+
+main() int:
+ h=dns.Header{flags=0xa803}
+ (10*h.opcode()+h.rcode()) as int
+""", 53, 3),
+    "method_inputs": ("""mut offset int=5
+struct Mark: n int
+Mark.close(): assert(n>0)
+struct Pair: n,more int
+Pair.bump(by int): n+=by
+Pair.read(k int) int uses state: offset+2*n+k
+make(x int) (int,int): (x,x+1)
+main() int uses state:
+ use mark=Mark{2}
+ a,b=make(mark.n)
+ p=Pair{n=7}
+ p.bump(a)
+ p.read(b)
+""", 26, 5),
     "arguments": ("""twice(n i8) int:
  x i16=n
  2*x+1
