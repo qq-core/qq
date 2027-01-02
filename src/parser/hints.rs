@@ -206,25 +206,25 @@ impl Parser<'_> {
         self.expect(&TokKind::RBrack, "`]`");
     }
 
-    // A catch tag needs a colon or a braced body. Scan the full line so that
-    // calls and payload bindings can share a prefix. Match patterns can be literals.
+    // Scan the whole line to distinguish a call from a catch tag with a payload.
     pub(super) fn arm_body_line(&mut self, start: usize, catch: bool) -> Option<usize> {
         use TokKind::*;
-        let hard = catch && self.peek(1).kind == Newline;
+        let (hard, next) = (catch && self.peek(1).kind == Newline, &self.peek(start + 1).kind);
         let mut control = match &self.peek(start).kind {
             Trust | Match if hard => false,
             If | Elif | Else | While | For => true,
             Return | Fail | Break | Continue | Defer | LParen => false,
+            Star if catch && matches!(next, Ident(_))
+                && matches!(self.peek(start + 2).kind, Eq | PlusEq | MinusEq) => false,
             Ident(name) if catch => {
                 if self.before_arm_body(start, hard) { return Option::None; }
-                let next = &self.peek(start + 1).kind;
                 if matches!(next, Comma | Semi) || name == "_" && *next != Eq { return Option::None; }
                 false
             }
-            Ident(name) if name != "_" && matches!(self.peek(start + 1).kind,
+            Ident(name) if name != "_" && matches!(next,
                 LParen | As | Eq | ColonEq | Plus | Minus | Star | Slash | Pct) => false,
             Int(_) | Float(_) | Char(_) | Str(_) | FStr(_) | True | False | None if catch => false,
-            Minus if catch && matches!(self.peek(start + 1).kind, Int(_) | Float(_)) => false,
+            Minus if catch && matches!(next, Int(_) | Float(_)) => false,
             _ => return Option::None,
         };
         let mut statement = hard && (control || matches!(self.peek(start).kind, Trust | Match | Return | Fail));

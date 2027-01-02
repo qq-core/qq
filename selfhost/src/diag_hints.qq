@@ -293,8 +293,7 @@ missing_array_end(p *Parser,items uint) uses alloc mem io:
   p.pos+=2
  _=p.expect(TK_RBRACK,"`]`")
 
-// A catch tag needs a colon or a braced body. Scan the full line so that
-// calls and payload bindings can share a prefix. Match patterns can be literals.
+// Scan the whole line to distinguish a call from a catch tag with a payload.
 _arm_body_line(p *Parser,start uint,catch_arm bool=false) uint uses alloc:
  t=p.peek(start)
  control=t.kind in TK_IF,TK_ELIF,TK_ELSE,TK_WHILE,TK_FOR
@@ -302,7 +301,9 @@ _arm_body_line(p *Parser,start uint,catch_arm bool=false) uint uses alloc:
  if t.kind==TK_MINUS&&(p.peek_kind(start+1) in TK_INT,TK_FLOAT): literal=true
  hard=catch_arm&&p.peek_kind(1)==TK_NL
  statement=hard&&(control||(t.kind in TK_TRUST,TK_MATCH,TK_FAIL,TK_RETURN))
- if !statement&&!control&&!(catch_arm&&literal)&&!(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN):
+ store=t.kind==TK_STAR&&p.peek_kind(start+1)==TK_IDENT&&(p.peek_kind(start+2) in TK_EQ,TK_PLUSEQ,TK_MINUSEQ)
+ simple=(catch_arm&&(literal||store))||(t.kind in TK_RETURN,TK_FAIL,TK_BREAK,TK_CONTINUE,TK_DEFER,TK_LPAREN)
+ if !statement&&!control&&!simple:
   if t.kind!=TK_IDENT: return 0
   k=p.peek_kind(start+1)
   if catch_arm {

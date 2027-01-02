@@ -1,4 +1,4 @@
-import prs.*;import tok.*
+import prs.*;import tok.*;import pbranch_recover
 
 pkg unexpected_token_hint(p const *Parser,in_statement bool) ?str:
  // After an inline handler the dot can still belong to the successful result.
@@ -72,6 +72,8 @@ pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
  i=if p.peek_kind(1)==TK_NL: 2 else: 1
  body=_arm_pad(src,p.peek(i))?
  if body.len<=header.len||!str.starts_with(body,header): return none
+ cursor=colon.start+1
+ edit=str.Buf{}
  while true:
   first=p.peek(i)
   pad=_arm_pad(src,first)?
@@ -80,9 +82,13 @@ pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
    i++
    break
   if first.kind==TK_IF:
-   if (i+4>=end||p.peek_kind(i+1)!=TK_IDENT||p.peek_kind(i+2)!=TK_COLON||
-    !(p.peek_kind(i+3) in TK_BREAK,TK_CONTINUE)||first.line!=p.peek(i+3).line): return none
-   i+=4
+   next,lo,hi=pbranch_recover.catch_guard(p,src,i,end,body)?
+   if lo!=hi:
+    if edit.len==0: edit.push(" {")
+    edit.push(src[cursor..lo])
+    edit.push_byte(' ')
+    cursor=hi
+   i=next
    if p.peek_kind(i)==TK_NL: i++
    continue
   assignment=first.kind==TK_IDENT&&p.peek_kind(i+1)==TK_EQ
@@ -116,8 +122,8 @@ pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
  if after>edge.start||colon.start+1>after: return none
  stop=after+str.index_of_byte(src[after..edge.start],'\n')?
  nl=if src[stop-1]=='\r': stop-1 else: stop
- edit=str.buf_from(" {")
- edit.push(src[colon.start+1..nl])
+ if edit.len==0: edit.push(" {")
+ edit.push(src[cursor..nl])
  edit.push(src[nl..stop+1])
  edit.push(header)
  edit.push_byte('}')

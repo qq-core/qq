@@ -180,9 +180,8 @@ impl Parser<'_> {
     }
 
     // Accept one call or one update, then check for a continuation on the next line.
-    fn loop_body_end(&self, source: &SourceFile) -> Option<usize> {
+    fn statement_end(&self, source: &SourceFile, start: usize) -> Option<usize> {
         use TokKind::*;
-        let start = self.pos;
         let t = &self.tokens;
         let deref = t.get(start)?.kind == Star;
         let name = start + usize::from(deref);
@@ -199,6 +198,33 @@ impl Parser<'_> {
         self.call_end(source, value).or_else(|| matches!(rhs.kind, Ident(_) | Int(_) | True | False).then_some(value))
     }
 
+    // A catch arm may contain a one-statement guard before its final value.
+    // Return the next token and the whitespace to join, leaving inline exits alone.
+    pub(in crate::parser) fn catch_guard(&self, i: usize, end: usize, body: &str) -> Option<(usize, usize, usize)> {
+        use TokKind::*;
+        let src = self.source?;
+        if i + 4 >= end || !matches!(self.peek(i + 1).kind, Ident(_)) { return Option::None; }
+        let at = match self.peek(i + 2).kind {
+            Colon => i + 2,
+            EqEq | BangEq if i + 6 < end && matches!(self.peek(i + 3).kind, Int(_)) => i + 4,
+            _ => return Option::None,
+        };
+        let colon = self.peek(at);
+        let row = src.line_number(colon.span.start);
+        if colon.kind != Colon || src.line_number(self.peek(i).span.start) != row { return Option::None; }
+        let start = at + 1 + usize::from(self.peek(at + 1).kind == Newline);
+        let first = self.peek(start);
+        if src.line_number(first.span.start) == row {
+            return matches!(first.kind, Break | Continue).then_some((start + 1, 0, 0));
+        }
+        let space = gap(src, colon.span, first)?;
+        let pad = space.rsplit_once('\n')?.1;
+        if pad.len() <= body.len() || !pad.starts_with(body) { return Option::None; }
+        let stop = self.statement_end(src, self.pos + start)? + 1 - self.pos;
+        if stop >= end { return Option::None; }
+        Some((stop, colon.span.end as usize, first.span.start as usize))
+    }
+
     // A following operator or delimiter can continue the body across the suppressed newline.
     fn inline_loop(&self, source: &SourceFile, header: usize, colon: Span) -> bool {
         use TokKind::*;
@@ -208,7 +234,7 @@ impl Parser<'_> {
         let Some(first) = self.tokens.get(self.pos) else { return false };
         let anchor = indent(source, head);
         if source.line_number(first.span.start) != row + 1 || indent(source, first) <= anchor { return false; }
-        let Some(i) = self.loop_body_end(source) else { return false };
+        let Some(i) = self.statement_end(source, self.pos) else { return false };
         let Some(next) = self.tokens[i + 1..].iter().find(|t| t.kind != Newline) else { return false };
         gap(source, self.tokens[i].span, next).is_some() && match next.kind {
             RBrace => indent(source, next) <= anchor,

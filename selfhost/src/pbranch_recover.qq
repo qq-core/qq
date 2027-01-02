@@ -137,22 +137,43 @@ _call_end(p const *Parser,src str,start uint) uint:
   prev=t
  NO
 
-_loop_body_end(p const *Parser,src str) uint:
- deref=p.toks[p.pos].kind==TK_STAR
- name=if deref: p.pos+1 else: p.pos
+_statement_end(p const *Parser,src str,start uint) uint:
+ deref=p.toks[start].kind==TK_STAR
+ name=if deref: start+1 else: start
  if name+1>=p.toks.len||p.toks[name].kind!=TK_IDENT: return NO
  op=p.toks[name+1].kind
  if !(op in TK_PLUSEQ,TK_MINUSEQ)&&!(deref&&op==TK_EQ):
   if deref: return NO
-  return _call_end(p,src,p.pos)
+  return _call_end(p,src,start)
  value=name+2
  if value>=p.toks.len: return NO
- for i in p.pos..value:
+ for i in start..value:
   if !_same_line(src,p.toks[i],p.toks[i+1]): return NO
  call=_call_end(p,src,value)
  if call!=NO: return call
  if p.toks[value].kind in TK_IDENT,TK_INT,TK_TRUE,TK_FALSE: return value
  NO
+
+// Return the token after a guard and the gap to join. Keep inline exits intact.
+pkg catch_guard(p const *Parser,src str,i,end uint,body str) ?(uint,uint,uint):
+ if i+4>=end||p.peek_kind(i+1)!=TK_IDENT: return none
+ at=i+2
+ if p.peek_kind(at) in TK_EQEQ,TK_BANGEQ:
+  if i+6>=end||p.peek_kind(i+3)!=TK_INT: return none
+  at+=2
+ colon=p.peek(at)
+ if colon.kind!=TK_COLON||p.peek(i).line!=colon.line: return none
+ start=if p.peek_kind(at+1)==TK_NL: at+2 else: at+1
+ first=p.peek(start)
+ if first.line==colon.line:
+  if first.kind in TK_BREAK,TK_CONTINUE: return (start+1,0,0)
+  return none
+ if _gap(src,colon,first)==NO||first.col==0||first.col-1>first.start: return none
+ pad=src[first.start-(first.col-1)..first.start]
+ if pad.len<=body.len||!str.starts_with(pad,body): return none
+ last=_statement_end(p,src,p.pos+start)
+ if last==NO||last+1>=p.pos+end: return none
+ (last+1-p.pos,colon.start+1,first.start)
 
 // Require a clear statement boundary before flattening a loop body.
 _inline_loop(p const *Parser,src str,head,colon Tok) bool:
@@ -160,7 +181,7 @@ _inline_loop(p const *Parser,src str,head,colon Tok) bool:
  first=p.toks[p.pos]
  anchor=_indent(src,head)
  if first.line!=colon.line+1||_indent(src,first)<=anchor: return false
- i=_loop_body_end(p,src)
+ i=_statement_end(p,src,p.pos)
  if i==NO: return false
  j=i+1
  while j<p.toks.len&&p.toks[j].kind==TK_NL: j++

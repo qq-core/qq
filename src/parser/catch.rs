@@ -319,17 +319,21 @@ impl Parser<'_> {
         let header = pad(tag.span)?;
         let mut i = 1 + usize::from(self.peek(1).kind == Newline);
         let body = pad(self.peek(i).span)?;
+        let mut from = colon.end as usize;
+        let mut inner = String::new();
         if body.len() <= header.len() || !body.starts_with(header) { return Option::None; }
         loop {
             let first = self.peek(i);
             if pad(first.span)? != body { return Option::None; }
             if matches!(first.kind, Break | Continue) { i += 1; break; }
             if first.kind == If {
-                if i + 4 >= end || !matches!(self.peek(i + 1).kind, Ident(_)) || self.peek(i + 2).kind != Colon
-                    || !matches!(self.peek(i + 3).kind, Break | Continue)
-                    || source.line_number(first.span.start) != source.line_number(self.peek(i + 3).span.start)
-                { return Option::None; }
-                i += 4 + usize::from(self.peek(i + 4).kind == Newline);
+                let (next, lo, hi) = self.catch_guard(i, end, body)?;
+                if lo != hi {
+                    inner.push_str(source.src.get(from..lo)?);
+                    inner.push(' ');
+                    from = hi;
+                }
+                i = next + usize::from(self.peek(next).kind == Newline);
                 continue;
             }
             let assignment = matches!(first.kind, Ident(_)) && self.peek(i + 1).kind == Eq;
@@ -373,7 +377,7 @@ impl Parser<'_> {
         let stop = last + tail.find('\n')?;
         let old = source.src.get(at..stop)?;
         let (old, nl) = old.strip_suffix('\r').map_or((old, "\n"), |s| (s, "\r\n"));
-        let new = format!(" {{{old}{nl}{header}}}");
+        let new = format!(" {{{inner}{}{nl}{header}}}", source.src.get(from..at + old.len())?);
         Some(Fix { line: 0, at, old: old.into(), new })
     }
 

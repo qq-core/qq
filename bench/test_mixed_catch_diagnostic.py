@@ -214,6 +214,22 @@ main() uses io:
                 errors = json.loads(result.stdout).get("errors", [])
                 if not any(e["code"] == code for e in errors) or any("fix" in e for e in errors):
                     raise AssertionError((exe, body, result))
+            # Only join a complete update if the following value is back at arm indentation.
+            guard = "\te1:\n\t\tif x == 0:\n\t\t\tx += 1\n\t\t0\n"
+            raw = head + open_ + guard + "\te2: 1\n}" + right + "\n x + v\n"
+            target = raw.replace("e1:\n", "e1: {\n").replace("0:\n\t\t\tx", "0: x").replace("\te2:", "\t}\n\te2:")
+            if left:
+                raw, target = (s.replace(" x uint = 0", " x uint = 0\n ptr = &x").replace("x +=", "*ptr +=")
+                               for s in (raw, target))
+            path.write_bytes(raw.encode())
+            fixed_guard = run(exe, path, "check", "--no-cache", "--json", "--fix", "--atomic")
+            if fixed_guard.returncode or path.read_bytes() != target.encode():
+                raise AssertionError((exe, fixed_guard, path.read_bytes()))
+            for extra in ("\n\t\t\tx -= 1", " + 1", "\n\t\t\t+ 1"):
+                path.write_text(raw.replace("+= 1", "+= 1" + extra), encoding="utf-8")
+                dry = run(exe, path, "check", "--no-cache", "--json", "--fix", "--dry-run")
+                if dry.returncode != 1 or json.loads(dry.stdout).get("edits"):
+                    raise AssertionError((exe, extra, dry))
         # Keep the trailing value in the first handler, but leave the malformed sibling visible.
         cases.append((open_ + '  e1:\n   io.eprintln("e1")\n   0\n  e2(): io.eprintln("e2")\n' + close, [
             (code, 9, 5, hint),
