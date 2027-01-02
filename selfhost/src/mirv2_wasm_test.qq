@@ -84,18 +84,25 @@ test "MirV2 WebAssembly selects forwarded parameters in edge order before sizing
  m.finish(2,ir.Term{kind=ir.RET value=sum})
  assert(mirv2_wasm.leaf(&m,expected.len)==none)
 
-test "MirV2 WebAssembly folds unsigned zero before deciding whether the body fits":
+_bound(ty,op byte,n uint,left bool,expected str) uses alloc mem:
+ use m=ir.Mir{result=types.BOOL}
+ b=m.start([ty])
+ k=m.add(ir.Inst{op=ir.LIT =ty x=n})
+ pred=m.add(ir.Inst{=op ty=types.BOOL x=if left: k else: 0 y=if left: 0 else: k})
+ m.finish(b,ir.Term{kind=ir.RET value=pred})
+ if code=mirv2_wasm.leaf(&m,expected.len):
+  use bytes=code
+  assert(ty==types.U64&&bytes.as_str()==expected)
+ else: assert(ty==types.I64)
+
+test "MirV2 WebAssembly folds unsigned bounds before deciding whether the body fits":
+ // Signed inputs can be negative. Neither bound reduces to a zero test for them.
+ zero="\x00\x20\x00\x50\xad\x0b"
+ nonzero="\x00\x20\x00\x50\x45\xad\x0b"
  for ty in [types.I64,types.U64]:
-  use m=ir.Mir{result=types.BOOL}
-  b=m.start([ty])
-  zero=m.add(ir.Inst{op=ir.LIT =ty})
-  pred=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=zero y=0})
-  m.finish(b,ir.Term{kind=ir.RET value=pred})
-  // 0 < x fits seven bytes only for unsigned x. A signed x may be negative.
-  if code=mirv2_wasm.leaf(&m,7):
-   use bytes=code
-   assert(ty==types.U64&&bytes.as_str()=="\x00\x20\x00\x50\x45\xad\x0b")
-  else: assert(ty==types.I64)
+  _bound(ty,ir.LT,0,true,nonzero)
+  _bound(ty,ir.GT,1,true,zero)
+  _bound(ty,ir.GE,1,false,nonzero)
 
 test "MirV2 WebAssembly narrows a signed tee only when every read wraps":
  use ins=vec.new<wasm_peep.WInsn>()

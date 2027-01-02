@@ -36,9 +36,9 @@ struct Stack:
 
 Stack.close() uses alloc {slots.close();out.close()}
 
-Stack._zero(id uint) bool:
+Stack._zero_test(id,kind uint,signed bool) uint:
  v=m.code[slots[id].source]
- v.op==ir.LIT&&v.x==0
+ if v.op==ir.LIT: mirv2_word_ops.zero_test(kind,signed,v.x) else: NO
 
 // Values are local to one block. Forward its inputs back to the values
 // supplied by this path, without allocating a local for each join.
@@ -67,9 +67,9 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
    signed=m.code[x].ty==types.I64
    test_op=NO
    if is_cmp(kind):
-    if _zero(v.y): test_op=mirv2_word_ops.zero_test(kind,signed)
-    elif _zero(x):
-     test_op=mirv2_word_ops.zero_test(swap_cmp(kind),signed)
+    test_op=_zero_test(v.y,kind,signed)
+    if test_op==NO:
+     test_op=_zero_test(x,swap_cmp(kind),signed)
      if test_op!=NO: x=v.y
    if !_value(x,depth+1): return false
    if test_op!=NO:
