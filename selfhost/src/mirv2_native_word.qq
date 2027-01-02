@@ -238,17 +238,24 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
  pending=false
  imm=NO
  pos=b.first+b.params
- // Peel adjacent comparisons with false only if no edge needs their values.
+ // Common subexpression elimination can leave one false literal for
+ // several consecutive negations. Every use must belong to the run.
  invert=false
- while t.kind==ir.BRANCH&&t.value+1==end&&end>=pos+3&&refs[t.value]==1:
+ while (t.kind in ir.BRANCH,ir.RET)&&t.value+1==end&&end>=pos+3&&refs[t.value]==1:
   eq=m.code[t.value]
-  if eq.op!=ir.EQ||eq.x+2!=t.value||eq.y+1!=t.value: break
+  if eq.op!=ir.EQ||eq.y<=pos||refs[eq.y]!=t.value-eq.y: break
   zero=m.code[eq.y]
   if zero.op!=ir.LIT||zero.ty!=types.BOOL||zero.x!=0: break
-  if refs[eq.x]!=1||refs[eq.y]!=1||!is_cmp(scalar_op(m.code[eq.x].op)): break
-  invert=!invert
-  t.value=eq.x
-  end-=2
+  prev=eq.y-1
+  if !is_cmp(scalar_op(m.code[prev].op)): break
+  for id in eq.y+1..end:
+   v=m.code[id]
+   if v.op!=ir.EQ||v.x!=prev||v.y!=eq.y||refs[prev]!=1: break
+   prev=id
+  if prev!=t.value: break
+  if (refs[eq.y]&1)!=0: invert=!invert
+  t.value=eq.y-1
+  end=eq.y
  while pos<end:
   start=pos
   width=if m.code[start].op==ir.SHR: _field(start,end) else: 0
@@ -262,6 +269,8 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
   dst=_reg(id,id) else: return false
   last=id+1==end&&t.value==id
   if last&&t.kind==ir.RET:
+   // Complementary predicates take the same immediate on both word targets.
+   if invert: v.op=mirv2_bridge_order.opposite(v.op)
    dst=enc.reg(0)
    returned=true
   if width!=0:

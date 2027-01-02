@@ -103,7 +103,7 @@ _guard(m const *Mir,cmp Comparison) ?Guard:
   if !mirv2_bridge_boundary.preserves_slots(m.code[i].op): return none
  Guard{left=x right=y op=c.op}
 
-_opposite(op byte) byte:
+pkg opposite(op byte) byte:
  match op:
   LT: GE
   LE: GT
@@ -117,7 +117,7 @@ pkg arm(b *Builder,guarded ?Comparison,body Span=Span{},positive bool=true,expr 
  cmp=guarded else: return b.begin()
  if !_candidate(b,expr)&&!_may_call(b,body.first,body.count): return b.begin()
  g=_guard(b.m,cmp) else: return b.begin()
- if !positive: g.op=_opposite(g.op)
+ if !positive: g.op=opposite(g.op)
  g.block=b.begin([U64,U64])
  rows=b.guards else: return g.block
  rows.push(g)

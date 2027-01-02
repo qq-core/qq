@@ -35,3 +35,37 @@ test "MirV2 preserves the comparison inputs and argument order at a shared retur
    assert(r.len==5&&r[0] as uint==enc_b(BR_LT,A0,A1,12))
    assert(r[1] as uint==enc_i(0x13,A0,0,A6,0)&&r[2]==RET_W)
    assert(r[3] as uint==enc_i(0x13,A0,0,A7,0)&&r[4]==RET_W)
+
+_return_cmp(ty,op byte,k,neg uint,rv bool) ?Vec<word> uses alloc:
+ use m=ir.Mir{result=types.BOOL}
+ b=m.start([ty,ty])
+ y=if k==~0: 1 else: m.add(ir.Inst{op=ir.LIT =ty x=k})
+ value=m.add(ir.Inst{=op ty=types.BOOL x=0 =y})
+ zero=0
+ for i..neg:
+  if i==0||neg==2: zero=m.add(ir.Inst{op=ir.LIT ty=types.BOOL})
+  value=m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=value y=zero})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ if rv:
+  use enc=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  return mirv2_native_word.leaf(&m,&enc,14)
+ use arm=mirv2_a64_emit.Encoder{}
+ mirv2_native_word.leaf(&m,&arm,16)
+
+test "MirV2 returns a negated comparison as its complement on both word targets":
+ pairs=[ir.EQ,ir.NE,ir.LT,ir.GE,ir.LE,ir.GT]
+ for rv in [false,true]:
+  for ty in [types.I64,types.U64]:
+   for i,op in pairs:
+    // Register, zero and either side of the signed 12-bit immediate limit.
+    for k in [~0 as uint,0,2047,2048]:
+     // A shared false literal after optimization, then one per negation.
+     for neg in [3 as uint,4,1,2]:
+      use expected=_return_cmp(ty,pairs[i^(neg&1)],k,0,rv) else:
+       assert(false)
+       return
+      use words=_return_cmp(ty,op,k,neg,rv) else:
+       assert(false)
+       return
+      assert(words.len==expected.len)
+      for j,w in words: assert(w==expected[j])
