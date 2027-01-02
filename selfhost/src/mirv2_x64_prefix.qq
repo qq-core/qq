@@ -43,6 +43,12 @@ _equal(a *Asm,g Test) uses alloc:
  off=a.rel32_slot()
  a.add_fix(FX_RT,off,RT_STR_EQ)
 
+_arguments(a *Asm,g Test) uses alloc:
+ if g.left==1:
+  a.mov_rr(RAX,RDI)
+  a.mov_rr(RDI,RSI)
+  a.mov_rr(RSI,RAX)
+
 _compare(a *Asm,g Test,callee uint) uses alloc:
  if g.kind==CALL:
   // Keep the descriptors across the aligned call and reload both
@@ -50,11 +56,7 @@ _compare(a *Asm,g Test,callee uint) uses alloc:
   a.push(RDI)
   a.push(RSI)
   a.push(RAX)
-  if g.left==1:
-   // Only the call uses the opposite descriptor order.
-   a.mov_rr(RAX,RDI)
-   a.mov_rr(RDI,RSI)
-   a.mov_rr(RSI,RAX)
+  _arguments(a,g)
   off=a.call_rel32()
   a.add_fix(FX_FN,off,callee)
   a.pop(RCX)
@@ -85,7 +87,6 @@ Jumps.add(a *Asm,cc,target uint) uses alloc:
 
 _emit(tests const []Test,fid,callee uint,text str) ?Body uses alloc:
  use a=Asm{}
- _lengths(&a)
  n=tests.len
  labels uint[34]
  jumps=Jumps{}
@@ -93,6 +94,16 @@ _emit(tests const []Test,fid,callee uint,text str) ?Body uses alloc:
  for i,g in tests:
   if g.kind==0: continue
   labels[i]=a.pos()
+  if g.kind==CALL:
+   // Both edges must return the original boolean. Testing for zero
+   // reverses the edges. Neither descriptor belongs to this frame.
+   if g.cc==CC_NE&&g.yes==n+1&&g.no==n||g.cc==CC_E&&g.yes==n&&g.no==n+1:
+    _arguments(&a,g)
+    a.u8(0xe9)
+    off=a.rel32_slot()
+    a.add_fix(FX_FN,off,callee)
+    continue
+  if i==0: _lengths(&a)
   if g.kind==EQUAL:
    _equal(&a,g)
    continue

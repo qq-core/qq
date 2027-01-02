@@ -4,7 +4,7 @@ import mir2/verify
 import mir2/storage: Storage
 import x64_asm: Fix,FX_FN,FX_RT,FX_TRAP,RT_STR_EQ
 
-_probe(src str,helper,expected bool,checks uint=0,reversed bool=false) uses alloc mem io:
+_probe(src str,helper,expected bool,checks uint=0,reversed bool=false,tail bool=false) uses alloc mem io:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="shared.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
@@ -54,9 +54,9 @@ _probe(src str,helper,expected bool,checks uint=0,reversed bool=false) uses allo
     count++
   assert(count==2)
  f=b.fixes[0]
- assert(f.a==fix.a&&f.kind==fix.kind&&b.code.as_str()[f.off-1]==(if helper: 0xe8 else: 0xe9))
+ assert(f.a==fix.a&&f.kind==fix.kind&&b.code.as_str()[f.off-1]==(if helper&&!tail: 0xe8 else: 0xe9))
  if reversed:
-  // Check the complete RDI and RSI exchange through RAX before the call.
+  // Check the complete RDI and RSI exchange through RAX before the transfer.
   assert(str.ends_with(b.code.as_str()[..f.off-1],"\x48\x89\xf8\x48\x89\xf7\x48\x89\xc6"))
  assert(mirv2_x64_pair.select(&sm,&c.table,id,start,text[..b.code.len],sites[..])==none)
  fix.a=id
@@ -194,3 +194,20 @@ main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
  _probe(r"match_key(x,k str) bool: (x.len>0||k.len>0)&&x[x.len - 1]==47&&x==k
 main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
 ",false,false)
+
+test "MirV2 forwards both outcomes of a final shared predicate":
+ _probe(r"prefix(x,k str) bool: k.len<=x.len&&x[..k.len]==k
+match_key(x,k str) bool: k.len!=0&&prefix(x,k)
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",true,true,tail=true)
+ _probe(r"prefix(x,k str) bool: k.len<=x.len&&x[..k.len]==k
+match_key(k,x str) bool:
+ if k.len==0: return true
+ if !prefix(k=k,x=x): return false
+ true
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",true,true,reversed=true,tail=true)
+ _probe(r"prefix(x,k str) bool: k.len<=x.len&&x[..k.len]==k
+match_key(x,k str) bool: k.len==0||!prefix(x,k)
+main() uses io: print_u(match_key(arg(1),arg(2)) as uint)
+",true,true)
