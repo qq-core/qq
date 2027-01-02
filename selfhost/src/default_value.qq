@@ -21,6 +21,13 @@ _record_type(fc *chk.FnCtx,ty uint) bool uses alloc mem io:
   current=work.pop() else break
  !drop_plan.has_close(fc,ty)
 
+// Validate the literal at its declaration even if no caller needs the default.
+pkg validate_record(sm *Sema,id uint) uses alloc mem io:
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_STRUCT: return
+ validate.struct_init(sm,id,true)
+ for i..ex.c: validate_record(sm,sm.ctx.lfields[ex.b+i].val)
+
 _type_operand_ast(ctx *Ctx,id uint) bool:
  ex=ctx.exprs[id];k=ex.kind
  if k in EK_IDENT,EK_GENERIC_REF: return true

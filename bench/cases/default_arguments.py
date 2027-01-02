@@ -3,6 +3,27 @@ from . import Case, ALL_RT_INTERP_PROFILES
 
 CASES = [
     Case(
+        "nested_empty_enum_default", "cap", "check", "err:E133",
+        """enum Empty {}
+struct Part: value Empty
+struct Config: part ?Part
+unused(c Config=.{part=Part{}}) uses mem: return
+main(): return
+""",
+        must_contain=("struct literal 'Part' omits required field 'value'",),
+        must_not_contain_re=r"error\[E108\]",
+        selfhost_strict=True,
+    ),
+    Case(
+        "optional_empty_enum_default", "cap", "check", "pass",
+        """enum Empty {}
+struct Config: value ?Empty
+unused(c Config=Config{}): return
+main(): return
+""",
+        selfhost_strict=True,
+    ),
+    Case(
         "empty_slice_default", "cap", "run", "pass",
         """import api
 count(values []uint=[]) uint: values.len

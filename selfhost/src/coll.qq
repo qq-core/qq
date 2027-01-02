@@ -399,6 +399,7 @@ validate_fn_defaults(sm *Sema,fid uint,report bool=false) uses alloc mem io:
     dfc.report=true;dfc.eff=0
     dt=cexpr.check_expr(&dfc,fp.def_e,fp.ty)
     _=ccall.check_iface_box(&dfc,fp.def_e,dt,fp.ty,de.file,de.line,de.col)
+    if sm.ctx.errs==before: default_value.validate_record(sm,fp.def_e)
   if !ok:
    site=0 as word
    if f.decl!=0:

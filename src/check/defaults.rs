@@ -147,6 +147,15 @@ impl Checker<'_> {
         !self.has_close(ty)
     }
 
+    // A default can be checked without any call or function body using it.
+    fn validate_default_record(&mut self, arena: &Arena, id: ExprId) {
+        let (Expr::StructLit { fields, .. }, span) = arena.get_expr(id) else { return };
+        self.validation_struct(id, fields, span, true);
+        for field in fields {
+            self.validate_default_record(arena, field.value);
+        }
+    }
+
     pub(super) fn check_fn_defaults(&mut self, arena: &Arena, fi: usize, report: bool) {
         let (fid, mi) = (self.fns[fi].id, self.fns[fi].module);
         let n = self.fns[fi].defaults.len();
@@ -199,6 +208,9 @@ impl Checker<'_> {
                 self.diags.error("E108", sp, "default parameter value must be a compile-time constant");
             } else {
                 self.check_compat_expr(arena, &dctx, def_id, dt, pt, sp);
+                if report && self.diags.items.len() == before {
+                    self.validate_default_record(arena, def_id);
+                }
             }
         }
     }
