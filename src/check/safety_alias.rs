@@ -49,30 +49,34 @@ fn alias_overlap(a: &str, b: &str) -> bool {
 }
 
 impl Operand {
+    pub(super) const GLOBAL_LABEL: &str = "global state";
     fn first_conflict(&self, root: &str, path: &str, access: Access) -> Option<&PlaceBorrow> {
         // Two moves of the same local are already diagnosed as E123.
-        self.borrows.iter().find(|(r, _, p, k)|
-            k.conflicts(access) && super::safety::globals::root_matches(root, r) && alias_overlap(path, p))
+        let mut rows = self.borrows.iter().filter(|(r, _, p, k)|
+            k.conflicts(access) && super::safety::globals::root_matches(root, r) && alias_overlap(path, p));
+        if root.starts_with("@g") { rows.min_by_key(|(_, n, ..)| (n == Self::GLOBAL_LABEL, n)) } else { rows.next() }
     }
 
     fn conflicts(&self, root: &str, path: &str, access: Access) -> bool {
         self.first_conflict(root, path, access).is_some()
     }
 
-    fn stable_owner_name<'a>(&'a self, peer: &Self, (sc, st): (&SCtx, &State),
+    fn stable_owner_name<'a>(&'a self, peer: &'a Self, (sc, st): (&SCtx, &State),
         first: &'a PlaceBorrow, other: &PlaceBorrow, writer: Option<VarId>) -> &'a str {
         let (root, name, _, _) = first;
         let ordinary_local = |r: &str| r.strip_prefix('#').and_then(|r| r.parse::<VarId>().ok())
             .filter(|&v| (v as usize) < sc.vid_name.len() && sc.self_vid != Some(v));
         if let Some(v) = writer && sc.iter_conflict(v, None, None) && let Some((_, n, ..)) = self.borrows.iter()
             .find(|(r, _, p, k)| ordinary_local(r) == Some(v) && peer.conflicts(r, p, *k)) { return n; }
-        // A projected row can be enumerated before or after its backing row.
-        if other.0 != *root || self.borrows.iter().chain(&peer.borrows)
-            .any(|(r, _, p, _)| !p.is_empty() || ordinary_local(r).is_none()) { return name; }
-        self.borrows.iter().filter_map(|(r, n, _, k)| {
-            let v = ordinary_local(r)?;
+        let mixed = other.0 != *root || self.borrows.iter().chain(&peer.borrows)
+            .any(|(r, _, p, _)| !p.is_empty() || ordinary_local(r).is_none());
+        self.borrows.iter().filter_map(|(r, n, p, k)| {
+            let (_, m, ..) = peer.first_conflict(r, p, *k)?;
+            let Some(v) = ordinary_local(r) else {
+                return Some((2 + u8::from(n == m && n == Self::GLOBAL_LABEL), n != m, if n == Self::GLOBAL_LABEL { m } else { n }));
+            };
             let view = st.borrows.get(&v).is_some_and(|owners| owners.iter().any(|&owner| owner != v));
-            (sc.lookup(n) == Some(v) && peer.conflicts(r, "", *k)).then_some((view, view && r != root, n.as_str()))
+            (sc.lookup(n) == Some(v)).then_some((u8::from(view != mixed), !mixed && view && r != root, n))
         }).min().map_or(name, |(_, _, n)| n)
     }
 }

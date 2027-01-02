@@ -36,10 +36,10 @@ _pair_owner(sc *SCtx,st *State,id,start,end uint,a,b PlaceBorrow) uint uses allo
     if x.grp!=a.grp||x.rk!=root: continue
     for j in start..end:
      y=sc.al_grps[j]
-     if y.grp==b.grp&&y.rk==root&&_direct(sc,x,y,false): return root
+     if y.grp==b.grp&&y.rk==root&&direct(sc,x,y,false): return root
  safety_alias_name.stable_owner(sc,st,id,start,end,a,b)
 
-_direct(sc *SCtx,a,b PlaceBorrow,overlap_copy bool) bool:
+pkg direct(sc *SCtx,a,b PlaceBorrow,overlap_copy bool) bool:
  if a.grp==b.grp || !(a.is_mut || b.is_mut): return false
  if (a.transfer && b.transfer) || (overlap_copy && a.grp==0 && b.grp==1): return false
  safety_glob.rk_matches(a.rk,b.rk) && _ap_overlap(sc,a.pid,b.pid)
@@ -55,7 +55,7 @@ pkg Hit.binding(sc *SCtx,start,rk uint) SourceLoc uses alloc:
   if a.grp!=first||a.rk==rk||safety_alias_name.root_name(sc,a.rk)!=sc.lid_name[rk].name: continue
   for j in start..sc.al_grps.len:
    b=sc.al_grps[j]
-   if b.grp==second&&_direct(sc,a,b,false): return SourceLoc{}
+   if b.grp==second&&direct(sc,a,b,false): return SourceLoc{}
  site
 
 // A retained view can make one writer overlap several shared arguments.
@@ -81,7 +81,7 @@ pkg unique_view_pair(sc *SCtx,id,start,i,j uint) bool:
   other=sc.al_grps[k]
   if other.grp in i,j: continue
   for m in first..limit:
-   if _direct(sc,sc.al_grps[m],other,false): return false
+   if direct(sc,sc.al_grps[m],other,false): return false
  true
 
 // Keep the existing result if a direct pair could precede or tie the replacement.
@@ -91,7 +91,7 @@ _could_be_direct(sc *SCtx,gm,gn uint,best Hit) bool:
   a=sc.al_grps[i]
   for j in (i+1)..gn:
    b=sc.al_grps[j]
-   if !_before(best.first,best.second,a.grp,b.grp) && _direct(sc,a,b,false): return true
+   if !_before(best.first,best.second,a.grp,b.grp)&&direct(sc,a,b,false): return true
  false
 
 _rank_call(sc *SCtx,id,gm,gn uint) bool:
@@ -124,22 +124,45 @@ _consider(best *Hit, rank bool, owner,first,second,kind uint, indexed bool=false
  elif same && kind==best.kind && owner!=best.owner: best.ambiguous=true
  false
 
+// Each operand contributes one consecutive run. Check pairs in source order
+// before choosing between several owners of the same operand.
+_group_end(sc const *SCtx,i,end uint) uint:
+ group=sc.al_grps[i].grp
+ i++
+ while i<end&&sc.al_grps[i].grp==group: i++
+ i
+
+_match_pair(sc *SCtx,left,mid,right,stop uint,overlap_copy bool) (uint,uint):
+ for i in left..mid:
+  a=sc.al_grps[i]
+  for j in right..stop:
+   if direct(sc,a,sc.al_grps[j],overlap_copy): return (i,j)
+ (NO,NO)
+
+_direct_pair(sc *SCtx,st *State,id,left,end uint,overlap_copy bool) Hit uses alloc:
+ chain=NO
+ while left<end:
+  mid=_group_end(sc,left,end)
+  right=mid
+  while right<end:
+   stop=_group_end(sc,right,end)
+   i,j=_match_pair(sc,left,mid,right,stop,overlap_copy)
+   if i!=NO:
+    a=sc.al_grps[i];b=sc.al_grps[j]
+    // Split checks can record a proof. Check only a pair with a real overlap.
+    if !safety_split.sibling_args(sc,st,id,a.grp,b.grp,&chain):
+     owner=_pair_owner(sc,st,id,left,stop,a,b)
+     return Hit{owner=owner first=a.grp second=b.grp kind=DIRECT}
+   right=stop
+  left=mid
+ Hit{owner=NO first=NO second=NO kind=DIRECT}
+
 pkg aliasing(sc *SCtx, st *State, id, gm, mm, rm, am, amask uint, arena_slot *Vec<byte>, check_pairs, overlap_copy bool, fi, ln, col uint) uses alloc mem io:
  gn=sc.al_grps.len; mn=sc.al_muts.len; rn=sc.al_reads.len; an=sc.al_arena.len
  if gn==gm && mn==mm: return
  best=Hit{owner=NO first=NO second=NO kind=DIRECT}
  if check_pairs && gn>gm:
-  chain=NO
-  for i in gm..gn:
-   a=sc.al_grps[i]
-   for j in (i+1)..gn:
-    b=sc.al_grps[j]
-    // Two transfers report E123. Only memcpy allows overlapping source and destination.
-    if _direct(sc,a,b,overlap_copy) && !safety_split.sibling_args(sc,st,id,a.grp,b.grp,&chain):
-     best.owner=if a.rk==safety_glob.RK_GLOB_ANY: b.rk else: _pair_owner(sc,st,id,gm,gn,a,b)
-     if best.owner!=NO { best.first=a.grp; best.second=b.grp }
-     break
-   if best.owner!=NO: break
+  best=_direct_pair(sc,st,id,gm,gn,overlap_copy)
  direct=best
  rank=direct.owner!=NO && (an>am || mn>mm) && _rank_call(sc,id,gm,gn)
  if (best.owner==NO || rank) && check_pairs && gn>gm && an>am:

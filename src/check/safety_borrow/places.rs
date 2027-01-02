@@ -101,9 +101,7 @@ impl Checker<'_> {
                             self.push_param_alias_keys(vid, &path, sc, st, out);
                         }
                         if let Some(gs) = st.glob_alias.get(&vid) {
-                            for &g in gs {
-                                out.push((format!("@g{g}"), self.globals[g as usize].name.clone(), path.clone()));
-                            }
+                            out.extend(gs.iter().map(|&g| self.glob_alias_entry(g)).map(|(r, n)| (r, n, path.clone())));
                         }
                     }
                     out.push((format!("#{vid}"), n.clone(), path));

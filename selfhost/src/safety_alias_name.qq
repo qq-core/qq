@@ -2,10 +2,14 @@
 import ast.*; import safety_state.*; import tys.*
 
 // Call operands tag globals and the implicit receiver separately from local owners.
-pkg root_name(sc *SCtx,rk uint) str uses alloc:
+_ready(sc const *SCtx,rk uint) str:
  if rk==safety_alias.RK_TAG_SELF: return "self"
  if (rk&safety_alias.RK_TAG_GLOB)!=0: return safety_glob.rk_glob_name(sc.sm,rk)
- lname(sc,rk)
+ safety_names.ready_name(sc,rk)
+
+pkg root_name(sc *SCtx,rk uint) str uses alloc:
+ if (rk&(safety_alias.RK_TAG_SELF|safety_alias.RK_TAG_GLOB))==0: return lname(sc,rk)
+ _ready(sc,rk)
 
 _backing_owner(st const *State, lid uint) bool:
  for e in st.borrows: if e.src==lid && e.own!=lid: return false
@@ -24,41 +28,43 @@ _visible(sc *SCtx,head,v uint) bool:
  sc.lid_name[v].in_scope=current==v
  current==v
 
+_rank(sc *SCtx,st const *State,head,rk,first uint,mixed bool) uint:
+ if rk==safety_glob.RK_GLOB_ANY: return 4
+ if rk>=sc.nloc||rk==sc.self_vid: return 2
+ slot=safety_names.label_slot(sc,rk)
+ if slot>=sc.lid_name.len||sc.lid_name[slot].name.len==0||!_visible(sc,head,slot): return NO
+ backing=_backing_owner(st,rk)
+ if mixed: return if backing: 1 else: 0
+ if backing: 0 elif rk==first: 1 else: 2
+
 stable_owner(sc *SCtx,st const *State,id,start,end uint,a,b PlaceBorrow) uint uses alloc:
- if a.rk!=b.rk: return a.rk
- // A projected row can be enumerated before or after its backing row.
- distinct=false
+ distinct=false;mixed=false
  for i in start..end:
   row=sc.al_grps[i]
   if row.grp!=a.grp&&row.grp!=b.grp: continue
-  if row.pid!=0||row.rk>=sc.nloc||row.rk==sc.self_vid: return a.rk
+  if row.pid!=0||row.rk>=sc.nloc||row.rk==sc.self_vid: mixed=true
   if row.rk!=a.rk: distinct=true
  if !distinct: return a.rk
- // Build the local name table before taking views into it.
  _=lname(sc,a.rk)
  head=sc.scope_at.get(id)??NO
- if head==NO: return a.rk
- first=safety_names.label_slot(sc,a.rk)
- if first>=sc.lid_name.len||sc.lid_name[first].name.len==0: return a.rk
- hit=a.rk
- label=first
- best=3
+ hit=if a.rk==safety_glob.RK_GLOB_ANY: b.rk else: a.rk
+ best=NO
+ // Rank only matching paths. Prefer the shared pointer in a mixed pair,
+ // then visible storage and concrete roots before any wildcard match.
  for i in start..end:
   x=sc.al_grps[i]
   if x.grp!=a.grp: continue
-  slot=safety_names.label_slot(sc,x.rk)
-  if slot>=sc.lid_name.len: continue
-  rank=if _backing_owner(st,x.rk): 0 elif x.rk==a.rk: 1 else: 2
-  candidate=sc.lid_name[slot].name
-  if candidate.len==0||rank>best||(rank==best&&str.cmp(candidate,sc.lid_name[label].name)>=0): continue
+  if best<3&&(x.rk==hit||x.rk==safety_glob.RK_GLOB_ANY): continue
   for j in start..end:
    y=sc.al_grps[j]
-   if y.grp==b.grp && x.rk==y.rk && (x.is_mut||y.is_mut) && !(x.transfer&&y.transfer):
-    if !_visible(sc,head,slot): break
-    hit=x.rk
-    label=slot
-    best=rank
-    break
+   if y.grp!=b.grp||!safety_alias_report.direct(sc,x,y,false): continue
+   rk=if x.rk==safety_glob.RK_GLOB_ANY: y.rk else: x.rk
+   rank=_rank(sc,st,head,rk,a.rk,mixed)
+   if rank==2&&x.rk!=y.rk: rank=3
+   if rank!=NO&&(rank<best||(rank==best&&str.cmp(_ready(sc,rk),_ready(sc,hit))<0)):
+    best=rank;hit=rk
+   // For this row, only a wildcard can give another result.
+   if x.rk==y.rk&&x.rk!=safety_glob.RK_GLOB_ANY: break
  hit
 
 // The field slot can distinguish its target from other owners reachable by the wrapper.

@@ -259,7 +259,8 @@ impl Checker<'_> {
     pub(in super::super) fn glob_alias_entry(&self, g: u32) -> (String, String) {
         self.globals
             .get(g as usize)
-            .map_or_else(|| ("@g*".into(), "global state".into()), |gi| (format!("@g{g}"), gi.name.clone()))
+            .map_or_else(|| ("@g*".into(), Operand::GLOBAL_LABEL.into()), |gi|
+                (format!("@g{g}"), if global_owner(g) == GLOBAL_ANY { Operand::GLOBAL_LABEL.into() } else { gi.name.clone() }))
     }
 
     fn global_call_target(&self, res: Option<&ExprRes>, callee: ExprId, argc: usize) -> Option<ExprRes> {
@@ -309,15 +310,11 @@ impl Checker<'_> {
     }
 
     pub(in super::super) fn push_global_muts(&self, mut mask: u64, out: &mut Vec<PlaceBorrow>) {
-        if mask & GLOB_ANY_BIT != 0 {
-            out.push(("@g*".into(), "global state".into(), String::new(), Access::Exclusive));
-            mask &= !GLOB_ANY_BIT;
-        }
         while mask != 0 {
-            let gid = mask.trailing_zeros() as usize;
-            let name = self.globals.get(gid).map_or_else(|| "global state".into(), |g| g.name.clone());
-            out.push((format!("@g{gid}"), name, String::new(), Access::Exclusive));
-            mask &= mask - 1;
+            let gid = if mask & GLOB_ANY_BIT != 0 { u32::MAX } else { mask.trailing_zeros() };
+            let (key, name) = self.glob_alias_entry(gid);
+            out.push((key, name, String::new(), Access::Exclusive));
+            mask &= !global_bit(gid);
         }
     }
 

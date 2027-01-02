@@ -104,6 +104,46 @@ f(p bool) uses state:
 """
 
 
+def operand_order():
+    # The first pointer can conflict with either of the following arguments.
+    method = "struct F: x uint\ntouch(a,b,c *uint): *a=*b+*c\nF.show(p bool):\n y=1\n"
+    for name, arms in (("field", "&x else: &y"), ("local", "&y else: &x")):
+        start = method + f" u=if p: {arms}\n"
+        yield Case(name + "_earliest_local", start + " touch(u,&y,&x)\n", "y", (6, 2))
+        yield Case(name + "_earliest_field", start + " touch(u,&x,&y)\n", "self", (6, 2))
+        yield Case(name + "_later_repeat", start + " touch(u,&y,u)\n", "y", (6, 2))
+
+
+def mixed_roots():
+    touch = "touch(a,b *uint): *a=*b\n"
+    method = "struct Pair: x uint\n" + touch + "Pair.show(p bool):\n y=2\n"
+    for label, arms in (("field", "&x else: &y"), ("local", "&y else: &x")):
+        body = f" u=if p: {arms}\n v=if p: {arms}\n touch(u,v)\n"
+        yield Case(label + "_first", method + body, "y", (7, 10), (7, 8), binding=(4, 2))
+    yield Case("same_mixed_pointer", method + " u=if p: &y else: &x\n touch(u,u)\n",
+               "u", (6, 10), (6, 8), binding=(5, 2))
+    # The disjoint fields on a cannot explain the conflict between the two records.
+    fields = """struct F: l,r uint
+mut zed uint=1
+mut alpha uint=2
+struct D: l,r *uint
+send(a,b D): *a.l=*b.r
+check(p bool) uses state:
+ a=F{1,2}
+ u=if p: &alpha else: &zed
+ v=if p: &alpha else: &zed
+ send(D{&a.l,u},D{&a.r,v})
+"""
+    yield Case("disjoint_field_and_global", fields, "alpha", (10, 17), (10, 7))
+    wide = "".join(f"mut g{i} uint={i}\n" for i in range(65)) + touch + "f() uses state:\n"
+    yield Case("direct_wide_globals", wide + " touch(&g63,&g64)\n")
+    yield Case("two_wide_aliases", wide + " x=&g63\n y=&g64\n touch(x,y)\n",
+               "global state", (70, 10), (70, 8))
+    yield Case("one_precise_global", wide + " x=&g63\n touch(x,&g0)\n", "g0", (69, 10), (69, 8))
+    both = wide.replace("f()", "f(p bool)") + " x=&g63\n u=if p: &g9 else: x\n v=if p: &g9 else: &g0\n"
+    yield Case("precise_before_wildcard", both + " touch(u,v)\n", "g9", (71, 10), (71, 8))
+
+
 CASES = (
     Case("store_address", GROW + " v[0]=grow(&v)\n", "v", (6, 7), (6, 2), address=True),
     Case("index_address", GROW + " _=v[grow(&v)]\n", "v", (6, 6), (6, 4), address=True),
@@ -111,6 +151,8 @@ CASES = (
          "v", (7, 9), (7, 2), address=True),
     Case("updated_address", GROW + " i=grow(&v)\n v[0]=i\n _=v[i]\n"),
     *nested_moves(),
+    *mixed_roots(),
+    *operand_order(),
     Case("positional", SWAP + " swap(\n  &x,\n  &x)\n", "x", (9, 3), (8, 3), binding=(6, 2)),
     Case("reassigned_through_pointer", SWAP + " x=2\n p=&x\n swap(p,&x)\n", "x", (9, 9), (9, 7), binding=(6, 2)),
     Case("tuple_second_binding", "pair() (uint,uint): (1,2)\n" + SWAP.replace("x=1", "x,y=pair()")
