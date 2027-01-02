@@ -23,21 +23,21 @@ main() int uses io alloc mem:
  if ctx.errs!=0||sm.main_fn==ast.NO||err_runtime.prepare_issue(&sm)!=none: return 1
  drop_emit.materialize_views(&sm)
  count=0
- mir ?*uint=if os.argv(3)=="mir": &count else: none
  if os.argv(2) in "wasm","wasi":
+  mir ?*uint=if os.argv(3)=="mir": &count else: none
   use names=vec.new<str>()
   for i in 5..os.argc(): names.push(os.argv(i))
   use out=wasm_gen.emit_wasm_ex(&sm,sm.main_fn,true,false,false,false,names,os.argv(2)=="wasi",mir=mir)
   if !out.ok {io.eprintln(out.err);return 1}
   fs.write_all(os.argv(4),out.data.as_str()) !_: return 2
  else:
-  code=cgen.emit_c_ex(&sm,sm.main_fn,true,false,false,strip_traps=os.argv(2)=="strip",mir=mir)
+  code=cgen.emit_c_ex(&sm,sm.main_fn,true,false,false,strip_traps=os.argv(2)=="strip")
   fs.write_all(os.argv(4),code) !_: return 2
  print_u(count)
  0
 """
 
-# Only the selected body needs the bounds, division and remainder helpers.
+# Only the Wasm helper is selected individually. C11 compiles the whole program.
 # The direct caller contributes the first trap site and passes the record by value.
 HELPER = """struct Params: unused uint,divide bool,skip,base uint
 value(p Params,s str,i,d uint) uint:
@@ -68,18 +68,22 @@ main() int uses io:
 """
 
 
+def trap_text(mode, code, reason, site):
+    text = f"qq trap 0x{code:02x} ({reason}) at {site}\n"
+    if mode == "wasi":
+        text = f"qq trap 0x{code:08x}\n"
+    elif mode == "strip":
+        text = f"qq trap 0x{code:x}\n"
+    return text.encode()
+
+
 def outputs(mode):
     # Unsigned addition wraps to 57 or 64. The fifth run checks bounds before division by zero.
     yield Outcome(47, b"123\n8\n")
     yield Outcome(47, b"123\n1\n")
     for code, reason, site in ((16, "div0", "helper.qq:5"), (16, "div0", "helper.qq:6"),
                                (5, "bounds", "helper.qq:3"), (1, "assert", "main.qq:5")):
-        text = f"qq trap 0x{code:02x} ({reason}) at {site}\n"
-        if mode == "wasi":
-            text = f"qq trap 0x{code:08x}\n"
-        elif mode == "strip":
-            text = f"qq trap 0x{code:x}\n"
-        yield Outcome(1, b"123\n", text.encode(), code)
+        yield Outcome(1, b"123\n", trap_text(mode, code, reason, site), code)
 
 
 def build_driver(qq, tmp):
@@ -112,12 +116,17 @@ def programs(driver, tmp, mode):
     for source, selected, expected in scenarios(tmp, mode):
         direct, mir = (tmp / f"{source.stem}-{mode}-{kind}.{suffix}" for kind in ("direct", "mir"))
         ordinary = run(driver, source, mode, "direct", direct)
+        if ordinary != "0\n" or not direct.stat().st_size:
+            raise ValueError(f"{source} {mode} expected ordinary emission")
+        if suffix == "c":
+            yield source, (direct,), expected
+            continue
         count = run(driver, source, mode, "mir", mir)
-        if ordinary != "0\n" or not count.strip().isdecimal() or (int(count) > 0) != selected:
+        if not count.strip().isdecimal() or (int(count) > 0) != selected:
             raise ValueError(f"{source} {mode} unexpected selection counts {ordinary!r} {count!r}")
         if source.name == "main.qq" and int(count) != 1:
             raise ValueError(f"{mode} expected the helper alone to be selected")
-        if not direct.stat().st_size or (direct.read_bytes() != mir.read_bytes()) != selected:
+        if (direct.read_bytes() != mir.read_bytes()) != selected:
             raise ValueError(f"{source} {mode} selection count disagrees with emitted bytes")
         yield source, (direct, mir) if selected else (direct,), expected
 

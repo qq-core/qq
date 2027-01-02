@@ -82,6 +82,8 @@ def check_pair(
         module, bare = caller_of
         if module.resolve() not in functions or instances <= bare:
             raise AssertionError((path, "expected a new generic instantiation", module, bare, instances))
+    # Compiler entry points can live outside the compiler source directory.
+    compiler_src = ROOT / "selfhost/src"
     counts, local = Counter(), Counter()
     for row in errors:
         # SDK diagnostics use std/... even when the coverage table names an alternate SDK.
@@ -91,7 +93,7 @@ def check_pair(
             raise AssertionError((path, "uncovered diagnostic source", source))
         if expected and source == path:
             local[row["code"], row["line"], row["col"]] += 1
-        elif not imports_only or source in clean_bodies or not source.is_relative_to(path.parent):
+        elif not imports_only or source in clean_bodies or not source.is_relative_to(compiler_src):
             counts[source, row["code"]] += 1
     if local != Counter(expected):
         raise AssertionError((path, "unexpected caller diagnostics", local, expected))

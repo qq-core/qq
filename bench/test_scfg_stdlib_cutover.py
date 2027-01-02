@@ -281,12 +281,17 @@ def check_compiler_imports(binaries, sdk):
     )
     clean += tuple(source / f"{name}.qq" for name in frontend)
     mir = (
-        "alloc", "bce", "bce_prefix", "c11", "c11_scan", "coalesce", "combine", "constants", "diagnostics", "entry",
+        "alloc", "bce", "bce_prefix", "coalesce", "combine", "constants", "diagnostics", "entry",
         "flow", "forward", "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state",
-        "lower_unsigned", "membership", "native", "opt", "option", "owner", "replay", "rotate", "scan",
+        "lower_unsigned", "membership", "native", "opt", "option", "owner", "replay", "rotate",
         "sequence", "source", "wasm", "wasm_cost", "wasm_pack", "wasm_pack_final", "x64",
     )
-    clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
+    mir_dir = source.parent / "mir"
+    clean += tuple(mir_dir / f"mir_{name}.qq" for name in mir)
+    # The standalone C11 emitter and its scanners are outside the compiler import graph.
+    c11 = tuple(mir_dir / f"mir_{name}.qq" for name in ("c11", "c11_scan", "scan"))
+    check_pair(binaries, c11[0], sdk, {}, imports_only=True, clean_bodies=c11)
+    print(f"Standalone C11 cutover passed for {len(c11)} sources")
     tooling = (
         "lsp",
         "autofix", "cli_refactor", "cov_emit", "dap_dwarf", "dap_entry", "dap_io", "dap_launch",

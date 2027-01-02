@@ -4,7 +4,6 @@ import ast.*; import pool.*; import tys.*; import std/bytes; import cgen_fs_at
 pub import cgen_expr: is_addr,is_pure_expr
 import cgen_trap
 import cgen_fd_result
-import mir/mir_c11
 import std/mem
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct CGen:
@@ -97,11 +96,11 @@ _runtime_needs(g *CGen, is_test bool):
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false,
- mir ?*uint=none,coverage ?const *cli_cov.Plan=none,strict_mir ?*uint=none,
+ coverage ?const *cli_cov.Plan=none,strict_mir ?*uint=none,
  layout ?*mod_cache_c_layout.Plan=none) str uses alloc mem:
  abi=cgen_extern.records(sm)
  emit_with_abi(sm,abi,entry,release,is_test,unchecked,trace=trace,debug=debug,
-  strip_traps=strip_traps,profile=profile,mir=mir,coverage=coverage,strict_mir=strict_mir,layout=layout)
+  strip_traps=strip_traps,profile=profile,coverage=coverage,strict_mir=strict_mir,layout=layout)
 
 pkg program(sm *Sema,entry uint,release,is_test,unchecked,native bool,opts trap_table.Options,
  trace bool=false,coverage ?const *cli_cov.Plan=none,strict_mir ?*uint=none) mod_cache_c_layout.Code uses alloc mem:
@@ -118,7 +117,7 @@ pkg struct RuntimeSpan:
 pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchecked bool,
  strict_mir ?*uint=none,runtime ?*RuntimeSpan=none,
  trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
- exports ?const *Vec<uint>=none,mir ?*uint=none,coverage ?const *cli_cov.Plan=none,
+ exports ?const *Vec<uint> =none,coverage ?const *cli_cov.Plan=none,
  bare bool=false,wide_mmio ?*SourceLoc=none,layout ?*mod_cache_c_layout.Plan=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if strict_mir!=none&&(is_test||library!=none||profile||coverage!=none): return ""
@@ -153,7 +152,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  _emit_globals(&g,&r)
  cgen_signature.declarations(&g,&r)
  cgen_extern.thunks(&g, &r)
- _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,mir,strict_mir): return ""
+ _emit_iimpls(&g,&r);if !_emit_selected_defs(sm,&g,&r,strict_mir): return ""
  if strict_mir==none: cframe.emit_init(&g,&r,if library==none: "qq_init" else: cframe.LIBRARY_INIT)
  if !debug: _runtime_needs(&g,is_test)
  if library == none: cframe.emit_main(&g, entry, is_test)
@@ -468,13 +467,13 @@ _emit_iimpls(g *CGen, r *reach.Reach):
 
 emit_line_dir(g *CGen,file,line uint) uses alloc mem: cgen_line_rows.write_directive(g,file,line)
 
-_emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,mir,strict_mir ?*uint) bool:
+_emit_selected_defs(sm *Sema,g *CGen,r *reach.Reach,strict_mir ?*uint) bool:
  if selected=strict_mir: return mirv2_c11_program.emit(g,r,selected)
- _emit_fn_defs(sm,g,r,mir)
+ _emit_fn_defs(sm,g,r)
  g.layout.startup=g.out.len
  true
 
-_emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
+_emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach):
  for i..sm.fns.len:
   if !r.fn_live[i]: continue
   f=sm.fns[i];start=g.out.len
@@ -486,8 +485,6 @@ _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
   if g.need_run_stderr: cgen_proc.emit_run_stderr_guard(g,i)
   if g.sm.fns[i].intrinsic==.crc32_ieee: cgen_isa.emit_crc32_pclmul_guard(g)
   if !sm.freestanding: cgen_win_child.emit_guard(g,i)
-  if n=mir:
-   if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0
   cbody.emit_fn_body(g, i); cframe.splice(g, btop); w(g, "}\n")
   if g.debug||g.has_lines(): dap_names.finish(sm,&g.out,i,start,g.debug)
