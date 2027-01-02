@@ -1,24 +1,77 @@
-/// Route tag-only failures through typed continuations.
-import ast: EK_CALL,SK_FAIL,NO
+/// Route failures through typed continuations after payload preparation.
+import ast: EK_CALL,SK_EXPR,SK_FAIL,NO
 import tys: FnInfo,Sema,T_VOID
 import mir2/ir
 import mir2/types
 import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 
-pkg tag_only(sm const *Sema,f FnInfo) bool:
- for i in 0..f.exp_e_n:
-  if err_payload.ty(sm,f.exp_e_s+i)!=NO: return false
- for i in 0..f.err_n:
-  if err_payload.ty(sm,f.err_s+i)!=NO: return false
+// The checked payload ABI appends one mutable destination per distinct type.
+// Reject a source signature before err_lower has installed those parameters.
+pkg prepared(sm const *Sema,f FnInfo) bool:
+ if sm.err_schema.len==0: return true
+ count=err_runtime.reserved(sm,f)
+ if count==0:
+  for i in 0..f.exp_e_n:
+   if err_payload.ty(sm,f.exp_e_s+i)!=NO: return false
+  return !err_runtime.typed_fn(sm,f)
+ if count>f.par_n: return false
+ pos=f.par_s+f.par_n-count
+ for i..f.err_n:
+  t=err_runtime.slot_type(sm,f,i)
+  if t==NO: continue
+  p=sm.fparams[pos]
+  if p.name!="$error"||p.ty>=sm.tys.len: return false
+  ptr=&sm.tys[p.ty]
+  if ptr.kind!=tys.K_PTR||ptr.flag||ptr.a!=t: return false
+  pos++
  true
+
+// err_lower keeps the store statement ID on its matching failure.
+// A guard puts this pair on its false edge instead of in a nested block.
+pkg paired(sm const *Sema,sid,next uint) bool:
+ exit=&sm.ctx.stmts[sm.ctx.ids[next]]
+ exit.kind==SK_FAIL&&exit.b==sid+1&&exit.a==NO&&sm.ctx.stmts[sid].kind==SK_EXPR
+
+pkg store(b *Builder,eid,sid uint) bool uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.ival!=2: return false
+ callee=sm.einfo[ex.a]
+ if callee.rk!=tys.RK_BUILTIN||callee.r1!=tys.BI_STORE: return false
+ ptr=sm.ctx.cargs[ex.d].val
+ rhs=sm.ctx.cargs[ex.d+1].val
+ exit=sm.ctx.stmts[sid]
+ if rhs!=exit.c||drop_plan.stmt_acts(sm,sid).1!=0: return false
+ f=sm.fns[b.fid]
+ t=err_payload.named(sm,f.err_s,f.err_n,exit.s)
+ if t==NO||sm.einfo[rhs].ty!=t: return false
+ ordinal=err_payload.ordinal(sm,f.err_s,f.err_n,t)
+ count=err_runtime.reserved(sm,f)
+ if ordinal==0||ordinal>count||count>f.par_n: return false
+ index=f.par_n-count+ordinal-1
+ if sm.einfo[ptr].r1!=index||sm.einfo[ptr].ty!=sm.fparams[f.par_s+index].ty: return false
+ // Finish reading the statement before lowering the payload through the builder.
+ bits=pool.fnv1a_32(exit.s)
+ loc=mirv2_bridge_expr.location(exit.file,exit.line,exit.col)
+ ty=mirv2_bridge_record.storage_type(b,t) else: return false
+ value=if ty>=AGGREGATE_BASE: mirv2_bridge_record.source(b,rhs,t)
+ else: mirv2_bridge_calls.coerce(b,rhs,t,loc) else: return false
+ dst=mirv2_bridge_borrow.place(b,ptr,ty) else: return false
+ op=if ty>=AGGREGATE_BASE: ir.COPY else: ir.STORE
+ _=b.m.add(ir.Inst{=op x=dst y=value =loc})
+ _return(b,bits,loc)
 
 pkg failure(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc:
  st=b.sm.ctx.stmts[sid]
  payload=if st.kind==SK_FAIL: st.a else: st.c
- if !b.m.fallible||payload!=NO: return false
+ // A lowered failure must terminate with its paired write.
+ if payload!=NO||st.kind==SK_FAIL&&st.b!=0: return false
  bits=pool.fnv1a_32(st.s)
- if bits==0: return false
+ _return(b,bits,loc)
+
+_return(b *Builder,bits uint,loc ir.SourceLoc) bool uses alloc:
+ if !b.m.fallible||bits==0: return false
  tag=b.m.add(ir.Inst{op=ir.LIT ty=types.ERROR_TAG x=bits =loc})
  b.ret(tag,loc,ir.RET_ERROR)
  true

@@ -22,7 +22,15 @@ _formal(b *Builder,eid,ty uint,write bool=false) ?uint:
  if b.sm.is_const_ptr(ei.ty)!=(mode==SHARED)||(write&&mode!=MUTABLE): return none
  arg
 
-pkg place(b *Builder,eid,ty uint,write bool=true) ?uint uses alloc:
+pkg place(b *Builder,eid,ty uint,write bool=true) ?uint uses alloc mem:
+ // A handled payload reads the address of its caller-owned local.
+ ex=b.sm.ctx.exprs[eid]
+ if !write&&ex.kind==EK_ADDROF:
+  info=b.sm.einfo[ex.a]
+  if info.rk!=RK_LOCAL||!err_lower.scratch(b.sm,b.fid,info.r1): return none
+  local=argument(b,eid,ty,0,false) else: return none
+  if local.formal||local.projection!=none: return none
+  return b.m.root(local.id)
  ordinal=_formal(b,eid,ty,write) else return none
  b.m.arg_place(ordinal,ty)
 
@@ -78,10 +86,9 @@ pkg order(roots []Root):
    pos=child
   roots[pos]=value
 
-pkg read(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
- ordinal=_formal(b,eid,ty) else return none
- place=b.m.arg_place(ordinal,ty)
- b.m.add(ir.Inst{op=ir.LOAD ty=ty as byte x=place =loc})
+pkg read(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ src=place(b,eid,ty,write=false) else: return none
+ b.m.add(ir.Inst{op=ir.LOAD ty=ty as byte x=src =loc})
 
 _index_arg(sm *Sema,id uint) bool: bk_util.is_local(sm,id,0)&&sm.einfo[id].ty==T_U64
 

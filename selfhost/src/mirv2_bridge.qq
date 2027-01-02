@@ -176,7 +176,12 @@ Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool u
   SK_MATCH: mirv2_bridge_match.lower(self,sid,tail,loc)
   SK_FOR_RANGE: mirv2_bridge_range.lower(self,sid,loc)
   SK_FOR_ITER: mirv2_bridge_range.iterate(self,sid,loc)
+  SK_TRUST:
+   if st.b!=2||!mirv2_bridge_error.paired(sm,sm.ctx.ids[st.a],st.a+1): return false
+   sequence(st.a,st.b,false)
   SK_EXPR:
+   if rest.count==1&&mirv2_bridge_error.paired(sm,sid,rest.first):
+    return mirv2_bridge_error.store(self,st.a,sm.ctx.ids[rest.first])
    if handled=mirv2_bridge_logic.trap_stmt(self,st.a): return handled
    if tail: return return_expr(st.a,loc)
    mirv2_bridge_expr.lower(self,st.a,allow_void=true)!=none

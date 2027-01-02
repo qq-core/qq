@@ -2,6 +2,7 @@ import ast
 import mir2/ir
 import mir2/types
 import mir2/verify
+import mir2/storage
 
 _pick=r"key(n i8,keep bool) i8:
  if keep: return n
@@ -418,3 +419,34 @@ test "a conditional result excludes returning arms and branch locals from the jo
  join=body.blocks[left.yes.target]
  assert(join.init.count==1&&join.params==1&&body.code[join.first].ty==types.I64)
  assert(body.code[body.args[left.yes.first]].op==ir.SUB&&body.code[body.args[right.yes.first]].op==ir.ADD)
+
+test "a forwarded error initializes its record in the caller before the catch reads it":
+ src=r"struct Detail: row,col uint
+get(n uint) uint!missing(Detail):
+ if n<3: fail missing(Detail{n,40})
+ n
+forward(n uint) uint!missing(Detail): get(n)?
+main() uint: forward(2) catch missing(d): d.row+d.col
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="payload.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ get=mirv2_bridge_fixture.named(&sm,&live,"get")
+ assert(!mirv2_bridge_calls.eligible(&sm,get,false))
+ assert(err_runtime.prepare_issue(&sm)==none)
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ for fid,needed in live.fn_live:
+  if !needed: continue
+  use body=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+  if fid!=get: continue
+  found=false
+  for block in body.blocks:
+   if block.term.kind!=ir.RET_ERROR: continue
+   write=body.code[block.end-2]
+   dst=body.code[write.x]
+   assert(write.op==ir.COPY&&dst.op==ir.PLACE_ARG&&body.places[dst.x].root==1)
+   found=true
+  assert(found)
