@@ -1,4 +1,4 @@
-/// Inline a checked shared element accessor at its original evaluation point.
+/// Emit checked vector accesses at their original evaluation points.
 import ast.*
 import tys.*
 import x64_asm.*
@@ -48,14 +48,14 @@ _leaf(sm *Sema,element uint,site ir.SourceLoc) bool uses alloc mem:
  plan=mir2_index_leaf.select(&caller,&table,1,&layouts) else: return false
  plan.index==1&&plan.view==0&&plan.loc==site&&plan.element==tag
 
-_receiver(sm *Sema,id uint) bool:
+_receiver(sm *Sema,id uint,write bool=false) bool:
  obj=sm.ctx.exprs[id]
  info=sm.einfo[id]
- if sm.is_ptr(info.ty)&&!sm.is_const_ptr(info.ty): return false
+ if sm.is_ptr(info.ty)&&sm.is_const_ptr(info.ty)==write: return false
  if obj.kind==EK_IDENT: return info.rk==RK_LOCAL
- if obj.kind!=EK_FIELD||info.rk!=RK_FIELD: return false
+ if obj.kind!=EK_FIELD||info.rk!=RK_FIELD||write&&sm.is_ptr(info.ty): return false
  if sm.ctx.exprs[obj.a].kind!=EK_IDENT||sm.einfo[obj.a].rk!=RK_LOCAL: return false
- info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)
+ info.r3==0||sm.is_const_ptr(sm.einfo[obj.a].ty)!=write
 
 // A local descriptor stays in its frame slot. A pinned pointer survives a
 // call in the index, but a block expression can reassign its local. Capture
@@ -132,7 +132,57 @@ pkg read(g *XGen,id,ty uint) bool uses alloc mem:
 
 pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if ci.rk==RK_LOCAL: return mirv2_x64_callee.emit(g,eid,ex,ei,ci)
- g.mir_checks&&ex.ival==1&&_access(g,eid,ex.a,ex.d,ei,ci,NO,0)
+ if !g.mir_checks: return false
+ if ex.ival==1: return _access(g,eid,ex.a,ex.d,ei,ci,NO,0)
+ if ex.ival!=2||g.debug||g.is_win||g.is_raw||g.counters||g.sm.preserve_calls: return false
+ p=mirv2_x64_store.plan(g.sm,eid,ex,ei,ci) else: return false
+ if !_receiver(g.sm,p.recv,write=true): return false
+ root,off=_base(g,p.recv,p.index)
+ k,base,value=_operands(g,p,root)
+ _check(g,base,off,k,ir.TRAP_ASSERT,p.check)
+ _data(g,base,off,RCX)
+ g.a.store_idx(RCX,k,ctz64(p.width),0,value,p.width)
+ note(g)
+ true
+
+_operands(g *XGen,p mirv2_x64_store.Plan,root uint) (uint,uint,uint) uses alloc mem:
+ if p.simple:
+  k,base=_index(g,p.index,root)
+  // Simple values use only their destination and R10.
+  value=x64_reg.pinned_read(g,p.value)
+  if value==0:
+   value=RDX
+   _=x64_reg.try_emit_simple(g,p.value,value)
+  return (k,base,value)
+ // Preserve a computed receiver before evaluating either argument.
+ saved=0
+ if root==RAX:
+  saved=alloc_tmp(g,8,8)
+  st64_fp(g,RAX,saved)
+  root=RBP
+ k,base=_index(g,p.index,root)
+ slot=0
+ if !x64_inl_frame.is_cs_reg(g.is_win,k):
+  slot=alloc_tmp(g,8,8)
+  st64_fp(g,k,slot)
+ x64_expr.emit_val(g,p.value,0)
+ if slot!=0:
+  k=R11
+  ld64_fp(g,k,slot)
+ if saved!=0:
+  base=RDX
+  ld64_fp(g,base,saved)
+ (k,base,RAX)
+
+_check(g *XGen,base,off,k,code,eid uint) uses alloc:
+ if base==RBP: ld64_fp(g,RCX,off-8)
+ else: g.a.load(RCX,base,(off+8) as int,8)
+ g.a.cmp(k,RCX)
+ trap_if(g,CC_AE,code,eid=eid)
+
+_data(g *XGen,base,off,dst uint) uses alloc:
+ if base==RBP: ld64_fp(g,dst,off)
+ else: g.a.load(dst,base,off as int,8)
 
 // Keep only the two call indices across updates to the generator.
 _access(g *XGen,eid,callee,first uint,ei,ci ExprInfo,load_ty,disp uint) bool uses alloc mem:
@@ -161,15 +211,11 @@ _access(g *XGen,eid,callee,first uint,ei,ci ExprInfo,load_ty,disp uint) bool use
  cb=g.clean.len
  root,off=_base(g,recv,arg)
  k,base=_index(g,arg,root)
- if base==RBP: ld64_fp(g,RCX,off-8)
- else: g.a.load(RCX,base,(off+8) as int,8)
- g.a.cmp(k,RCX)
- trap_if(g,CC_AE,ir.TRAP_BOUNDS,eid=ix)
+ _check(g,base,off,k,ir.TRAP_BOUNDS,ix)
  scaled,shift=scale(&g.a,k,RCX,size)
  k=scaled
  data=if k==RAX: RCX else: RAX
- if base==RBP: ld64_fp(g,data,off)
- else: g.a.load(data,base,off as int,8)
+ _data(g,base,off,data)
  note(g)
  if load_ty!=NO&&g.clean.len==cb:
   if signed: g.a.load_s_idx(RAX,data,k,shift,disp as int,width)
@@ -200,7 +246,9 @@ _accessor(sm *Sema,fid uint) bool:
  f=sm.fns[fid]
  if f.recv>=sm.structs.len||sm.structs[f.recv].module!=f.module||!sm.structs[f.recv].is_mono: return false
  element=sm.vec_buf_record(f.recv)
- if element==NO||!sm.is_ptr(f.ret)||sm.elem_ty(f.ret)!=element: return false
+ if element==NO: return false
+ if f.name=="set": return mirv2_x64_store.method(sm,fid,element)
+ if !sm.is_ptr(f.ret)||sm.elem_ty(f.ret)!=element: return false
  mirv2_bridge_borrow.index_id(sm,fid,element)!=none
 
 // Include function addresses, callback adapters and unknown relocation kinds.
@@ -230,7 +278,7 @@ pkg unused(g *XGen,entry uint,ends,starts,stops const []uint,
   _references(refs[..],b.fixes[..])
  omit=vec.new<bool>()
  // A forwarded ref may be the last caller of ref_mut.
- for name in ["ref","ref_mut"]:
+ for name in ["ref","ref_mut","set"]:
   for i..n:
    if refs[i]!=0||g.fn_pos[i]==ends[i]||g.sm.fns[i].name!=name: continue
    if !_accessor(g.sm,i): continue

@@ -1,0 +1,138 @@
+/// Lower a mutable vector view and its consumer at the call site.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/storage
+import mir2/signatures: BY_VALUE,VIEW_MUTABLE
+import mir2/mir2_bounds
+import mirv2_bridge: Builder
+import mirv2_bridge_array: LocalView,ViewAt
+import mirv2_bridge_expr: location,scalar
+
+pkg struct Plan: recv,index,value,check,width uint,simple bool
+
+_clean(sm *Sema,eid uint) bool:
+ !sm.einfo[eid].fallible&&!drop_plan.has_temp(sm,eid)&&drop_plan.expr_acts(sm,eid).1==0
+
+// Specialization can leave a single unconditional arm around the live statements.
+_body(sm *Sema,fid uint) ?uint:
+ f=sm.fns[fid]
+ if f.body_n==3: return f.body_s
+ if f.body_n!=1: return none
+ sid=sm.ctx.ids[f.body_s]
+ st=sm.ctx.stmts[sid]
+ if st.kind!=SK_MATCH||st.c!=1||st.d!=0||drop_plan.stmt_acts(sm,sid).1!=0: return none
+ arm=sm.ctx.arms[st.b]
+ if arm.p_n!=1||sm.ctx.pats[arm.p_s].kind!=PK_WILD||arm.b_n!=3: return none
+ if sm.ctx.exprs[st.a].kind!=EK_INT||!_clean(sm,st.a): return none
+ arm.b_s
+
+// Only a fresh whole slice of the receiver denotes the mutable formal.
+_binding(sm *Sema,sid,element uint) ?uint:
+ st=sm.ctx.stmts[sid]
+ si=sm.sinfo[sid]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||!si.is_new||si.var_id!=2: return none
+ if drop_plan.stmt_acts(sm,sid).1!=0||!_clean(sm,st.c): return none
+ ex=sm.ctx.exprs[st.c]
+ if ex.kind!=EK_SLICE||ex.flag||ex.b!=NO||ex.c!=NO: return none
+ if sm.ctx.exprs[ex.a].kind!=EK_IDENT||sm.einfo[ex.a].rk!=RK_SELF||!_clean(sm,ex.a): return none
+ if sm.einfo[st.c].ty!=si.var_ty||!sm.is_mut_slice(si.var_ty)||sm.elem_ty(si.var_ty)!=element: return none
+ st.c
+
+// Recreate the same whole view in each closed block. The descriptor is
+// stable throughout the checked region. No slice survives the store.
+_view(b *Builder,origin uint,tag byte) uses alloc:
+ ex=b.sm.ctx.exprs[origin]
+ d=ir.View{root=0 element=tag formal=true}
+ id=b.m.view(ir.VIEW_ARG,d,location(ex.file,ex.line,ex.col))
+ view=ViewAt{=id =origin lo=NO hi=NO home=NO}
+ b.view_locals.truncate(0)
+ b.view_locals.push(LocalView{lid=2 block=b.block =view lo=NO hi=NO})
+
+_input(m const *ir.Mir,id,slot uint) bool:
+ v=m.code[id]
+ if v.op!=ir.LOAD: return false
+ p=m.code[v.x]
+ p.op==ir.PLACE_ROOT&&m.places[p.x].root==slot
+
+// Replay the actual assertion and assignment. Bounds evidence belongs to
+// the exact PLACE_INDEX, including its view root and reaching index value.
+_select(m const *ir.Mir,table const *signatures.Signatures,start uint,loc ir.SourceLoc) bool uses alloc:
+ if m.blocks.len!=3||m.calls.len!=0||m.slots.len!=2: return false
+ use safe=mir2_bounds.proven(m,table,0) else: return false
+ branch=m.blocks[0].term
+ miss=m.blocks[1]
+ done=m.blocks[2]
+ if branch.kind!=ir.BRANCH||branch.yes.target!=2||branch.no.target!=1||done.term.kind!=ir.RET: return false
+ if miss.first!=miss.end||miss.term.kind!=ir.TRAP||miss.term.value!=ir.TRAP_ASSERT||miss.term.loc!=loc: return false
+ cmp=m.code[branch.value]
+ if cmp.op!=ir.LT||!_input(m,cmp.x,0)||m.code[cmp.y].op!=ir.VIEW_LEN: return false
+ if done.end==done.first: return false
+ write=m.code[done.end-1]
+ if write.op!=ir.STORE||!safe[write.x]||!_input(m,write.y,1): return false
+ for i in start..done.end-1:
+  op=m.code[i].op
+  if op in ir.PLACE_ROOT,ir.LOAD,ir.VIEW_ARG,ir.VIEW_LEN,ir.LT: continue
+  if op!=ir.PLACE_INDEX||i!=write.x: return false
+  if !_input(m,m.places[m.code[i].x].item,0): return false
+ true
+
+_lower(sm *Sema,fid,first,origin uint,tag byte) ?uint uses alloc mem:
+ check=sm.ctx.ids[first+1]
+ write=sm.ctx.ids[first+2]
+ if sm.ctx.stmts[check].kind!=SK_EXPR||sm.ctx.stmts[write].kind!=SK_ASSIGN: return none
+ eid=sm.ctx.stmts[check].a
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||sm.einfo[ex.a].rk!=RK_BUILTIN||sm.einfo[ex.a].r1!=BI_ASSERT: return none
+ use table=signatures.new(1)
+ if !table.define_borrows(0,[tag as uint,types.U64,tag],[VIEW_MUTABLE,BY_VALUE,BY_VALUE],types.VOID): return none
+ use m=ir.Mir{}
+ use layouts=storage.Storage{}
+ use b=Builder{=sm =fid result_type=T_VOID declarations=&table m=&m layouts=&layouts
+  slots=vec.filled<uint>(3,NO) formals=table.entries[0].params}
+ loc=location(ex.file,ex.line,ex.col)
+ b.begin([types.U64,tag])
+ if !b.bind(0,types.U64,0,loc)||!b.bind(1,tag,1,loc): return none
+ start=b.m.code.len
+ _view(&b,origin,tag)
+ if !b.statement(check,false)||b.block!=2: return none
+ _view(&b,origin,tag)
+ if !b.statement(write,false)||b.block!=2: return none
+ b.ret(0,loc)
+ if !_select(&m,&table,start,loc): return none
+ eid
+
+// The caller and the unused-method pass use the same declaration checks.
+pkg method(sm *Sema,fid,element uint) bool:
+ f=sm.fns[fid]
+ if f.name!="set"||f.is_priv||f.fallible||f.par_n!=2||f.nlocals!=3: return false
+ if f.ret!=T_VOID||f.inf_eff!=0||f.decl_eff!=0||!mirv2_bridge_calls.eligible(sm,fid,false,method=true): return false
+ if element==NO||sm.sfields[sm.structs[f.recv].f_s+1].ty!=T_U64: return false
+ types.integer_or_bool(scalar(element))&&sm.fparams[f.par_s].ty==T_U64&&sm.fparams[f.par_s+1].ty==element
+
+pkg plan(sm *Sema,eid uint,ex Expr,ei,ci ExprInfo) ?Plan uses alloc mem:
+ if ci.rk!=RK_METHOD||ci.r2!=0||ei.rk!=RK_NONE||ei.ty!=T_VOID||ex.ival!=2||ei.ord_n!=2: return none
+ target=sm.ctx.exprs[ex.a]
+ if target.kind!=EK_FIELD||target.s!="set"||ci.r1>=sm.fns.len: return none
+ f=sm.fns[ci.r1]
+ recv=target.a
+ if f.recv>=sm.structs.len||f.module!=sm.structs[f.recv].module||!sm.structs[f.recv].is_mono: return none
+ if sm.struct_of(sm.einfo[recv].ty)!=f.recv: return none
+ element=sm.vec_buf_record(f.recv)
+ if !method(sm,ci.r1,element): return none
+ if sm.arg_slot(ei.ord_s,2,0)!=0||sm.arg_slot(ei.ord_s,2,1)!=1: return none
+ index=sm.ctx.cargs[ex.d].val
+ value=sm.ctx.cargs[ex.d+1].val
+ if sm.einfo[index].ty!=T_U64||sm.einfo[value].ty!=element: return none
+ simple=x64_reg.can_simple(sm,value,element)
+ // A call in the last argument already needs the earlier arguments staged.
+ // Leave constants and expressions that can rebind a pinned local to the caller.
+ if !simple:
+  if x64_opt.is_call_free(sm,value)||x64_opt.const_u64(sm,index).ok||x64_reg.has_blk_expr(sm,value): return none
+ for id in [eid,recv,index,value]:
+  if !_clean(sm,id): return none
+ first=_body(sm,ci.r1) else: return none
+ origin=_binding(sm,sm.ctx.ids[first],element) else: return none
+ check=_lower(sm,ci.r1,first,origin,scalar(element)) else: return none
+ Plan{=recv =index =value =check width=sm.ty_size(element) =simple}
