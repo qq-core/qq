@@ -27,14 +27,13 @@ _append(sp *Pool,roots *Vec<str>,entry,src_dir,package str,affected,workspace bo
   roots.push(entry)
   if affected||fs.path_kind(src_dir)==fs.PK_MISSING||pkg_workspace.nested_package(sp,src_dir,package): return true
   if fs.is_dir(src_dir)&&_collect(sp,src_dir,entry,roots,0,package,workspace): return true
- io.eprint("qq test: cannot enumerate project sources within 64 levels and 4096 files: ")
- io.eprintln(src_dir)
- false
+ why="qq test: cannot enumerate project sources within 64 levels and 4096 files: "
+ return cli_test_output.reject(join2(sp,why,src_dir))
 
 project(sp *Pool, roots *Vec<str>, affected bool) bool uses io alloc mem:
  mf=load.Manifest{}
  entry,msg=cli_aux.project_entry(sp,&mf)
- if msg.len>0 { io.eprintln(msg); return false }
+ if msg.len>0 {return cli_test_output.reject(msg)}
  if !_append(sp,roots,entry,mf.src_dir,mf.root,affected): return false
  roots.sort()
  true
@@ -93,8 +92,9 @@ _path_declared(doc const *toml.Doc,key str) bool:
 
 _member(sp *Pool,dir str,roots *Vec<str>,prefix str,candidates *map.StrMap,root_declared ?bool=none) bool uses io alloc mem:
  mf=load.discover_manifest(sp,dir,source_path.volume(dir)!=0)
- if mf.err.len>0 { io.eprintln(mf.err); return false }
- if !mf.found || mf.root!=dir { io.eprint("qq test --workspace: missing member manifest: "); io.eprintln(dir); return false }
+ if mf.err.len>0 {return cli_test_output.reject(mf.err)}
+ if !mf.found||mf.root!=dir:
+  return cli_test_output.reject(join2(sp,"qq test --workspace: missing member manifest: ",dir))
  entry=mf.entry
  src=mf.src_dir
  kind=fs.path_kind(entry)
@@ -103,7 +103,7 @@ _member(sp *Pool,dir str,roots *Vec<str>,prefix str,candidates *map.StrMap,root_
  nested=pkg_workspace.nested_entry(sp,entry,dir,block_link=implicit_root)
  nested_default=false
  if nested||kind==fs.PK_MISSING||prefix.len>0||fs.path_kind(src)==fs.PK_MISSING:
-  doc=toml.parse(mf.text) !_ { io.eprintln("bad_manifest"); return false }
+  doc=toml.parse(mf.text) !_ {return cli_test_output.reject("bad_manifest")}
   configured=_path_declared(&doc,"entry")
   nested_default=nested&&!configured
   if nested_default: kind=fs.PK_MISSING
@@ -116,7 +116,7 @@ _member(sp *Pool,dir str,roots *Vec<str>,prefix str,candidates *map.StrMap,root_
   if fallback:
    // Match the importer's source directory and default module order.
    err=""; base=pkg_cache.dir_src_dir(sp,dir,&err)
-   if err.len>0 { io.eprintln(err); return false }
+   if err.len>0 {return cli_test_output.reject(err)}
    if !pkg_workspace.nested_package(sp,base,dir,block_link=implicit_root):
     for stem in ["lib",name,"main"]:
      if stem.len==0: continue
@@ -129,7 +129,7 @@ _member(sp *Pool,dir str,roots *Vec<str>,prefix str,candidates *map.StrMap,root_
      break
  if kind!=fs.PK_FILE:
   if implicit_root || (root_declared!=none&&nested_default&&kind==fs.PK_MISSING): return true
-  io.eprint("qq test --workspace: missing project entry: ");io.eprintln(mf.entry);return false
+  return cli_test_output.reject(join2(sp,"qq test --workspace: missing project entry: ",mf.entry))
  start=roots.len
  if !_append(sp,roots,entry,src,dir,false,workspace=true): return false
  // Index the same entry and source files that this member contributes to the run.
@@ -142,15 +142,15 @@ project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses
  prefix=if dot=str.index_of_byte(query,'.'): query[..dot] else: ""
  use candidates=map.str_new()
  err=""; caller=""; root=pkg_workspace.discover_workspace(sp,".",&err,&caller)
- if root.len==0 { io.eprintln(err); return false }
+ if root.len==0 {return cli_test_output.reject(err)}
  if caller!=root && !pkg_workspace.is_member(sp,root,caller,&err):
-  io.eprintln(err); return false
+  return cli_test_output.reject(err)
  members=vec.new<str>()
- if !pkg_workspace.read_members(sp,root,&members,&err) { io.eprintln(err); return false }
+ if !pkg_workspace.read_members(sp,root,&members,&err) {return cli_test_output.reject(err)}
  deps=vec.new<pkg_manifest.Dep>(); meta=pkg_manifest.PkgMeta{}; text=""
  if !pkg_manifest.read_deps(sp,root,&deps,&err,raw=&text,meta=&meta):
-  io.eprintln(err); return false
- doc=toml.parse(text) !_ { io.eprintln("bad_manifest"); return false }
+  return cli_test_output.reject(err)
+ doc=toml.parse(text) !_ {return cli_test_output.reject("bad_manifest")}
  root_declared=meta.name.len>0||_path_declared(&doc,"entry")
  // A linked default path cannot make a workspace-only root into a project.
  skip_root=false

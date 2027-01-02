@@ -80,7 +80,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
             stdout.print(format_args!("{api_hint}\n"));
             0
         }
-        "help" if args.len() > 1 => delegate_selfhost(&args),
+        "help" if args.len() > 1 => delegate_selfhost(&args, stdout),
         "-h" | "--help" | "help" => {
             print_usage(Some(stdout));
             0
@@ -101,12 +101,12 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "check" => query::cmd_check(&args[1..], stdout),
         "sigs" => query::cmd_sigs(&args[1..], stdout),
         "ir" => cmd_ir(&args[1..], stdout),
-        "build" | "run" if has_delegated_target(&args[1..]) => delegate_selfhost(&args),
+        "build" | "run" if has_delegated_target(&args[1..]) => delegate_selfhost(&args, stdout),
         "build" => cmd_build(&args[1..], stdout),
         "run" => cmd_run(&args[1..]),
-        "test" if test::should_delegate(&args[1..]) => delegate_selfhost(&args),
+        "test" if test::should_delegate(&args[1..]) => delegate_selfhost(&args, stdout),
         "test" => test::cmd_test(&args[1..], stdout),
-        cmd if delegate::selfhost_command(cmd) => delegate_selfhost(&args),
+        cmd if delegate::selfhost_command(cmd) => delegate_selfhost(&args, stdout),
         other => {
             eprintln!("qqc: unknown subcommand '{other}'");
             print_usage(None);
@@ -169,7 +169,8 @@ fn print_usage(stdout: Option<&mut Output>) {
            [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
            [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] \
            [--interleave[=N]] [--strict-borrows] [--timings] [-L dir] [-l lib] [files...] [-- args...]\n  \
-           qq test [--cpu=ISA|--cpu=host] [--no-cache] [--workspace] [--doc] \
+           qq test [-O0|-O1|-O2|-O3|-Os|-Oz] [-g|--debug] [--timings] \
+           [--cpu=ISA|--cpu=host] [--no-cache] [--workspace] [--doc] \
            [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
            [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--verify-output] [--wasm-simd] \
            [--coverage [--min-coverage N] [--lcov path]] [--unchecked] [--warn-leaks] [--freestanding] [--json] \
@@ -235,6 +236,7 @@ fn parse_target(args: &[String], i: &mut usize, cmd: &str) -> Result<Target, Str
     Target::parse(name).ok_or_else(|| format!("qqc {cmd}: unknown target '{name}'"))
 }
 
+const OPT_LEVELS: [&str; 6] = ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"];
 fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<BuildFlags, String> {
     let mut f = BuildFlags {
         target: Target::Native,
@@ -290,7 +292,7 @@ fn parse_build_flags(args: &[String], allow_out: bool, cmd: &str) -> Result<Buil
             "--no-opt" => f.mir_opt = false,
             "--timings" => f.timings = true,
             "--json" if cmd == "build" => f.json = true,
-            s @ ("-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz") => {
+            s if OPT_LEVELS.contains(&s) => {
                 f.opt = s[2..].to_string();
                 f.opt_explicit = true;
             }

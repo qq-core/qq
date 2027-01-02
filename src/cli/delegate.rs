@@ -198,7 +198,7 @@ pub(super) fn selfhost_command(cmd: &str) -> bool {
     )
 }
 
-pub(super) fn delegate_selfhost(args: &[String]) -> i32 {
+pub(super) fn delegate_selfhost(args: &[String], stdout: &mut super::Output) -> i32 {
     if let Some(status) = try_delegate_selfhost(args) {
         return status;
     }
@@ -212,10 +212,14 @@ pub(super) fn delegate_selfhost(args: &[String]) -> i32 {
         }
         _ => args.first().map_or("", String::as_str),
     };
-    eprintln!(
+    let msg = format!(
         "qq (stage0 seed): '{cmd}' is implemented in pure qq. Run \
                    ./selfhost/bootstrap.sh --install to build bin/qq"
     );
+    if matches!(cmd, "test" | "t" | "d") {
+        return super::test::usage(&args[1..], stdout, &msg);
+    }
+    eprintln!("{msg}");
     2
 }
 

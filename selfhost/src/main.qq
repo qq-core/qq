@@ -7,7 +7,7 @@ struct Flags:
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
  debug trap_table.Options
  release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
- freestanding,has_sl,strict_borrows,verify_out,simd,no_cache,no_installed_sdk,workspace,doc_tests,mir bool
+ freestanding,has_sl,strict_borrows,verify_out,invalid,simd,no_cache,no_installed_sdk,workspace,doc_tests,mir bool
  stack_limit, interleave uint
  files, pargs, exports, link_dirs, link_libs Vec<str>
  link_groups Vec<SourceGroup>
@@ -56,7 +56,7 @@ _def_out(sp *Pool,t,src,manifest str) ?str:
  elif t=="native"||receipt.is_native(t): receipt.build_output(sp,manifest,_is_x64_win(t)||t=="native"&&_win_host())
  else: "a.out"
 
-_check_link_flags(sub,t str,f const *Flags) bool uses io:
+_check_link_flags(sub,t str,f const *Flags) bool uses io alloc mem:
  _is_clink(t)||receipt.has_direct_link(t)||elf_direct.check_flags(sub,t,f.link_dirs.len,f.link_libs.len,false)
 
 _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
@@ -68,43 +68,43 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
    for j in i+1..n: fl.pargs.push(os.argv(j))
    break
   elif (a in "-t","--target")||allow_out&&(a in "-o","--header","--receipt"):
-   if i+1>=n||os.argv(i+1).len==0 {_=err_arg(sub,a);fl.target="ERR";return fl}
+   if i+1>=n||os.argv(i+1).len==0 {_=err_arg(sub,a);fl.invalid=true;return fl}
    i++;value=os.argv(i)
    if a=="-o" {fl.out=value;fl.has_out=true}
    elif a=="--header" {fl.hdr_out=value;fl.emit_hdr=true}
    elif a=="--receipt": fl.receipt=value
    else {fl.target=value;fl.has_tgt=true}
   elif a=="--cpu"||str.starts_with(a,"--cpu="):
-   if !fl.codegen.parse(a):
-    fl.target="ERR"
+   if !fl.codegen.parse(a,is_test):
+    fl.invalid=true
     return fl
   elif allow_out && a=="--export":
    if i+1>=n || os.argv(i+1).len==0 || str.starts_with(os.argv(i+1),"-"):
-    _=err_arg(sub,a); fl.target="ERR"; return fl
+    _=err_arg(sub,a);fl.invalid=true;return fl
    i++; fl.exports.push(os.argv(i))
   elif allow_out && a == "--emit-header": fl.emit_hdr = true
   elif allow_out && str.starts_with(a, "--emit-header="):
-   if a.len <= 14 { _ = err_arg(sub, "--emit-header"); fl.target = "ERR"; return fl }
+   if a.len <=14 {_=err_arg(sub,"--emit-header");fl.invalid=true;return fl}
    fl.emit_hdr = true; fl.hdr_out = a[14..]
   elif allow_out && str.starts_with(a, "--header="):
-   if a.len <= 9 { _ = err_arg(sub, "--header"); fl.target = "ERR"; return fl }
+   if a.len <=9 {_=err_arg(sub,"--header");fl.invalid=true;return fl}
    fl.emit_hdr = true; fl.hdr_out = a[9..]
   elif allow_out&&a=="--mir": fl.mir=true
   elif allow_out && a == "--verify-output": fl.verify_out = true
-  elif allow_out && str.starts_with(a, "--receipt=") { if a.len <= 10 { _ = err_arg(sub, "--receipt"); fl.target = "ERR"; return fl }; fl.receipt = a[10..] }
+  elif allow_out&&str.starts_with(a,"--receipt=") {if a.len <=10 {_=err_arg(sub,"--receipt");fl.invalid=true;return fl};fl.receipt=a[10..]}
   elif allow_out && a == "--emit-def": fl.emit_def = true
   elif allow_out && str.starts_with(a, "--emit-def="):
-   if a.len <= 11 { _ = err_arg(sub, "--emit-def"); fl.target = "ERR"; return fl }
+   if a.len <=11 {_=err_arg(sub,"--emit-def");fl.invalid=true;return fl}
    fl.emit_def = true; fl.def_out = a[11..]
   elif is_test&&cli_coverage_flags.is_option(a):
-   if !cli_coverage_flags.parse(&fl.coverage,a,&i,n) {fl.target="ERR";return fl}
+   if !cli_coverage_flags.parse(&fl.coverage,a,&i,n) {fl.invalid=true;return fl}
   elif is_test && a=="--affected":
    if fl.affected.len>0 || i+1>=n || os.argv(i+1).len==0 || str.starts_with(os.argv(i+1),"-"):
-    io.eprintln("qq test: expected one symbol after --affected")
-    fl.target="ERR"; return fl
+    _=cli_test_output.usage("qq test: expected one symbol after --affected")
+    fl.invalid=true;return fl
    i++; fl.affected=os.argv(i)
   elif is_test && (a in "-k","--filter"):
-   if i + 1 >= n { _ = err_arg(sub, a); fl.target = "ERR"; return fl }
+   if i+1>=n {_=err_arg(sub,a);fl.invalid=true;return fl}
    i++; fl.filter = os.argv(i)
   elif a == "--wasm-simd": fl.simd = true
   elif a=="--release"||(!is_test&&a=="--profile") {fl.release=true;if a=="--profile": fl.debug.profile=true}
@@ -115,9 +115,9 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif a == "--freestanding": fl.freestanding = true
   elif !is_test&&a=="--no-installed-sdk": fl.no_installed_sdk=true
   elif !is_test && a == "--stack-limit":
-   if i + 1 >= n { _ = err_arg(sub, a); fl.target = "ERR"; return fl }
+   if i+1>=n {_=err_arg(sub,a);fl.invalid=true;return fl}
    i++
-   if !parse_stack_limit(sub, os.argv(i), &fl.stack_limit) { fl.target = "ERR"; return fl }
+   if !parse_stack_limit(sub,os.argv(i),&fl.stack_limit) {fl.invalid=true;return fl}
    fl.has_sl = true
   elif a == "--warn-leaks": fl.warn_leaks = true
   elif a == "--timings": fl.timings = true
@@ -127,8 +127,8 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif is_test && a == "--doc": fl.doc_tests = true
   elif interp_races.parse_interleave(a,&fl.interleave):
    if fl.interleave==ast.NO:
-    io.eprintln("qq: invalid --interleave value")
-    fl.target="ERR"
+    _=cli_test_output.reject("qq: invalid --interleave value",is_test)
+    fl.invalid=true
     return fl
   elif a == "--strict-borrows": fl.strict_borrows = true
   elif is_test&&a=="--allow-empty": _=0
@@ -140,21 +140,21 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif str.starts_with(a, "-"):
    lok = true
    if c_link.parse_link_flag(sub, a, &i, n, &fl.link_dirs, &fl.link_libs, &lok):
-    if !lok { fl.target = "ERR"; return fl }
-   else { _ = err_flag(sub, a); fl.target = "ERR"; return fl }
+    if !lok {fl.invalid=true;return fl}
+   else {_=err_flag(sub,a);fl.invalid=true;return fl}
   else: fl.files.push(a)
   i++
- if !cli_codegen.configure(&fl):
-  fl.target="ERR"
+ if !cli_codegen.configure(&fl,is_test):
+  fl.invalid=true
   return fl
- if !is_test && !_check_link_flags(sub,fl.target,&fl): fl.target="ERR"
+ if !is_test&&!_check_link_flags(sub,fl.target,&fl): fl.invalid=true
  if fl.mir&&!fl.has_tgt:
   io.eprintln("qq build --mir requires an explicit target, use -t native to link the C11 output")
-  fl.target="ERR";return fl
- if fl.mir&&!fl.release&&!mir_bridge.release_ok(fl.target) {fl.target="ERR";return fl}
+  fl.invalid=true;return fl
+ if fl.mir&&!fl.release&&!mir_bridge.release_ok(fl.target) {fl.invalid=true;return fl}
  if fl.simd && (!fl.release || !(_is_wasm(fl.target) || _is_web(fl.target) || _is_wasi(fl.target))):
-  io.eprintln("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web")
-  fl.target = "ERR"
+  _=cli_test_output.reject("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web",is_test)
+  fl.invalid=true
  if fl.opt.len==0: fl.opt=if is_test: "0" elif fl.release: "3" else: "2"
  fl
 _win_host() bool: source_path.on_windows()
@@ -291,7 +291,7 @@ _cmd_compile(cmd str,st,n uint) int:
  use paths=pool_new()
  fl=_parse_flags(cmd,st,n,cmd=="build",false)
  defer: fl.close()
- if fl.target=="ERR": return 2
+ if fl.invalid: return 2
  if fl.mir&&!mirv2_c11_program.allowed(fl.target,fl.debug.symbols(),fl.unchecked,fl.has_sl): return 2
  if fl.debug.profile&&!_has_c_inputs(fl.target)&&fl.target!="c11"&&!receipt.can_profile(fl.target):
   io.eprintln("qq: --profile requires a C11, Linux ELF or ARM64 macOS target")
@@ -337,25 +337,30 @@ _cmd_test(st,n uint,cmd str) int:
  defer: fl.close()
  if cmd!="test": fl.fail_only=true
  if cmd=="d": fl.diff=true
- if fl.affected.len>0 && fl.files.len>1 { io.eprintln("qq test --affected: specify one root file"); return 2 }
- if fl.target=="ERR"||!cli_coverage_flags.configure(&fl): return 2
+ if fl.invalid: return 2
+ if fl.affected.len>0&&fl.files.len>1: return cli_test_output.usage("qq test --affected: specify one root file")
+ if !cli_coverage_flags.configure(&fl): return 2
  test_verify=receipt.is_native(fl.target)||_is_wasm(fl.target)||_is_web(fl.target)
  if !cli_test_cases.configure(&fl,test_verify): return 2
- if !_is_run_tgt(fl.target) { io.eprint("qq test: unsupported target "); io.eprintln(fl.target); return 2 }
- if fl.trace && !diff_trace.trace_target_ok(fl.target) { io.eprint("qq test --trace: unsupported target "); io.eprintln(fl.target); return 2 }
+ if !_is_run_tgt(fl.target):
+  return cli_test_output.usage(join2(&paths,"qq test: unsupported target ",fl.target))
+ if fl.trace&&!diff_trace.trace_target_ok(fl.target):
+  return cli_test_output.usage(join2(&paths,"qq test --trace: unsupported target ",fl.target))
+ begin=if fl.timings: os.now_ns() else: 0
  ws=test_roots.Workspace{}; matched=false
  use selected=vec.new<str>()
  expanded=cli_test_paths.select(&paths,fl.files[..],fl.workspace,fl.affected,&ws,&selected) ??return 2
  test_files=if expanded: &selected else: &fl.files
+ diff_tgt=cli_test_cases.comparison(&fl)
+ link_target=if diff_tgt=="native": "native" else: fl.target
+ if !_check_link_flags("test",link_target,&fl): return 2
+ defer: if fl.timings: io.eprintln(f"timings: test={(os.now_ns()-begin)/1000}us")
  if fl.doc_tests: return cli_doc_test.run(test_files,&fl)
  wasm = _is_wasm(fl.target) || _is_web(fl.target)
  use_interp = fl.target == "interp"
  runner=if wasm||use_interp: "" else: source_path.linux_cross_runner(&paths,fl.target)
  use report=cli_coverage_report.new(fl.target)
  reuse=!fl.coverage.enabled&&!fl.trace&&!check_cache.disabled(fl.no_cache)
- diff_tgt=cli_test_cases.comparison(&fl)
- link_target=if diff_tgt=="native": "native" else: fl.target
- if !_check_link_flags("test",link_target,&fl): return 2
  auto_link=_auto_c_link(&fl)
  total = 0; failed = 0; skips=0; jcnt = 0
  verified=cli_test_output.Verification{}

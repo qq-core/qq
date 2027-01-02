@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from coverage_lcov import check_inputs
+from test_invocation_errors import usage_error
 from coverage_cases import (
     ENTRIES_SOURCE, case_report, check_binding_while, coverage_report, kind_counts, parse_args, run,
 )
@@ -265,12 +266,12 @@ def check_flags(invoke, root):
         ('--coverage', '--doc'), ('--coverage', '--diff'), ('--coverage', '--trace'),
     ):
         result = invoke(*flags)
-        if not (result.returncode == 2 and result.stderr and 'coverage fixture output' not in result.stderr):
+        if '--' not in usage_error(result):
             raise AssertionError(result)
     help_filter = invoke('--coverage', '-k', '--help')
     coverage_report(help_filter, code=1, selected=0, complete=False, cases=[])
     alias = invoke('--coverage', command='d')
-    if not (alias.returncode == 2 and alias.stderr):
+    if '--coverage' not in usage_error(alias):
         raise AssertionError(alias)
     for token in ('--coverage', '--min-coverage=50', '--lcov=ignore.info'):
         ordinary = case_report(invoke('-t', 'native', '-k', token), code=0, total=0, failed=0, cases=[])

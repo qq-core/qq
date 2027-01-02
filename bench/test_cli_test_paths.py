@@ -12,6 +12,7 @@ import tempfile
 
 from direct_host import direct_runner
 from seed_fixture import seed_copy
+from test_invocation_errors import usage_error
 
 
 def require(ok, detail='unexpected test directory results'):
@@ -148,7 +149,7 @@ def explicit_siblings(root, sdk, run, cases, stage0):
         require('exit=36' in json.loads(result.stdout)['cases'][0]['detail'], result)
 
         for result in (run('--shared-image', *files, target='native'), run('--shared-image', '--diff', *files)):
-            require(result.returncode == 2 and '--shared-image' in result.stderr, result)
+            require('--shared-image' in usage_error(result), result)
 
     # Distinct imports with the same stem keep their own bindings in either order.
     put(root / 'other' / 'answer.qq', 'value() uint: 7\n')
@@ -226,7 +227,7 @@ def check(compiler, root, sdk, *, forwarded=None):
         for target, flags in (('native', ()), ('interp', ()), ('x86_64-linux', ('--doc',)),
                               ('x86_64-linux', ('--trace',)), ('wasm32-wasi', ()), ('riscv32-raw', ())):
             rejected = run('specs', '--verify-output', *flags, target=target)
-            require(rejected.returncode == 2 and '--verify-output' in rejected.stderr, rejected)
+            require('--verify-output' in usage_error(rejected), rejected)
         targets = ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'aarch64', 'x86_64-windows', *wasm_targets)
         for target in targets:
             if target in wasm_targets or direct_runner(target, sdk.parent, test_driver=True) is not None:
@@ -299,14 +300,13 @@ def check(compiler, root, sdk, *, forwarded=None):
     # An empty requested directory stays distinct from implicit project discovery.
     (root / 'empty.qq').mkdir()
     require(cases(run('empty.qq'), passed=0) == [])
-    manifest = run()
-    require(manifest.returncode == 2, manifest)
+    usage_error(run())
 
     delegated = forwarded or compiler
     affected = run('--affected', 'nested', 'specs', driver=delegated)
-    require(affected.returncode == 2 and 'specify one root file' in affected.stderr, affected)
+    require('specify one root file' in usage_error(affected), affected)
     workspace = run('--workspace', 'specs', driver=delegated)
-    require(workspace.returncode == 2 and 'do not pass explicit files' in workspace.stderr, workspace)
+    require('do not pass explicit files' in usage_error(workspace), workspace)
 
     if os.name != 'nt':
         (root / 'specs' / 'linked-child').symlink_to(root / 'other', target_is_directory=True)
@@ -327,7 +327,7 @@ def check(compiler, root, sdk, *, forwarded=None):
     for i in range(4096):
         (many / f't{i}.qq').touch()
     limit = run('many', 'specs/nested')
-    require(limit.returncode == 2 and not limit.stdout and '4096' in limit.stderr, limit)
+    require('4096' in usage_error(limit), limit)
 
     # A file beneath the last allowed directory is visible before deeper directories fail.
     boundary = (root / 'deep').joinpath(*(['d'] * 64))
@@ -335,7 +335,7 @@ def check(compiler, root, sdk, *, forwarded=None):
     require(cases(run('deep'), passed=1) == [('last.qq', 'depth boundary', True)])
     (boundary / 'd').mkdir()
     limit = run('x.qq', 'deep')
-    require(limit.returncode == 2 and not limit.stdout and '64 levels' in limit.stderr, limit)
+    require('64 levels' in usage_error(limit), limit)
 
 
 def main():

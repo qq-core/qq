@@ -4,14 +4,14 @@ pkg struct Options:
  minimum ?uint
  lcov str
 
-_error(message str) bool uses io:
- io.eprint("qq test: ");io.eprintln(message)
- false
+_error(message str) bool uses io alloc mem:
+ use msg=f"qq test: {message}"
+ cli_test_output.reject(msg.as_str())
 
 pkg is_option(arg str) bool:
  (arg in "--coverage","--min-coverage","--lcov")||str.starts_with(arg,"--min-coverage=")||str.starts_with(arg,"--lcov=")
 
-pkg parse(options *Options,arg str,index *uint,end uint) bool uses io:
+pkg parse(options *Options,arg str,index *uint,end uint) bool uses io alloc mem:
  if arg=="--coverage" {options.enabled=true;return true}
  min=arg=="--min-coverage"||str.starts_with(arg,"--min-coverage=")
  flag=if min: "--min-coverage" else: "--lcov"
@@ -34,7 +34,7 @@ pkg parse(options *Options,arg str,index *uint,end uint) bool uses io:
   options.lcov=value
  true
 
-pkg configure(fl *main.Flags) bool uses io:
+pkg configure(fl *main.Flags) bool uses io alloc mem:
  if !fl.coverage.enabled:
   if fl.coverage.minimum!=none||fl.coverage.lcov.len>0: return _error("--min-coverage and --lcov require --coverage")
   return true

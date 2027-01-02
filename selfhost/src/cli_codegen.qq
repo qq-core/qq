@@ -1,22 +1,20 @@
 /// Requested code generation settings and the effective Clang target of a recorded build.
 pkg struct Options: cpu,flag,isa,features str
 
-pkg Options.parse(arg str) bool uses io:
+pkg Options.parse(arg str,is_test bool) bool uses io alloc mem:
  if cpu.len!=0||arg.len<=6:
-  io.eprintln("qq: expected one --cpu=ISA or --cpu=host")
-  return false
+  return cli_test_output.reject("qq: expected one --cpu=ISA or --cpu=host",is_test)
  name=arg[6..]
  cpu=if name=="native": "host" else: name
  true
 
-pkg configure(fl *main.Flags) bool uses io alloc mem:
+pkg configure(fl *main.Flags,is_test bool) bool uses io alloc mem:
  name=fl.codegen.cpu
  if name.len==0: return true
  if !fl.has_tgt: fl.target="native"
  dll=fl.target=="dll"&&source_path.on_windows()&&!cli_clib.source_only(fl.target,fl.out)
  if fl.doc_tests||(!(fl.target in "native","dylib","so","staticlib")&&!dll):
-  io.eprintln("qq: --cpu requires a host C compiler target, use -t native")
-  return false
+  return cli_test_output.reject("qq: --cpu requires a host C compiler target, use -t native",is_test)
  host=source_path.native_target()
  x86=host in "x86_64-linux","x86_64-windows"
  arm=host in "aarch64","aarch64-linux"
@@ -31,8 +29,7 @@ pkg configure(fl *main.Flags) bool uses io alloc mem:
  elif arm&&name=="armv8-a": fl.codegen.flag="-march=armv8-a"
  elif host=="riscv64-linux"&&name=="rv64gc": fl.codegen.flag="-march=rv64gc"
  else:
-  io.eprintln("qq: unsupported --cpu for this host")
-  return false
+  return cli_test_output.reject("qq: unsupported --cpu for this host",is_test)
  true
 
 _attribute(line,key str) str:

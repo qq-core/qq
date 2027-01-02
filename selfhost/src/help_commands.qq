@@ -64,6 +64,7 @@ pkg lookup(cmd str) ?Entry uses io:
   prefix=r"usage: qq test [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp]
   [-L dir] [-l lib] [-k|--filter substr] [--allow-empty] [--affected Name] [--workspace] [--doc] [--fail-only] [--json]
   [--coverage [--min-coverage N] [--lcov path]] [--cpu=ISA|--cpu=host]
+  [-O0|-O1|-O2|-O3|-Os|-Oz] [-g|--debug] [--timings]
   [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--verify-output] [--wasm-simd]
   [--unchecked] [--freestanding] [--warn-leaks] [--no-cache] [paths...]   t=--fail-only d=--diff --fail-only
 Run tests in named files or recursively under named directories.

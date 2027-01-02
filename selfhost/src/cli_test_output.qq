@@ -36,3 +36,10 @@ pkg finish(jb *Buf,total,failed,skips uint,as_json,fail_only bool,extra str="") 
   if skips>0 { sb.push(", "); sb.push_u64(skips); sb.push(" skipped") }
  io.println(sb.as_str())
  if failed > 0: 1 else: 0
+
+pkg usage(msg str) int uses io alloc mem: cli_check_report.usage(2,os.argc(),msg,true)
+
+pkg reject(msg str,is_test bool=true) bool uses io alloc mem:
+ if is_test: _=usage(msg)
+ else: io.eprintln(msg)
+ false

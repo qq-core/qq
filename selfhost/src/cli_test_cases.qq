@@ -2,8 +2,7 @@
 
 pkg configure(fl *main.Flags,test_verify bool) bool:
  if fl.verify_out&&(!fl.has_tgt||!test_verify||fl.doc_tests||fl.trace):
-  io.eprintln("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
-  return false
+  return cli_test_output.reject("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
  if fl.doc_tests&&!cli_doc_test.valid_flags(fl): return false
  if fl.trace&&diff_trace.use_native(fl.target,fl.has_tgt,fl.as_json): fl.target="native"
  true

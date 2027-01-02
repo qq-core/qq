@@ -101,3 +101,20 @@ Report.write(as_json,lint,dry_run bool,groups,fixed,touched uint,preview str="")
   autofix.print_fix_summary(fixed,touched,dry_run)
   if dead.len > 0: io.print(dead.as_str())
  if unsuccessful: 1 else: 0
+
+/// Report an invocation error even when the output option follows the bad argument.
+pkg usage(st,n uint,msg str,test_args bool=false) int uses io alloc mem:
+ i=st
+ while i<n:
+  arg=os.argv(i)
+  if arg=="--": break
+  if arg=="--json":
+   ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+   ctx.quiet=true
+   _=load.load_error(&ctx,msg)
+   return cli_aux.check_failed(&ctx,2)
+  // These values may start with a dash. Coverage and --affected reject such values.
+  if test_args&&(arg in "-t","--target","-L","-l","-k","--filter"): i++
+  i++
+ io.eprintln(msg)
+ 2

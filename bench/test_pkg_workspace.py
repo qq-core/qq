@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from pkg_workspace_cases import expect, no_locks, output, passed
+from test_invocation_errors import usage_error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -141,7 +142,7 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
             [str(qq), *workspace_test],
             cwd=cwd, env=env, text=True, capture_output=True, timeout=60,
         )
-        if result.returncode != 2 or result.stdout or reason not in result.stderr:
+        if reason not in usage_error(result):
             raise AssertionError(result)
 
     def reject_workspace(body: str, expected: str | None, make_member: bool = False) -> None:

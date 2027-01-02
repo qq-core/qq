@@ -169,10 +169,13 @@ write_buf_out(out str, ok bool, err str, b const *Buf, exec_bit bool) bool uses 
  if !ok { io.eprint("qq: "); io.eprintln(err); return false }
  write_file_out(out, b.as_str(), exec_bit)
 
-_err_opt(sub, kind, fl str) int uses io:
- io.eprint("qq "); io.eprint(sub); io.eprint(kind); io.eprintln(fl); 2
-err_flag(sub, fl str) int uses io: _err_opt(sub, ": unknown flag ", fl)
-err_arg(sub, fl str) int uses io: _err_opt(sub, ": missing value for ", fl)
+_err_opt(sub,kind,fl str) int uses io alloc mem:
+ use msg=f"qq {sub}{kind}{fl}"
+ if sub=="test": return cli_test_output.usage(msg.as_str())
+ io.eprintln(msg.as_str())
+ 2
+err_flag(sub,fl str) int uses io alloc mem: _err_opt(sub,": unknown flag ",fl)
+err_arg(sub,fl str) int uses io alloc mem: _err_opt(sub,": missing value for ",fl)
 
 // Read through EOF even after matching the last byte, including exact chunk multiples.
 file_same(path,src str,scratch bytes) bool uses io:
@@ -204,18 +207,7 @@ check_failed(ctx *ast.Ctx,status int=1,literal ?const *map.StrMap=none) int uses
  if ctx.quiet: autofix.render_check(ctx,false,true,true,0,0,false,"","",literal=literal)
  status
 
-// Look for --json even after the first invalid flag.
-pkg check_usage(st,n uint,msg str) int uses io alloc mem:
- for i in st..n:
-  a=os.argv(i)
-  if a=="--": break
-  if a=="--json":
-   ctx=ast.ctx_new();defer close_ctx_srcs(&ctx)
-   ctx.quiet=true
-   _=load.load_error(&ctx,msg)
-   return check_failed(&ctx,2)
- io.eprintln(msg)
- 2
+pkg check_usage(st,n uint,msg str) int uses io alloc mem: cli_check_report.usage(st,n,msg)
 
 pkg query_flag(st,n uint,cmd,flag str,kind str=": unknown flag ") int uses io alloc mem:
  use msg=f"qq {cmd}{kind}{flag}"

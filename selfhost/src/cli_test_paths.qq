@@ -67,8 +67,8 @@ expand_paths(sp *Pool,paths []str,roots *Vec<str>,first uint) bool uses io alloc
    start=roots.len
    issue=_collect(sp,path,roots,&left,win)
    if issue.len>0:
-    io.eprint("qq test: "); io.eprint(issue); io.eprint(": "); io.eprintln(path)
-    return false
+    use msg=f"qq test: {issue}: {path}"
+    return cli_test_output.reject(msg.as_str())
    sort.sort_by(roots[start..],sort.cmp_str)
   else: roots.push(path)
  true
@@ -82,14 +82,14 @@ pkg siblings(files const *Vec<str>,fl const *main.Flags) bool uses io alloc mem:
  true
 
 pkg select(paths *Pool,files []str,workspace bool,affected str,ws *test_roots.Workspace,selected *Vec<str>) ?bool:
- if workspace&&files.len>0 {io.eprintln("qq test --workspace: do not pass explicit files");return none}
+ if workspace&&files.len>0 {_=cli_test_output.usage("qq test --workspace: do not pass explicit files");return none}
  if files.len==0:
   if workspace:
    if !test_roots.project_workspace(paths,selected,ws,affected): return none
   elif !test_roots.project(paths,selected,affected.len>0): return none
   return true
  if i=first_directory(files):
-  if affected.len>0 {io.eprintln("qq test --affected: specify one root file");return none}
+  if affected.len>0 {_=cli_test_output.usage("qq test --affected: specify one root file");return none}
   if !expand_paths(paths,files,selected,i): return none
   return true
  false

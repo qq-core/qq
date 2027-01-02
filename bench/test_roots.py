@@ -9,6 +9,7 @@ import tempfile
 
 from direct_host import direct_runner
 from seed_fixture import seed_copy
+from test_invocation_errors import usage_error
 
 
 def check(exe, cwd, cmd, args, expected, *, details=None):
@@ -164,8 +165,8 @@ def check_nested_projects(qq, qqc, root):
     for exe in (qq, qqc):
         result = subprocess.run([exe, 'test', '--json', '-t', 'interp'], cwd=virtual,
                                 env=settings, capture_output=True, text=True, timeout=30)
-        assert (result.returncode, result.stdout) == (2, ''), result
-        assert 'project entry belongs to a nested package' in result.stderr, result
+        if 'project entry belongs to a nested package' not in usage_error(result):
+            raise AssertionError(result)
         assert selected(exe, virtual, 'src/main.qq') == ['virtual member']
     assert selected(qq, virtual, '--workspace') == ['virtual member']
 
@@ -272,7 +273,11 @@ test "selected": assert(true)
     assert summary == dict(total=2, passed=2, failed=0), summary
     for flags, why in ((['--json', '--jsonl'], 'choose either'), (['-t'], 'missing value'), (['--target', 'missing'], 'unknown target')):
         p = subprocess.run([qqc, 'test', *flags], cwd=cwd, capture_output=True, text=True, timeout=5)
-        assert p.returncode == 2 and not p.stdout and why in p.stderr, p
+        if '--json' in flags:
+            if why not in usage_error(p):
+                raise AssertionError(p)
+        elif p.returncode != 2 or p.stdout or why not in p.stderr:
+            raise AssertionError(p)
     for cmd in ('t', 'd'):
         check(qq, cwd, cmd, ['-k', 'selected', 'dispatch.qq'], dispatch)
         check(qq, cwd, cmd, ['-k', 'same', 'root.qq', 'dep.qq'], selected[:2] + imported[:1])

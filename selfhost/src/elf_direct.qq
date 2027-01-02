@@ -3,12 +3,11 @@ import std/fs
 
 pkg target(t str) bool: t in "x86_64-linux","x64-linux","aarch64-linux"
 
-pkg check_flags(sub,tgt str,dirs,libs uint,direct bool) bool uses io:
+pkg check_flags(sub,tgt str,dirs,libs uint,direct bool) bool uses io alloc mem:
  if target(tgt)||(dirs==0&&(libs==0||direct)): return true
- io.eprint("qq ");io.eprint(sub)
- if direct: io.eprintln(": -L requires a C-linked target")
- else: io.eprintln(": -l/-L requires a C-linked target (-t native, dylib, so, or dll)")
- false
+ why=if direct: "-L requires a C-linked target" else: "-l/-L requires a C-linked target (-t native, dylib, so, or dll)"
+ use msg=f"qq {sub}: {why}"
+ cli_test_output.reject(msg.as_str(),sub=="test")
 
 pkg text_va(page uint,dynamic bool) uint:
  elf64.compute_layout(elf64.BASE_VA,page,0,0,0,if dynamic: elf_dyn.PHNUM else: 3).text_va

@@ -16,7 +16,7 @@ valid_link_dir(s str) bool:
  true
 
 /// Parses `-l <lib>`, `-l<lib>`, `-L <dir>`, or `-L<dir>` into `dirs`/`libs`. Returns `true` if handled.
-parse_link_flag(sub, a str, i *uint, n uint, dirs, libs *Vec<str>, ok *bool) bool uses io alloc:
+parse_link_flag(sub,a str,i *uint,n uint,dirs,libs *Vec<str>,ok *bool) bool uses io alloc mem:
  is_lib = a == "-l" || (str.starts_with(a, "-l") && a.len > 2)
  is_dir = !is_lib && (a == "-L" || (str.starts_with(a, "-L") && a.len > 2))
  if !is_lib && !is_dir: return false
@@ -27,8 +27,9 @@ parse_link_flag(sub, a str, i *uint, n uint, dirs, libs *Vec<str>, ok *bool) boo
   os.argv(*i)
  valid = if is_lib: valid_link_lib(val) else: valid_link_dir(val)
  if !valid:
-  io.eprint("qq "); io.eprint(sub); io.eprint(": invalid value for "); io.eprint(flag); io.eprint(": '"); io.eprint(val); io.eprintln("'")
-  *ok = false; return true
+  use msg=f"qq {sub}: invalid value for {flag}: '{val}'"
+  *ok=cli_test_output.reject(msg.as_str(),sub=="test")
+  return true
  if is_lib: libs.push(val)
  else: dirs.push(val)
  true

@@ -58,7 +58,11 @@ fn print_json_err(stdout: &mut Output, sm: &SourceMap, diags: &DiagBag) {
 fn query_usage(args: &[String], stdout: &mut Output, msg: &str, allow_jsonl: bool) -> i32 {
     let mut flags = args.iter().take_while(|a| *a != "--");
     let json = flags.clone().any(|a| a == "--json");
-    if json || (allow_jsonl && flags.any(|a| a == "--jsonl")) {
+    usage(stdout, msg, json, allow_jsonl && !json && flags.any(|a| a == "--jsonl"))
+}
+
+pub(super) fn usage(stdout: &mut Output, msg: &str, json: bool, jsonl: bool) -> i32 {
+    if json || jsonl {
         let (mut sm, mut diags) = (SourceMap::new(), DiagBag::default());
         loader::input_error(&mut sm, &mut diags, msg);
         if json {

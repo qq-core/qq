@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from seed_fixture import ROOT, seed_copy
 from test_diag_timeline import require
+from test_invocation_errors import usage_error
 
 
 GUIDE = '''/// The documented function is available to its examples.
@@ -181,8 +182,7 @@ def check(compiler, app, std):
         require(json.loads(miss.stdout) == dict(total=0, passed=0, failed=0), miss)
     check_cases(test('--doc', '--json', '--'), linked, isolated, nested)
     tail = test('--doc', '--json', '--', 'absent.qq')
-    require(tail.returncode == 2 and not tail.stdout, tail)
-    require(tail.stderr == 'qq test --doc: pass source paths before --\n', tail)
+    require(usage_error(tail) == 'qq test --doc: pass source paths before --', tail)
     check_cases(test('--json', '-t', 'interp', 'src', 'checks/unclosed.qq'),
                 ('guide.qq', 'ordinary', True), ('unclosed.qq', 'ordinary beside fence', True))
 

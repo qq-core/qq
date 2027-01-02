@@ -11,6 +11,7 @@ from pkg_mvs_fixture import Project, V, manifest, package
 from pkg_vendor_cases import command
 from pkg_workspace_cases import expect as equal, no_locks, output, require_cases
 from test_pkg_vendor import execute
+from test_invocation_errors import usage_error
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -157,7 +158,8 @@ def check(qq: Path, qqc: Path, root: Path):
 
     def reject(tool, cwd, *args, reason="", code=1):
         result = run(tool, cwd, *args)
-        if result.returncode != code or not result.stderr or reason not in result.stderr:
+        message = usage_error(result) if "--json" in args else result.stderr
+        if result.returncode != code or not message or reason not in message:
             raise AssertionError((code, reason, result))
 
     def manifest(path, regular=(), dev=()):

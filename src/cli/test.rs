@@ -145,26 +145,32 @@ fn test_failure(mir: &MirProgram, r: &interp::RunResult) -> Option<String> {
     (status != 0).then(|| format!("exit={status}"))
 }
 
-// A test filter or linker operand may look like a flag.
+// Delegation and usage errors must agree on which tokens are options.
+fn flags(args: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
+    let mut rest = args.iter().map(String::as_str);
+    std::iter::from_fn(move || {
+        let arg = rest.next()?;
+        if arg == "--" { return None; }
+        let target = match arg {
+            "-k" | "--filter" | "-L" | "-l" => { rest.next(); None }
+            _ => super::delegate::target_arg(arg, &mut rest),
+        };
+        Some((arg, target))
+    })
+}
+
 pub(super) fn should_delegate(args: &[String]) -> bool {
-    use super::delegate::{is_delegated_test_target, target_arg};
-    let mut flags = args.iter().map(String::as_str);
-    while let Some(arg) = flags.next() {
-        match arg {
-            "--workspace" | "--affected" | "--trace" | "--strict-borrows" | "--interleave" | "--doc" => return true,
-            "--coverage" | "--min-coverage" | "--lcov" | "--wasm-simd" | "--verify-output" => return true,
-            s if super::delegate::is_codegen_option(s) => return true,
-            s if s.starts_with("--interleave=") => return true,
-            s if s.starts_with("--min-coverage=") || s.starts_with("--lcov=") => return true,
-            "--" => break,
-            "-k" | "--filter" | "-L" | "-l" => {
-                flags.next();
-            }
-            _ if target_arg(arg, &mut flags).is_some_and(is_delegated_test_target) => return true,
-            _ => {}
-        }
-    }
-    false
+    flags(args).any(|(arg, target)| {
+        matches!(arg, "--workspace" | "--affected" | "--trace" | "--strict-borrows" | "--interleave" | "--doc"
+            | "--coverage" | "--min-coverage" | "--lcov" | "--wasm-simd" | "--verify-output")
+            || super::delegate::is_codegen_option(arg)
+            || arg.starts_with("--interleave=") || arg.starts_with("--min-coverage=") || arg.starts_with("--lcov=")
+            || target.is_some_and(super::delegate::is_delegated_test_target)
+    })
+}
+
+pub(super) fn usage(args: &[String], stdout: &mut super::Output, msg: &str) -> i32 {
+    super::query::usage(stdout, msg, flags(args).any(|(arg, _)| arg == "--json"), false)
 }
 
 #[test]
@@ -242,8 +248,10 @@ pub(super) fn can_share(c: &crate::check::Checked, roots: usize) -> bool {
 }
 
 pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
+    let mut invalid = |msg: &str| usage(args, stdout, msg);
     let (mut diff, mut release, mut unchecked, mut warn_leaks, mut json, mut fail_only, mut files) = (false, false, false, false, false, false, Vec::new());
     let (mut jsonl, mut freestanding) = (false, false);
+    let (mut opt, mut debug, mut timings) = ("2", false, false);
     let mut target = None;
     let mut filter = "";
     let mut shared_image = false;
@@ -253,16 +261,19 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
         match super::link_args::parse(args, &mut ai, "test", &mut link_args) {
             Ok(true) => { ai += 1; continue; }
             Ok(false) => {}
-            Err(e) => { eprintln!("{e}"); return 2; }
+            Err(e) => return invalid(&e),
         }
         match args[ai].as_str() {
             "-t" | "--target" => match super::parse_target(args, &mut ai, "test") {
                 Ok(t) => target = Some(t),
-                Err(e) => { eprintln!("{e}"); return 2; }
+                Err(e) => return invalid(&e),
             },
             "--shared-image" => shared_image = true,
             "--diff" => diff = true,
             "--release" => release = true,
+            "-g" | "--debug" => debug = true,
+            "--timings" => timings = true,
+            s if super::OPT_LEVELS.contains(&s) => opt = &s[2..],
             "--unchecked" => unchecked = true,
             "--warn-leaks" => warn_leaks = true,
             "--json" => json = true,
@@ -273,35 +284,29 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             "--fail-only" => fail_only = true,
             "-k" | "--filter" => {
                 let Some(value) = args.get(ai + 1) else {
-                    eprintln!("qq test: missing value for {}", args[ai]);
-                    return 2;
+                    return invalid(&format!("qq test: missing value for {}", args[ai]));
                 };
                 filter = value.as_str();
                 ai += 1;
             }
-            s if s.starts_with('-') => {
-                eprintln!("qq test: unknown flag '{s}'");
-                return 2;
-            }
+            s if s.starts_with('-') => return invalid(&format!("qq test: unknown flag '{s}'")),
             _ => files.push(PathBuf::from(&args[ai])),
         }
         ai += 1;
     }
     if shared_image && (diff || target != Some(backend::Target::Interp)) {
-        eprintln!("qq test: --shared-image requires -t interp");
-        return 2;
+        return invalid("qq test: --shared-image requires -t interp");
     }
     if json && jsonl {
-        eprintln!("qq test: choose either --json or --jsonl");
-        return 2;
+        return invalid("qq test: choose either --json or --jsonl");
     }
     if !link_args.is_empty()
         && !diff
         && target.is_some_and(|t| !matches!(t, backend::Target::Native | backend::Target::C11))
     {
-        eprintln!("qq test: -L and -l require native execution");
-        return 2;
+        return invalid("qq test: -L and -l require native execution");
     }
+    let start = timings.then(std::time::Instant::now);
     let mut report = if json { Report::Json { started: false } } else if jsonl { Report::Lines } else { Report::Text };
     // Roots can observe file and type IDs during checking and addresses during execution.
     // Only explicit interpreter batches may share a layout. Every test still gets a fresh VM.
@@ -309,11 +314,12 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let roots = if files.is_empty() { project_tests() } else { expand_test_paths(files) };
     let files = match roots {
         Ok(roots) => roots,
-        Err(e) => { eprintln!("qq test: {e}"); return 2; }
+        Err(e) => return invalid(&format!("qq test: {e}")),
     };
 
     let target = target.filter(|_| !diff);
     let interp_only = target == Some(backend::Target::Interp);
+    if debug && !interp_only { link_args.push("-g".into()); }
     let (mut total, mut failed, mut skipped) = (0usize, 0usize, 0usize);
 
     let mut roots = HashSet::new();
@@ -327,7 +333,10 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                 && let Ok(path) = file.canonicalize() && !roots.insert(path) { continue; }
         }
         // Lower every root for diagnostics. Only optimize calls reachable from selected tests.
-        let opts = CompileOpts { test_filter: Some(filter), release, unchecked, warn_leaks, freestanding, opt: false, ..Default::default() };
+        let opts = CompileOpts {
+            test_filter: Some(filter), release, unchecked, warn_leaks, freestanding,
+            opt: false, debug: debug && !interp_only, ..Default::default()
+        };
         let (checked, mut mir, packages) = match compile_mir(group, opts, None) {
             Ok(x) => x,
             Err(_) if group.len() > 1 => continue,
@@ -373,7 +382,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
 
         if diff || (!interp_only && needs_native) {
             let mut args = link_args.clone();
-            let _stage = match super::link_args::manifest(file, &packages, true, "2", false) {
+            let _stage = match super::link_args::manifest(file, &packages, true, opt, debug) {
                 Ok(links) => super::link_args::append_collected(links, &mut args),
                 Err(e) => {
                     total += 1;
@@ -385,7 +394,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             };
             let unit = c11::emit_native_tests(&mir, &entries);
             // Clang and the linker can consume inputs outside the qq source graph.
-            match unit.compile_temp("2", &std::env::temp_dir(), &args) {
+            match unit.compile_temp(opt, &std::env::temp_dir(), &args) {
                 Ok(bin) => c_bin = Some(bin),
                 Err(e) => eprintln!("qq test: {} c11 build failed: {e}", file.display()),
             }
@@ -440,6 +449,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     }
 
     report.finish(stdout, total, failed, skipped);
+    if let Some(t) = start { eprintln!("timings: test={}us", t.elapsed().as_micros()); }
     i32::from(failed > 0)
 }
 
