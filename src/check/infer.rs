@@ -303,7 +303,7 @@ impl Checker<'_> {
                 self.bind_deferred(&inp, preset, deferred, &b);
                 b
             } else { self.infer_bindings(ctx, &inp, preset, call.literal_hint, &named_fns) };
-            if has_inputs || has_deferred { self.bind_results(&inp, preset, &mut bindings); }
+            if has_inputs || has_deferred || bindings.lifted { self.bind_results(&inp, preset, &mut bindings); }
             bindings.inputs
         } else { FxMap::default() };
         if let Some(partial) = named::missing_payload(&named_wait, tparams, preset)
@@ -479,7 +479,8 @@ impl Checker<'_> {
                     let named = named_fns.get(i).copied().flatten();
                     // A bare T must include the optional when its argument is none.
                     let payload = matches!(expr, Expr::None) && matches!(pt, TypeExpr::Opt(_));
-                    if callbacks && (payload || matches!(expr, Expr::Int(_))) {
+                    bindings.lifted |= matches!(pt, TypeExpr::Opt(_)) && !self.types.is_opt(at) && !matches!(expr, Expr::Int(_));
+                    if payload || callbacks && matches!(expr, Expr::Int(_)) {
                         self.match_type_expr(inp.tparams, unify::input_type(pt, expr), at, &mut bindings.inputs);
                     } else if complete {
                         self.match_pattern(inp.tparams, pt, at, Some((inp.arena, expr)), out, Some(&bindings.inputs));

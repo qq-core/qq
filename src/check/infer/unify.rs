@@ -4,6 +4,7 @@ use crate::ast::visit::Visit;
 #[derive(Default)]
 pub(super) struct Bindings {
     pub(super) inputs: FxMap<String, TyId>,
+    pub(super) lifted: bool,
     numbers: FxMap<String, TyId>,
 }
 
@@ -239,17 +240,19 @@ impl Checker<'_> {
 
     // A lambda can widen integers or wrap a result in an optional. Collect
     // peers only after exact constraints, independently of argument order.
-    fn infer_callback_result(&self, inp: &InferInput<'_>, name: &str, hints: bool) -> Option<(TyId, bool)> {
+    fn infer_peer(&self, inp: &InferInput<'_>, name: &str, hints: bool) -> Option<(TyId, bool)> {
         let (mut candidate, mut unsigned, mut literal) = (None, None, None);
-        let (mut max, mut direct) = (0, false);
+        let (mut max, mut direct, mut float) = (0, false, false);
         for (i, (arg, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
             let expr = inp.arena.get_expr(arg.value).0;
             let Some(pt) = param_type(inp.params, arg, i) else { continue };
             if let Expr::Int(n) = expr && matches!(input_type(pt, expr), TypeExpr::Named(t) if t == name) { max = max.max(*n); }
-            let got = if !matches!(expr, Expr::Int(_)) && let TypeExpr::Opt(inner) = pt
-                && matches!(inner.as_ref(), TypeExpr::Named(n) if n == name) && self.types.is_int(ty)
+            let got = if !matches!(expr, Expr::Int(_) | Expr::None) && let TypeExpr::Opt(inner) = pt
+                && matches!(inner.as_ref(), TypeExpr::Named(n) if n == name)
+                && ty != NO_TY && ty != self.types.error && ty != self.types.void && !self.types.is_opt(ty)
             {
-                if let Some(n) = self.literal_value(inp.arena, arg.value, 0) {
+                if matches!(expr, Expr::Float(_)) { float = true; continue; }
+                if self.types.is_int(ty) && let Some(n) = self.literal_value(inp.arena, arg.value, 0) {
                     max = max.max(n);
                     if literal != Some(self.types.i64_) { literal = Some(ty); }
                     continue;
@@ -298,6 +301,8 @@ impl Checker<'_> {
                 _ => got,
             });
         }
+        // A float literal can take a typed peer's precision.
+        if float && candidate.is_none() { candidate = Some(self.types.f64_); }
         // Literal peers can supply a missing parameter hint without fixing the result.
         let Some(mut ty) = candidate.or(unsigned) else { return literal.filter(|_| hints).map(|t| (t, false)) };
         if unsigned.is_some() && !self.types.is_int(ty) && !self.types.is_float(ty) { return None; }
@@ -366,7 +371,7 @@ impl Checker<'_> {
 
     pub(super) fn provisional_inputs(&self, inp: &InferInput<'_>, inputs: &mut FxMap<String, TyId>) {
         for name in inp.tparams {
-            if let Some((ty, _)) = self.infer_callback_result(inp, name, true) { inputs.insert(name.clone(), ty); }
+            if let Some((ty, _)) = self.infer_peer(inp, name, true) { inputs.insert(name.clone(), ty); }
         }
     }
 
@@ -385,11 +390,11 @@ impl Checker<'_> {
         for name in inp.tparams {
             if out.contains_key(name) { continue; }
             if let Some(&fallback) = b.numbers.get(name) {
-                let peer = self.infer_callback_result(inp, name, false).map(|p| p.0);
+                let peer = self.infer_peer(inp, name, false).map(|p| p.0);
                 out.insert(name.clone(), self.numeric_peer(fallback, peer));
                 continue;
             }
-            let Some((ty, direct)) = self.infer_callback_result(inp, name, false) else { continue };
+            let Some((ty, direct)) = self.infer_peer(inp, name, false) else { continue };
             if direct { out.insert(name.clone(), ty); }
             else { b.inputs.insert(name.clone(), ty); }
         }

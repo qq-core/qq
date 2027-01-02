@@ -171,10 +171,11 @@ _literal_value(sm *Sema,id,depth uint) ?uint:
 
 // A lambda can widen integers or wrap a result in an optional. Collect
 // peers only after exact constraints, independently of argument order.
-_callback_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool) (uint,bool):
+_infer_peer(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool) (uint,bool):
  ctx=sm.ctx;name=ctx.strs[fd.tp_s+slot]
  candidate=NO;unsigned=NO;literal=NO
  limit=0;direct=false
+ floating=false
  for i..narg:
   ca=ctx.cargs[ex.d+i];e=ctx.exprs[ca.val]
   pt=infer.param_type(ctx,fd,ca,i,variant);at=sm.einfo[ca.val].ty
@@ -183,14 +184,17 @@ _callback_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool)
    input=ctx.tys[input_type(ctx,pt,e.kind)]
    if input.kind==TE_NAMED&&input.s==name&&e.ival>limit: limit=e.ival
    continue
-  if at==NO||at==T_ERR: continue
+  if e.kind==EK_FLOAT: at=T_F64
+  if at==NO||at==T_ERR||at==T_VOID||e.kind==EK_NONE: continue
   te=ctx.tys[pt];ty=sm.tys[at]
   got=NO
-  if te.kind==TE_OPT&&ctx.tys[te.a].kind==TE_NAMED&&ctx.tys[te.a].s==name&&sm.is_int(at):
-   if value=_literal_value(sm,ca.val,0):
-    if value>limit: limit=value
-    if literal!=T_I64: literal=at
-    continue
+  if te.kind==TE_OPT&&ctx.tys[te.a].kind==TE_NAMED&&ctx.tys[te.a].s==name&&ty.kind!=K_OPT:
+   if e.kind==EK_FLOAT {floating=true;continue}
+   if sm.is_int(at):
+    if value=_literal_value(sm,ca.val,0):
+     if value>limit: limit=value
+     if literal!=T_I64: literal=at
+     continue
    got=at
   else:
    if e.kind!=EK_LAMBDA||hints&&infer.defer_lambda(ctx,ca.val): continue
@@ -226,6 +230,8 @@ _callback_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool)
   elif sm.is_float(candidate)&&sm.is_int(got): continue
   elif sm.is_float(got)&&sm.is_int(candidate): candidate=got
   elif candidate!=got: return (NO,false)
+ // A float literal can take a typed peer's precision.
+ if floating&&candidate==NO: candidate=T_F64
  if candidate==NO: candidate=unsigned
  elif unsigned!=NO&&!sm.is_int(candidate)&&!sm.is_float(candidate): return (NO,false)
  // Literal peers can supply a missing parameter hint without fixing the result.
@@ -243,10 +249,10 @@ pkg bind_results(sm *Sema,ex *Expr,fd *FnDecl,narg uint,variant bool,targs,input
   if targs[i]!=NO: continue
   if nums=defaults:
    if nums.len!=0&&nums[i]!=NO:
-    peer,_=_callback_result(sm,ex,fd,i,narg,variant,false)
+    peer,_=_infer_peer(sm,ex,fd,i,narg,variant,false)
     targs[i]=infer_numeric.peer(sm,nums[i],peer)
     continue
-  ty,direct=_callback_result(sm,ex,fd,i,narg,variant,hints)
+  ty,direct=_infer_peer(sm,ex,fd,i,narg,variant,hints)
   if direct: targs[i]=ty
   elif ty!=NO:
    inputs.grow_fill(fd.tp_n,NO)

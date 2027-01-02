@@ -193,6 +193,33 @@ main() uint uses alloc:
 """
 
 
+OPTIONAL_INPUT = """struct Item { n byte }
+enum Phase { idle ready }
+width<T>(x ?T) uint: T.size
+pair<T>(x ?T, y ?T) uint: T.size
+peer<T>(x ?T, y T) uint: T.size
+apply<T>(x ?T, f Fn(T) T) ?T:
+ if v=x: return f(v)
+ none
+take<T>(x ?T, f fn() ?T) uint: T.size
+tiny() i8: -2
+main() uint:
+ v byte = 1
+ s ?str = "ok"
+ if width(v) != byte.size || width(tiny()) != i8.size: return 1
+ if width("ok") != str.size || width(s) != str.size: return 2
+ if width(-1) != int.size || width(2.5) != f64.size: return 3
+ if width(Phase.idle) != Phase.size || width(true) != bool.size: return 4
+ if pair(v, 2 as u16) != u16.size || pair(y=2 as u16, x=v) != u16.size: return 5
+ if pair(x=none, y=2.5) != f64.size || pair(2.5, none) != f64.size: return 6
+ if peer(v, 2 as uint) != uint.size || peer(y=2 as uint, x=v) != uint.size: return 7
+ if take(2.5, || 1 as f32) != f32.size || take(f=|| none, x=true) != bool.size: return 8
+ if (apply(Item{7}, |p| Item{p.n+1}) ?? Item{0}).n != 8: return 9
+ if (apply(f=|b| !b, x=true) ?? true): return 10
+ 0
+"""
+
+
 OPTIONAL_TAIL = """import std/collections
 import std/par
 
@@ -428,7 +455,7 @@ def main():
             report = check(exe, source, ((3, "E110"),))
             require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
-        for program in (OPTIONAL_TAIL, OPTIONAL_RESULT, DEFERRED_CALLBACKS):
+        for program in (OPTIONAL_INPUT, OPTIONAL_TAIL, OPTIONAL_RESULT, DEFERRED_CALLBACKS):
             source.write_text(program, encoding="utf-8")
             check_and_run(compilers, source)
         source.write_text("""seed<T>(x T, f Fn(T) T) T: f(x)
@@ -437,10 +464,13 @@ main():
  _ = seed<byte>(256, |v| v)
  _ = seed(f=|v byte| v, x=256)
  _ = seed(9223372036854775808, |v| tiny())
+ _ = optional(true, |v byte| v)
  _ = seed(1 as uint, |v| tiny())
+
+optional<T>(x ?T, f Fn(T) T) uint: T.size
 """, encoding="utf-8")
         for exe in compilers:
-            check(exe, source, tuple((line, "E116") for line in range(4, 8)))
+            check(exe, source, tuple((line, "E116") for line in range(4, 9)))
         incompatible_peers(compilers, source)
         callback_hints(source)
         check_and_run(compilers, source)
