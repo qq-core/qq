@@ -375,41 +375,39 @@ pkg try_dag_vec(g *XGen,st Stmt,si StmtInfo,bmode,bval uint) bool uses alloc mem
  // so loop latch is `add rcx, 16` + `jnz lp` (no `cmp`), freeing `RDX` for an extra stream pointer.
  ld64_fp(g,RCX,slot - 24)
  ld64_fp(g,R10,slot - 40);g.a.add(R10,RCX)
- ld64_fp(g,R11,slot - st_base_off);g.a.add(R11,RCX)
- s1_reg=0 as uint
- s2_reg=0 as uint
- s3_reg=0 as uint
- s4_reg=0 as uint
- if !has_update:
-  if d.n_streams>=2 {
-   s1_reg=RDX;ld64_fp(g,RDX,slot - st_base_off - 8);g.a.add(RDX,RCX)
-  }
-  if d.n_streams>=3&&g.inl_depth==0:
-   if (g.gp_mask & (1 <<R8))==0&&!(bmode==2&&bval==R8):
-    s2_reg=R8;ld64_fp(g,R8,slot - st_base_off - 16);g.a.add(R8,RCX)
-   if (g.gp_mask & (1 <<R9))==0&&!(bmode==2&&bval==R9):
-    if s2_reg==0 {s2_reg=R9;ld64_fp(g,R9,slot - st_base_off - 16);g.a.add(R9,RCX)}
-    elif d.n_streams>=4 {s3_reg=R9;ld64_fp(g,R9,slot - st_base_off - 24);g.a.add(R9,RCX)}
-  if d.n_streams==3&&s2_reg==0 {s2_reg=RAX;ld64_fp(g,RAX,slot - st_base_off - 16);g.a.add(RAX,RCX)}
-  elif d.n_streams==4&&s2_reg!=0&&s3_reg==0 {s3_reg=RAX;ld64_fp(g,RAX,slot - st_base_off - 24);g.a.add(RAX,RCX)}
-  elif d.n_streams==5&&s3_reg!=0 {s4_reg=RAX;ld64_fp(g,RAX,slot - st_base_off - 32);g.a.add(RAX,RCX)}
- // For any remaining spilled stream slots, store `ptr_end = ptr_start + n_vec_bytes` once before the loop.
- for si_i in 1..d.n_streams:
-  if !(si_i==1&&s1_reg!=0)&&!(si_i==2&&s2_reg!=0)&&!(si_i==3&&s3_reg!=0)&&!(si_i==4&&s4_reg!=0):
-   ld64_fp(g,RAX,slot - st_base_off - si_i * 8);g.a.add(RAX,RCX);st64_fp(g,RAX,slot - st_base_off - si_i * 8)
+ // Pin a prefix of stream ends. RAX can hold the last one only when
+ // no other stream needs it for reloads and no indexed update clobbers it.
+ regs uint[5]
+ regs[0]=R11
+ pinned=1
+ if !has_update&&d.n_streams>1:
+  regs[1]=RDX
+  pinned=2
+  if g.inl_depth==0:
+   for reg in [R8,R9]:
+    if pinned==d.n_streams: break
+    if (g.gp_mask & (1<<reg))!=0||(bmode==2&&bval==reg): continue
+    regs[pinned]=reg
+    pinned++
+  if pinned+1==d.n_streams:
+   regs[pinned]=RAX
+   pinned++
+ for stream..d.n_streams:
+  reg=if stream<pinned: regs[stream] else: RAX
+  at=slot - st_base_off - stream * 8
+  ld64_fp(g,reg,at)
+  g.a.add(reg,RCX)
+  if stream>=pinned: st64_fp(g,RAX,at)
  g.a.neg(RCX)
  lp=g.a.pos()
- cur_rax_st=if s2_reg==RAX: 2 elif s3_reg==RAX: 3 elif s4_reg==RAX: 4 else: NO
+ // Each iteration starts without a known spilled stream in RAX.
+ cur_rax_st=NO
  for i..d.n_nodes:
   nd=d.nodes[i];dst_x=node_reg[i]
   if nd.op==_OP_LOAD:
    sti=nd.a;byte_disp=(nd.aux - d.st_min_d[sti]) * (d.esz as int)
    base_r=RAX
-   if sti==0: base_r=R11
-   elif sti==1&&s1_reg!=0: base_r=s1_reg
-   elif sti==2&&s2_reg!=0: base_r=s2_reg
-   elif sti==3&&s3_reg!=0: base_r=s3_reg
-   elif sti==4&&s4_reg!=0: base_r=s4_reg
+   if sti<pinned: base_r=regs[sti]
    elif sti!=cur_rax_st:
     ld64_fp(g,RAX,slot - st_base_off - sti * 8)
     cur_rax_st=sti

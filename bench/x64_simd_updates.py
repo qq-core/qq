@@ -42,6 +42,10 @@ unbounded(src const []i32, dst []i32, counts []word):
   dst[i] = x + 9
   counts[(x + 1) as uint]++
 
+mix_six(dst []i32, a, b, c, d, e, f const []i32):
+ for i..dst.len:
+  dst[i] = a[i] + b[i] - c[i] + d[i] - e[i + 3] + f[i] + e[i]
+
 main() uses io alloc:
  src i32[263]
  out i32[263]
@@ -78,6 +82,9 @@ main() uses io alloc:
  for i..safe.len: safe[i] = 0
  ordered_add(safe[..], out[..9], short[..])
  io.println(f"{short[0]} {short[1]} {short[2]}")
+ for i..84: src[i] ^= (i * i) as i32
+ mix_six(out[..13], src[..13], src[13..26], src[26..39], src[39..52], src[52..68], src[68..84])
+ for i..13: io.println(f"{out[i]}")
 '''
 
 ALIAS = r'''
@@ -148,6 +155,9 @@ def expected_update():
         late[(x + 17) & 15] += 1
     ret.extend(map(str, late))
     ret.extend(['3 2 2 2', '0 63 0'])
+    for i in range(13):
+        a, b, c, d, e, f, shifted = (src[i + j] ^ ((i + j) ** 2) for j in (0, 13, 26, 39, 52, 68, 55))
+        ret.append(str(signed(a + b - c + d - shifted + f + e, 32)))
     return ('\n'.join(ret) + '\n')
 
 
@@ -167,10 +177,14 @@ def check_selection(exe, env, run):
     tool = _objdump_cmd()
     option = "--disassemble-symbols" if Path(tool).name.startswith("llvm-objdump") else "--disassemble"
     for name, op in (("ordered_add", "add"), ("ordered_xor", "xor"), ("ordered_dec", "dec"),
-                     ("after_store", ""), ("unbounded", "")):
+                     ("after_store", ""), ("unbounded", ""), ("mix_six", "mix")):
         body = run([tool, "-d", f"{option}={name}", str(exe)], env).stdout
         if f"<{name}>:" not in body:
             raise AssertionError(f"missing function in {exe.name}: {name}")
+        if op == "mix":
+            if "paddd" not in body or "psubd" not in body:
+                raise AssertionError(f"expected vector addition and subtraction in {exe.name}: {name}")
+            continue
         if not op:
             if "movups" in body:
                 raise AssertionError(f"expected scalar fallback in {exe.name}: {name}")
