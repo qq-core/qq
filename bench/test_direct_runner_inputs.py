@@ -519,6 +519,35 @@ def ambiguous_titles(root, qq):
         raise AssertionError("should prefer a filter independent of the Windows code page")
 
 
+def parent_search_inputs():
+    from contextlib import nullcontext
+    from direct_host import OutputMismatch
+
+    programs = tracker.direct_programs
+    source = Path("tests/qq/fs_parent_search.qq")
+    nested = source.parent / "nested" / source.name
+    for target in tracker.TARGETS:
+        if programs.runnable(source, target) != (target == "aarch64") or not programs.runnable(nested, target):
+            raise AssertionError((source, target))
+    inputs = ("parent", "link", "long", "/var/tmp/alias")
+    command = ["runner", "program"]
+    for status, out, err in ((0, b"opened\n", b""), (90, b"opened\n", b""),
+                             (0, b"opened\n\n", b""), (0, b"opened\n", b"extra")):
+        result = CompletedProcess(command, status, out, err)
+        with (patch("direct_parent_search.paths", return_value=nullcontext(inputs)),
+              patch("subprocess.run", return_value=result) as invoke):
+            try:
+                programs.exercise(source, "aarch64", command, tracker.ROOT)
+            except OutputMismatch:
+                if not status and out == b"opened\n" and not err:
+                    raise
+            else:
+                if status or out != b"opened\n" or err:
+                    raise AssertionError(result)
+        if invoke.call_count != 1 or invoke.call_args.args[0] != [*command, *inputs]:
+            raise AssertionError(invoke.call_args_list)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path)
@@ -533,6 +562,7 @@ def main():
         slab_inputs()
         platform_inputs(args.qq)
         compiler_inputs(Path(tmp))
+        parent_search_inputs()
         ambiguous_titles(Path(tmp) / "same names", args.qq)
         for name in ("bench/test_reactor.py", "bench/stdlib_cases/fs_path_time.py",
                      "tools/direct_programs.py", "qq.toml", "src/helper.qq", "tests/qq.lock"):

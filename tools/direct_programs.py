@@ -12,6 +12,7 @@ import test_numeric_runtime_edges as numeric
 from direct_host import MissingDependency, canonical_target, require_output
 
 DARWIN_UDP = Path("tests/qq/net_udp_darwin_abi.qq")
+DARWIN_PARENT = Path("tests/qq/fs_parent_search.qq")
 
 LOWER_READY = {"signal_accept", "signal_only", "signal_poll_ready", "signal_wait", "signal_waiters"}
 UPPER_READY = {*signals.READY_CASES, "signal_cgen_accept", "signal_cgen_wait"}
@@ -27,7 +28,7 @@ def _fixture(source):
 
 def runnable(source, target):
     name = _fixture(source)
-    if source == DARWIN_UDP:
+    if source in (DARWIN_UDP, DARWIN_PARENT):
         return canonical_target(target) == "aarch64"
     if source == Path("tests/wasm_par_start.qq"):
         return False  # Requires the wasm32 thread_spawn stub.
@@ -41,6 +42,11 @@ def runnable(source, target):
 
 def exercise(source, target, command, folder):
     name = _fixture(source)
+    if source == DARWIN_PARENT:
+        from direct_parent_search import paths
+        with paths() as inputs:
+            p = subprocess.run([*command, *inputs], cwd=folder, capture_output=True, timeout=30)
+            return require_output(target, p.returncode, p.stdout, p.stderr, b"opened\n")
     if source == DARWIN_UDP:
         # This ABI probe needs scripted libSystem results, even on a Darwin host.
         try:
