@@ -10,9 +10,8 @@ import sys
 import tempfile
 
 from direct_host import direct_runner
-from direct_linux import TARGETS
+from direct_linux import TARGETS, build_host_probe
 from test_verify_programs import source_facts, verify
-from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 WASI = "wasm32-wasi"
@@ -140,7 +139,7 @@ def main():
         root = Path(tmp)
         for stem, source in (("count", COUNT), ("mixed", MIXED), ("empty", EMPTY)):
             (root / f"{stem}.qq").write_text(source, encoding="utf-8")
-        probe = build_probe(qq, ROOT, root, os.environ, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, root, os.environ)
         for profile, release in (("dev", False), ("release", True)):
             folder = root / profile
             folder.mkdir()

@@ -11,8 +11,8 @@ import subprocess
 import tempfile
 
 from direct_host import canonical_target, direct_runner, matches_target, source_facts, unique_fields
-from direct_linux import TARGETS
-from verify_receipts import build_probe, build_receipt
+from direct_linux import TARGETS, build_host_probe
+from verify_receipts import build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -111,7 +111,7 @@ def check_direct(compiler, temp, targets, settings):
             print(f"SKIP {compiler.name} {target}: no direct runner")
             continue
         if probe is None:
-            probe = build_probe(compiler, ROOT, temp, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+            probe = build_host_probe(compiler, temp, settings)
         for profile in ("dev", "release"):
             release = profile == "release"
             label = f"{target} {profile}"

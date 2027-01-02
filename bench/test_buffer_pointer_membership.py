@@ -9,9 +9,8 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from direct_linux import TARGETS
+from direct_linux import TARGETS, build_host_probe
 from test_verify_programs import verify
-from verify_receipts import build_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/str
@@ -116,7 +115,7 @@ def main():
         temp = Path(folder)
         source = temp / "membership.qq"
         source.write_text(SOURCE, encoding="utf-8")
-        probe = build_probe(selfhost, ROOT, temp, os.environ)
+        probe = build_host_probe(selfhost, temp, os.environ)
         for profile, release in (("dev", False), ("release", True)):
             out = temp / profile
             out.mkdir()

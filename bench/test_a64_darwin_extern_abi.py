@@ -11,8 +11,9 @@ import struct
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from direct_host import unique_fields
+from direct_linux import build_host_probe
+from verify_receipts import check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64"
@@ -485,7 +486,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="qq-a64-darwin-abi-") as name:
         work = Path(name).resolve()
-        probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
+        probe = build_host_probe(qq, work, settings)
         folder = args.out_dir.resolve() if args.out_dir is not None else work / "runs"
         folder.mkdir(parents=True, exist_ok=True)
         return check(folder, probe)
