@@ -180,7 +180,6 @@ pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
     }
     if !capture { return; }
     s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_capture.qq")));
-    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_capture.qq")));
     s.push_str("\
 static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint64_t max_b, uint64_t out_p) {
  uint64_t res[5] = {0, 0, 0, 0, 0};

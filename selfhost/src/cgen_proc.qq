@@ -141,7 +141,6 @@ pkg emit_run_proc(g *CGen) uses alloc mem:
 
 pkg emit_capture_proc(g *CGen) uses alloc mem:
  cgen_capture.emit(g)
- cgen_win_capture.emit(g)
  w(g,"static int64_t qq_capture_proc(uint64_t *ptrs,uint64_t *lens,uint64_t argc,uint64_t max_b,void *out_p){\n")
  w(g," uint64_t res[5]={0,0,0,0,0};if(!out_p)return -1;memcpy(out_p,res,sizeof(res));\n")
  w(g,"#ifdef QQ_WIN_LAUNCH\n return qq_win_capture(ptrs,lens,argc,max_b,out_p);\n")
