@@ -151,10 +151,10 @@ _emit_br_chained(g *XGen,cond uint,on_true bool) bool uses alloc mem:
  if lo == 0: g.a.cmp_i(xr, span as int) else { g.a.lea(R10, xr, (0 - lo) as int); g.a.cmp_i(R10, span as int) }
  g.brs.push(g.a.jcc_rel32(if on_true: CC_BE else: CC_A)); true
 
-_emit_br_in(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
- if ex.c == 0: return false
- sm = g.sm; vt = bk_util.cmp_ty(sm.einfo[ex.a].ty)
- if !is_scalar(sm, vt) || sm.is_float(vt) || sm.is_str_like(vt): return false
+_emit_br_in(g *XGen,cond uint,on_true bool) bool uses alloc mem:
+ sm=g.sm;ex=sm.ctx.exprs[cond];if ex.c==0: return false
+ vt=bk_util.cmp_ty(sm.einfo[ex.a].ty)
+ if !is_scalar(sm,vt)||sm.is_float(vt)||sm.is_str_like(vt): return mirv2_x64_text.branch(g,ex.a,ex.b,ex.c,on_true)
  sg = sm.tys[vt].kind == K_INT && sm.tys[vt].flag; all_c = true; lo = 0; hi = 0
  for i..ex.c:
   it = sm.ctx.ids[ex.b + i]
@@ -171,7 +171,7 @@ _emit_br_in(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
  vr = pinned_read(g, ex.a); if vr == 0 { _emit_vf(g, ex.a); vr = RAX }
  if all_c && ex.c >= 4 && hi - lo < 64 && fits_i32(0 - lo):
   span = hi - lo; mask = 0
-  for i..ex.c { mask |= 1 << (const_u64(sm, sm.ctx.ids[ex.b + i]).v - lo) }
+  for i..ex.c {mask|=1 <<(const_u64(g.sm,g.sm.ctx.ids[ex.b+i]).v - lo)}
   if lo == 0: g.a.mov_rr(RCX, vr) else: g.a.lea(RCX, vr, (0 - lo) as int)
   g.a.cmp_i(RCX, span as int)
   if on_true { jm = g.a.jcc_rel32(CC_A); g.a.mov_ri64(R10, mask); g.a.shr(R10); g.a.test32_i(R10, 1); g.brs.push(g.a.jcc_rel32(CC_NE)); g.a.patch_here(jm) }
@@ -179,7 +179,7 @@ _emit_br_in(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
   return true
  use hits = vec.with_cap<uint>(ex.c)
  for i..ex.c:
-  it = sm.ctx.ids[ex.b + i]; c = const_u64(sm, it)
+  it=g.sm.ctx.ids[ex.b+i];c=const_u64(g.sm,it)
   if c.ok: g.a.cmp_i(vr, c.v as int) else: g.a.cmp(vr, pinned_read(g, it))
   if on_true: g.brs.push(g.a.jcc_rel32(CC_E))
   elif i + 1 < ex.c: hits.push(g.a.jcc_rel32(CC_E))
@@ -187,7 +187,7 @@ _emit_br_in(g *XGen, ex Expr, on_true bool) bool uses alloc mem:
  for i..hits.len { g.a.patch_here(hits[i]) }
  true
 // --- Direct fused compare + jcc ---
-patch_brs(g *XGen, b0 uint) uses mem { for i in b0..g.brs.len { g.a.patch_here(g.brs[i]) }; g.brs.len = b0 }
+patch_brs(g *XGen,b0 uint) {for i in b0..g.brs.len {g.a.patch_here(g.brs[i])};g.brs.truncate(b0)}
 emit_tag(g *XGen, id, ty uint) uses alloc mem { isz = g.sm.ty_size(g.sm.unwrap_opt(ty)); x64_expr.emit_val(g, id, 0); if isz <= 0x7fffffff: g.a.load(RAX, RAX, isz as int, 1) else { add_const(g, R10, RAX, isz); g.a.load(RAX, R10, 0, 1) } }
 emit_br_list(g *XGen, cond uint, on_true bool) uses alloc mem:
  ct = g.sm.einfo[cond].ty
@@ -198,17 +198,17 @@ emit_br_list(g *XGen, cond uint, on_true bool) uses alloc mem:
  if k == EK_CALL && x64_inl.try_inline_br_call(g, cond, on_true): return
  if k == EK_UNARY && ex.a == UO_NOT { emit_br_list(g, ex.b, !on_true); return }
  if k==EK_CHAINED&&_emit_br_chained(g,cond,on_true): return
- if k == EK_IN && _emit_br_in(g, ex, on_true): return
+ if k==EK_IN&&_emit_br_in(g,cond,on_true): return
  if k == EK_BINARY && (ex.a == BO_LAND || ex.a == BO_LOR):
   if (ex.a == BO_LAND) != on_true { emit_br_list(g, ex.b, on_true); emit_br_list(g, ex.c, on_true); return }
   b0 = g.brs.len; emit_br_list(g, ex.b, !on_true); use sk = vec.with_cap<uint>(g.brs.len - b0)
   for i in b0..g.brs.len: sk.push(g.brs[i])
-  g.brs.len = b0; emit_br_list(g, ex.c, on_true); for i..sk.len { g.a.patch_here(sk[i]) }; return
+  g.brs.truncate(b0);emit_br_list(g,ex.c,on_true);for i..sk.len {g.a.patch_here(sk[i])};return
  if k == EK_BINARY && is_cmp(ex.a):
   lt = g.sm.einfo[ex.b].ty; rt = g.sm.einfo[ex.c].ty
   if g.sm.is_opt(lt) { emit_br_list(g, numeric.opt_arg(g.sm, ex.b, ex.c), on_true == (ex.a == BO_NE)); return }
   if g.sm.is_str_like(lt) && g.sm.is_str_like(rt):
-   if (ex.a == BO_EQ || ex.a == BO_NE) && x64_sroa.try_str_eq_lit(g, ex.a, ex.b, ex.c, true, on_true): return
+   if (ex.a==BO_EQ||ex.a==BO_NE)&&x64_sroa.emit_str_eq(g,ex.a,ex.b,ex.c,true,on_true): return
   else:
    ut = g.sm.unify(lt, rt); t = g.sm.tys[ut]
    if t.kind == K_FLOAT:

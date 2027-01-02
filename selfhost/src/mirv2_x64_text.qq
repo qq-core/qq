@@ -4,10 +4,40 @@ import mir2/signatures: Signatures
 import mir2/mir2_text
 import mir_bridge: Body
 import x64_asm.*
+import x64_gen
 
-// The length branch dominates both loads. Seven bytes need two
-// overlapping words. Their common byte occupies the same bits.
+// Short comparisons leave the local descriptor in R10 and R11. A call invalidates both.
+pkg branch(g *x64_gen.XGen,subject,start,count uint,on_true bool) bool uses alloc mem:
+ if !g.release||!mirv2_bridge_text.local_keys(g.sm,subject,start,count): return false
+ first=g.brs.len
+ loaded=false
+ for i in 0..count:
+  id=g.sm.ctx.ids[start+i]
+  _,lit=mirv2_bridge_text.literal(g.sm,id)
+  hit=0
+  if lit.len<=x64_sroa.LITERAL_LIMIT:
+   if !loaded: x64_sroa.load_str_pair(g,subject,R10,R11)
+   loaded=true
+   hit=x64_sroa.literal_branch(g,R10,R11,lit,true)
+  else:
+   x64_sroa.call_str_eq_lit(g,subject,lit)
+   loaded=false
+   g.a.test_(RAX,RAX)
+   hit=g.a.jcc_rel32(CC_NE)
+  g.brs.push(hit)
+ if !on_true:
+  miss=g.a.jmp_rel32()
+  x64_opt.patch_brs(g,first)
+  g.brs.push(miss)
+ true
+
+// A checked initial word of seven bytes needs two overlapping loads.
 _load(a *Asm,start,n uint) uses alloc:
+ // At a later offset the preceding bytes are also inside the checked view.
+ if start!=0&&n&(n-1)!=0:
+  a.load(RAX,RDI,(start+n-8) as int,8)
+  a.shr_i(RAX,(8-n)*8)
+  return
  width=1<<(63-clz(n))
  a.load(RAX,RDI,start as int,width)
  if width==n: return
@@ -18,11 +48,11 @@ _load(a *Asm,start,n uint) uses alloc:
  a.shl_i(RDX,off*8)
  a.or_(RAX,RDX)
 
-_compare(a *Asm,bits uint) uses alloc:
+_compare(a *Asm,bits,prior uint) uses alloc:
  if bits==0: a.test_(RAX,RAX)
  elif x64_rt_linux.x64_i32(bits as int): a.cmp_i(RAX,bits as int)
  else:
-  a.mov_ri64(RDX,bits)
+  if bits!=prior: a.mov_ri64(RDX,bits)
   a.cmp(RAX,RDX)
 
 // Test a shared word once before splitting, even when it follows
@@ -40,16 +70,20 @@ _next(d const *mir2_text.Dispatch,first,end,words uint) uint:
 
 // A length branch guards every load. Each descent removes just
 // the checked word, so a hit still requires the entire key.
-_group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool) uses alloc:
+_group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool,prior uint=0) uses alloc:
  j=if share: _next(d,first,end,words) else: ctz(words)
  off=j*8
  left=d.keys[first].size-off
  if left>8: left=8
+ // On the matching edge of a wide compare RDX still holds the parent word.
+ // Other alternatives can arrive after a failed descendant that clobbered it.
+ reuse=if left==8: prior else: 0
  rest=words^(1<<j)
  if rest==0:
   _load(a,off,left)
   for i in first..end:
-   _compare(a,d.word(i,j))
+   _compare(a,d.word(i,j),reuse)
+   reuse=0
    hits[i]=a.jcc_rel32(CC_E)
   return
  i=first
@@ -63,9 +97,10 @@ _group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool)
     if k!=last: d.keys.swap(k,last)
     last++
   _load(a,off,left)
-  _compare(a,bits)
+  _compare(a,bits,reuse)
+  reuse=0
   skip=a.jcc_rel32(CC_NE)
-  _group(a,d,i,last,rest,hits,share)
+  _group(a,d,i,last,rest,hits,share,bits)
   a.patch_here(skip)
   i=last
 

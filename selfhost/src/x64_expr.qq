@@ -405,12 +405,7 @@ _emit_bin(g *XGen,eid uint,ex Expr,ty uint):
   if op == BO_EQ { g.a.test_(RAX, RAX); g.a.setcc(CC_E, RAX); g.a.movzx8(RAX, RAX) }
   return
  if (op == BO_EQ || op == BO_NE) && g.sm.is_str_like(lt) && g.sm.is_str_like(rt):
-  if x64_sroa.try_str_eq_lit(g, op, ex.b, ex.c, false, false): return
-  lex = g.sm.ctx.exprs[ex.b]; rex = g.sm.ctx.exprs[ex.c]
-  if rex.kind == EK_STR: x64_sroa.call_str_eq_lit(g, ex.b, rex.s)
-  elif lex.kind == EK_STR: x64_sroa.call_str_eq_lit(g, ex.c, lex.s)
-  else { ls = alloc_tmp(g, 16, 8); emit_val(g, ex.b, ls); x64_sroa.call_str_eq_slot_expr(g, ls, ex.c) }
-  if op == BO_NE { g.a.test_(RAX, RAX); g.a.setcc(CC_E, RAX); g.a.movzx8(RAX, RAX) }
+  _=x64_sroa.emit_str_eq(g,op,ex.b,ex.c)
   return
  cty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
  ft = if lt != rt && g.sm.is_float(cty): cty else: NO

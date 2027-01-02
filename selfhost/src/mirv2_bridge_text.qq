@@ -1,6 +1,6 @@
 /// Compare shared strings and dispatch constant alternatives by byte length.
-import ast: NO,EK_IN,BO_NE
-import tys: T_STR
+import ast: NO,EK_IN,BO_NE,EK_STR
+import tys: T_STR,Sema
 import mir2/ir
 import mir2/types
 import mirv2_bridge: Builder
@@ -19,11 +19,40 @@ _compare(a,c const *Key) int:
   if x!=y: return if x<y: -1 else: 1
  0
 
+_plain(sm const *Sema,id uint) bool:
+ !sm.einfo[id].fallible&&!drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+// A literal can have a byte view type. Named strings always have type str.
+pkg literal(sm const *Sema,id uint,named bool=true) (bool,str):
+ ex=&sm.ctx.exprs[id]
+ if ex.kind==EK_STR: return (true,ex.s)
+ if named:
+  if s=pkg_audit_guard.known_str(sm,id): return (true,s)
+ (false,"")
+
+// Select the subject, key and inline form. Pending actions allow only a raw literal here.
+pkg compare_key(sm *Sema,a,b,limit uint) (uint,str,bool):
+ if !sm.is_str_like(sm.einfo[a].ty)||!sm.is_str_like(sm.einfo[b].ty): return (NO,"",false)
+ clean=_plain(sm,a)&&_plain(sm,b)
+ right,r=literal(sm,b,clean)
+ if right: return (a,r,clean&&r.len<=limit)
+ left,l=literal(sm,a,clean)
+ if left: return (b,l,clean&&l.len<=limit)
+ (NO,"",false)
+
+// Keep the original local only if no alternative can change it.
+pkg local_keys(sm *Sema,subject,start,count uint) bool:
+ ei=sm.einfo[subject]
+ if ei.ty!=T_STR||ei.rk!=tys.RK_LOCAL||sm.ctx.exprs[subject].kind!=ast.EK_IDENT||!_plain(sm,subject): return false
+ for i in 0..count:
+  id=sm.ctx.ids[start+i]
+  if !_plain(sm,id)||pkg_audit_guard.known_str(sm,id)==none: return false
+ true
+
 // Only constant alternatives can be regrouped without changing evaluation order.
 _key(b *Builder,id uint,k *Key) bool:
  s=pkg_audit_guard.known_str(b.sm,id) else: return false
- if s.len>=_WIDTHS||b.sm.einfo[id].fallible: return false
- if drop_plan.has_temp(b.sm,id)||drop_plan.expr_acts(b.sm,id).1!=0: return false
+ if s.len>=_WIDTHS||!_plain(b.sm,id): return false
  k.size=s.len
  for j in 0..(k.size+7)/8:
   n=k.size-j*8
@@ -114,8 +143,7 @@ pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
   if _key(b,ex.b,&k): subject=ex.c
   elif _key(b,ex.c,&k): subject=ex.b
   else: return _pair(b,ex.b,ex.c,neg,loc)
- if b.sm.einfo[subject].ty!=T_STR||b.sm.einfo[subject].fallible: return none
- if drop_plan.has_temp(b.sm,subject)||drop_plan.expr_acts(b.sm,subject).1!=0: return none
+ if b.sm.einfo[subject].ty!=T_STR||!_plain(b.sm,subject): return none
  if !member: return _match(b,subject,[k],neg,loc)
  count=ex.c
  use keys=vec.filled(count,Key{})

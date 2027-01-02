@@ -20,20 +20,10 @@ scan_slice_forward_arg(g *XGen,call,ai,arg uint) uint:
  if drop_plan.expr_acts(sm,arg).1!=0||drop_plan.has_temp(sm,arg): return NO
  ae.r1
 
-_str_lit_of(sm *Sema,eid uint) (bool,str):
- ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
- if ex.kind==EK_STR: return (true,ex.s)
- if ei.rk==RK_CONST_STR: return (true,sm.strs[ei.r1])
- (false,"")
-
-const _LITERAL_LIMIT uint=16
+pkg const LITERAL_LIMIT uint=16
 
 is_short_str_eq(sm *Sema,op,a,b uint) bool:
- if (op!=BO_EQ&&op!=BO_NE)||!sm.is_str_like(sm.einfo[a].ty)||!sm.is_str_like(sm.einfo[b].ty): return false
- if (drop_plan.expr_acts(sm,a).1 > 0||drop_plan.has_temp(sm,a)||
-  drop_plan.expr_acts(sm,b).1 > 0||drop_plan.has_temp(sm,b)): return false
- ok1,s1=_str_lit_of(sm,b);if ok1: return s1.len<=_LITERAL_LIMIT
- ok2,s2=_str_lit_of(sm,a);ok2&&s2.len<=_LITERAL_LIMIT
+ (op==BO_EQ||op==BO_NE)&&mirv2_bridge_text.compare_key(sm,a,b,LITERAL_LIMIT).2
 
 // --- 1. Parameter SROA setup & finalization ---
 init_sroa(g *XGen,f FnInfo) uses alloc:
@@ -213,7 +203,8 @@ emit_sp_materialize(g *XGen,lid,dst uint) uses alloc:
 /// Loads `(ptr -> rp, len -> rl)` of string/slice expression `eid` without spilling to temp when local/SROA/literal.
 load_str_pair(g *XGen,eid,rp,rl uint) uses alloc mem:
  if x64_opt3.try_load_str_pair_fast(g,eid,rp,rl): return
- sm=g.sm;ex=sm.ctx.exprs[eid];ei=sm.einfo[eid];ok_l,ls=_str_lit_of(sm,eid)
+ sm=g.sm;ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
+ ok_l,ls=mirv2_bridge_text.literal(sm,eid)
  if ok_l {ro=intern_ro(g,ls);x64_rt_linux.lea_ro(&g.a,rp,ro);g.a.mov_ri64(rl,ls.len);return}
  if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL&&sm.is_str_like(ei.ty):
   lid=ei.r1
@@ -257,14 +248,14 @@ _cmp_lit_regs(g *XGen,pr,lr uint,lit str) uses alloc:
   g.a.load(RAX,pr,offset as int,size)
   _cmp_reg_u(g,RAX,last)
 
-pkg literal_branch(g *XGen,pr,lr uint,lit str,hit bool) uint uses alloc mem:
+pkg literal_branch(g *XGen,pr,lr uint,lit str,hit bool) uint uses alloc:
  start=g.brs.len
  _cmp_lit_regs(g,pr,lr,lit)
  edge=g.a.jcc_rel32(if hit: CC_E else: CC_NE)
  if hit: patch_brs(g,start)
  edge
 
-emit_str_eq_lit_regs(g *XGen,pr,lr uint,lit str,is_ne,is_br,on_true bool) uses alloc mem:
+emit_str_eq_lit_regs(g *XGen,pr,lr uint,lit str,is_ne,is_br,on_true bool) uses alloc:
  if is_br:
   edge=literal_branch(g,pr,lr,lit,on_true!=is_ne)
   g.brs.push(edge)
@@ -304,10 +295,16 @@ _fixed_slice(g *XGen,eid,n uint) bool uses alloc mem:
  g.a.add(R10,start)
  true
 
-try_str_eq_lit(g *XGen,op,a,b uint,is_br,on_true bool) bool uses alloc mem:
- if !is_short_str_eq(g.sm,op,a,b): return false
- ok_l,lit=_str_lit_of(g.sm,b);se=a
- if !ok_l {_,lit=_str_lit_of(g.sm,a);se=b}
+// Branches fall through to value emission when the comparison needs a call.
+pkg emit_str_eq(g *XGen,op,a,b uint,is_br bool=false,on_true bool=false) bool uses alloc mem:
+ se,lit,short=mirv2_bridge_text.compare_key(g.sm,a,b,LITERAL_LIMIT)
+ if !short:
+  if is_br: return false
+  if se!=NO: call_str_eq_lit(g,se,lit)
+  else:
+   ls=alloc_tmp(g,16,8);x64_expr.emit_val(g,a,ls);call_str_eq_slot_expr(g,ls,b)
+  if op==BO_NE {g.a.test_(RAX,RAX);g.a.setcc(CC_E,RAX);g.a.movzx8(RAX,RAX)}
+  return true
  pr=R10;lr=R11
  ex=g.sm.ctx.exprs[se];ei=g.sm.einfo[se]
  if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL&&g.sm.tys[ei.ty].kind!=K_ARRAY:
@@ -325,21 +322,23 @@ try_str_eq_lit(g *XGen,op,a,b uint,is_br,on_true bool) bool uses alloc mem:
   g.a.load(R11,RAX,8,8)
  emit_str_eq_lit_regs(g,pr,lr,lit,op==BO_NE,is_br,on_true);true
 
-call_str_eq_lit(g *XGen,eid uint,lit str) uses alloc mem:
- w=g.is_win;load_str_pair(g,eid,x64_rt_linux.arg_reg(w,0),x64_rt_linux.arg_reg(w,1))
+// NO means the caller has already loaded the left operand from a slot.
+pkg call_str_eq_lit(g *XGen,eid uint,lit str) uses alloc mem:
+ w=g.is_win
+ if eid!=NO: load_str_pair(g,eid,x64_rt_linux.arg_reg(w,0),x64_rt_linux.arg_reg(w,1))
  ro=intern_ro(g,lit);x64_rt_linux.lea_ro(&g.a,x64_rt_linux.arg_reg(w,2),ro)
  g.a.mov_ri64(x64_rt_linux.arg_reg(w,3),lit.len);call_rt(g,RT_STR_EQ)
 
 call_str_eq_slot_expr(g *XGen,ls,re uint) uses alloc mem:
- w=g.is_win;ok_l,lit=_str_lit_of(g.sm,re)
+ w=g.is_win
+ ok_l,lit=mirv2_bridge_text.literal(g.sm,re)
  if ok_l:
-  if lit.len<=_LITERAL_LIMIT:
+  if lit.len<=LITERAL_LIMIT:
    if lit.len>0: ld64_fp(g,R10,ls)
    ld64_fp(g,R11,ls-8)
    emit_str_eq_lit_regs(g,R10,R11,lit,false,false,false);return
   ld64_fp(g,x64_rt_linux.arg_reg(w,0),ls);ld64_fp(g,x64_rt_linux.arg_reg(w,1),ls - 8)
-  ro=intern_ro(g,lit);x64_rt_linux.lea_ro(&g.a,x64_rt_linux.arg_reg(w,2),ro)
-  g.a.mov_ri64(x64_rt_linux.arg_reg(w,3),lit.len);call_rt(g,RT_STR_EQ);return
+  call_str_eq_lit(g,NO,lit);return
  load_str_pair(g,re,x64_rt_linux.arg_reg(w,2),x64_rt_linux.arg_reg(w,3))
  ld64_fp(g,x64_rt_linux.arg_reg(w,0),ls);ld64_fp(g,x64_rt_linux.arg_reg(w,1),ls - 8)
  call_rt(g,RT_STR_EQ)

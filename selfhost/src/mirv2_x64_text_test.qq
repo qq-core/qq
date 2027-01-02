@@ -55,12 +55,14 @@ main() uses io:
 
 _long(first,last str) uint uses alloc mem io:
  use src=str.buf_new()
- src.push(r#"code(s str) byte:
- if s=="abcdefghI\0K\xffMNO": return "#)
+ src.push(r#"const FIRST="abcdefgh01234567I\0K\xffMNO"
+const ALIAS=FIRST
+code(s str) byte:
+ if FIRST==s: return "#)
  src.push(first)
  src.push(r#"
- if s in ("abcdefghI\0K\xffMNP","abcdefghI\0K\xffMNQ","XYcdefghI\0K\xffMNO"): return 127
- if "abcdefghI\0K\xffMNO"==s: return "#)
+ if s in ("abcdefgh01234567I\0K\xffMNP","abcdefgh01234567I\0K\xffMNQ","XYcdefgh01234567I\0K\xffMNO"): return 127
+ if s==ALIAS: return "#)
  src.push(last)
  src.push(r"
  42
@@ -74,6 +76,20 @@ test "MirV2 compares the whole suffix after a shared prefix and keeps the first 
  a=_long("9","17")
  assert(a==_long("9","18"))
  assert(a!=_long("10","17"))
+
+test "MirV2 shares complete words through the last byte of a 64-byte dispatch":
+ _=_layout(r#"const P="abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgX"
+code(s str) byte:
+ if P==s: return 9
+ if s in ("abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgY",
+          "abcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgZ",
+          "XYcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefghabcdefgX"): return 127
+ if s==P: return 17
+ 42
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+"#,1)
 
 test "MirV2 shares a partial suffix across alternatives with different preceding bytes":
  _=_layout(r#"member(s str) bool: s in ("archive_member_A.index","archive_member_B.index","archive_member_C.index")
@@ -154,3 +170,41 @@ main() uses io:
    assert(variant!=0)
    continue
   assert(variant==0&&out.fixes.len==0)
+
+_reload(sm *tys.Sema,id uint,win bool) uses alloc mem:
+ lid=sm.einfo[sm.ctx.exprs[id].a].r1
+ use g=x64_gen.gen_cached_linux(sm,false)
+ g.is_win=win
+ g.loc_off.grow_fill(lid+1,16)
+ g.loc_reg.grow_fill(lid+1,0)
+ g.tcur=16
+ g.a.begin_fl()
+ x64_opt.emit_br_list(&g,id,true)
+ assert(g.brs.len==4)
+ g.a.mov_ri64(x64_asm.RAX,0)
+ g.a.ret_()
+ x64_opt.patch_brs(&g,0)
+ g.a.mov_ri64(x64_asm.RAX,1)
+ g.a.ret_()
+ x64_icf.opt_fn(&g.a,0)
+ calls=0
+ for i,op in g.a.ins:
+  if op.kind==x64_asm.XI_CALL:
+   calls++
+   assert(g.a.lv_out[i]&((1<<x64_asm.R10)|(1<<x64_asm.R11))==0)
+ assert(calls==1)
+
+test "String membership reloads its local after a runtime comparison on both x64 calling conventions":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="keys.qq" src=r#"member(s str) bool:
+ s in ("first","abcdefghijklmnopq","0123456789abcdef","0123456789abcdeg")
+main() uses io:
+ print_u(member(arg(1)) as uint)
+"#})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ id=ast.NO
+ for i,e in ctx.exprs:
+  if e.kind==ast.EK_IN: id=i
+ assert(id!=ast.NO)
+ _reload(&sm,id,false)
+ _reload(&sm,id,true)
