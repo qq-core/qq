@@ -1,18 +1,18 @@
 /// Reuse the RV64 fold groups and relocate shorter leaves with the ordinary layout.
 import tys: Sema
 import rv_common: Asm
-import mir2/signatures: Signatures
+import mirv2_native_method: Words
 
 pkg struct Request:
  sm *Sema
  count *uint
 
-Request._words(table const *Signatures,fid uint) ?Vec<word> uses alloc mem:
+Request._words(table *Words,fid uint) ?Vec<word> uses alloc mem:
  use enc=mirv2_rv64_emit.Encoder{a=Asm{rv64=true}}
- mirv2_native_word.select(sm,table,fid,&enc,14)
+ mirv2_native_method.select(sm,table,fid,&enc,14)
 
 // Ordinary code can agree even when MIR cannot lower every member.
-Request._group(table const *Signatures,live const []bool,next const []uint,root uint,code const []word) ?uint uses alloc mem:
+Request._group(table *Words,live const []bool,next const []uint,root uint,code const []word) ?uint uses alloc mem:
  members=1
  id=next[root]
  while id!=root:
@@ -33,7 +33,7 @@ pkg Request.replace(a *Asm,pos const []uint,end []uint,first,last,canon const []
   if id!=i:
    next[i]=next[id]
    next[id]=i
- use table=mirv2_native_ssa.declare(sm,live[..],max_args=8)
+ use table=mirv2_native_method.declare(sm,live[..])
  shorter=false
  for fid,id in canon:
   if id!=fid||!live[fid]: continue

@@ -100,6 +100,16 @@ Rename._edge(e ir.Edge) ?ir.Edge uses alloc:
  out=dest
  out.edge(e.target,args[..])
 
+// The receiver selector maps each verified field read to an entry parameter.
+// Only scalar locals can use the implicit slot numbering of an empty Parts.
+pkg receiver(m const *ir.Mir,out *ir.Mir,params const []byte,ids *Vec<uint>) bool uses alloc:
+ use parts=Parts{}
+ if !parts.prepare(m,none): return false
+ out.result=m.result
+ bid=out.start(params)
+ use r=Rename{word_casts=true parts=&parts source=m dest=out values=ids.take() slots=vec.filled(m.slots.len,NO)}
+ r._instructions(m.blocks[0],bid,false,true)
+
 Rename._block(b ir.Block,bytes bool) bool uses alloc:
  use inputs=vec.with_cap<byte>(b.params+b.init.count)
  for i in b.first..b.first+b.params:
@@ -113,6 +123,9 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
    slots[slot]=dest.code.len+inputs.len
    inputs.push(parts.ty(source,slot))
  bid=dest.start(inputs[..])
+ _instructions(b,bid,bytes,false)
+
+Rename._instructions(b ir.Block,bid uint,bytes,receiver bool) bool uses alloc:
  for i in b.first+b.params..b.end:
   v=source.code[i]
   if v.ty!=types.VOID&&!word_type(v.ty)&&!(bytes&&v.ty==types.U8):
@@ -126,6 +139,9 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
    else: v.ty=types.U64
   match v.op:
    ir.PLACE_ROOT,ir.PLACE_FIELD: continue
+   ir.PLACE_ARG:
+    if !receiver: return false
+    continue
    ir.VIEW_RANGE:
     if source.views[v.x].formal: return false
     continue
@@ -172,6 +188,7 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
     continue
    ir.STORE,ir.LOAD:
     if source.places[source.code[v.x].x].formal:
+     if receiver&&v.op==ir.LOAD&&values[i]<dest.blocks[bid].params: continue
      if !bytes||v.op!=ir.LOAD||source.code[v.x].op!=ir.PLACE_INDEX: return false
      v.x=values[v.x]
      id=dest.add(v)

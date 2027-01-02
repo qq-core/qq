@@ -99,3 +99,8 @@ pkg Encoder.product(d,x,y,k,combine uint) bool uses alloc:
   a.mov_imm64(X16,k)
   a.mul(d,x,X16)
  false
+
+pkg Encoder.receiver(slot,off uint) bool uses alloc:
+ if !fits_field(8,off): return false
+ a.ldr_uoff(reg(slot),X0,8,off)
+ true

@@ -1,0 +1,100 @@
+/// Project immutable receiver reads into the word registers available at entry.
+import ast: NO
+import tys: Sema
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/storage: Storage
+import mir2/verify
+import mir2/mir2_opt
+
+pkg struct Words:
+ table signatures.Signatures
+ layouts Storage
+
+pkg declare(sm *Sema,live []bool) Words uses alloc mem:
+ table=mirv2_native_ssa.declare(sm,live,max_args=8)
+ any=false
+ for fid in 0..live.len:
+  if !live[fid]||sm.fns[fid].recv==NO: continue
+  if sm.fns[fid].par_n>=8: live[fid]=false
+  else: any=true
+ layouts=Storage{}
+ if any&&mirv2_bridge_record.prepare(sm,live,&layouts,methods=true):
+  mirv2_bridge_method.register(sm,live,[],&table,&layouts)
+ Words{=table =layouts}
+
+// Explicit arguments occupy 1..n. The first field takes the receiver's
+// register after all other fields have been loaded above the arguments.
+struct Inputs:
+ tags,offsets uint[8]
+ args,count uint
+
+Inputs._field(sm const *Sema,recv uint,m const *ir.Mir,v ir.Inst) ?uint:
+ place=m.code[v.x]
+ p=m.places[place.x]
+ if place.op!=ir.PLACE_FIELD||p.root!=0||m.code[p.base].op!=ir.PLACE_ARG: return none
+ if !(v.ty in types.I64,types.U64): return none
+ info=sm.structs[recv]
+ if p.item>=info.f_n: return none
+ field=sm.sfields[info.f_s+p.item]
+ if mirv2_bridge_expr.scalar(field.ty)!=v.ty||(field.off&7)!=0: return none
+ for i..count:
+  slot=if i==0: 0 else: args+i
+  if offsets[slot]==field.off: return slot
+ if args+count>=8: return none
+ slot=if count==0: 0 else: args+count
+ offsets[slot]=field.off
+ tags[slot]=v.ty
+ count++
+ slot
+
+// The verified body contains only nonescaping scalar locals and direct
+// receiver loads. Discard their places, never a call, check or external store.
+Inputs._project(sm const *Sema,recv uint,m const *ir.Mir,out,previous *ir.Mir) bool uses alloc:
+ b=m.blocks[0]
+ args=b.params
+ use ids=vec.filled(m.code.len,NO)
+ for i..args:
+  tags[i+1]=m.code[i].ty
+  ids[i]=i+1
+ for i in args..b.end:
+  v=m.code[i]
+  // A copy between receiver fields has no local slot for either operand.
+  if v.op in ir.COPY,ir.ZERO: return false
+  if v.op==ir.LOAD&&m.places[m.code[v.x].x].formal:
+   ids[i]=_field(sm,recv,m,v) else: return false
+ if count==0: return false
+ n=args+count
+ params byte[8]
+ for i..n: params[i]=tags[i] as byte
+ if !mirv2_native_ssa.receiver(m,out,params[..n],&ids): return false
+ use scalar=signatures.new(1)
+ scalar.define(0,tags[..n],m.result)
+ mir2_opt.optimize(out,&scalar,0,previous=previous)&&mirv2_native_word.fold_interval(out,&scalar,0)
+
+Words._lower(sm *Sema,fid uint,inputs *Inputs,out,previous *ir.Mir) bool uses alloc mem:
+ if !table.has_entry(fid): return false
+ layouts.begin_body()
+ use m=ir.Mir{}
+ if !mirv2_bridge.lower_body(sm,fid,&table,&m,&layouts): return false
+ if m.blocks.len!=1||m.blocks[0].term.kind!=ir.RET||m.calls.len!=0||m.fallible: return false
+ if verify.check_body(&m,&table,fid,&layouts)!=none: return false
+ sig=table.entries[fid]
+ if sig.params.count!=m.blocks[0].params+1||sig.params.count>8: return false
+ recv=sm.fns[fid].recv
+ tag=table.param_types[sig.params.first]
+ receiver=sm.recv_ty(recv)
+ if !mirv2_bridge_record.matches_result(sm,receiver,tag,&layouts): return false
+ inputs._project(sm,recv,&m,out,previous)
+
+pkg select<T>(sm *Sema,words *Words,fid uint,enc *T,regs uint) ?Vec<word> uses alloc mem:
+ if sm.fns[fid].recv==NO: return mirv2_native_word.select(sm,&words.table,fid,enc,regs)
+ use m=ir.Mir{}
+ use previous=ir.Mir{}
+ inputs=Inputs{}
+ if !words._lower(sm,fid,&inputs,&m,&previous): return none
+ for i in inputs.args+1..inputs.args+inputs.count:
+  if !enc.receiver(i,inputs.offsets[i]): return none
+ if !enc.receiver(0,inputs.offsets[0]): return none
+ mirv2_native_word.leaf(&m,enc,regs,&previous)

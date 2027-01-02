@@ -131,3 +131,8 @@ pkg emit_cmp(a *Asm,op,imm,d,x,tmp uint,signed,branch bool) uint uses alloc:
  elif op==BO_NE: a.snez(d,r)
  elif op in BO_GT,BO_GE: a.xori(d,r,1)
  NO
+
+pkg Encoder.receiver(slot,off uint) bool uses alloc:
+ if off>2047: return false
+ a.ld(reg(slot),A0,off as int)
+ true

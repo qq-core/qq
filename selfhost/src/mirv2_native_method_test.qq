@@ -1,0 +1,107 @@
+import ast
+import rv_common
+
+test "MirV2 native receivers preserve sparse arguments and repeated fields across local writes":
+ src=r"struct Box: low,high,step int
+Box.fold(x,y int) int:
+ k=high-x
+ k+=low*y
+ k+step-(self.high>>2)
+Box.same(x int) int:
+ k=step+x
+ k*step-step
+Box.swapped(x,y int) int: low*x-high*y
+Box.cmp(x int) bool: step-x<low
+Box.late(a,b,c,d,e,f,g int) int: high+g-c
+main() int:
+ v=Box{5,12,-3}
+ if v.fold(7,9)!=44: return 1
+ if v.same(8)!=-12: return 2
+ if v.swapped(3,7)!=-69: return 3
+ if !v.cmp(-7)||v.cmp(-8): return 4
+ if v.late(8,9,10,11,12,13,14)!=16: return 5
+ 42
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="methods.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ opts=trap_table.Options{}
+ for release in [false,true]:
+  arm,risc=(0,0)
+  use a=a64_gen.emit_linux_elf_ex(&sm,sm.main_fn,release,false,false,opts,mir=&arm)
+  use r=rv64_gen.emit_linux_elf_ex(&sm,sm.main_fn,release,false,false,opts,mir=&risc)
+  assert(a.ok&&r.ok&&arm==5&&risc==5)
+  assert(receipt.verify_bytes("aarch64-linux",a.buf.as_str()).ok)
+  assert(receipt.verify_bytes("riscv64-linux",r.data.as_str()).ok)
+
+_selection(src str,n uint) uses alloc mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="limits.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use words=mirv2_native_method.declare(&sm,live.fn_live[..])
+ visited=0
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  if f.recv==ast.NO: continue
+  use a=mirv2_a64_emit.Encoder{}
+  use r=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  arm=f.name=="first_rv"||f.name=="past_rv"||f.name=="last_arm"
+  risc=f.name=="first_rv"
+  assert((mirv2_native_method.select(&sm,&words,fid,&a,16)!=none)==arm)
+  assert((mirv2_native_method.select(&sm,&words,fid,&r,14)!=none)==risc)
+  visited++
+ assert(visited==n)
+
+test "MirV2 native receivers decline effects, checked operations and excess inputs":
+ _selection(r"struct Child: value uint
+struct Box: key,step uint,leaf Child,flag byte
+Box.wide(a,b,c,d,e,f,g uint) uint: key+step+g
+Box.extra(a,b,c,d,e,f,g,h uint) uint: key+h
+Box.nested() uint: leaf.value+key
+Box.small() uint: key+flag as uint
+Box.guarded(x uint) uint:
+ if x!=0: return key
+ step
+Box.change(x uint) uint:
+ v=key
+ key+=x
+ v+self.key
+Box.call(x uint) uint: key+change(x)
+Box.divide(d uint) uint: key/d
+main() int:
+ box=Box{3,5,Child{7},11}
+ if box.wide(1,2,3,4,5,6,7)!=15||box.extra(1,2,3,4,5,6,7,8)!=11: return 1
+ if box.nested()!=10||box.small()!=14: return 2
+ if box.guarded(1)!=3||box.guarded(0)!=5: return 3
+ if box.change(2)!=8||box.key!=5: return 4
+ if box.call(4)!=19||box.key!=9: return 5
+ if box.divide(3)!=3: return 6
+ 42
+",8)
+ _selection(r"struct Child: v uint
+struct Box: key uint,first,second Child
+Box.change() uint:
+ first=second
+ key
+Box.with_arg(x uint) uint:
+ first=second
+ key+x
+main() int:
+ box=Box{3,Child{7},Child{11}}
+ if box.change()!=3||box.first.v!=11: return 1
+ box.first.v=7
+ if box.with_arg(2)!=5||box.first.v!=11: return 2
+ 42
+",2)
+
+test "MirV2 native receiver displacement limits follow the instruction width":
+ _selection(r"struct Edge: pad uint[255],first,next uint,other uint[3838],last,extra uint
+Edge.first_rv() uint: first
+Edge.past_rv() uint: next
+Edge.last_arm() uint: last
+Edge.past_arm() uint: extra
+main() int:
+ e=Edge{first=7 next=9 last=11 extra=15}
+ (e.first_rv()+e.past_rv()+e.last_arm()+e.past_arm()) as int
+",4)

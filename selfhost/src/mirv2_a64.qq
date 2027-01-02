@@ -10,7 +10,7 @@ _choose(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const
  use live=vec.zeros<bool>(n)
  for i in 0..n:
   live[i]=g.fn_pos[i]<g.fn_end[i]&&first[i]==last[i]&&trs[i]==tre[i]
- use table=mirv2_native_ssa.declare(g.sm,live[..],max_args=8)
+ use table=mirv2_native_method.declare(g.sm,live[..])
  use pos=vec.from(g.fn_pos[..])
  use ends=vec.from(g.fn_end[..])
  use left=vec.from(first[..])
@@ -20,7 +20,7 @@ _choose(g *AGen,first,last *Vec<uint>,trs,tre,traps const *Vec<uint>,tails const
  for fid in 0..n:
   if !live[fid]: continue
   use enc=mirv2_a64_emit.Encoder{}
-  use code=mirv2_native_word.select(g.sm,&table,fid,&enc,16) else: continue
+  use code=mirv2_native_method.select(g.sm,&table,fid,&enc,16) else: continue
   direct=g.a.words[pos[fid]..ends[fid]]
   if !mirv2_native_word.prefer(code[..],direct): continue
   if code.len<direct.len:
