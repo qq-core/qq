@@ -11,9 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, matches_target, source_facts
-from direct_linux import TARGETS
-from verify_receipts import build_probe, replay_receipt
+from qqlite.durability.verified import verified_drivers
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "bench/qqlite/engine/sql_split.qq"
@@ -78,26 +76,6 @@ def check(command, label, oracle):
     print(f"PASS {label} SQLite {sqlite3.sqlite_version}, {count} statements, {len(BAD_SCRIPTS)} rejected scripts")
 
 
-def check_verified(qq, work, settings, oracle, wasmtime):
-    targets = [(target, direct_runner(target, ROOT)) for target in TARGETS]
-    if wasmtime is not None:
-        targets.append(("wasm32-wasi", (wasmtime.resolve(), "run")))
-    for target, runner in targets:
-        if runner is None:
-            raise ValueError(f"{target} requires a native host or an emulator")
-    probe = build_probe(qq, ROOT, work, settings)
-    for release in (False, True):
-        profile = "release" if release else "dev"
-        reference = None
-        for target, runner in targets:
-            image = work / f"{target}-{profile}"
-            proof = replay_receipt(qq, probe, target, SOURCE, image, settings, release=release)
-            if not matches_target(image.read_bytes(), target):
-                raise ValueError(f"{target} {profile} has the wrong artifact format or CPU")
-            reference = source_facts(proof, reference, SOURCE, target)
-            check((*runner, image), f"{target} {profile} verified", oracle)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", default=str(ROOT / "bin/qq"))
@@ -117,7 +95,9 @@ def main():
                        env=settings, check=True, timeout=60)
         check((exe,), f"{args.target} release", oracle)
         if args.verify_output:
-            check_verified(args.qq, work, settings, oracle, args.wasmtime)
+            wasmtime = args.wasmtime.resolve() if args.wasmtime is not None else None
+            for _, label, drivers in verified_drivers(args.qq, work, settings, (SOURCE,), wasmtime=wasmtime):
+                check((drivers[SOURCE.stem],), label, oracle)
 
 
 if __name__ == "__main__":

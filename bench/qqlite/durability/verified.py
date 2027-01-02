@@ -6,8 +6,8 @@ import subprocess
 import sys
 
 from direct_host import direct_runner, matches_target, source_facts
-from direct_linux import TARGETS
-from verify_receipts import build_probe, replay_receipt
+from direct_linux import TARGETS, build_host_probe
+from verify_receipts import replay_receipt
 
 from .driver import ROOT
 
@@ -47,7 +47,7 @@ def verified_drivers(qq, folder, settings, sources, *, targets=TARGETS, wasmtime
         if runner is None:
             raise ValueError(f"Wasmtime is not executable: {wasmtime}")
         runners["wasm32-wasi"] = (os.path.abspath(runner), "run")
-    probe = build_probe(qq, ROOT, folder, settings)
+    probe = build_host_probe(qq, folder, settings)
     for release in (False, True):
         profile = "release" if release else "dev"
         references = {}
