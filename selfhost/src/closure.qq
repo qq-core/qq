@@ -334,9 +334,10 @@ check_use(fc *FnCtx, id,fr,to uint, target uint=NO,via word=0,bound uint=NO,retu
  if to==NO || via!=0:
   if via!=0 && !fc.report && returned==NO: return
   routed=via!=0&&fc.report&&sm.origins[(via as uint)-1].forwarded
-  // Named adapters are registered only in the reporting pass.
-  track=fc.report&&(!routed||!fc.in_fp)
-  if routed&&!track: fc.need_rep=true
+  // Only the reporting pass knows the final specialization and named adapters.
+  pending=via!=0&&fc.in_fp
+  track=fc.report&&!pending
+  if fc.report&&pending: fc.need_rep=true
   global_forward=routed&&track&&fc.fn_id==NO
   src=if routed: _actual(fc,id,fr) else: _origin(fc,id)
   if routed&&track:

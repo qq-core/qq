@@ -186,6 +186,74 @@ main() uses io:
  _=take(r)
 """, must_contain=_IO_ERROR, must_not_contain_re=r"(?s)error\[E105\].*error\[E105\]", selfhost_strict=True,
     ),
+    Case(
+        "closure_inferred_generic_effects", "cap", "run", "pass",
+        _GENERIC + """enum Job<T>: Run(T)
+id<T>(x T) T: x
+pair<T>(x T,y T) uint uses state: x()+y()
+mut seen=0
+main() uses state:
+ a=7; b=8
+ assert(pair(|| _log(a),|| _log(b))==15)
+ box=id(pack(|| _log(a)))
+ f=box.f
+ assert(f()==7)
+ job=id(Job.Run(match b { 8: || _log(b), _: || a }))
+ match job { Run(f): assert(f()==8) }
+ assert(batch(a)==7)
+ assert(seen==37)
+batch(a uint) uint uses state:
+ g=|| _log(a)
+ job=Job.Run([g,])
+ match job { Run(fs): fs[0]() }
+_log(n uint) uint { seen+=n; n }
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "closure_inferred_generic_bounds", "cap", "check", "err:E105",
+        """enum Job<T>: Run(T)
+main():
+ a=7; b=8
+ job=Job.Run(|| _log(a))
+ _=Job<Fn() uint>.Run(|| _log(b))
+ match job { Run(f): _=f() }
+_log(n uint) uint { print_u(n); n }
+""", must_contain=("function 'main' performs undeclared effect(s): io",
+                   ":5:23: error[E105]: closure performs undeclared effect(s): io"),
+        must_not_contain_re=r":4:\d+: error\[E105\]", selfhost_strict=True,
+    ),
+    Case(
+        "closure_inferred_generic_first_capture", "cap", "check", "err:E105",
+        """mut total=0
+main() uses state:
+ x=1
+ seed=|| _step(x)
+ outer=|| {
+  local=|| x
+  _=&seed
+  local()
+ }
+ _=outer()
+_step(x uint) uint: total+x
+""", must_contain=("closure performs undeclared effect(s): state",), selfhost_strict=True,
+    ),
+    Case(
+        "closure_inferred_generic_retry_capture", "cap", "check", "err:E105",
+        """mut total=0
+take(f Fn() uint) uint: f()
+main() uses state:
+ x=1
+ seed=|| _step(x)
+ outer=|| {
+  local=|| _step(x)
+  _=&seed
+  take(local)
+ }
+ _=|| [|| x,][0]()
+ _=outer()
+_step(x uint) uint: total+x
+""", min_count=2, must_contain=("closure performs undeclared effect(s): state",), selfhost_strict=True,
+    ),
     _io_limit("closure_generic_invoke", """_call<T>(x T) uint: x()
 run<T>(x T) uint: _call(x)
 main() uses io:

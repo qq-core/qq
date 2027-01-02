@@ -242,6 +242,8 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
  if fc.in_fp||!fc.report:
   for i..cn:
    if infer.contains_void(sm,caps[i].ty): return infer.value_error(fc,id)
+ // A bare closure can supply a generic argument before its private callees settle.
+ if fc.in_fp&&(!has_ee||fc.in_probe): fc.need_rep=true
  // Retain a ceiling when storage loses the concrete callee.
  latent=0
  for i..cn:
