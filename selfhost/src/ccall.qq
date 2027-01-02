@@ -187,7 +187,10 @@ _check_arg(fc *chk.FnCtx, id, actual, expected uint, via word=0,bound uint=NO,re
   ex=&fc.sm.ctx.exprs[id]
   err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,fstr.format_mismatch(fc.sm,expected))
  else:
-  if fc.sm.tys[actual].kind==K_CLOSURE: closure.check_use(fc,id,actual,expected,NO,via,bound,returned)
+  if fc.sm.tys[actual].kind==K_CLOSURE:
+   // A forwarded callback can be invoked inside the callee.
+   if fc.report&&fc.sm.einfo[id].rk==RK_LOCAL: closure.note_callee(fc,id,closure.binding_init(fc,id))
+   closure.check_use(fc,id,actual,expected,NO,via,bound,returned)
   ex=&fc.sm.ctx.exprs[id]
   _=check_iface_box(fc,id,actual,expected,ex.file,ex.line,ex.col,index=index,callee=callee)
 

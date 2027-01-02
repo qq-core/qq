@@ -87,6 +87,7 @@ main() uses state:
 def cases(*, selfhost_only=False):
     if selfhost_only:
         yield from local_observers()
+        yield from forwarded_observers()
         yield from wide_inputs()
     yield "captured_scalar", """mut count uint
 read() uint:
@@ -193,6 +194,27 @@ read(out *str) uint:
  f=|s str| { *out=s; s.len }
  @f(data as str)
 """
+
+def forwarded_observers():
+    # The state effect permits a write. Only the selected reader avoids retaining the input.
+    wrapper = """mut saved str
+apply(x str,cb Fn(str) uint uses state) uint uses state: cb(x)
+read(flag bool) uint uses state:
+ data byte[2]=[65,66]
+ bias=1
+ r Fn(str) uint uses state=|x| x.len+bias
+ w Fn(str) uint uses state=|x| { saved=x; x.len }
+"""
+    yield "apply_copy", wrapper + " f=r\n _=apply(data as str,f)\n @apply(data as str,w)\n"
+    yield "apply_backedge", wrapper + " f=r\n for _..2:\n  g=f\n  _=@apply(data as str,g)\n  f=w\n 1\n"
+    yield "apply_branch", wrapper + " f=r\n if flag: f=w\n @apply(data as str,f)\n"
+    yield "apply_named", wrapper + " apply(cb=r,x=data as str)\n"
+    yield "apply_captured", wrapper + " apply(data as str,|x| x.len+bias)\n"
+    yield "apply_helper", wrapper + """ f Fn(str) uint uses state=|x| size(x)+bias
+ apply(data as str,f)
+size(x str) uint: x.len
+"""
+    yield "apply_store", wrapper.replace(": cb(x)", ":\n saved=x\n cb(x)") + " @apply(data as str,r)\n"
 
 
 def main():

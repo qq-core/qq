@@ -399,8 +399,6 @@ _capture_retains(sm *Sema,fid uint,sum ?const *ScfgSum=none) bool uses alloc:
  // Only a direct forwarding expression has no intervening capture writes.
  !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)&&(sum!=none||!_scalar_lookup(sm,fid))
 
-// A callback type can permit effects that this literal never uses. Specialize
-// only a direct wrapper with no other statements, captures or implicit calls.
 _reader_shape(sm *Sema,fid uint) bool:
  f=sm.fns[fid]
  (f.recv==NO&&!f.has_trust&&!f.has_arena_trust&&!f.fallible&&f.err_n==0&&is_scalar_ty(sm,f.ret)&&
@@ -414,21 +412,25 @@ _reader_body(sm *Sema,fid uint) uint:
 
 _str_ptr(sm *Sema,t uint) bool: sm.is_ptr(t)&&sm.tys[t].a==T_STR
 
-_literal_target(sm *Sema,eid,fid,slot,expected uint=NO) uint:
- for i..sm.fns[fid].par_n:
-  if safety_util.arg_to_param(sm,eid,i)!=slot: continue
-  arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+i]
-  if arg.is_def||sm.ctx.exprs[arg.val].kind!=EK_LAMBDA: return NO
-  info=sm.einfo[arg.val]
-  if info.rk!=RK_CLOSURE||info.r4!=0||info.r1>=sm.fns.len||expected!=NO&&info.ty!=expected: return NO
-  return info.r1
+_callback_arg(sm *Sema,eid,slot uint) uint:
+ e=sm.ctx.exprs[eid]
+ for i..sm.ctx.explicit_args(&e):
+  if safety_util.arg_to_param(sm,eid,i)==slot:
+   arg=sm.ctx.cargs[e.d+i]
+   return if arg.is_def: NO else: arg.val
  NO
 
-_literal_reader(sm *Sema,eid,fid uint) bool:
+_literal_target(sm *Sema,eid,slot,ty uint) uint:
+ id=_callback_arg(sm,eid,slot)
+ if id==NO||sm.ctx.exprs[id].kind!=EK_LAMBDA: return NO
+ ei=sm.einfo[id]
+ if ei.rk==RK_CLOSURE&&ei.r4==0&&ei.r1<sm.fns.len&&ei.ty==ty: ei.r1 else: NO
+
+// Check the forwarded callback itself. Its signature may also permit writers.
+_forwarded_reader(sm *Sema,eid,fid uint) bool:
  f=sm.fns[fid];ex=sm.ctx.exprs[eid];ce=sm.einfo[ex.a]
  if ce.rk!=RK_FN||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||f.par_n>=63: return false
- call=_reader_body(sm,fid)
- if call==NO: return false
+ call=_reader_body(sm,fid);if call==NO: return false
  inner=sm.ctx.exprs[call]
  if inner.kind!=EK_CALL||sm.ctx.exprs[inner.a].kind!=EK_IDENT: return false
  cb=sm.einfo[inner.a];slot=cb.r1
@@ -445,10 +447,7 @@ _literal_reader(sm *Sema,eid,fid uint) bool:
   if _text_operand(sm,arg,24): continue
   e=sm.ctx.exprs[arg]
   if e.kind!=EK_DEREF||!_str_ptr(sm,sm.einfo[e.a].ty)||sm.einfo[e.a].rk!=RK_LOCAL: return false
- target=_literal_target(sm,eid,fid,slot)
- if target==NO: return false
- body=_reader_body(sm,target)
- body!=NO&&_text_operand(sm,body,24)
+ arg=_callback_arg(sm,eid,slot);arg!=NO&&scfg_read.closure_observer(sm,arg)
 
 // A reader of the same type elsewhere supplies no evidence for this call.
 _actual_reader(sm *Sema,eid,fid,slot,caller uint) bool:
@@ -460,7 +459,7 @@ _actual_reader(sm *Sema,eid,fid,slot,caller uint) bool:
  if ty>=sm.tys.len: return false
  t=sm.tys[ty]
  if t.kind!=K_CLOSURE||t.flag||t.b>=63||clos_eff(t)!=0||!is_scalar_ty(sm,clos_ret(t)): return false
- target=_literal_target(sm,eid,fid,slot,ty)
+ target=_literal_target(sm,eid,slot,ty)
  if target==NO||scfg_sum_stability.has_cleanup(sm,target)||!_projection_reader(sm,target): return false
  for i..t.b:
   pt=sm.tids[t.a+i]
@@ -470,7 +469,8 @@ _actual_reader(sm *Sema,eid,fid,slot,caller uint) bool:
 pkg direct_summary(sm *Sema,eid,fid uint,cs ScfgFnSum,caller uint) ScfgFnSum:
  if cs.glob_p!=0&&cs.invoke_p!=0&&!cs.glob_all&&cs.wide==0:
   cb=cs.global_callback
-  if cb!=0&&(cs.invoke_p & (1<<cb))!=0&&_actual_reader(sm,eid,fid,cb-1,caller)||_literal_reader(sm,eid,fid): cs.glob_p=0
+  invoked=cb!=0&&(cs.invoke_p & (1<<cb))!=0
+  if invoked&&_actual_reader(sm,eid,fid,cb-1,caller)||_forwarded_reader(sm,eid,fid): cs.glob_p=0
  cs
 
 // Solve each record callback once after stores and method effects have converged.
