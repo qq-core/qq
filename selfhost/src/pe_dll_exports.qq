@@ -25,6 +25,8 @@ pkg struct Reader:
  start,dir_off uint
  export_off,export_end uint
  repeat bool
+ // A missing prefix belongs to this DLL alone. Zero means no saved prefix.
+ absent uint
  image,headers,dir,dir_size,nfunc,nname uint
  functions_off,names_off,ordinals_off uint
 
@@ -208,9 +210,14 @@ Reader._exports(f const *fs.File) !bad_pe uses io:
  nfunc=total;nname=count
  functions_off=funcs.off;names_off=ptrs.off;ordinals_off=ords.off
 
+// Read the first four bytes in lexical order.
+_key(s str) uint:
+ if s.len<4: return 0
+ ((s[0] as uint)<<24)|((s[1] as uint)<<16)|((s[2] as uint)<<8)|(s[3] as uint)
+
 // The name pointer table is sorted by export name. Compare at most one byte
 // beyond the queried name to distinguish a full match from a prefix.
-Reader._cmp(f const *fs.File,name_rva uint,name str) int!bad_pe uses io:
+Reader._cmp(f const *fs.File,name_rva uint,name str,key *uint,buf bytes) int!bad_pe uses io:
  off uint
  available uint
  if name_rva>=dir&&name_rva<export_end:
@@ -220,7 +227,6 @@ Reader._cmp(f const *fs.File,name_rva uint,name str) int!bad_pe uses io:
   range=_file(name_rva,1) else: fail bad_pe
   off=range.off
   available=range.len
- buf byte[128]
  i=0
  limit=if name.len<available: name.len+1 else: available
  while i<limit:
@@ -232,6 +238,17 @@ Reader._cmp(f const *fs.File,name_rva uint,name str) int!bad_pe uses io:
   else:
    n min=buf.len
    _view(f,off,buf[..n])?
+  // A complete first chunk includes the byte after the query.
+  // A tie or split disables reuse for the rest of the search.
+  if part.len>name.len:
+   if *key!=0:
+    prefix=_key(part)
+    if prefix!=*key: return (prefix as int)-(*key as int)
+    *key=0
+   order=str.cmp(part[..name.len],name)
+   if order!=0: return order
+   return if part[name.len]==0: 0 else: 1
+  *key=0
   k=if n<name.len-i: n else: name.len-i
   order=str.cmp(part[..k],name[i..i+k])
   if order!=0: return order
@@ -241,19 +258,21 @@ Reader._cmp(f const *fs.File,name_rva uint,name str) int!bad_pe uses io:
  fail bad_pe
 
 pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
+ candidate=_key(name)
+ if candidate!=0&&candidate==absent: return .missing
  lo=0;hi=nname
  prefetch=!repeat&&dir_size>cache.len
- word byte[4]
+ buf byte[128]
  while lo<hi:
   i=lo+(hi-lo)/2
-  name_rva=read_u32_le(_view(f,names_off+4*i,word[..])?,0)
-  cmp=_cmp(f,name_rva,name)?
+  name_rva=read_u32_le(_view(f,names_off+4*i,buf[..4])?,0)
+  cmp=_cmp(f,name_rva,name,&candidate,buf[..])?
   if cmp<0: lo=i+1
   elif cmp>0: hi=i
   else:
-   ord=read_u16_le(_view(f,ordinals_off+2*i,word[..2])?,0)
+   ord=read_u16_le(_view(f,ordinals_off+2*i,buf[..2])?,0)
    ord<nfunc else bad_pe
-   rva=read_u32_le(_view(f,functions_off+4*ord,word[..])?,0)
+   rva=read_u32_le(_view(f,functions_off+4*ord,buf[..4])?,0)
    if rva==0: return .missing
    if rva>=dir&&rva-dir<dir_size: return .forwarded
    s=_section(rva) else: fail bad_pe
@@ -266,4 +285,6 @@ pkg Reader.kind(f const *fs.File,name str) Kind!bad_pe uses io:
    got=f.pread(cache[..(hi-lo)*4],start) !_: 0
    cache.truncate(got)
    prefetch=false
+ // Every probe took the same branch for all names with this prefix.
+ if candidate!=0: absent=candidate
  .missing

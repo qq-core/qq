@@ -225,6 +225,16 @@ def check(qq, cwd, wine, sqlite_dll=None):
 def check_export_ranges(compile_case, work):
     work.mkdir()
     source = work / "main.qq"
+    # bookshop misses booklet on a later byte, then differs from zebrafish at
+    # the first byte. The second comparison cannot rule out other book names.
+    dll(work / "shelf.dll", {"able": None, "bookend": BASKETS, "booklet": BASKETS,
+                            "zebrafish": None}, 0x180000000)
+    dll(work / "atlas.dll", {"bookshop": BASKETS}, 0x180020000)
+    source.write_text("extern bookshop(a,b i32) i32\nextern bookend(a,b i32) i32\n"
+                      "main() int uses mem: (bookshop(7,4)+bookend(7,4)-62) as int\n", encoding="ascii")
+    compile_case("shared-prefix", ["-L.", "-lshelf", "-latlas"], work=work, input_file=source,
+                 expected={**RUNTIME, "shelf.dll": ["bookend"], "atlas.dll": ["bookshop"]}, execute=True)
+
     # The middle pointer straddles the halves of the 8,196-byte table.
     # Looking up the short prefix first reads only part of the middle name.
     middle = "basket_" + "a" * 40
