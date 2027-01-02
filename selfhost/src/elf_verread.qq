@@ -86,11 +86,12 @@ struct Definition: pos,hash word,name str
 
 // Keep only the offsets until a declaration matches a default version.
 Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
- entries *Vec<Definition>) !bad_elf uses io alloc:
+ entries *Vec<Definition>) uint!bad_elf uses io alloc:
  use buf=vec.zeros<byte>((1<<_MAX_SHIFT)+_ROW-1)
  header Page
  use tails=map.u64_new()
  at=0
+ prefix=0
  for i..count:
   // The mapped span covers the first header. Each next offset leaves room for another.
   address=defs.off+at
@@ -102,10 +103,13 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
   hash=read_u32_le(head,8)
   aux=read_u32_le(head,12)
   next=read_u32_le(head,16)
-  read_u16_le(head,0)==1&&id>0&&id<VERSION_LIMIT else bad_elf
-  // Version IDs use 15 bits and need not be consecutive.
-  indices.grow_zeros(id+1)
-  indices[id]==0 else bad_elf
+  read_u16_le(head,0)==1&&id>prefix&&id<VERSION_LIMIT else bad_elf
+  // IDs 1 through prefix map directly to entries. A gap starts the explicit index.
+  if id==i+1&&i==prefix: prefix++
+  else:
+   indices.grow_zeros(id+1)
+   indices[id]==0 else bad_elf
+   indices[id]=(i+1) as half
   rem=defs.size-at
   if i+1<count: next>=20&&next<=rem-20 else bad_elf
   else: next==0 else bad_elf
@@ -125,7 +129,6 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
    else: entry=tail(f,defs,pos,8)?
    step=read_u32_le(entry,4)
    if j==0:
-    indices[id]=(entries.len+1) as half
     entries.push(Definition{pos=read_u32_le(entry,0) as word hash=hash as word})
    if j+1==names:
     step==0 else bad_elf
@@ -139,9 +142,9 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
    tails.set(pos,names-j)
    aux+=step
   at+=next
+ prefix
 
 Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_elf uses io alloc:
- if def.name.len!=0: return
  pos=def.pos as uint
  pos!=0 else bad_elf
  use text=str.buf_new()
@@ -288,7 +291,7 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
   count*20<=table.size else bad_elf
  use indices=vec.new<half>()
  use entries=vec.with_cap<Definition>(count)
- if count!=0: index.cache.definitions(f,table,count,&indices,&entries)?
+ prefix=if count==0: 0 else: index.cache.definitions(f,table,count,&indices,&entries)?
  use found=vec.new<elf_bind.Match>()
  // Adjacent declarations share one lookup in each library, even on a miss.
  for i..query.ext.len:
@@ -298,7 +301,11 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
   for m in found:
    if m.id<FIRST_VERSION: query.append(pairs,name,"",m)
    else:
-    m.id<indices.len&&indices[m.id]!=0 else bad_elf
-    slot=(indices[m.id] as uint)-1
-    index.cache.label(f,strings,&entries[slot],&sp)?
-    query.append(pairs,name,entries[slot].name,m)
+    slot=m.id
+    if slot>prefix:
+     slot<indices.len else bad_elf
+     slot=indices[slot] as uint
+     slot!=0 else bad_elf
+    def=&entries[slot-1]
+    if def.name.len==0: index.cache.label(f,strings,def,&sp)?
+    query.append(pairs,name,def.name,m)
