@@ -340,14 +340,10 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
    _branch(i,t.yes.target,t.no.target,flags)
   _: false
 
-// Both edges can return from the predecessor if each successor merely
-// forwards its argument. Never evaluate a successor instruction early.
-_returns_input(m const *ir.Mir,e const *ir.Edge) bool:
+// A successor that only returns its input needs no separate block.
+pkg returns_input(m const *ir.Mir,e const *ir.Edge) bool:
  b=&m.blocks[e.target]
  e.count==1&&b.params==1&&b.end==b.first+1&&b.term.kind==ir.RET&&b.term.value==b.first
-
-pkg return_choice(m const *ir.Mir,t const *ir.Term) bool:
- t.kind==ir.BRANCH&&_returns_input(m,&t.yes)&&_returns_input(m,&t.no)
 
 // Without incoming copies, keep sparse arguments in place by permuting
 // their homes and every later reuse together.
@@ -383,7 +379,7 @@ pkg leaf<T>(m const *ir.Mir,enc *T,regs uint,previous ?const *ir.Mir=none) ?Vec<
   if old.blocks.len==0: return none
   return leaf(old,enc,regs)
  entry=&m.blocks[0];t=&entry.term
- choice=return_choice(m,t)
+ choice=t.kind==ir.BRANCH&&returns_input(m,&t.yes)&&returns_input(m,&t.no)
  straight=t.kind==ir.RET||choice
  if !_arguments(entry.params,&plan,enc,regs,straight): return none
  use c=Code<T>{=m =enc =regs plan=&plan refs=refs[..] moves=edge_transfer.prepare(&plan)}

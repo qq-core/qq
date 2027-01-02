@@ -61,6 +61,31 @@ _check(sm *Sema,names const []str,expected uint,limit uint=ast.NO) uses alloc me
  assert(out.ok&&count==7+expected&&out.data.len<=limit)
  assert(receipt.verify_bytes("wasm32",out.data.as_str()).ok)
 
+test "MirV2 WebAssembly selects a forwarded literal and a returned literal before sizing":
+ ty=types.I64
+ use m=ir.Mir{result=ty}
+ b=m.start([ty,ty])
+ k=m.add(ir.Inst{op=ir.LIT =ty x=64})
+ sum=m.add(ir.Inst{op=ir.ADD =ty x=0 y=1})
+ cmp=m.add(ir.Inst{op=ir.LT ty=types.BOOL x=0 y=1})
+ yes=m.edge(1,[k])
+ no=m.edge(2,[])
+ m.finish(b,ir.Term{kind=ir.BRANCH value=cmp =yes =no})
+ arg=m.code.len
+ left=m.start([ty])
+ m.finish(left,ir.Term{kind=ir.RET value=arg})
+ right=m.start([])
+ other=m.add(ir.Inst{op=ir.LIT =ty x=7})
+ m.finish(right,ir.Term{kind=ir.RET value=other})
+ expected="\x00\x42\xc0\x00\x42\x07\x20\x00\x20\x01\x53\x1b\x0b"
+ if code=mirv2_wasm.leaf(&m,expected.len):
+  use bytes=code
+  assert(bytes.as_str()==expected)
+ else: assert(false)
+ // A select with the sum would still fit, but the addition belongs on its own path.
+ m.args[yes.first]=sum
+ assert(mirv2_wasm.leaf(&m,expected.len+2)==none)
+
 test "MirV2 WebAssembly selects forwarded parameters in edge order before sizing":
  ty=types.I64
  use m=ir.Mir{result=ty}

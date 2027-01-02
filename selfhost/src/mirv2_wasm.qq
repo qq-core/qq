@@ -99,21 +99,30 @@ Stack._rewind(mark uint):
   top=slots[id].prev
   slots[id].prev=NO
 
+// Select reads both arms. Only materialize parameters and literals early.
+Stack._arm(e ir.Edge) uint:
+ if mirv2_native_word.returns_input(m,&e):
+  id=_argument(e.first)
+  if id<params||m.code[id].op==ir.LIT: return id
+ else:
+  t=m.blocks[e.target].term
+  if t.kind==ir.RET&&m.code[t.value].op==ir.LIT: return t.value
+ NO
+
 Stack._block(i,depth uint) bool uses alloc:
  if depth>32||out.len>=limit: return false
  t=m.blocks[i].term
  if t.kind==ir.RET: return _value(t.value,0)
  if t.kind==ir.JUMP: return _edge(i,t.yes,depth)
- if mirv2_native_word.return_choice(m,&t):
-  yes=_argument(t.yes.first)
-  no=_argument(t.no.first)
-  // Select reads both arms. Leave computed values on their own paths.
-  if yes<params&&no<params:
-   w.lget(&out,yes);w.lget(&out,no)
-   if !_value(t.value,0,true): return false
+ if t.kind!=ir.BRANCH: return false
+ yes=_arm(t.yes)
+ if yes!=NO:
+  no=_arm(t.no)
+  if no!=NO:
+   if !_value(yes,0)||!_value(no,0)||!_value(t.value,0,true): return false
    w.op(&out,w.SELECT)
    return true
- if t.kind!=ir.BRANCH||!_value(t.value,0,true): return false
+ if !_value(t.value,0,true): return false
  w.op(&out,w.IF);w.op(&out,w.I64)
  mark=top
  if !_edge(i,t.yes,depth): return false
