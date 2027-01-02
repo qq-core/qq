@@ -145,6 +145,10 @@ mod unix {
     const NONBLOCK: i32 = if MAC { 0x4 } else { 0x800 };
     const NOCTTY: i32 = if MAC { 0x20000 } else { 0x100 };
     const PATH: i32 = if MAC { 0 } else { 0x200000 };
+    #[cfg(target_os = "macos")]
+    const NOFOLLOW_ANY: i32 = 0x20000000;
+    #[cfg(target_os = "macos")]
+    const SEARCH: i32 = 0x40000000;
     const CREATE_EXCL: i32 = if MAC { 1 | 0x200 | 0x800 } else { 1 | 0x40 | 0x80 };
     const AT_REMOVEDIR: i32 = if MAC { 0x80 } else { 0x200 };
     const CWD: i32 = if MAC { -2 } else { -100 };
@@ -331,6 +335,22 @@ mod unix {
             return if file.set_permissions(std::fs::Permissions::from_mode(aux as u32)).is_ok() { 0 } else { -2 };
         }
         if (aux != 0 && !matches!(act, 6 | 8 | 9)) || (act != 6 && !other.is_empty()) { return -2; }
+        #[cfg(target_os = "macos")]
+        if act == 21 {
+            if guest != -1 || name.is_empty() || name.len() >= 1024 { return -2; }
+            let Ok(path) = CString::new(name) else { return -2; };
+            // SAFETY: path is a live NUL-terminated string; openat returns an owned descriptor.
+            let mut raw = unsafe { openat(CWD, path.as_ptr(), DIRECTORY | CLOEXEC | NOFOLLOW_ANY, 0) };
+            if raw < 0 && io::Error::last_os_error().raw_os_error() == Some(13) {
+                raw = unsafe { openat(CWD, path.as_ptr(), SEARCH | DIRECTORY | CLOEXEC | NOFOLLOW_ANY, 0) };
+            }
+            if raw < 0 { return if io::Error::last_os_error().kind() == io::ErrorKind::NotFound { -1 } else { -2 }; }
+            // SAFETY: this branch is the unique owner of the newly opened descriptor.
+            let file = unsafe { File::from_raw_fd(raw) };
+            let Some(slot) = next_free_fd(files, 3, MAX_FDS) else { return -2; };
+            files.insert(slot, file);
+            return slot;
+        }
         if act == 10 || act == 16 {
             if !name.is_empty() { return -2; }
             let Some(m) = files.get(&guest).and_then(|f| f.metadata().ok()) else { return -2 };
@@ -340,7 +360,8 @@ mod unix {
             // SAFETY: geteuid has no arguments or preconditions.
             return i64::from(m.is_dir() && m.uid() == unsafe { geteuid() } && m.mode() & 0o7777 == 0o700);
         }
-        let component = |s: &[u8]| !s.is_empty() && s.len() <= 255 && (act == 1 || s != b"..") && !s.contains(&b'/');
+        let limit = if cfg!(target_os = "macos") && act == 1 { 1024 } else { 256 };
+        let component = |s: &[u8]| !s.is_empty() && s.len() < limit && (act == 1 || s != b"..") && !s.contains(&b'/');
         if !(component(name) || act == 1 && guest == -1 && name == b"/") { return -2; }
         let Ok(n) = CString::new(name) else { return -2 };
         if act == 11 {
@@ -360,7 +381,12 @@ mod unix {
                     _ => return -2,
                 };
                 let Some(slot) = next_free_fd(files, 3, MAX_FDS) else { return -2 };
-                return match open(dir, &n, flags, aux as u32) {
+                let opened = open(dir, &n, flags, aux as u32);
+                #[cfg(target_os = "macos")]
+                let opened = if act == 1 && opened.as_ref().is_err_and(|e| e.raw_os_error() == Some(13)) {
+                    open(dir, &n, SEARCH | DIRECTORY, 0)
+                } else { opened };
+                return match opened {
                     Ok(f) if act != 2 || f.metadata().is_ok_and(|m| m.is_file()) => { files.insert(slot, f); slot }
                     Ok(_) => -2,
                     Err(e) if act == 1 && e.kind() == io::ErrorKind::NotFound => -1,

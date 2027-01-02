@@ -36,7 +36,11 @@ emit(g *CGen) uses alloc mem:
   char path[1024];
   if(f!=UINT64_MAX||qn||!n||n>=sizeof path||memchr(p,0,n))return -2;
   memcpy(path,p,n);path[n]=0;
-  if(__builtin_available(macOS 11.0,*))return open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
+  if(__builtin_available(macOS 11.0,*)){
+   int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW_ANY);
+   if(fd<0&&errno==EACCES)fd=open(path,O_SEARCH|O_CLOEXEC|O_NOFOLLOW_ANY);
+   return fd<0?(errno==ENOENT?-1:-2):fd;
+  }
   return -2;
  }
 #endif
@@ -55,9 +59,13 @@ emit(g *CGen) uses alloc mem:
   return S_ISDIR(st.st_mode)&&st.st_uid==geteuid()&&(st.st_mode&07777)==0700;
  }
  static const char parent[2]={'.','.'};
- if(!n||n>255||memchr(p,0,n)||(a!=1&&n==2&&!memcmp(p,parent,2)))return -2;
- if(memchr(p,'/',n)&&!(a==1&&d==AT_FDCWD&&n==1))return -2;
+#ifdef __APPLE__
+ char s[1024],t[256];
+#else
  char s[256],t[256];
+#endif
+ if(!n||n>=(a==1?sizeof s:sizeof t)||memchr(p,0,n)||(a!=1&&n==2&&!memcmp(p,parent,2)))return -2;
+ if(memchr(p,'/',n)&&!(a==1&&d==AT_FDCWD&&n==1))return -2;
  memcpy(s,p,n);s[n]=0;
  if(a==6){
   if(!qn||qn>255||memchr(q,0,qn)||memchr(q,'/',qn)||(qn==2&&!memcmp(q,parent,2)))return -2;
@@ -83,6 +91,9 @@ emit(g *CGen) uses alloc mem:
  if(a==2)fl|=O_NONBLOCK|O_NOCTTY;
  if(a==9)fl|=O_WRONLY|O_CREAT|O_EXCL;
  int x=openat(d,s,fl,(mode_t)aux);
+#ifdef __APPLE__
+ if(x<0&&a==1&&errno==EACCES)x=openat(d,s,O_SEARCH|O_CLOEXEC|O_NOFOLLOW,0);
+#endif
  if(x<0)return a==1&&errno==ENOENT?-1:-2;
  if(a==2&&(fstat(x,&st)||!S_ISREG(st.st_mode))){close(x);return -2;}
  if(a==12&&(fstat(x,&st)||!S_ISDIR(st.st_mode))){close(x);return -2;}

@@ -50,6 +50,12 @@ pkg open_dir(path str,create bool=false,missing_ok bool=false,exclude int= -1) i
    if exclude>=0&&same_file(exclude,".",fd)!=0 { close(fd); fail io }
  fd
 
+// Host lookup honors platform path lengths. Walk verified root aliases and unsupported targets.
+pkg pin_dir(path str) int!io uses io:
+ fd=sys_fs_at(-1,21,path,"")
+ if fd>=0: return fd
+ open_dir(path)?
+
 pkg parent(path str,missing_ok bool=false,whole bool=false) (int,str)!io uses io:
  path.len>0 else io
  end=path.len
@@ -59,11 +65,7 @@ pkg parent(path str,missing_ok bool=false,whole bool=false) (int,str)!io uses io
  if sep==0: return (open_dir(".")?,path[..end])
  if sep==1: return (open_dir("/")?,path[1..end])
  folder=path[..sep-1]
- // Whole-path lookup uses host name limits and search access on ancestors.
- // Use the walk for verified root aliases and on hosts without a whole-path lookup.
- if whole&&!missing_ok:
-  fd=sys_fs_at(-1,21,folder,"")
-  if fd>=0: return (fd,path[sep..end])
+ if whole&&!missing_ok: return (pin_dir(folder)?,path[sep..end])
  (open_dir(folder,false,missing_ok)?,path[sep..end])
 
 // Low byte selects the action. Higher bits carry a second descriptor or creation mode.

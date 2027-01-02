@@ -1,0 +1,25 @@
+// The harness supplies a search-only parent and a symlink to it.
+import std/fs
+main() int uses io mem alloc:
+ if args_len()!=5: return 90
+ dir=sys_fs_at(-1,21,arg(1),"")
+ if dir<0: return 91
+ defer: _=close_fd(dir as uint)
+ fd=sys_fs_at(dir,2,"child","")
+ if fd<0: return 92
+ _=close_fd(fd as uint)
+ bad=sys_fs_at(-1,21,arg(2),"")
+ if bad!=-2: return 93
+ if sys_fs_at(-1,21,f"{arg(2)}/subdir","")!=-2: return 101
+ if sys_fs_at(-1,21,"/private/tmp\0bad","")!=-2: return 94
+ if sys_fs_at(-1,21,arg(3),"")!=-2: return 95
+ if sys_fs_at(-1,21,arg(1),"other")!=-2: return 96
+ if sys_fs_at(dir,21,arg(1),"")!=-2: return 97
+ if sys_fs_at(-1,21,f"{arg(1)}/absent","")!=-1: return 100
+ for i in [1,3,4]:
+  folder=fs.open_dir(arg(i)) !io: return 98
+  defer: folder.close()
+  child=folder.open_read("child") !open: return 99
+  defer: child.close()
+ puts("opened")
+ 0

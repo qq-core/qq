@@ -98,7 +98,7 @@ dir_ops_supported() bool uses io: fs_at.supported()
 /// Opens a directory path without following symlinks in any component.
 open_dir(path str) Dir!io uses io:
  fs_ops.ok_path(path)&&fs_at.supported() else io
- fd=fs_at.open_dir(path)?
+ fd=fs_at.pin_dir(path)?
  Dir{_fd=fd _open=true}
 /// Opens a child directory without following a symlink or accepting path syntax.
 Dir.open_dir(name str) Dir!io uses io:

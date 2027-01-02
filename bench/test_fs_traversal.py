@@ -452,6 +452,7 @@ main() int uses io alloc:
                 binary = tmp / ("mac_alias-" + target)
                 run([qq, "build", "--release", "-t", target, "-o", binary, mac_src], tmp, settings)
                 run([binary], tmp, settings)
+            run(["python3", "-B", ROOT / "tests/qq/fs_parent_search.py", qq], tmp, settings)
         # Verify qq test/run succeed when TMPDIR is a symlinked directory.
         smoke = tmp / "tmpdir_smoke.qq"
         smoke.write_text('main() int { 0 }\ntest "ok": assert(1 == 1)\n')
