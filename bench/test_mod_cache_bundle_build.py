@@ -212,13 +212,19 @@ def exercise(qq, base, ar):
 
     include_shared = '#include "shared/adjust.h"\n'
     right.write_text(include_shared * 2 + adjusted)
-    shared.write_text('#pragma once\n#include "amount.h" /* shared value */\n')
+    shared.write_text('#pragma once // repeated\n#ifndef __cplusplus /* C */\n'
+                      '#include "amount.h" /* shared value */\n#endif\n')
     once = invalidates(122, 2)
     require(once == build(122, QQ_NO_CACHE="1") and invalidates(122, 0) == once,
             "a repeated pragma once include changed the compiled image")
     same_stamp_edit(leaf, b"13", b"15")
     require(invalidates(126, 2) == build(126, QQ_NO_CACHE="1"),
             "an edit below pragma once must rebuild both dependent objects")
+
+    # A block that started earlier can end before the predefined macro.
+    shared.write_text('#pragma once\n/*\n#ifndef __cplusplus // */ '
+                      'enum { ADJUST = 15 + 0 * sizeof(__FILE__) };\n')
+    require(invalidates(126, 0) == build(126, QQ_NO_CACHE="1"), "cached a file macro after a block comment")
 
     # An empty include is part of the staged graph and can change future builds.
     optional = write("shared/optional.h", "")

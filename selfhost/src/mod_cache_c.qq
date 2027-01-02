@@ -144,6 +144,20 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
   while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
   tag=s[..n]
   rest=str.trim(s[n..])
+  if marked||tag in "include","pragma":
+   if end=str.find(rest,"//"):
+    // A block started on an earlier line can end inside the apparent comment.
+    tail=rest[end..]
+    if str.contains(tail,"#")||str.contains(tail,"*/")||str.contains(rest,"\r"): return none
+    rest=str.trim(rest[..end])
+   elif str.ends_with(rest,"*/"):
+    // Require one complete trailing comment and keep hashing the entire line.
+    opening=str.find(rest,"/*") else return none
+    if opening+4>rest.len||str.contains(rest,"\r"): return none
+    // Include the opening star so an overlapping close also forces a fresh compile.
+    body=rest[opening+1..rest.len-1]
+    if str.contains(body,"#")||str.contains(body,"*/"): return none
+    rest=str.trim(rest[..opening])
   if marked:
    // Allow C++ linkage guards without admitting other predefined macros.
    if (tag in "ifdef","ifndef")&&rest=="__cplusplus": continue
@@ -154,17 +168,6 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
    if str.contains(rest,"#"): return none
    continue
   if tag!="include": return none
-  if end=str.find(rest,"//"):
-   // The first hash could be inside a block comment. Never discard another directive.
-   if str.contains(rest[end..],"#")||str.contains(rest,"\r"): return none
-   rest=str.trim(rest[..end])
-  elif str.ends_with(rest,"*/"):
-   // Require one complete trailing comment and keep hashing the entire line.
-   opening=str.find(rest,"/*") else return none
-   if opening+4>rest.len||str.contains(rest,"\r"): return none
-   body=rest[opening+2..rest.len-2]
-   if str.contains(body,"#")||str.contains(body,"*/"): return none
-   rest=str.trim(rest[..opening])
   if rest.len<3: return none
   quote=rest[0]=='"'&&rest[rest.len-1]=='"'
   if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return none
