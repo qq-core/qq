@@ -523,6 +523,19 @@ main() uses alloc state:
  gw = View{p=&G tag=0}
  _ = ok_glob(&gw, &G)
 """, selfhost_strict=True),
+    *[
+        Case("retained_receiver_" + name, "temporal", "check", expected,
+             """import std/str
+struct Record: buf str.Buf, text str
+keep(src *str.Buf, dst *str): *dst=src.as_str()
+""" + body + "\n", selfhost_strict=True)
+        for name, expected, body in (
+            ("fields", "err:E132", "Record.save(): keep(&self.buf,&self.text)"),
+            ("nested", "err:E132", "struct Row: r Record\nRow.save(): keep(dst=&self.r.text,src=&self.r.buf)"),
+            ("distinct", "pass", "Record.save(other *Record): keep(&other.buf,&self.text)"),
+        )
+    ],
+
     Case("self_store_inline_buf_err", "temporal", "check", "err:E130",
          """import std/str
 struct Ctx: text str

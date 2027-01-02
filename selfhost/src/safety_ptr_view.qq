@@ -70,6 +70,13 @@ pkg retain_vec_param(sc *SCtx,st *State,dst,v,src uint) uses alloc:
    st.flags[p.own]|=FL_STORED
    state_add_borrow(st,p.own,e.base)
 
+// Explicit receiver paths and local paths share the same owner comparison.
+_retained_root(sc *SCtx,id uint) uint:
+ path=pointer_path(sc.sm,id)
+ root=&sc.sm.einfo[path.base]
+ if root.rk==RK_SELF: return sc.self_vid
+ if root.rk==RK_LOCAL: root.r1 else: NO
+
 // A stored view may refer to a pointer parameter even when that parameter has no local borrow edges.
 pkg retain_arg(sc *SCtx,st *State,id,dst,v,src,idx uint,ao bool=false) uses alloc mem io:
  sm=sc.sm
@@ -93,12 +100,11 @@ pkg retain_arg(sc *SCtx,st *State,id,dst,v,src,idx uint,ao bool=false) uses allo
  dest=sm.einfo[dst]
  if dest.ty==NO || (sm.is_ptr(dest.ty) && dest.rk!=RK_LOCAL): return
  if v==NO:
-  place=pointer_path(sm,dst); base=sm.einfo[place.base]
-  if base.rk!=RK_LOCAL: return
-  v=base.r1; safety_expr.add_flat_own(sc,st,v,idx,ao)
+  v=_retained_root(sc,dst)
+  if v==NO: return
+  safety_expr.add_flat_own(sc,st,v,idx,ao)
  if !ao && !sc.in_trust && sm.ctx.exprs[src].kind==EK_ADDROF:
-  origin=pointer_path(sm,sm.ctx.exprs[src].a); owner=sm.einfo[origin.base]
-  if owner.rk!=RK_LOCAL || owner.r1!=v: return
+  if _retained_root(sc,sm.ctx.exprs[src].a)!=v: return
   for i..sc.c_obn[idx]:
    if sc.c_bp[sc.c_obs[idx]+i]==v:
     e=sm.ctx.exprs[id]; msg=pool.join3(&sm.ctx.sp,"cannot store a borrow of '",lname(sc,v),"' into itself"); emit_e132(sc,id,e.file,e.line,e.col,msg); break
