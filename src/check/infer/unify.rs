@@ -17,8 +17,13 @@ pub(super) fn input_type<'a>(pt: &'a TypeExpr, expr: &Expr) -> &'a TypeExpr {
 }
 
 fn none_tail(a: &Arena, body: &[StmtId]) -> bool {
-    let [s] = body else { return false };
-    matches!(a.get_stmt(*s).0, Stmt::Expr(id) | Stmt::Return(Some(id)) if matches!(a.get_expr(*id).0, Expr::None))
+    let Some((&last, before)) = body.split_last() else { return false };
+    let (Stmt::Expr(id) | Stmt::Return(Some(id))) = a.get_stmt(last).0 else { return false };
+    if !matches!(a.get_expr(*id).0, Expr::None) { return false; }
+    if before.is_empty() { return true; }
+    let mut prefix = Prefix { arena: a, locals: Vec::new(), exits: false };
+    prefix.block(before);
+    !prefix.exits
 }
 
 // A return nested in an initializer also belongs to this callback. A

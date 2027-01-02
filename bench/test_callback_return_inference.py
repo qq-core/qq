@@ -73,6 +73,8 @@ small() byte: 1
 large() uint: 512
 tiny() i8: 1
 single() f32: 3.0
+wide() ?u16: 478
+mark(b bool): assert(b)
 main() uint uses alloc:
  flag = take(|| true)
  if !(flag ?? false): return 1
@@ -106,6 +108,11 @@ main() uint uses alloc:
  if context(|| { x = 0; return identity(-0) }) != 2: return 22
  if context(|| { match true { true: -0, _: -0 } }) != 2: return 23
  if context(|| { x = 1 + 2; if x == 0 { return identity(-0) }; return -0 }) != 2: return 24
+ if pair(|| { mark(true); return none }, || tiny()) != i8.size: return 25
+ if mixed(move || { mark(enabled); none }, || 478 as u16) != u16.size: return 26
+ if mixed(move || { small() }, || { mark(if enabled: return wide() else: true); return none }) != u16.size: return 27
+ if mixed(move || { small() }, || { f=|| wide(); mark(enabled); none }) != byte.size: return 28
+ if mixed(move || { small() }, || { for i..2 inv (if enabled {return wide()} else {true}) { mark(true) }; return none }) != u16.size: return 29
  drive(|| leaf()?)
 """
 

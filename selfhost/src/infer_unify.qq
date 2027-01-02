@@ -57,9 +57,12 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO,numbe
 
 _none_tail(ctx const *Ctx,lam uint) bool:
  e=ctx.exprs[lam]
- if e.d!=1: return false
- st=ctx.stmts[ctx.ids[e.c]]
- (st.kind in SK_EXPR,SK_RETURN)&&st.a!=NO&&ctx.exprs[st.a].kind==EK_NONE
+ if e.d==0: return false
+ st=ctx.stmts[ctx.ids[e.c+e.d-1]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO||ctx.exprs[st.a].kind!=EK_NONE: return false
+ if e.d==1: return true
+ walk=ast_control.Walk{ctx scope=.checked_body}
+ walk.block(e.c,e.d-1)&ast_control.FUNCTION==0
 
 _defer_result(sm *Sema,lam,ret,ty,ts uint,numbers ?*Vec<uint>) bool:
  if lam==NO||ty==NO: return false
@@ -72,7 +75,7 @@ pkg input_type(ctx const *Ctx,pt,k uint) uint:
 // Track all nonnegative leaves so a peer can supply a type only when each value fits.
 _literal_tail(sm *Sema,start,n,depth uint,tail bool=true) ?uint:
  if tail&&n==0||depth>32: return none
- ctx=sm.ctx;limit=0;walk=ast_control.Walk{ctx scope=.body}
+ ctx=sm.ctx;limit=0;walk=ast_control.Walk{ctx scope=.checked_body}
  for i..n:
   st=ctx.stmts[ctx.ids[start+i]];result=tail&&i+1==n
   if st.kind==SK_IF:
@@ -88,7 +91,7 @@ _literal_tail(sm *Sema,start,n,depth uint,tail bool=true) ?uint:
  limit
 
 _literal_match(sm *Sema,id,s,n,depth uint,tail bool=true) ?uint:
- walk=ast_control.Walk{ctx=sm.ctx scope=.body}
+ walk=ast_control.Walk{ctx=sm.ctx scope=.checked_body}
  if walk.expr(id)&ast_control.FUNCTION!=0: return none
  limit=0
  for i..n:
@@ -98,7 +101,7 @@ _literal_match(sm *Sema,id,s,n,depth uint,tail bool=true) ?uint:
  limit
 
 _literal_arms(sm *Sema,id,depth uint,tail bool=true) ?uint:
- d=sm.ctx.ifs[id];walk=ast_control.Walk{ctx=sm.ctx scope=.body}
+ d=sm.ctx.ifs[id];walk=ast_control.Walk{ctx=sm.ctx scope=.checked_body}
  if walk.expr(d.cond)&ast_control.FUNCTION!=0: return none
  limit=_literal_tail(sm,d.th_s,d.th_n,depth,tail) else return none
  other=_literal_tail(sm,d.eb_s,d.eb_n,depth,tail) else return none
@@ -162,7 +165,7 @@ _literal_value(sm *Sema,id,depth uint) ?uint:
    v=_integer_literal(ctx,ca.val) else return none
    found=true
    if v>limit: limit=v
-  walk=ast_control.Walk{ctx scope=.body}
+  walk=ast_control.Walk{ctx scope=.checked_body}
   if found&&walk.expr(id)&ast_control.FUNCTION==0: return limit
  _integer_literal(ctx,id)
 
