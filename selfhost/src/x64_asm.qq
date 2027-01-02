@@ -70,7 +70,7 @@ Asm.u64(v uint) uses alloc { u32(v); u32(v >> 32) }
 Asm.rel32_slot() uint uses alloc { p = code.len; u32(0); p }
 Asm.add_fix(k, off, a uint) uses alloc:
  fixes.push(Fix{kind=k off=off a=a})
- if in_fn && k == FX_CHKSTK && off == fn_p + 6: x64_icf.opt_fn(self, 10)
+ if in_fn&&k==FX_CHKSTK&&off==fn_p+6: x64_icf.opt_fn(self,fn_nres)
 
 _rex_bits(w bool,r,x,b uint) uint: ((w as uint)<<3)|((r&8)>>1)|((x&8)>>2)|((b&8)>>3)
 Asm._rex(w bool,r,x,b uint,force bool):

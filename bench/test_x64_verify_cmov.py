@@ -104,12 +104,20 @@ def check_debug_frames(probe, work):
     # Windows passes the two arguments in RCX and RDX. Save RDI and RSI
     # and reserve shadow space below the caller's eight stack elements.
     win_entry = bytes.fromhex("57 56 55 48 89 e5 48 83 ec 60")
-    win_store = store[:-1] + bytes.fromhex("5e 5f c3")
+    # Release the allocation before popping RBP, RSI and RDI in the epilogue.
+    win_store = store[:-2] + bytes.fromhex("48 83 c4 60 5d 5e 5f c3")
     win_call = b"\xe8" + len(win_store).to_bytes(4, "little") + win_store
     win_leaf = bytes.fromhex("55 48 89 e5 48 83 ec 30 66 0f 1f 44 00 00 48 89 4d f8 48 89 55 f0") + select_min
     for reg, callee, error in ((1, win_leaf, None), (2, win_leaf, None), (6, win_leaf, bad), (1, leaf, bad)):
         bound = bytes([0xb8 + reg, 7, 0, 0, 0])
-        image = pe64_text_image(win_entry + bound + win_call + callee)
+        caller = win_entry + bound + win_call
+        # The caller saves three registers and allocates 96 bytes. The callee saves
+        # RBP and releases its 48 or 16 bytes with LEAVE just before the final RET.
+        frames = (
+            (0, len(caller), "0a b2 03 50 02 60 01 70"),
+            (len(caller), len(caller + callee) - 1, "08 52 01 50" if callee == win_leaf else "08 12 01 50"),
+        )
+        image = pe64_text_image(caller + callee, frames)
         run_probe(probe, "x86_64-windows", image, work, f"umin_{reg}_{len(callee)}", error)
 
     # The unsigned decimal loop relays the quotient via RAX in debug builds.

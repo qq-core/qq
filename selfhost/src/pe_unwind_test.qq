@@ -1,0 +1,157 @@
+import bytes: read_u32_le,write_u32_le
+
+// Two frames. A call through 32 bytes of shadow space reaches the second.
+_PAIR="\x53\x48\x83\xec\x20\xe8\x06\x00\x00\x00\x48\x83\xc4\x20\x5b\xc3\x41\x54\x41\x5c\xc3"
+
+_image(code str=_PAIR) Buf uses alloc mem:
+ use im=pe_iat.Plan{}
+ lay=pe.compute_layout(code.len,0,0,0,&im) !_: return Buf{}
+ pe.emit_pe(&lay,0,code,"","",0,&im) !_: Buf{}
+
+_opt(b const *Buf) uint: read_u32_le(b[..],60)+24
+_pdata(b const *Buf) uint: _opt(b)+240+3*40
+
+_reject(b *Buf,at,v uint) bool uses alloc mem:
+ original=read_u32_le(b[..],at)
+ write_u32_le(b[..],at,v)
+ result=verify_mc_x64.verify_pe(b.as_str())
+ write_u32_le(b[..],at,original)
+ !result.ok
+
+test "Win64 exception directory covers ordered read-only function entries":
+ use b=_image()
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+ opt=_opt(&b)
+ pd=_pdata(&b);xd=pd+40
+ p=read_u32_le(b[..],pd+20)
+ x=read_u32_le(b[..],xd+20)
+ assert(read_u32_le(b[..],opt+136)==read_u32_le(b[..],pd+12))
+ assert(read_u32_le(b[..],opt+140)==24)
+ assert(read_u32_le(b[..],pd+8)==24&&read_u32_le(b[..],xd+8)==16)
+ assert(read_u32_le(b[..],p)==0x1000&&read_u32_le(b[..],p+4)==0x1010)
+ assert(read_u32_le(b[..],p+12)==0x1010&&read_u32_le(b[..],p+16)==0x1015)
+ assert(b[x..x+8] as str=="\x01\x05\x02\x00\x05\x32\x01\x30")
+ assert(b[x+8..x+16] as str=="\x01\x02\x01\x00\x02\xc0\x00\x00")
+ assert(_reject(&b,opt+136,0))
+ assert(_reject(&b,opt+140,12))
+ assert(_reject(&b,pd+36,0xc0000040))
+ assert(_reject(&b,xd+36,0x60000020))
+ assert(_reject(&b,p+4,0x1011))
+ assert(_reject(&b,p+12,0x1000))
+
+test "Win64 unwind references must select a complete matching record":
+ use b=_image()
+ pd=_pdata(&b);xd=pd+40
+ p=read_u32_le(b[..],pd+20)
+ x=read_u32_le(b[..],xd+20)
+ base=read_u32_le(b[..],xd+12)
+ assert(_reject(&b,p+8,base+1))
+ assert(_reject(&b,p+8,base+4))
+ assert(_reject(&b,p+20,base))
+ assert(_reject(&b,p+20,base+16))
+ assert(_reject(&b,xd+8,15))
+ assert(_reject(&b,x,0x00020509))
+ assert(_reject(&b,x,0x00040501))
+ assert(_reject(&b,x+4,0x30013204))
+ assert(_reject(&b,x+4,0x30014205))
+ assert(_reject(&b,x+4,0x50013205))
+ assert(_reject(&b,x+12,0x0001c002))
+
+test "Win64 MOVUPS spills through an R11 frame address include XMM6 until restored":
+ code="\x55\x48\x89\xe5\x48\x83\xec\x40\x4c\x8d\x5d\xf0\x41\x0f\x11\x33\x0f\x57\xf6\x4c\x8d\x5d\xf0\x41\x0f\x10\x33\xc9\xc3"
+ use b=_image(code)
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+ xd=_pdata(&b)+40
+ x=read_u32_le(b[..],xd+20)
+ assert(b[x+4..x+8] as str=="\x10\x68\x03\x00")
+ assert(_reject(&b,x+4,0x00027810))
+ assert(_reject(&b,x+4,0x00026810))
+
+test "Win64 large stack allocations use scaled and unscaled forms at the boundary":
+ use scaled=_image("\x48\x81\xec\xf8\xff\x07\x00\x48\x81\xc4\xf8\xff\x07\x00\xc3")
+ use full=_image("\x48\x81\xec\x00\x00\x08\x00\x48\x81\xc4\x00\x00\x08\x00\xc3")
+ assert(verify_mc_x64.verify_pe(scaled.as_str()).ok)
+ assert(verify_mc_x64.verify_pe(full.as_str()).ok)
+ x=read_u32_le(scaled[..],_pdata(&scaled)+60)
+ y=read_u32_le(full[..],_pdata(&full)+60)
+ assert(scaled[x+4..x+8] as str=="\x07\x01\xff\xff")
+ assert(full[y+4..y+10] as str=="\x07\x11\x00\x00\x08\x00")
+ assert(_reject(&full,y+6,0x7fff8))
+
+test "Win64 dead jumps cannot seed an epilogue and live branch layouts must agree":
+ use good=pe_frames.Frames{}
+ assert(good.collect("\x53\xeb\x02\xeb\x00\x5b\xc3"))
+ use bad=pe_frames.Frames{}
+ assert(!bad.collect("\x74\x01\x53\x0f\x0b"))
+ use wrong=pe_frames.Frames{}
+ assert(!wrong.collect("\x74\x03\x53\xeb\x01\x55\x0f\x0b"))
+
+test "Win64 terminal handler starts a new walk after resetting the caller frame":
+ // Two incoming paths have different layouts. The handler saves a null return
+ // address, allocates 56 bytes and calls a leaf before the final trap.
+ code="\x74\x01\x53\xeb\x00\x48\x83\xe4\xf0\x6a\x00\x48\x83\xec\x38\xe8\x02\x00\x00\x00\x0f\x0b\xc3"
+ use b=_image(code)
+ pd=_pdata(&b)
+ assert(read_u32_le(b[..],pd+8)==24)
+ p=read_u32_le(b[..],pd+20)+12
+ x=read_u32_le(b[..],pd+60)+8
+ assert(read_u32_le(b[..],p)==0x100b&&read_u32_le(b[..],p+4)==0x1016)
+ assert(b[x..x+8] as str=="\x01\x04\x01\x00\x04\x62\x00\x00")
+
+test "Win64 frame coverage follows the instructions even without imports":
+ use b=_image("\x90\x90\xc3")
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+ // The same layout needs a runtime function after saving a nonvolatile register.
+ raw=read_u32_le(b[..],_opt(&b)+240+20)
+ b[raw]=0x53
+ b[raw+1]=0x5b
+ result=verify_mc_x64.verify_pe(b.as_str())
+ assert(!result.ok&&result.err=="missing PE unwind data")
+ use framed=_image("\x53\x5b\xc3")
+ assert(verify_mc_x64.verify_pe(framed.as_str()).ok)
+
+test "Win64 XMM save offsets track the stack at each allocation boundary":
+ // Save XMM6 at RSP+16, allocate 32 more bytes and return to the original frame.
+ code="\x48\x83\xec\x28\x0f\x11\x74\x24\x10\x48\x83\xec\x20\x90\x48\x83\xc4\x20"
+ tail="\x0f\x10\x74\x24\x10\x48\x83\xc4\x28\xc3"
+ use text=str.buf_new()
+ text.push(code)
+ text.push(tail)
+ use b=_image(text.as_str())
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+ pd=_pdata(&b)
+ p=read_u32_le(b[..],pd+20)
+ x=read_u32_le(b[..],pd+60)
+ base=read_u32_le(b[..],pd+52)
+ assert(read_u32_le(b[..],p+4)==0x100d)
+ assert(read_u32_le(b[..],p+12)==0x100d&&read_u32_le(b[..],p+16)==0x1012)
+ assert(read_u32_le(b[..],p+24)==0x1012)
+ y=x+read_u32_le(b[..],p+20)-base
+ z=x+read_u32_le(b[..],p+32)-base
+ assert(b[x+4..x+8] as str=="\x09\x68\x01\x00")
+ assert(b[y..y+12] as str=="\x01\x00\x04\x00\x00\x68\x03\x00\x00\x32\x00\x42")
+ assert(b[z+4..z+8] as str=="\x00\x68\x01\x00")
+ assert(_reject(&b,x+4,0x00036809))
+ assert(_reject(&b,y+4,0x00016800))
+ assert(_reject(&b,z+4,0x00036800))
+ // An intervening push cannot describe the aligned spill with a scaled offset.
+ use bad=pe_frames.Frames{}
+ assert(!bad.collect("\x48\x83\xec\x28\x0f\x11\x74\x24\x10\x53\x5b\x48\x83\xc4\x28\xc3"))
+
+test "Win64 LEAVE preserves outer saves until their own pops":
+ // Save RDI and RSI before RBP. The pop sequence shares a range with both outer saves.
+ code="\x57\x56\x55\x48\x89\xe5\x48\x83\xec\x20\x90\xc9\x5e\x5f\xc3"
+ use b=_image(code)
+ assert(verify_mc_x64.verify_pe(b.as_str()).ok)
+ pd=_pdata(&b)
+ p=read_u32_le(b[..],pd+20)
+ assert(read_u32_le(b[..],pd+8)==24)
+ assert(read_u32_le(b[..],p+4)==0x100c&&read_u32_le(b[..],p+12)==0x100c)
+ assert(read_u32_le(b[..],p+16)==0x100f)
+ x=read_u32_le(b[..],pd+60)+read_u32_le(b[..],p+20)-read_u32_le(b[..],pd+52)
+ assert(b[x..x+8] as str=="\x01\x00\x02\x00\x00\x60\x00\x70")
+
+test "Win64 LEAVE requires a saved RBP at the active frame depth":
+ for code in ["\xc9\xc3","\x53\x48\x89\xe5\xc9\xc3","\x55\x48\x83\xec\x20\x48\x89\xe5\xc9\xc3"]:
+  use frames=pe_frames.Frames{}
+  assert(!frames.collect(code))

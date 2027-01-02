@@ -189,7 +189,9 @@ _check_fn(
     t=((nx as int)+imm) as uint
     if direct&&_bget(is_chk,t):
      if !st.eax_ok: return (false,"chkstk call with unknown frame size",text_off+pc)
-     st.sp-=st.eax as int
+     // The caller owns the allocation. Its next instruction must reserve exactly the probed bytes.
+     if nx>=text_sz||((op_info[ix+1]>>4)&31)!=XK_SUB_SP||op_imm[ix+1]<4096||op_imm[ix+1] as uint!=st.eax:
+      return (false,"stack probe and frame size differ",text_off+pc)
     else:
      if (((st.rem as int)+st.sp)&15)!=0: return (false,"misaligned RSP at call site",text_off+pc)
      if is_pe&&!shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)
@@ -412,5 +414,10 @@ verify_pe(data str) McVerifyRes uses alloc mem:
  if !iv.ok: return iv
  entry_rva=read_u32(p,opt+16)
  if entry_rva<l.text_rva||entry_rva-l.text_rva>=l.text_sz: return _fail("PE32+ entry point outside .text",opt+16)
- _verify_x64_text(data,l.text_off,l.text_sz,l.text_rva,entry_rva-l.text_rva,true,
+ entry=entry_rva-l.text_rva
+ mc=_verify_x64_text(data,l.text_off,l.text_sz,l.text_rva,entry,true,
   l.iat_rva,l.iat_sz,verify_elf_dyn.Plt{},l.iat_off)
+ if !mc.ok: return mc
+ u=verify_pe_unwind.check(data,opt,entry,&l)
+ if !u.ok: return u
+ mc

@@ -348,13 +348,13 @@ _finish_epilog(g *XGen):
  g.ret_jmps.clear()
  if g.n_xsaved > 0: x64_fp.spill_pinned(g,true)
  if g.n_saved == 0 { g.a.leave_(); g.a.ret_(); return }
- g.a.restore_pos = g.a.pos(); g.a.lea(RSP, RBP, 0 - ((g.n_saved * 8) as int))
+ g.a.restore_pos=if g.is_win: 0 else: g.a.pos();g.a.lea(RSP,RBP,0 - ((g.n_saved * 8) as int))
  i = g.n_saved; while i > 0 { i--; g.a.pop(g.saved_regs[i]) }
  g.a.pop(RBP); g.a.ret_()
 
 _begin_frame(g *XGen) uint:
  g.a.push(RBP); g.a.mov_rr(RBP, RSP); for i..g.n_saved: g.a.push(g.saved_regs[i])
- p = g.a.pos(); nres = if g.is_win: 10 else: 7
+ p=g.a.pos();nres=if g.is_win: x64_win_stack.PROBE_SIZE else: 7
  if !g.is_win&&!g.is_raw&&g.tmax>=linux_abi.STACK_STEP&&g.tmax < 2 * linux_abi.STACK_STEP: nres=PROBE_MAX
  for _i..nres: g.a.nop()
  // Frame walking needs the original RBP even for large local offsets.
@@ -366,7 +366,7 @@ _patch_frame(g *XGen, p uint):
  if g.tmax > _MAX_FRAME - sh { set_err(g, "x86_64 stack frame too large"); return }
  tot = pool.align_u(g.tmax + sh, 16); sub = if tot > save_sz: tot - save_sz else: 0; nres = g.a.fn_nres
  if sub==0 {g.a.nop_pad_at(p,nres,&g.optimizer);return}
- if g.is_win && sub >= 4096 { g.need_chkstk = true; g.a.code[p] = 0xb8; g.a.put32_at(p + 1, sub); g.a.code[p + 5] = 0xe8; g.a.add_fix(FX_CHKSTK, p + 6, 0) }
+ if g.is_win&&sub>=4096 {g.need_chkstk=true;x64_win_stack.patch_probe(&g.a,p,sub)}
  elif !g.is_win && !g.is_raw && sub >= linux_abi.STACK_STEP:
   // Late temporaries can grow the frame beyond the inline probes. Use a local stub in that case.
   if nres==PROBE_MAX&&sub < 2 * linux_abi.STACK_STEP:

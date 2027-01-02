@@ -428,19 +428,16 @@ pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
   else: ck=0
  st.cmp_kind=ck;st.cmp_left=cmp_left;st.cmp_right=cmp_right;st.cmp_imm=cmp_imm
 
-/// Matches the emitted Win64 stack probe, proving its loop reaches the final RSP subtraction.
+// The leaf touches each page through R11, then returns with RSP unchanged.
+// Only this exact sequence can be called before allocating shadow space.
 pkg is_chkstk_fn(p const *byte,text_off,f,text_sz uint) bool:
- if f > text_sz||text_sz - f < 43: return false
- o=text_off+f
+ head="\x4c\x8d\x5c\x24\x08\x48\x3d\x00\x10\x00\x00\x0f\x86"
+ step="\x49\x81\xeb\x00\x10\x00\x00\x45\x0f\xb6\x13\x48\x2d\x00\x10\x00\x00\xeb\xe1"
+ tail="\x49\x29\xc3\x45\x0f\xb6\x13\xc3"
+ size=head.len+4+step.len+tail.len
+ if f>text_sz||text_sz-f<size: return false
+ start=text_off+f;branch=start+head.len
+ if read_i32(p,branch)!=step.len as int: return false
+ last=branch+4+step.len
  trust:
-  if p[o]!=0x41||p[o+1]!=0x5a: return false
-  if p[o+2]!=0x48||p[o+3]!=0x3d||p[o+4]!=0||p[o+5]!=0x10||p[o+6]!=0||p[o+7]!=0: return false
-  if p[o+8]!=0x0f||p[o+9]!=0x82||((read_i32(p,o+10)+14) as int)!=33: return false
-  if p[o+14]!=0x48||p[o+15]!=0x81||p[o+16]!=0xec||p[o+17]!=0||p[o+18]!=0x10||p[o+19]!=0||p[o+20]!=0: return false
-  if p[o+21]!=0x48||p[o+22]!=0x89||p[o+23]!=0x04||p[o+24]!=0x24: return false
-  if p[o+25]!=0x48||p[o+26]!=0x2d||p[o+27]!=0||p[o+28]!=0x10||p[o+29]!=0||p[o+30]!=0: return false
-  if p[o+31]!=0xeb||p[o+32]!=0xe1: return false
-  if p[o+33]!=0x48||p[o+34]!=0x29||p[o+35]!=0xc4: return false
-  if p[o+36]!=0x48||p[o+37]!=0x89||p[o+38]!=0x04||p[o+39]!=0x24: return false
-  if p[o+40]!=0x41||p[o+41]!=0xff||p[o+42]!=0xe2: return false
- true
+  p[start..branch] as str==head&&p[branch+4..last] as str==step&&p[last..last+tail.len] as str==tail

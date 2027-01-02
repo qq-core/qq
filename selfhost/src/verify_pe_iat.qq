@@ -21,7 +21,7 @@ _next(data str,start,end uint,dll bool) uint:
   i++
  i
 
-pkg struct Layout: text_off,text_sz,text_rva,iat_rva,iat_sz,iat_off uint
+pkg struct Layout: text_off,text_sz,text_rva,iat_rva,iat_sz,iat_off,pd,xd uint
 
 // The caller has bounded the optional header and section table. Direct images place
 // each payload at the next file and section alignment, with no raw data for .bss.
@@ -31,9 +31,9 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
  if read_u16(p,opt-2)!=0x0022: return _fail("invalid PE executable flags",opt-2)
  if opt_sz!=240||read_u32(p,opt+108)!=16: return _fail("invalid PE data directory count",opt+108)
  if read_u16(p,opt+68)!=3||read_u16(p,opt+70)!=0x0160: return _fail("invalid PE console image flags",opt+68)
- // Import, base relocation and import address directories only.
+ // Import, exception, base relocation and import address directories only.
  for i..16:
-  if i==1||i==5||i==12: continue
+  if i==1||i==3||i==5||i==12: continue
   at=opt+112+8*i
   if read_u64(p,at)!=0: return _fail("unexpected PE data directory",at)
  if read_u64(p,opt+24)!=pe.IMAGE_BASE: return _fail("invalid PE image base",opt+24)
@@ -43,7 +43,7 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
  if read_u32(p,opt+60)!=off: return _fail("invalid PE header size",opt+60)
  rva=pe.align32(off,pe.SECT_ALIGN) !_: return _fail("PE header mapping overflow",opt+60)
  last=0
- idata=0
+ idata=0;pd=0;xd=0
  init=0
  bss=0
  for i..nsect:
@@ -54,7 +54,9 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
    ".data\x00\x00\x00": (3,0xc0000040)
    ".idata\x00\x00": (4,0x40000040)
    ".bss\x00\x00\x00\x00": (5,0xc0000080)
-   ".reloc\x00\x00": (6,0x42000040)
+   ".pdata\x00\x00": (6,0x40000040)
+   ".xdata\x00\x00": (7,0x40000040)
+   ".reloc\x00\x00": (8,0x42000040)
    _: (0,0)
   if kind<=last||(i==0&&kind!=1): return _fail("invalid PE section order or name",sh)
   last=kind
@@ -75,7 +77,9 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
    else:
     init+=rsz
     if kind==4: idata=sh
-    if kind==6:
+    if kind==6: pd=sh
+    if kind==7: xd=sh
+    if kind==8:
      if vsz!=12||read_u32(p,opt+152)!=rva||read_u32(p,opt+156)!=vsz:
       return _fail("invalid PE base relocation directory",opt+152)
      if read_u32(p,off)!=rva||read_u32(p,off+4)!=vsz||read_u32(p,off+8)!=0:
@@ -83,9 +87,10 @@ pkg check(data str,opt,opt_sz,nsect uint,l *Layout) McVerifyRes:
    off+=rsz
   rva=pe.align32(rva+vsz,pe.SECT_ALIGN) !_: return _fail("PE section mapping overflow",sh+8)
  if nsect==0: return _fail("missing PE .text section",table)
- if last!=6: return _fail("missing PE .reloc section",table)
+ if last!=8: return _fail("missing PE .reloc section",table)
  if read_u32(p,opt+8)!=init||read_u32(p,opt+12)!=bss: return _fail("invalid PE data sizes",opt+8)
  if rva>0x80000000||read_u32(p,opt+56)!=rva||off!=data.len: return _fail("invalid PE image or file size",opt+56)
+ l.pd=pd;l.xd=xd
  _imports(data,opt,idata,l)
 
 _imports(data str,opt,sh uint,l *Layout) McVerifyRes:

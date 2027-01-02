@@ -25,9 +25,11 @@ link(a *Asm,ro *Buf,handler,dst uint,allocates bool) uint uses alloc:
 
 windows(a *Asm,ro *Buf,imps,ws *Vec<str>,writer uint,allocates bool) uint uses alloc:
  p=a.pos()
- // A trap can be entered by either a branch or a call.
+ // Branches and calls reach the same terminal handler with different frames.
+ // A null return address ends the walk after the last system call.
  a.and_i(RSP,-16)
- a.sub_i(RSP,48) // Win64 home area and the exit code saved across WSACleanup
+ a.u8(0x6a);a.u8(0)
+ a.sub_i(RSP,56)
  a.mov_ri64(RCX,0xfffffffffffffff4)
  x64_rt_win.k32(a,imps,"GetStdHandle")
  a.mov_rr(RCX,RAX)

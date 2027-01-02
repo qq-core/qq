@@ -1,0 +1,34 @@
+/// Win64 page probes leave the allocation in the caller's unwindable prologue.
+import x64_asm.*
+
+// mov eax,size / call probe / sub rsp,size
+pkg const PROBE_SIZE=17
+
+pkg patch_probe(a *Asm,p,size uint) uses alloc:
+ a.code[p]=0xb8
+ a.put32_at(p+1,size)
+ a.code[p+5]=0xe8
+ a.code[p+10]=0x48
+ a.code[p+11]=0x81
+ a.code[p+12]=0xec
+ a.put32_at(p+13,size)
+ a.add_fix(FX_CHKSTK,p+6,0)
+
+// R11 walks down from the caller's stack pointer. A byte read grows the
+// stack at each guard page, including the last partial page. The return
+// address stays at RSP, so an interrupted probe unwinds as a leaf.
+pkg emit_probe(a *Asm) uint:
+ p=a.pos()
+ a.lea(R11,RSP,8)
+ loop=a.pos()
+ a.cmp_i(RAX,4096)
+ done=a.jcc_rel32(CC_BE)
+ a.sub_i(R11,4096)
+ a.load(R10,R11,0,1)
+ a.sub_i(RAX,4096)
+ a.jmp_pos(loop)
+ a.patch_here(done)
+ a.sub(R11,RAX)
+ a.load(R10,R11,0,1)
+ a.ret_()
+ p

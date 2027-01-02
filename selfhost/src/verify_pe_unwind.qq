@@ -1,0 +1,103 @@
+/// Check exception ranges and decode Win64 unwind records independently of their encoding.
+import verify_mc_a64: McVerifyRes
+import verify_x64_decode: read_u16,read_u32,XK_PUSH,XK_SUB_SP,XK_XMM_STORE
+
+_fail(msg str,off uint) McVerifyRes: McVerifyRes{err=msg err_off=off}
+
+// Decode one complete UNWIND_INFO within the read-only .xdata section.
+// Validate offsets and stack effects against the final instruction stream.
+_record(x str,off uint,f const *pe_frames.Frames,r pe_frames.Range) uint:
+ if off+4>x.len||x[off]!=1||x[off+3]!=0: return 0
+ n=x[off+2] as uint
+ pc=x[off+1] as uint
+ at=off+4
+ end=at+n*2
+ if n==0||end>x.len||pc>r.end-r.start||x[at]!=pc: return 0
+ id=r.state
+ while at<end:
+  if id==0: return 0
+  op=f.ops[id]
+  step=x[at] as uint
+  if step>pc: return 0
+  if op.at>=r.start&&op.end<=r.end:
+   if r.start+step!=op.end: return 0
+  elif step!=0: return 0
+  pc=step
+  kind=x[at+1]&15
+  info=(x[at+1]>>4) as uint
+  at+=2
+  if kind==0:
+   if op.kind!=XK_PUSH||info!=op.reg||!(info in 3,5,6,7,12,13,14,15): return 0
+  elif kind==1||kind==2:
+   size=info*8+8
+   if kind==1:
+    if info==0:
+     if at+2>end: return 0
+     size=read_u16(x.ptr,at)*8
+     if size<=128: return 0
+     at+=2
+    else:
+     if info!=1||at+4>end: return 0
+     size=read_u32(x.ptr,at)
+     if size<0x80000: return 0
+     at+=4
+   if op.kind==XK_PUSH:
+    if size!=8||(op.reg in 3,5,6,7,12,13,14,15): return 0
+   elif op.kind!=XK_SUB_SP||op.value!=size: return 0
+  elif kind==8||kind==9:
+   if op.kind!=XK_XMM_STORE||info!=op.reg: return 0
+   pos=0
+   if kind==8:
+    if at+2>end: return 0
+    pos=read_u16(x.ptr,at)*16
+    at+=2
+   else:
+    if at+4>end: return 0
+    pos=read_u32(x.ptr,at)
+    if pos<0x100000||(pos&15)!=0: return 0
+    at+=4
+   if op.value+pos!=op.depth||op.depth!=f.ops[r.state].depth: return 0
+  else: return 0
+  id=op.parent
+ if id!=0: return 0
+ if (n&1)!=0:
+  if end+2>x.len||read_u16(x.ptr,end)!=0: return 0
+  end+=2
+ end
+
+// Section sizes and file ranges were checked by the PE layout pass.
+pkg check(data str,opt,entry uint,l const *verify_pe_iat.Layout) McVerifyRes uses alloc mem:
+ pd=l.pd;xd=l.xd;text_rva=l.text_rva
+ p=data.ptr
+ dir=read_u32(p,opt+136);size=read_u32(p,opt+140)
+ use frames=pe_frames.Frames{}
+ if !frames.collect(data[l.text_off..l.text_off+l.text_sz],entry): return _fail("invalid PE stack frame",l.text_off)
+ if pd==0||xd==0:
+  if pd!=0||xd!=0||dir!=0||size!=0||l.iat_sz!=0||frames.spans.len!=0:
+   return _fail("missing PE unwind data",opt+136)
+  return McVerifyRes{ok=true}
+ if dir!=read_u32(p,pd+12)||size!=read_u32(p,pd+8)||size%12!=0:
+  return _fail("invalid PE exception directory",opt+136)
+ xoff=read_u32(p,xd+20)
+ x=data[xoff..xoff+read_u32(p,xd+8)]
+ base=read_u32(p,xd+12)
+ at=read_u32(p,pd+20)
+ if frames.spans.len!=size/12:
+  return _fail("inconsistent PE runtime function count",at)
+ use starts=vec.zeros<byte>((x.len+3)/4)
+ last=text_rva;next=0
+ for r in frames.spans:
+  begin=read_u32(p,at);end=read_u32(p,at+4);info=read_u32(p,at+8)
+  if begin<last||end<=begin||begin!=text_rva+r.start||end!=text_rva+r.end:
+   return _fail("invalid PE runtime function range",at)
+  if info<base||info>=base+x.len||(info&3)!=0: return _fail("invalid PE unwind RVA",at+8)
+  offset=info-base
+  if offset>next||(offset<next&&starts[offset/4]==0): return _fail("invalid PE unwind record start",at+8)
+  stop=_record(x,offset,&frames,r)
+  if stop==0: return _fail("invalid PE unwind codes",xoff+offset)
+  if offset==next:
+   starts[offset/4]=1
+   next=stop
+  last=end;at+=12
+ if next!=x.len: return _fail("unused PE unwind data",xoff+next)
+ McVerifyRes{ok=true}

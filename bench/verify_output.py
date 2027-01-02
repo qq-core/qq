@@ -700,21 +700,25 @@ def check_rv64_trap_noreturn(qq, env, td, probe_exe):
     print("  PASS riscv64-linux  : noreturn trap thunk verified (release + debug)!")
 
 
-def pe64_text_image(code: bytes) -> bytes:
-    pe_off = 0x80
+def pe64_text_image(code: bytes, frames=()) -> bytes:
+    # Frame tuples give .text offsets and Win64 unwind slots in descending PC order.
+    pe_off = 0x40
     opt_off = pe_off + 24
     sh_off = opt_off + 240
     text_off = 0x200
     raw_size = (len(code) + 0x1ff) & ~0x1ff
-    reloc_rva = (0x1000 + len(code) + 0xfff) & ~0xfff
-    reloc_off = text_off + raw_size
+    data_rva = (0x1000 + len(code) + 0xfff) & ~0xfff
+    data_off = text_off + raw_size
+    nsect = 4 if frames else 2
+    reloc_rva = data_rva + (nsect - 2) * 0x1000
+    reloc_off = data_off + (nsect - 2) * 0x200
     image = bytearray(reloc_off + 0x200)
     image[:2] = b"MZ"
     struct.pack_into("<I", image, 0x3C, pe_off)
     image[pe_off:pe_off + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", image, pe_off + 4, 0x8664, 2, 0, 0, 0, 240, 0x0022)
+    struct.pack_into("<HHIIIHH", image, pe_off + 4, 0x8664, nsect, 0, 0, 0, 240, 0x0022)
     struct.pack_into("<H", image, opt_off, 0x20B)
-    struct.pack_into("<II", image, opt_off + 4, raw_size, 0x200)
+    struct.pack_into("<II", image, opt_off + 4, raw_size, (nsect - 1) * 0x200)
     struct.pack_into("<IIQII", image, opt_off + 16, 0x1000, 0x1000, 0x140000000, 0x1000, 0x200)
     struct.pack_into("<II", image, opt_off + 56, reloc_rva + 0x1000, text_off)
     struct.pack_into("<HH", image, opt_off + 68, 3, 0x0160)
@@ -723,6 +727,25 @@ def pe64_text_image(code: bytes) -> bytes:
     image[sh_off:sh_off + 8] = b".text\0\0\0"
     struct.pack_into("<IIII", image, sh_off + 8, len(code), 0x1000, raw_size, text_off)
     struct.pack_into("<I", image, sh_off + 36, 0x60000020)
+    if frames:
+        pdata = bytearray()
+        xdata = bytearray()
+        for start, end, slots in frames:
+            ops = bytes.fromhex(slots)
+            if not 0 <= start < end <= len(code) or not ops or len(ops) % 2:
+                raise ValueError("invalid PE fixture frame")
+            pdata += struct.pack("<III", 0x1000 + start, 0x1000 + end, data_rva + 0x1000 + len(xdata))
+            xdata += bytes([1, ops[0], len(ops) // 2, 0]) + ops
+            xdata += bytes(-len(xdata) % 4)
+        struct.pack_into("<II", image, opt_off + 136, data_rva, len(pdata))
+        for name, buf in ((b".pdata", pdata), (b".xdata", xdata)):
+            if len(buf) > 0x200:
+                raise ValueError("PE fixture section exceeds one file block")
+            sh_off += 40
+            struct.pack_into("<8sIIII12xI", image, sh_off, name, len(buf), data_rva, 0x200, data_off, 0x40000040)
+            image[data_off:data_off + len(buf)] = buf
+            data_off += 0x200
+            data_rva += 0x1000
     struct.pack_into("<8sIIII12xI", image, sh_off + 40, b".reloc", 12, reloc_rva, 0x200, reloc_off, 0x42000040)
     struct.pack_into("<III", image, reloc_off, reloc_rva, 12, 0)
     image[text_off:text_off + len(code)] = code
@@ -731,9 +754,9 @@ def pe64_text_image(code: bytes) -> bytes:
 
 def chkstk_code(helper: bytes, prefix: bytes | None = None, suffix: bytes | None = None) -> bytes:
     if prefix is None:
-        prefix = bytes.fromhex("48 83 ec 28 b8 08 00 00 00 85 c0 e8")
+        prefix = bytes.fromhex("b8 00 10 00 00 e8")
     if suffix is None:
-        suffix = bytes.fromhex("48 83 c4 30 c3")
+        suffix = bytes.fromhex("48 81 ec 00 10 00 00 48 81 c4 00 10 00 00 c3")
     return prefix + struct.pack("<i", len(suffix)) + suffix + helper
 
 
@@ -741,8 +764,13 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     def elf(name, code, err=None):
         run_probe(probe_exe, "x86_64-linux", elf64_test_image(code, 62), td, name, err)
 
-    def pe(name, code, err=None):
-        run_probe(probe_exe, "x86_64-windows", pe64_text_image(code), td, name, err)
+    def pe(name, code, err=None, *, frames=()):
+        run_probe(probe_exe, "x86_64-windows", pe64_text_image(code, frames), td, name, err)
+
+    def both(name, code, err=None, *, slots="", tail=0):
+        elf(name, code, err)
+        frames = ((0, len(code) - tail, slots),) if slots else ()
+        pe(name, code, err, frames=frames)
 
     def store_word(address):
         return bytes([0x48, 0xC7, *address]) + struct.pack("<i", 1)
@@ -761,29 +789,28 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
 
     set_index = bytes([0xB9]) + struct.pack("<I", 1)
     scaled = (0x44, 0xCC)
-    for check in (elf, pe):
-        for name, change in (("sub", reserve_word), ("push", bytes([0x52]))):
-            check(f"rsp_copy_after_{name}", reserve_word + guard + change + copy_rsp + store,
-                  "untracked indexed stack write")
-        for value, error in ((8, None), (7, "below RSP")):
-            index = bytes([0xb8, value, 0, 0, 0])
-            check(f"current_rsp_floor_{value}", reserve_word + reserve_word + index + store, error)
+    for name, change in (("sub", reserve_word), ("push", bytes([0x52]))):
+        both(f"rsp_copy_after_{name}", reserve_word + guard + change + copy_rsp + store,
+              "untracked indexed stack write")
+    for value, error in ((8, None), (7, "below RSP")):
+        index = bytes([0xb8, value, 0, 0, 0])
+        both(f"current_rsp_floor_{value}", reserve_word + reserve_word + index + store, error, slots="08 02 04 02")
 
-        # A scaled index can bring a negative displacement back into the local word.
-        for name, access, error in (
-            ("local_word", store_word((0x04, 0x24)), None),
-            ("below_frame", store_word((0x44, 0x24, -1 & 255)), "below RSP"),
-            ("caller_word", store_word((0x44, 0x24, 16)), "caller frame"),
-            ("caller_via_copy", copy_rsp + store_word((0x40, 16)), "caller frame"),
-            ("scaled_local", set_index + store_word((*scaled, -8 & 255)), None),
-            ("scaled_below", set_index + store_word((*scaled, -9 & 255)), "below RSP"),
-            ("scaled_caller", set_index + store_word((*scaled, 8)), "caller frame"),
-        ):
-            check(name, reserve_word + access + release_word_ret, error)
+    # A scaled index can bring a negative displacement back into the local word.
+    for name, access, error in (
+        ("local_word", store_word((0x04, 0x24)), None),
+        ("below_frame", store_word((0x44, 0x24, -1 & 255)), "below RSP"),
+        ("caller_word", store_word((0x44, 0x24, 16)), "caller frame"),
+        ("caller_via_copy", copy_rsp + store_word((0x40, 16)), "caller frame"),
+        ("scaled_local", set_index + store_word((*scaled, -8 & 255)), None),
+        ("scaled_below", set_index + store_word((*scaled, -9 & 255)), "below RSP"),
+        ("scaled_caller", set_index + store_word((*scaled, 8)), "caller frame"),
+    ):
+        both(name, reserve_word + access + release_word_ret, error, slots="04 02")
 
-        bp_frame = push_rbp + set_rbp + reserve_pair
-        check("rbp_local", bp_frame + store_word((0x45, -16 & 255)) + leave_ret)
-        check("rbp_caller", bp_frame + store_word((0x45, 16)) + leave_ret, "caller frame")
+    bp_frame = push_rbp + set_rbp + reserve_pair
+    both("rbp_local", bp_frame + store_word((0x45, -16 & 255)) + leave_ret, slots="08 12 01 50", tail=1)
+    both("rbp_caller", bp_frame + store_word((0x45, 16)) + leave_ret, "caller frame")
 
     # The taken edge reaches the final stack adjustment. Its fallthrough has no successor.
     # The same suffix is harmless behind a return or a closed loop.
@@ -1013,13 +1040,22 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
         return (bytes.fromhex("48 83 ec") + bytes([size]) + bytes.fromhex(code + f" 88 04 {index} 48 83 c4")
                 + bytes([size, 0xc3]))
 
+    # Keep the last byte at the frame boundary when rounding up to a Win64 slot.
+    def pe_index(name, body, size, index="04"):
+        pad = -size % 8
+        frame = size + pad
+        store = bytes.fromhex(f"88 44 {index}") + bytes([pad])
+        code = bytes.fromhex("48 83 ec") + bytes([frame]) + body + store + bytes.fromhex("48 83 c4") + bytes([frame, 0xc3])
+        alloc = (frame // 8 - 1) * 16 + 2
+        pe(name, code, frames=((0, len(code), f"04 {alloc:02x}"),))
+
     # The zero case selects the fallback, never the undefined scan destination.
     ctz = "48 0f bc c8 b8 40 00 00 00 48 0f 45 c1"
     clz = "49 0f bd ca b8 7f 00 00 00 48 0f 45 c1 48 83 f0 3f"
     pop = "31 c9 48 85 c0 74 0d 48 8d 50 ff 48 21 d0 48 83 c1 01 eb ee"
     for name, code, index in (("ctz", ctz, "04"), ("clz", clz, "04"), ("popcnt", pop, "0c")):
         elf("bit_count_" + name, reg_index(code, 65, index))
-        pe("bit_count_" + name, reg_index(code, 65, index))
+        pe_index("bit_count_" + name, bytes.fromhex(code), 65, index)
         elf("bit_count_limit_" + name, reg_index(code, 64, index), overlap)
     long_pop = pop.replace("74 0d", "0f 84 10 00 00 00").replace("eb ee", "e9 e7 ff ff ff")
     elf("bit_count_long_backedge", reg_index(long_pop, 65, "0c"))
@@ -1123,7 +1159,9 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
 
     for stride, scale in ((12, "48 6b c8 0c"), (16, "48 89 c1 48 c1 e1 04")):
         elf(f"scaled_spill_{stride}", scaled_index(stride, scale))
-        pe(f"scaled_spill_{stride}", scaled_index(stride, scale))
+        code = scaled_index(stride, scale)
+        slots = "05 62 01 30" if stride == 12 else "05 82 01 30"
+        pe(f"scaled_spill_{stride}", code, frames=((0, len(code), slots),))
         elf(f"scaled_spill_over_{stride}", scaled_index(stride, scale, 1),
             "write overlaps saved register slot")
     elf("scaled_spill_imm32", scaled_index(12, "48 69 c8 0c 00 00 00"))
@@ -1155,7 +1193,7 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
         last = 126 // d
         elf(f"quotient_{d}", quotient_index(last + 1, body))
         elf(f"quotient_{d}_over", quotient_index(last, body), overlap)
-    pe("quotient_7", quotient_index(19, seventh))
+    pe_index("quotient_7", bytes.fromhex("83 e0 7e") + seventh, 19, "14")
     subtract = bytes.fromhex("48 83 ea 12")
     elf("quotient_exact_floor", quotient_index(1, seventh + subtract, "b8 7e 00 00 00"))
     elf("quotient_no_floor", quotient_index(1, seventh + subtract), unknown)
@@ -1173,20 +1211,20 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
 
     # Each frame fits exactly one byte for each possible unsigned remainder.
     # Exercise the LEA, shift/add, shift/sub and IMUL forms of q*d.
-    def rem_index(d, shift, product, pre=False, add=False):
+    def rem_index(d, shift, product, pre=False, add=False, win=False):
         frame_size = struct.pack("<I", d)
-        code = bytes.fromhex("48 81 ec") + frame_size + bytes.fromhex("48 89 c1")
-        code += quotient(d, shift, pre, add)
-        code += bytes.fromhex(product + " 48 89 c8 4c 29 d0 88 04 04 48 81 c4") + frame_size + b"\xc3"
+        body = bytes.fromhex("48 89 c1") + quotient(d, shift, pre, add) + bytes.fromhex(product + " 48 89 c8 4c 29 d0")
+        code = bytes.fromhex("48 81 ec") + frame_size + body + bytes.fromhex("88 04 04 48 81 c4") + frame_size + b"\xc3"
         elf(f"remainder_{d}", code)
+        if win:
+            pe_index(f"remainder_{d}", body, d)
         return code
 
     rem_index(3, 1, "4c 8d 14 52")
     mod7 = rem_index(7, 2, "49 89 d2 49 c1 e2 03 49 29 d2", add=True)
     rem_index(10, 3, "4c 6b d2 0a")
     mod1000 = rem_index(1000, 8, "4c 69 d2 e8 03 00 00", pre=True)
-    mod17 = rem_index(17, 4, "49 89 d2 49 c1 e2 04 49 01 d2")
-    pe("remainder_17", mod17)
+    mod17 = rem_index(17, 4, "49 89 d2 49 c1 e2 04 49 01 d2", win=True)
     for name, code in (
         ("factor", mod17.replace(b"\x49\xbb\xf1", b"\x49\xbb\xf2")),
         ("correction", mod7.replace(b"\x49\x89\xca", b"\x49\x89\xda")),
@@ -1367,7 +1405,9 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
         "55 48 89 e5 48 83 ec 48 49 83 ff 08 73 05 4a 89 44 fd b8 c9 c3"
     )
     elf("tail_jmp_bounded_indexed_stack_write", tail_jmp_bounded)
-    pe("tail_jmp_bounded_indexed_stack_write", bytes.fromhex("48 83 ec 28") + tail_jmp_bounded)
+    tail_code = bytes.fromhex("48 83 ec 28") + tail_jmp_bounded
+    pe("tail_jmp_bounded_indexed_stack_write", tail_code,
+       frames=((0, 11, "04 42"), (16, len(tail_code) - 1, "08 82 01 50")))
     tail_jmp_unbounded = bytes.fromhex(
         "e8 02 00 00 00 0f 0b e9 00 00 00 00 "
         "55 48 89 e5 48 83 ec 48 4a 89 44 fd b8 c9 c3"
@@ -1383,9 +1423,9 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     pe("volatile_push_overlaps_home_space", overlap_home, "shadow space")
 
     valid_chkstk = bytes.fromhex(
-        "41 5a 48 3d 00 10 00 00 0f 82 13 00 00 00 "
-        "48 81 ec 00 10 00 00 48 89 04 24 48 2d 00 10 00 00 "
-        "eb e1 48 29 c4 48 89 04 24 41 ff e2"
+        "4c 8d 5c 24 08 48 3d 00 10 00 00 0f 86 13 00 00 00 "
+        "49 81 eb 00 10 00 00 45 0f b6 13 48 2d 00 10 00 00 "
+        "eb e1 49 29 c3 45 0f b6 13 c3"
     )
     stale_prefix = bytes.fromhex("48 83 ec 28 b8 00 10 00 00 45 31 c0 41 90 e8")
     stale_eax = chkstk_code(valid_chkstk, stale_prefix, bytes.fromhex("48 83 c4 28 c3"))
@@ -1397,8 +1437,15 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     pe("chkstk_without_rsp_allocation", fake_chkstk, "misaligned RSP at call site")
 
     unchecked_chkstk = bytes.fromhex("41 5a 75 03 48 29 c4 41 ff e2")
-    pe("chkstk_branch_skips_allocation", chkstk_code(unchecked_chkstk), "unbalanced RSP at ret")
-    pe("chkstk_helper_stack_effect", chkstk_code(valid_chkstk))
+    unchecked_call = chkstk_code(unchecked_chkstk, bytes.fromhex("48 83 ec 28 b8 08 00 00 00 e8"),
+                                  bytes.fromhex("48 83 c4 30 c3"))
+    pe("chkstk_branch_skips_allocation", unchecked_call, "unbalanced RSP at ret")
+    pe("chkstk_leaf_and_caller_allocation", chkstk_code(valid_chkstk), frames=((10, 25, "07 01 00 02"),))
+    mismatched_call = chkstk_code(valid_chkstk, bytes.fromhex("b8 00 20 00 00 e8"))
+    pe("chkstk_wrong_size", mismatched_call, "stack probe and frame size differ")
+    pe("chkstk_missing_sub", chkstk_code(valid_chkstk, suffix=b"\xc3"), "stack probe and frame size differ")
+    skipped = valid_chkstk.replace(bytes.fromhex("eb e1"), bytes.fromhex("eb 00"))
+    pe("chkstk_missing_loop", chkstk_code(skipped), "misaligned RSP at call site")
 
     elf("lock_nop", b"\xf0\x90\xc3", "illegal or truncated")
     valid_lock = bytes.fromhex("f0 48 0f b1 0b c3")
@@ -1411,18 +1458,22 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
         pe(f"unsaved_xmm_{name}", bytes.fromhex(op + " c3"), "clobbered unsaved XMM")
     pe("volatile_xmm5_from_xmm6", bytes.fromhex("f3 0f 6f ee c3"))
     elf("sysv_volatile_xmm6", bytes.fromhex("f3 0f 6f f0 c3"))
-    pe("saved_xmm6_write_restore", bytes.fromhex(
+    def xmm6_frame(name, code):
+        restore_end = len(code) - 5
+        pe(name, code, frames=((0, restore_end, "09 68 00 00 04 42"), (restore_end, len(code), "00 42")))
+
+    xmm6_frame("saved_xmm6_write_restore", bytes.fromhex(
         "48 83 ec 28 f3 0f 7f 34 24 f3 0f 6f f0 f3 0f 6f 34 24 48 83 c4 28 c3"
     ))
     saved_xmm6 = bytes.fromhex(
         "48 83 ec 28 f3 0f 7f 34 24 f3 0f 6f 34 24 48 83 c4 28 c3"
     )
-    pe("saved_xmm6_restore", saved_xmm6)
+    xmm6_frame("saved_xmm6_restore", saved_xmm6)
     saved_xmm6_partial_repeat = bytes.fromhex(
         "48 83 ec 28 f3 0f 7f 34 24 f3 0f 11 34 24 f3 0f 6f 34 24 "
         "48 83 c4 28 c3"
     )
-    pe("saved_xmm6_partial_repeat", saved_xmm6_partial_repeat)
+    xmm6_frame("saved_xmm6_partial_repeat", saved_xmm6_partial_repeat)
     overwritten_xmm6 = bytes.fromhex(
         "48 83 ec 28 f3 0f 7f 34 24 48 c7 04 24 01 00 00 00 "
         "f3 0f 6f 34 24 48 83 c4 28 c3"
@@ -1632,6 +1683,14 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, b"\x48\x89\xc4\xc3\x90"), td, "untracked_mov_rsp", "untracked rsp")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, b"\x5c\xc3\x90\x90\x90"), td, "untracked_pop_rsp", "untracked pop rsp")
 
+    # Replacing a complete function with a leaf also changes its unwind ranges.
+    def leaf(code: bytes):
+        return pe64_text_image(code) if is_pe else patch_bytes(fn_pos, code)
+
+    if is_pe:
+        run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 72 f0 01 c3")),
+                  td, "stale_unwind_after_leaf", "runtime function count")
+
     # 0F 71/72/73 accept unprefixed MMX and 66-prefixed SSE forms.
     # Only the documented subops are valid, and memory operands are rejected.
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 71 c8 01 c3 90")),
@@ -1644,21 +1703,21 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "missing_f2_crc32", "illegal")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 08 c0 01 c3")),
               td, "missing_66_0f3a", "illegal")
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 72 f0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 72 f0 01 c3")),
               td, "valid_0f72_sse", None)
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 71 d0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("0f 71 d0 01 c3")),
               td, "valid_0f71_mmx", None)
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 0f c0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("0f 3a 0f c0 01 c3")),
               td, "valid_palignr_mmx", None)
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("f3 0f 3a 0a c0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("f3 0f 3a 0a c0 01 c3")),
               td, "valid_roundss", None)
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("f2 0f 3a 0b c0 01 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("f2 0f 3a 0b c0 01 c3")),
               td, "valid_roundsd", None)
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 0a c0 01 c3")),
               td, "missing_f3_roundss", "illegal")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f 3a 0b c0 01 c3")),
               td, "missing_f2_roundsd", "illegal")
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 3a 08 c0 04 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("66 0f 3a 08 c0 04 c3")),
               td, "valid_roundps_sae", None)
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("66 0f 3a 08 c0 08 c3")),
               td, "reserved_roundps_imm", "illegal")
@@ -1670,7 +1729,7 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "reserved_nop_modrm", "illegal")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f ba c0 01 c3")),
               td, "reserved_bt_imm_modrm", "illegal")
-    run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f ae f0 c3")),
+    run_probe(probe_exe, tgt, leaf(bytes.fromhex("0f ae f0 c3")),
               td, "valid_mfence", None)
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, bytes.fromhex("0f ae c0 c3")),
               td, "reserved_0fae_register", "illegal")

@@ -23,7 +23,7 @@ _SCN_BSS=0xc0000080
 
 struct PeLayout:
  text_rva,ro_rva,data_rva,idata_rva,iat_rva,text_off,ro_off,data_off,idata_off uint
- bss_rva,reloc_off uint
+ bss_rva,tail_off uint
 
 _u32(v uint) uint !overflow:
  v <=_U32_MAX else overflow
@@ -41,15 +41,18 @@ pkg align32(v,a uint) uint !overflow:
 _sections(has_data,has_idata bool) uint:
  4+(if has_data: 1 else: 0)+(if has_idata: 1 else: 0)
 
-struct Tail: bss_vsz,reloc_rva,image_size,file_size uint
+struct Tail:
+ bss_vsz,pdata_rva,xdata_rva,reloc_rva,image_size,file_size uint
 
-_tail(bss_rva,bss_len,reloc_off uint) Tail !overflow:
+_tail(bss_rva,bss_len,reloc_off uint,pdata_sz uint=0,xdata_sz uint=0) Tail !overflow:
  vsz=align32(if bss_len<16: 16 else: bss_len,16)?
- rva=align32(add32(bss_rva,vsz)?,SECT_ALIGN)?
+ pd=align32(add32(bss_rva,vsz)?,SECT_ALIGN)?
+ xd=align32(add32(pd,pdata_sz)?,SECT_ALIGN)?
+ rva=align32(add32(xd,xdata_sz)?,SECT_ALIGN)?
  end=align32(add32(rva,_RELOC_SZ)?,SECT_ALIGN)?
  // PE32+ limits the mapped image to 2 GiB, including the final alignment.
  end<=0x80000000 else overflow
- Tail{bss_vsz=vsz reloc_rva=rva image_size=end file_size=add32(reloc_off,FILE_ALIGN)?}
+ Tail{bss_vsz=vsz pdata_rva=pd xdata_rva=xd reloc_rva=rva image_size=end file_size=add32(reloc_off,FILE_ALIGN)?}
 
 compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !overflow:
  has_data=data_len > 0
@@ -91,7 +94,7 @@ compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !
   text_rva=text_rva ro_rva=ro_rva data_rva=data_rva
   idata_rva=idata_rva iat_rva=iat_rva
   text_off=text_off ro_off=ro_off data_off=data_off idata_off=idata_off
-  bss_rva=bss_rva reloc_off=prev_off
+  bss_rva=bss_rva tail_off=prev_off
  }
 
 _pad_off(b *Buf,off uint):
@@ -107,7 +110,12 @@ _put_sect(b *Buf,nm str,vsz,rva,rsz,roff,ch uint):
 emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan) Buf !overflow uses alloc mem:
  has_data=data.len > 0
  has_idata=im.tot > 0
- nsect=_sections(has_data,has_idata)
+ use table=pe_unwind.Table{}
+ table.build(text,l.text_rva,entry_off) else overflow
+ unwind=table.pdata.len!=0
+ nsect=_sections(has_data,has_idata)+(if unwind: 2 else: 0)
+ hsz=align32(_DOS_SZ+24+_OPT_SZ+40*nsect,FILE_ALIGN)?
+ delta=hsz-l.text_off
  text_vsz=_u32(if text.len==0: 1 else: text.len)?
  text_rsz=align32(text_vsz,FILE_ALIGN)?
  ro_vsz=_u32(if ro.len==0: 1 else: ro.len)?
@@ -115,9 +123,15 @@ emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan
  data_rsz=if has_data: align32(_u32(data.len)?,FILE_ALIGN)? else: 0
  idata_vsz=im.tot
  idata_rsz=if has_idata: align32(idata_vsz,FILE_ALIGN)? else: 0
- tail=_tail(l.bss_rva,bss_len,l.reloc_off)?
+ pd_size=align32(table.pdata.len,FILE_ALIGN)?
+ xd_size=align32(table.xdata.len,FILE_ALIGN)?
+ pd_off=add32(l.tail_off,delta)?
+ xd_off=add32(pd_off,pd_size)?
+ reloc_off=add32(xd_off,xd_size)?
+ tail=_tail(l.bss_rva,bss_len,reloc_off,table.pdata.len,table.xdata.len)?
+ table.rebase(tail.xdata_rva)
  entry_rva=add32(l.text_rva,entry_off)?
- init_sz=add32(add32(ro_rsz,data_rsz)?,add32(idata_rsz,FILE_ALIGN)?)?
+ init_sz=tail.file_size-hsz-text_rsz
  idata=im.emit(l.idata_rva)
 
  b=str.buf_with_cap(tail.file_size)
@@ -136,30 +150,37 @@ emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan
  put32(&b,entry_rva);put32(&b,l.text_rva)
  put64(&b,IMAGE_BASE);put32(&b,SECT_ALIGN);put32(&b,FILE_ALIGN)
  put16(&b,6);put16(&b,0);put16(&b,0);put16(&b,0);put16(&b,6);put16(&b,0)
- put32(&b,0);put32(&b,tail.image_size);put32(&b,l.text_off);put32(&b,0)
+ put32(&b,0);put32(&b,tail.image_size);put32(&b,hsz);put32(&b,0)
  put16(&b,_SUBSYS_CUI);put16(&b,_DLL_FLAGS)
  put64(&b,0x100000);put64(&b,0x4000);put64(&b,0x100000);put64(&b,0x1000)
  put32(&b,0);put32(&b,16)
  for idx..16:
   if has_idata&&idx==1 {put32(&b,l.idata_rva);put32(&b,im.dir_sz)}
+  elif unwind&&idx==3 {put32(&b,tail.pdata_rva);put32(&b,table.pdata.len)}
   elif idx==5 {put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ)}
   elif has_idata&&idx==12 {put32(&b,l.iat_rva);put32(&b,im.iat_sz)}
   else {put32(&b,0);put32(&b,0)}
  // Section headers
- _put_sect(&b,".text",text_vsz,l.text_rva,text_rsz,l.text_off,_SCN_TEXT)
- _put_sect(&b,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off,_SCN_RDATA)
- if has_data: _put_sect(&b,".data",data.len,l.data_rva,data_rsz,l.data_off,_SCN_DATA)
- if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off,_SCN_RDATA)
+ _put_sect(&b,".text",text_vsz,l.text_rva,text_rsz,l.text_off+delta,_SCN_TEXT)
+ _put_sect(&b,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off+delta,_SCN_RDATA)
+ if has_data: _put_sect(&b,".data",data.len,l.data_rva,data_rsz,l.data_off+delta,_SCN_DATA)
+ if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off+delta,_SCN_RDATA)
  _put_sect(&b,".bss",tail.bss_vsz,l.bss_rva,0,0,_SCN_BSS)
- _put_sect(&b,".reloc",_RELOC_SZ,tail.reloc_rva,FILE_ALIGN,l.reloc_off,_SCN_RELOC)
+ if unwind:
+  _put_sect(&b,".pdata",table.pdata.len,tail.pdata_rva,pd_size,pd_off,_SCN_RDATA)
+  _put_sect(&b,".xdata",table.xdata.len,tail.xdata_rva,xd_size,xd_off,_SCN_RDATA)
+ _put_sect(&b,".reloc",_RELOC_SZ,tail.reloc_rva,FILE_ALIGN,reloc_off,_SCN_RELOC)
  // Payloads
- _pad_off(&b,l.text_off);if text.len > 0: b.push(text)
- _pad_off(&b,l.ro_off);if ro.len > 0: b.push(ro)
- if has_data {_pad_off(&b,l.data_off);b.push(data)}
- if has_idata {_pad_off(&b,l.idata_off);b.push(idata.as_str())}
+ _pad_off(&b,l.text_off+delta);if text.len > 0: b.push(text)
+ _pad_off(&b,l.ro_off+delta);if ro.len > 0: b.push(ro)
+ if has_data {_pad_off(&b,l.data_off+delta);b.push(data)}
+ if has_idata {_pad_off(&b,l.idata_off+delta);b.push(idata.as_str())}
+ if unwind:
+  _pad_off(&b,pd_off);b.push(table.pdata.as_str())
+  _pad_off(&b,xd_off);b.push(table.xdata.as_str())
  // The image has no absolute pointers. Two IMAGE_REL_BASED_ABSOLUTE padding
  // entries describe a relocatable image without requesting any pointer writes.
- _pad_off(&b,l.reloc_off)
+ _pad_off(&b,reloc_off)
  put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ);put32(&b,0)
  _pad_off(&b,tail.file_size)
  idata.close()

@@ -78,7 +78,7 @@ test "PE section permissions match code and data roles":
  assert(_reject(&b,text+40+36,0xc0000040))
  assert(_reject(&b,text+120+36,0x40000080))
 
-test "PE directories describe only imports and base relocations":
+test "PE leaf images have no exception directory or unrelated directories":
  use b=_image()
  opt=_opt(&b)
  for i..16:

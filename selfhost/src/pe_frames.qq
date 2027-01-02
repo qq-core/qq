@@ -1,0 +1,249 @@
+/// Recover stack actions from the final Win64 instructions after folding and shortening.
+import verify_x64_decode.*
+
+pkg struct Action:
+ parent,at,end,depth,value,reg,kind uint
+
+pkg struct Range: start,end,state uint
+
+pkg struct Frames:
+ ops Vec<Action>
+ spans Vec<Range>
+
+pkg Frames.close() uses alloc:
+ ops.close()
+ spans.close()
+
+// Instructions between events have the same stack layout.
+struct Event:
+ at,state word
+ arg,bp i32
+ len,kind,reg,base byte
+
+_NONE=0xffffffff
+_TRAP=32
+
+_find(events const []Event,pc uint) uint:
+ lo=0;hi=events.len
+ while lo<hi:
+  mid=(lo+hi)/2
+  if events[mid].at<pc: lo=mid+1
+  else: hi=mid
+ lo
+
+// A terminal trap aligns the stack and pushes a null return address.
+_reset(text str,pc int) bool:
+ pc>=0&&pc as uint+6<=text.len&&text[pc as uint..pc as uint+6]=="\x48\x83\xe4\xf0\x6a\x00"
+
+_decode(text str,events *Vec<Event>,roots *Vec<word>) bool uses alloc mem:
+ pc=0
+ alias=false;disp=0 as int
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len,true)
+  if !d.ok||d.len==0||d.kind==XK_SUB_SP_REG: return false
+  kind=d.kind
+  arg=d.imm
+  end=pc+d.len
+  if kind==XK_CALL||kind==XK_LEA_RIP:
+   dest=(end as int)+arg
+   if dest>=0&&dest as uint<text.len: roots.push(dest as word)
+  base=d.mem_base
+  // A vector spill can address consecutive MOVUPS slots through LEA R11,[RBP+disp].
+  vector=(kind==XK_XMM_STORE||kind==XK_XMM_LOAD)&&d.mem_width==16&&!d.mem_indexed
+  if vector&&base==11&&alias:
+   base=5;arg+=disp
+   if arg< -2147483648||arg>2147483647: return false
+  else:
+   alias=d.alias_kind==2&&d.alias_dst==11&&d.alias_src==5&&d.val_kind==XV_LEA64
+   disp=d.imm
+  if kind==XK_AND_SP:
+   if !_reset(text,pc as int): return false
+   // Shared stubs end the incoming walks. Seed the handler after the reset.
+   roots.push(pc as word)
+   end+=2
+  if kind==XK_JMP&&_reset(text,(end as int)+arg): kind=_TRAP
+  if ((kind in XK_RET,XK_UD2,XK_JMP,XK_JCC,XK_JMP_IND,XK_SUB_BP,_TRAP)||
+   (kind>=XK_PUSH&&kind<=XK_ADD_BP)||(vector&&d.reg>=6&&(base in 4,5))):
+   events.push(Event{at=pc as word len=(end-pc) as byte kind=kind as byte arg=arg as i32
+    reg=d.reg as byte base=base as byte state=_NONE as word})
+  pc=end
+ true
+
+// Each saved register has at most one live caller value. Removing it may
+// require copying the newer saves, since another branch can still use them.
+Frames._xmm(id,reg,slot uint,restore bool) uint uses alloc:
+ if ops[id].kind!=XK_XMM_STORE: return if restore: id else: _NONE
+ a=ops[id]
+ if a.reg==reg:
+  if restore&&a.value==slot: return a.parent
+  return id
+ parent=_xmm(a.parent,reg,slot,restore)
+ if parent==_NONE: return _NONE
+ if parent==a.parent: return id
+ a.parent=parent
+ ops.push(a)
+ ops.len-1
+
+Frames._stack(id uint) uint:
+ while ops[id].kind==XK_XMM_STORE: id=ops[id].parent
+ id
+
+// Win64 resolves all vector saves relative to RSP at the interrupted instruction.
+// A new stack depth starts a separate range with the saves before its allocations.
+// Only the live saves are copied. Their slots stay relative to the caller.
+Frames._resize(id,base uint) uint uses alloc:
+ a=ops[id]
+ if a.kind!=XK_XMM_STORE: return base
+ parent=_resize(a.parent,base)
+ if a.value>ops[base].depth: return parent
+ a.parent=parent
+ a.depth=ops[base].depth
+ ops.push(a)
+ ops.len-1
+
+Frames._advance(e Event) (uint,int) uses alloc:
+ id=e.state as uint
+ k=e.kind as uint
+ a=ops[id]
+ bp=e.bp as int
+ d=e.arg as int
+ if k==XK_AND_SP: return (0,0)
+ if k==XK_POP:
+  if a.kind!=XK_PUSH: return (_NONE,0)
+  if e.reg==5: bp=0
+  return (a.parent,bp)
+ if k in XK_SP_BP,XK_LEA_SP,XK_LEAVE:
+  pos=id
+  while pos!=0&&ops[pos].kind!=XK_PUSH: pos=ops[pos].parent
+  if bp-d!=ops[pos].depth as int: return (_NONE,0)
+  // LEAVE also pops the saved RBP. Earlier nonvolatile saves remain live.
+  if k==XK_LEAVE:
+   if pos==0||ops[pos].reg!=5: return (_NONE,0)
+   return (ops[pos].parent,0)
+  return (pos,bp)
+ if k==XK_ADD_SP:
+  pos=_stack(id)
+  // A single epilogue adjustment may release several complete allocations.
+  if d<=0: return (_NONE,0)
+  remaining=d as uint
+  while remaining>0:
+   alloc_op=ops[pos]
+   if alloc_op.kind!=XK_SUB_SP||alloc_op.value>remaining: return (_NONE,0)
+   remaining-=alloc_op.value
+   pos=alloc_op.parent
+  return (_resize(id,pos),bp)
+ if k==XK_BP_SP: return (id,a.depth as int)
+ if k==XK_SUB_BP: return (id,bp+d)
+ if k==XK_ADD_BP||k==XK_LEA_BP: return (id,bp-d)
+ op=Action{parent=id at=e.at end=e.at as uint+e.len depth=a.depth reg=e.reg kind=k}
+ if k==XK_PUSH:
+  // Nonvolatile pushes precede vector saves in a Win64 prologue.
+  if a.kind==XK_XMM_STORE: return (_NONE,0)
+  op.depth+=8
+ elif k==XK_SUB_SP:
+  if d<=0||(d&7)!=0: return (_NONE,0)
+  op.value=d as uint
+  op.depth+=op.value
+  if a.kind==XK_XMM_STORE:
+   op.parent=_stack(id)
+   ops.push(op)
+   return (_resize(id,ops.len-1),bp)
+ elif k==XK_XMM_STORE||k==XK_XMM_LOAD:
+  save=if e.base==5: bp-d else: (a.depth as int)-d
+  found=_xmm(id,e.reg,save as uint,k==XK_XMM_LOAD)
+  if found!=_NONE: return (found,bp)
+  if save<16||save>a.depth as int: return (_NONE,0)
+  op.value=save as uint
+ else: return (id,bp)
+ ops.push(op)
+ (ops.len-1,bp)
+
+_terminal(k uint) bool: k in XK_RET,XK_JMP,XK_UD2,XK_JMP_IND,_TRAP
+
+Frames._same(e Event,state uint,bp int) bool:
+ if e.bp!=bp: return false
+ a=e.state as uint;b=state
+ while a!=b:
+  x=ops[a];y=ops[b]
+  if x.kind!=y.kind||x.value!=y.value||x.reg!=y.reg: return false
+  a=x.parent;b=y.parent
+ true
+
+// A dead block after a jump has no incoming frame. Only actual entry points
+// and functions reached by calls, addresses or branches seed the work list.
+Frames._flow(ev []Event,roots const []word) bool uses alloc:
+ ops.push(Action{})
+ use work=vec.new<uint>()
+ for pc in roots:
+  i=_find(ev,pc)
+  if i<ev.len&&ev[i].state==_NONE:
+   ev[i].state=0
+   work.push(i)
+ while work.len!=0:
+  j=work.pop() ??ev.len
+  while j<ev.len:
+   e=ev[j]
+   state=e.state as uint
+   k=e.kind as uint
+   if k==XK_JMP||k==XK_JCC:
+    target=(e.at as int)+(e.len as int)+(e.arg as int)
+    if target<0: return false
+    to=_find(ev,target as uint)
+    if to>=ev.len: return false
+    if ev[to].kind!=_TRAP:
+     if ev[to].state==_NONE:
+      ev[to].state=state as word;ev[to].bp=e.bp
+      work.push(to)
+     elif !_same(ev[to],state,e.bp): return false
+   if k==XK_RET&&state!=0: return false
+   if _terminal(k): break
+   next,bp=_advance(e)
+   if next==_NONE||bp< -2147483648||bp>2147483647: return false
+   j++
+   if j>=ev.len: break
+   if ev[j].state!=_NONE:
+    if !_same(ev[j],next,bp): return false
+    break
+   ev[j].state=next as word;ev[j].bp=bp as i32
+
+ true
+
+// RtlVirtualUnwind recognizes a trailing sequence of pops and RET from
+// any instruction in it. Keep the sequence in its enclosing function.
+_epilogues(ev []Event):
+ for i..ev.len:
+  if ev[i].kind!=XK_RET||ev[i].state!=0: continue
+  first=i
+  while first>0:
+   prev=ev[first-1]
+   if prev.state==_NONE||prev.at as uint+prev.len!=ev[first].at: break
+   if prev.kind==XK_POP&&(prev.reg in 3,5,6,7,12,13,14,15) {first--;continue}
+   if prev.kind in XK_ADD_SP,XK_LEA_SP,XK_SP_BP: first--
+   break
+  for j in first..i: ev[j+1].state=ev[first].state
+
+Frames._ranges(ev const []Event) uses alloc:
+ start=0;last=0;state=0
+ for e in ev:
+  at=e.at as uint
+  id=if e.state==_NONE: 0 else: e.state as uint
+  if id!=state:
+   extends=id!=0&&ops[id].parent==state&&ops[id].end==last
+   if extends&&(state==0||last-start<=255&&ops[state].end<=ops[id].at&&ops[id].at-ops[state].end<=8):
+    if state==0: start=ops[id].at
+   else:
+    if state!=0: spans.push(Range{start=start end=last state=state})
+    start=last
+   state=id
+  last=at+e.len
+
+ if state!=0: spans.push(Range{start=start end=last state=state})
+
+pkg Frames.collect(text str,entry uint=0) bool uses alloc mem:
+ use events=vec.new<Event>()
+ use roots=vec.new<word>()
+ roots.push(entry as word)
+ if !_decode(text,&events,&roots)||!_flow(events[..],roots[..]): return false
+ _epilogues(events[..])
+ _ranges(events[..])
+ true

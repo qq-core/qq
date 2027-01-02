@@ -1,0 +1,76 @@
+/// Windows x64 runtime function entries and version 1 unwind codes.
+import a64_asm: put16,put32
+import verify_x64_decode: XK_PUSH,XK_SUB_SP,XK_XMM_STORE
+
+pkg struct Table:
+ pdata,xdata Buf
+
+pkg Table.close() uses alloc:
+ pdata.close()
+ xdata.close()
+
+_alloc(b *Buf,n uint) uses alloc:
+ if n<=128: b.push_byte((((n/8-1)<<4)|2) as byte)
+ elif n<0x80000:
+  b.push_byte(1)
+  put16(b,n/8)
+ else:
+  b.push_byte(0x11)
+  put32(b,n)
+
+_info(b *Buf,f const *pe_frames.Frames,r pe_frames.Range) bool uses alloc mem:
+ b.len=0
+ put32(b,1)
+ id=r.state
+ pro=0
+ while id!=0:
+  op=f.ops[id]
+  // Actions already in effect at the start of a split range have offset zero.
+  off=if op.at>=r.start&&op.end<=r.end: op.end-r.start else: 0
+  if off>255: return false
+  if off>pro: pro=off
+  b.push_byte(off as byte)
+  if op.kind==XK_PUSH:
+   if op.reg in 3,5,6,7,12,13,14,15: b.push_byte((op.reg<<4) as byte)
+   else: _alloc(b,8)
+  elif op.kind==XK_SUB_SP:
+   _alloc(b,op.value)
+  elif op.kind==XK_XMM_STORE:
+   if op.value>op.depth: return false
+   pos=op.depth-op.value
+   if (pos&15)!=0: return false
+   if pos<0x100000:
+    b.push_byte(((op.reg<<4)|8) as byte)
+    put16(b,pos/16)
+   else:
+    b.push_byte(((op.reg<<4)|9) as byte)
+    put32(b,pos)
+  if b.len>514: return false
+  id=op.parent
+ b[1]=pro as byte
+ b[2]=((b.len-4)/2) as byte
+ if (b.len&3)!=0: put16(b,0)
+ true
+
+pkg Table.build(text str,text_rva,entry uint) bool uses alloc mem:
+ use frames=pe_frames.Frames{}
+ if !frames.collect(text,entry): return false
+ use info=str.buf_with_cap(64)
+ use sp=pool.pool_new()
+ use intern=map.str_new()
+ for r in frames.spans:
+  if !_info(&info,&frames,r): return false
+  pos=xdata.len
+  if off=intern.get(info.as_str()): pos=off
+  else:
+   intern.set(sp.dup(info.as_str()),pos)
+   xdata.push(info.as_str())
+  put32(&pdata,text_rva+r.start)
+  put32(&pdata,text_rva+r.end)
+  put32(&pdata,pos)
+ true
+
+pkg Table.rebase(xdata_rva uint):
+ for i..pdata.len/12:
+  off=i*12+8
+  bytes.write_u32_le(pdata[..],off,xdata_rva+bytes.read_u32_le(pdata[..],off))
