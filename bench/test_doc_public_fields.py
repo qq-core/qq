@@ -3,6 +3,7 @@
 """Check exact documentation and guide visibility for declared record fields."""
 
 import argparse
+from html import unescape
 import os
 from pathlib import Path
 import subprocess
@@ -67,12 +68,25 @@ read(data const []byte) uint req data.len>_CAP&&data[_CAP]!=0: data.len
  pkg package_only uint
  _scratch uint
 struct _PrivateOwner: value uint
+struct Range:
+ _prefix _PrivateOwner
+ low uint
+ pkg internal _PrivateOwner
+ high uint
+struct Hidden: _entry _PrivateOwner
 pkg struct PackageOwner: value uint
 struct Outer: inner Frame<uint>
 struct Device: state int
 Device.stare() uint: 9
 state() uint: 7
 ''', encoding='utf-8')
+
+    for flags in [(), ('--html',)]:
+        page = unescape(run('doc', *flags, 'std/fields', sdk=sdk).stdout)
+        for signature in ('struct Frame<T> {payload T, low, high uint}',
+                          'struct Range(32/8) {low@8 uint, high@24 uint}', 'struct Hidden(8/8) {}'):
+            if signature not in page:
+                raise AssertionError((flags, signature, page))
 
     for symbol, signature, note in [
         ('Frame.payload', 'Frame<T>.payload T', 'Documentation: The payload.'),

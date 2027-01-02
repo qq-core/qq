@@ -148,7 +148,7 @@ format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem io:
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
    if dl.kind==DK_FN||dl.kind==DK_TEST||!doc.pub_decl(dl): continue
-   if _fmt_decl_ex(sm,mi,dl,opts,true,true,&sb):
+   if _fmt_decl_ex(sm,mi,dl,opts,true,&sb):
     push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref);sb.push_byte('\n')
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
@@ -248,8 +248,8 @@ pkg push_cval(sm *Sema,ci ConstInfo,sb *Buf) uses alloc:
  elif sm.is_signed(ci.ty): sb.push_i64(ci.val as int)
  else: sb.push_u64(ci.val)
 
-fmt_decl_sig_to(sm *Sema,mi uint,dl Decl,layout,incl_gen bool,sb *Buf) bool uses alloc mem:
- _fmt_decl_ex(sm,mi,dl,SigsOpts{=layout},incl_gen,false,sb)
+pkg fmt_doc_decl(sm *Sema,mi uint,dl Decl,sb *Buf) bool uses alloc mem:
+ _fmt_decl_ex(sm,mi,dl,SigsOpts{layout=true only_pub=true},false,sb)
 
 // A bare effect name after a callback's `uses` extends its effect list.
 _bare_effect(sb *Buf,name str) bool:
@@ -302,7 +302,7 @@ pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
  fmt_te_to(sm.ctx,id,&b)
  sm.ctx.sp.take(&b)
 
-_fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *Buf) bool uses alloc mem:
+_fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf) bool uses alloc mem:
  layout=opts.layout;only_pub=opts.only_pub
  k=dl.kind
  if k==DK_CONST:
@@ -322,7 +322,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *
    al=sm.ealiases[aid];sb.push("type ");sb.push(dl.name);sb.push_byte('=')
    err_payload.write_set(sm,al.s,al.n,sb)
    return true
- elif k==DK_EXTERN&&incl_gen:
+ elif k==DK_EXTERN:
   if xid=sm.ext_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    ex=sm.externs[xid];sb.push("extern ")
    if ex.link!=ex.name {sb.push_byte('"');sb.push(ex.link);sb.push("\" ")}
@@ -357,9 +357,9 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,incl_gen,keep_uint bool,sb *
      grouped_field=grouped&&!keep
      if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty),colon)
    sb.push_byte('}');return true
- elif k==DK_STRUCT&&dl.b > 0&&incl_gen:
+ elif k==DK_STRUCT&&dl.b > 0:
   return fmt_ast_struct(sm.ctx,dl,only_pub,layout,sb)
- elif k==DK_ENUM&&dl.b>0&&incl_gen: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb)
+ elif k==DK_ENUM&&dl.b>0: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb)
  elif k==DK_ENUM&&dl.b==0:
   if eid=sm.enum_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    if dl.zero_line!=0: sb.push("@zero_valid ")

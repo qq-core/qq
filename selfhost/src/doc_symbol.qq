@@ -461,7 +461,7 @@ _render(sm *tys.Sema,mi,di,scope uint,target doc_receiver_types.Target,facts con
   sigs.push_eff(&effects,declared,' ')
   errs=_error_triggers(sm,mi,fd)
  elif dl.kind==DK_STRUCT: _=sigs.fmt_ast_struct(sm.ctx,dl,true,true,&sig)
- elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_decl_sig_to(sm,mi,dl,true,true,&sig)
+ elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_doc_decl(sm,mi,dl,&sig)
  else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig)
  out.push(f"Signature: {sig.as_str()}\n")
  doc_send_sync.append_symbol(sm,mi,scope,di,selector,&out,target.rid)

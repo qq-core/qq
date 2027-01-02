@@ -53,7 +53,7 @@ _Writer._module(sm *tys.Sema,mi uint,include_reexports,as_html bool,fragment str
   dl=sm.ctx.decls[e.decl]
   tmp.clear()
   ok=if dl.kind==DK_FN: doc.fmt_fn_decl(sm,e.owner,dl,&tmp)
-  else: fmt_decl_sig_to(sm,e.owner,dl,true,true,&tmp)
+  else: fmt_doc_decl(sm,e.owner,dl,&tmp)
   if !ok: continue
   if dl.file!=file:
    file=dl.file
