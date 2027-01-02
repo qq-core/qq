@@ -1,12 +1,13 @@
 import ast
-import lex
-import prs
-import chk
 import mir2/ir
 import mir2/verify
+import mir2/types
+import mir2/signatures
 
-test "A word range keeps the tested input across a short circuit":
+test "Word ranges keep the tested input across eager and short-circuit comparisons":
  src=r"inside(unused,op uint) bool: 0x36>op&&0x28<=op
+only(pad,x int) bool: 4096>x>4094
+between(pad,x uint) bool: 0x36>x>=0x28
 fits(x int) bool: x>=-2048&&x<2048
 const MIN int=(-9223372036854775807-1)
 edge(pad,x int) bool: x<=MIN||x> -1
@@ -15,6 +16,8 @@ separate(x,y int) bool: x< -2048||y>=2048
 apart(x,y uint) bool: x>=0x28&&y<=0x35
 main() int:
  if inside(0,39)||!inside(0,40)||inside(0,54): return 1
+ if only(0,4094)||!only(1,4095)||only(0,4096): return 8
+ if between(0,39)||!between(0,40)||between(0,54): return 9
  if fits(-2049)||!fits(-2048)||!fits(2047)||fits(2048): return 3
  if !edge(1,MIN)||edge(1,MIN+1)||edge(0,-1)||!edge(-1,0): return 6
  if !outside(-2049)||outside(-2048)||outside(2047)||!outside(2048): return 4
@@ -23,21 +26,18 @@ main() int:
  42
 "
  use ctx=ast.ctx_new()
- ctx.files.push(ast.File{path="interval.qq" =src})
- tokens=lex.lex_vec(&ctx,0,src)
- _=prs.parse_module(&ctx,"app",0,tokens)
- use sm=chk.check(&ctx)
- assert(ctx.errs==0&&sm.main_fn!=ast.NO)
- drop_emit.materialize_views(&sm)
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="interval.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
  use live=reach.compute(&sm,sm.main_fn,false)
  use table=mirv2_native_ssa.declare(&sm,live.fn_live[..],max_args=8)
  seen=0
  for fid..sm.fns.len:
-  inside=sm.fns[fid].name=="inside"
+  inside=sm.fns[fid].name in "inside","between"
+  only=sm.fns[fid].name=="only"
   fits=sm.fns[fid].name=="fits"
   outside=sm.fns[fid].name=="outside"
   edge=sm.fns[fid].name=="edge"
-  if !inside&&!fits&&!outside&&!edge&&!(sm.fns[fid].name in "apart","separate"): continue
+  if !only&&!inside&&!fits&&!outside&&!edge&&!(sm.fns[fid].name in "apart","separate"): continue
   use m=ir.Mir{}
   assert(mirv2_native_word.lower(&sm,&table,fid,&m))
   assert(verify.check_body(&m,&table,fid)==none)
@@ -47,6 +47,10 @@ main() int:
    sub=m.code[cmp.x]
    assert(cmp.op==ir.LE&&sub.op==ir.SUB&&sub.x==1)
    assert(m.code[sub.y].x==40&&m.code[cmp.y].x==13)
+  elif only:
+   cmp=m.code[m.blocks[0].term.value]
+   assert(m.blocks.len==1&&cmp.op==ir.EQ&&cmp.x==1)
+   assert(m.code[cmp.y].op==ir.LIT&&m.code[cmp.y].x==4095)
   elif fits||outside||edge:
    assert(m.blocks.len==1)
    cmp=m.code[m.blocks[0].term.value]
@@ -57,4 +61,41 @@ main() int:
    else: assert(add.x==0&&m.code[add.y].x==2048&&m.code[cmp.y].x==4095)
   else: assert(m.blocks.len==3)
   seen++
- assert(seen==6)
+ assert(seen==8)
+
+test "A shared narrow literal widens according to its source sign":
+ for ty in [types.I8,types.U8,types.I16,types.U16,types.I32,types.U32]:
+  use table=signatures.new(1)
+  table.define(0,[types.U64 as uint],types.U64)
+  use raw=ir.Mir{result=types.U64}
+  b=raw.start([types.U64])
+  high=(1 as uint)<<(types.width(ty)-1)
+  n=raw.add(ir.Inst{op=ir.LIT =ty x=high})
+  wide=raw.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=n})
+  shifted=raw.add(ir.Inst{op=ir.SHR ty=types.U64 y=n})
+  result=raw.add(ir.Inst{op=ir.BIT_XOR ty=types.U64 x=shifted y=wide})
+  raw.finish(b,ir.Term{kind=ir.RET value=result})
+  use body=ir.Mir{}
+  assert(mirv2_native_ssa.promote(&raw,&table,0,&body,word_casts=true))
+  assert(verify.check_body(&body,&table,0)==none)
+  value=body.code[body.blocks[0].term.value]
+  assert(value.op==ir.BIT_XOR)
+  k=body.code[value.y]
+  if k.op==ir.INT_CAST: k=body.code[k.x]
+  assert(k.op==ir.LIT&&k.x==(if types.signed(ty): 0-high else: high))
+
+test "The x64 selector gives a singleton the same body as equality":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="equal.qq" src=r"only(x int) bool: 4096>x>4094
+same(x int) bool: x==4095
+main() int: if only(4095)&&same(4095): 42 else: 0
+"})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ only=mirv2_bridge_fixture.named(&sm,&live,"only")
+ same=mirv2_bridge_fixture.named(&sm,&live,"same")
+ use c=mirv2_x64.Candidates{pos=vec.zeros<uint>(sm.fns.len) table=mirv2_native_ssa.declare(&sm,live.fn_live[..])}
+ text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+ use a=mirv2_x64.select(&sm,&c,only,text,[]) else: trap()
+ use b=mirv2_x64.select(&sm,&c,same,text,[]) else: trap()
+ assert(a.code.as_str()==b.code.as_str())

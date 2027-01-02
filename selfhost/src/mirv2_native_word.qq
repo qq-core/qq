@@ -14,7 +14,7 @@ pkg lower(sm *Sema,table const *Signatures,fid uint,body *ir.Mir,previous ?*ir.M
  use layouts=Storage{}
  if !mirv2_bridge.lower_body(sm,fid,table,&raw,&layouts): return false
  if !mirv2_native_ssa.promote(&raw,table,fid,body,max_args=8,layouts=&layouts,previous=previous,word_casts=true): return false
- !_interval(body)||verify.check_body(body,table,fid)==none
+ fold_interval(body,table,fid)
 
 struct Bound: param,op,k uint
 
@@ -22,51 +22,76 @@ _bound(m const *ir.Mir,id uint) ?Bound:
  v=m.code[id]
  op=scalar_op(v.op)
  if !(op in BO_LT,BO_LE,BO_GT,BO_GE): return none
- x=v.x;y=v.y
- if m.code[x].op!=ir.PARAM {x=v.y;y=v.x;op=swap_cmp(op)}
- if m.code[x].op!=ir.PARAM: return none
- c=m.code[y]
+ x=v.x
+ param=m.code[x];c=m.code[v.y]
+ if param.op!=ir.PARAM:
+  if c.op!=ir.PARAM: return none
+  x=v.y;op=swap_cmp(op);c=param
+ if mirv2_native_ssa.word_cast(m,c): c=m.code[c.x]
  if c.op==ir.LIT: return Bound{x,op,c.x}
  // Negative constants can reach promotion as zero minus a literal.
- if c.op!=ir.SUB||m.code[c.x].op!=ir.LIT||m.code[c.y].op!=ir.LIT: return none
- Bound{x,op,m.code[c.x].x-m.code[c.y].x}
+ if c.op!=ir.SUB: return none
+ a=m.code[c.x];b=m.code[c.y]
+ if a.op!=ir.LIT||b.op!=ir.LIT: return none
+ Bound{x,op,a.x-b.x}
 
-// A short circuit returns the first comparison on one path and tests the
-// same parameter on the other. For OR, take the complement of the interval.
-_interval(m *ir.Mir) bool uses alloc:
- if m.result!=types.BOOL||m.blocks.len!=3: return false
- a=m.blocks[0];b=m.blocks[1];c=m.blocks[2]
- t=a.term;u=b.term
- if t.kind!=ir.BRANCH||u.kind!=ir.JUMP||u.yes.target!=2: return false
- outside=t.yes.target==2
+// Eager comparisons use the same input. A short circuit passes that input
+// to the second block or returns the first comparison unchanged.
+_fold_interval(m const *ir.Mir,t ir.Term,outside bool) ?mirv2_interval.Chain:
+ if m.blocks.len==1:
+  if t.kind!=ir.RET: return none
+  v=m.code[t.value]
+  if v.op!=ir.BIT_AND: return none
+  x=_bound(m,v.x) else: return none
+  y=_bound(m,v.y) else: return none
+  if x.param!=y.param: return none
+  return mirv2_interval.ordered(x.k,x.param,y.k,swap_cmp(x.op),y.op)
+ if m.blocks.len!=3: return none
+ b=m.blocks[1];c=m.blocks[2];u=b.term
+ if t.kind!=ir.BRANCH||u.kind!=ir.JUMP||u.yes.target!=2: return none
  test_edge=if outside: t.no else: t.yes
  done=if outside: t.yes else: t.no
- if test_edge.target!=1||done.target!=2: return false
- if c.params!=1||c.term.kind!=ir.RET||c.term.value!=c.first||m.args[done.first]!=t.value: return false
- x=_bound(m,t.value) else: return false
- y=_bound(m,m.args[u.yes.first]) else: return false
- if m.args[test_edge.first+(y.param-b.first)]!=x.param: return false
+ if test_edge.target!=1||done.target!=2: return none
+ if c.params!=1||c.term.kind!=ir.RET||c.term.value!=c.first||m.args[done.first]!=t.value: return none
+ x=_bound(m,t.value) else: return none
+ y=_bound(m,m.args[u.yes.first]) else: return none
+ if m.args[test_edge.first+(y.param-b.first)]!=x.param: return none
+ // For OR, take the complement of the interval.
  if outside:
   x.op=bk_util.inv_cmp(x.op)
   y.op=bk_util.inv_cmp(y.op)
- p=mirv2_interval.ordered(x.k,x.param,y.k,swap_cmp(x.op),y.op) else: return false
+ mirv2_interval.ordered(x.k,x.param,y.k,swap_cmp(x.op),y.op)
+
+// Promotion has verified the input. Replay the check only if the body changes.
+pkg fold_interval(m *ir.Mir,table const *Signatures,fid uint) bool uses alloc:
+ if m.result!=types.BOOL||m.blocks.len==0: return true
+ a=m.blocks[0]
+ outside=m.blocks.len==3&&a.term.yes.target==2
+ p=_fold_interval(m,a.term,outside) else: return true
  value=p.mid;ty=m.code[value].ty
- if !(ty in types.I64,types.U64): return false
+ if !(ty in types.I64,types.U64): return true
  lo=p.low;span=p.high
- if p.bounds(&lo,&span,ty==types.I64)!=1||!supported(m): return false
+ if p.bounds(&lo,&span,ty==types.I64)!=1||!supported(m): return true
+ loc=a.term.loc;ret=m.blocks[m.blocks.len-1].term.loc
  m.args.clear()
  m.blocks.len=1
  m.code.len=a.params
- loc=t.loc
- if lo!=0:
-  neg=lo>>63!=0
-  base=m.add(ir.Inst{op=ir.LIT =ty x=if neg: 0-lo else: lo loc=t.loc})
-  value=m.add(ir.Inst{op=if neg: ir.ADD else: ir.SUB ty=ty x=value y=base =loc})
- if ty==types.I64: value=m.add(ir.Inst{op=ir.INT_CAST ty=types.U64 x=value =loc})
- end=m.add(ir.Inst{op=ir.LIT ty=types.U64 x=span =loc})
- result=m.add(ir.Inst{op=if outside: ir.GT else: ir.LE ty=types.BOOL x=value y=end =loc})
- m.finish(0,ir.Term{kind=ir.RET value=result loc=c.term.loc})
- true
+ op=if outside: ir.GT else: ir.LE
+ if span==0:
+  op=if outside: ir.NE else: ir.EQ
+  span=lo
+ else:
+  if lo!=0:
+   neg=lo>>63!=0
+   base=m.add(ir.Inst{op=ir.LIT =ty x=if neg: 0-lo else: lo,=loc})
+   value=m.add(ir.Inst{op=if neg: ir.ADD else: ir.SUB,=ty x=value y=base =loc})
+  if ty==types.I64:
+   ty=types.U64
+   value=m.add(ir.Inst{op=ir.INT_CAST =ty x=value =loc})
+ end=m.add(ir.Inst{op=ir.LIT =ty x=span =loc})
+ result=m.add(ir.Inst{=op ty=types.BOOL x=value y=end =loc})
+ m.finish(0,ir.Term{kind=ir.RET value=result loc=ret})
+ verify.check_body(m,table,fid)==none
 
 pkg struct Shift: value,op,count uint
 

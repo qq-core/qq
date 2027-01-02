@@ -80,6 +80,7 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
   if chosen=mirv2_x64_scan.emit(&body,&c.table,fid,view,text): return chosen
   if previous.blocks.len==0: return none
   return mirv2_x64_scan.emit(&previous,&c.table,fid,view,text)
+ if fixes.len==0&&!mirv2_native_word.fold_interval(&body,&c.table,fid): return none
  words(&body,&previous,fid,text,fixes)
 
 pkg words(body,previous const *ir.Mir,fid uint,text str,fixes const []Fix) ?Body uses alloc:
