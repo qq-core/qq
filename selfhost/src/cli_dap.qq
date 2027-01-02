@@ -29,12 +29,12 @@ _tool(sp *Pool,name str,until uint=0,older ?*str=none) (str,str):
   if name=="xcrun":
    // Xcode can provide the adapter outside PATH. Probe the selected
    // executable just like a standalone installation.
-   use result=dap_child.probe(path,name,until)
+   use result=dap_io.probe(path,name,until)
    found=str.trim_right(result.as_str())
    if !str.starts_with(found,"/")||str.contains(found,"\x00")||os.now_ns()>=until: continue
    if !_executable(found): continue
    path=sp.dup(found)
-  use output=dap_child.probe(path,if name=="xcrun": "lldb-dap" else: name,until)
+  use output=dap_io.probe(path,if name=="xcrun": "lldb-dap" else: name,until)
   backend=_backend(name,output.as_str())
   if backend.len==0: continue
   if fallback=older:
@@ -137,4 +137,4 @@ pkg run(st,n uint) int:
    args.extend_slice(["-iex",sp.dup(cmd.as_str())])
   if printer.len>0: args.extend_slice(["-ix",printer])
   args.push("--interpreter=dap")
- dap_child.session(args[..],bin,backend,printer)
+ dap_io.session(args[..],bin,backend,printer)

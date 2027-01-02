@@ -1,8 +1,9 @@
 /// One reader per pipe and one writer per destination. The debugger cannot
 /// interleave an event with a diagnostic from a failed qq build.
 import std/net
+import std/_child_proc as child
 
-pkg const PIPE_CHUNK=512
+const _PIPE_CHUNK=512
 
 struct _Output:
  data Buf
@@ -20,7 +21,7 @@ _Output.push(body str) uses alloc:
 // bytes atomically when writable. Poll again before attempting a larger frame.
 _Output.flush(fd int) bool uses io:
  n=data.len-sent
- if n>PIPE_CHUNK: n=PIPE_CHUNK
+ if n>_PIPE_CHUNK: n=_PIPE_CHUNK
  if !io.write_all_fd(fd,data.as_str()[sent..sent+n]): return false
  sent+=n
  if sent==data.len {data.clear();sent=0}
@@ -28,7 +29,7 @@ _Output.flush(fd int) bool uses io:
 
 // A diagnostic pipe may stay blocked for the whole session. Try each
 // bounded chunk once, including those read after the final protocol frame.
-pkg diagnostic(sink *net.Poller,chunk str):
+_diagnostic(sink *net.Poller,chunk str):
  if sink.len()==0: sink.add(2,net.POLL_OUT)
  ready=sink.wait(0) !net: return
  if ready!=0&&(sink.revents(0)&net.POLL_OUT)!=0: _=io.write_all_fd(2,chunk)
@@ -72,7 +73,7 @@ pkg unavailable(reason str) int:
 
 // LLDB can wait for its event thread before a target exists. Tell the
 // caller to reap a debugger which never received a launch.
-pkg const UNUSED=42
+const _UNUSED=42
 
 struct _Session:
  bin,backend,printer str
@@ -99,7 +100,7 @@ _Session._disconnect(raw str,seq uint):
    if !configured&&early==none:
     if id=_seq(config.as_str()): client.reply(id,"configurationDone","Disconnected before configuration finished.")
    client.reply(seq,"disconnect")
-  result=UNUSED
+  result=_UNUSED
   return
  closing=seq
  // An editor can vanish while the target is stopped. LLDB needs an explicit
@@ -179,7 +180,7 @@ _Session._request(raw str) bool:
     if id=_seq(config.as_str()): client.reply(id,"configurationDone","cancelled")
    client.push("{\"seq\":0,\"type\":\"event\",\"event\":\"terminated\"}")
    deadline=os.now_ns()+2_000_000_000
-   result=UNUSED
+   result=_UNUSED
   return true
  elif name=="configurationDone"&&!started:
   if config.len>0:
@@ -250,7 +251,7 @@ _Session._event(raw str):
  if dap_values.clean(raw,&clean,backend=="lldb"): client.push(clean.as_str())
  else: client.push(raw)
 
-pkg forward(bin,backend,printer str,requests,events,errors int) (int,uint):
+_forward(bin,backend,printer str,requests,events,errors int) (int,uint):
  use session=_Session{
   =bin =backend =printer launch=str.buf_new() config=str.buf_new()
   entry={setup=str.buf_new()} client=_empty_output() tool=_empty_output()
@@ -293,16 +294,16 @@ _pump(session *_Session,requests,events,errors int) int:
   _=pending.set(2,if session.tool.data.len!=0: requests else: -1,net.POLL_OUT)
   _=pending.set(3,if session.client.data.len!=0: 1 else: -1,net.POLL_OUT)
   _=pending.set(4,errors,net.POLL_IN)
-  timeout=dap_child.remaining(session.deadline)
-  if timeout==0: return if session.eof||session.closing==none: UNUSED else: 1
+  timeout=_remaining(session.deadline)
+  if timeout==0: return if session.eof||session.closing==none: _UNUSED else: 1
   count=pending.wait(timeout) !net: return 1
-  if pending.interrupted(): return UNUSED
+  if pending.interrupted(): return _UNUSED
   if count==0: continue
   if pending.revents(4)!=0:
-   buf byte[PIPE_CHUNK]
+   buf byte[_PIPE_CHUNK]
    n=read_fd(errors as uint,&buf[0],buf.len)
    if n<=0: errors=-1
-   else: diagnostic(&sink,buf[..n as uint] as str)
+   else: _diagnostic(&sink,buf[..n as uint] as str)
   if pending.revents(3)!=0:
    if !session.client.flush(1): return 1
    if session.client.data.len==0: local_reply=false
@@ -316,3 +317,82 @@ _pump(session *_Session,requests,events,errors int) int:
     session.eof=true
     session._disconnect("",0)
  0
+
+_remaining(until uint) int:
+ if until==0: return -1
+ now=os.now_ns()
+ if now>=until: return 0
+ ((until-now+999_999)/1_000_000) as int
+
+// Drain both streams concurrently. GDB emits events while reporting its
+// version on descriptor 3. Neither stream may block the other.
+_drain(out,err *child.Output,until uint,reply ?*Buf=none,aux bool=false) bool:
+ use pending=net.poller()
+ pending.add(out.descriptor(),net.POLL_IN)
+ pending.add(err.descriptor(),net.POLL_IN)
+ use sink=net.poller()
+ buf byte[_PIPE_CHUNK]
+ open=2
+ size=0
+ while open!=0:
+  ms=_remaining(until)
+  if ms<=0: return false
+  n=pending.wait(ms) !net: return false
+  if pending.interrupted()||n==0: return false
+  for i..2:
+   if pending.revents(i)==0: continue
+   pipe=if i==0: out else: err
+   count=pipe.read_into(buf[..]) !_ {return false}
+   if count==0:
+    _=pending.set(i,-1,0)
+    open--
+   elif dst=reply:
+    size+=count
+    if size>65536: return false
+    if (i==1)==aux: dst.push(buf[..count] as str)
+   elif i==1: _diagnostic(&sink,buf[..count] as str)
+ true
+
+// Always collect a launched child. A debugger that acknowledged disconnect
+// may stall during shutdown. A timed-out probe must never be accepted.
+_finish(p *child.Process,out,err *child.Output,until uint,rc int,probe bool) int:
+ out.close()
+ err.close()
+ if rc==0:
+  status=p.wait(_remaining(until) as uint) !_ {return 1}
+  if code=status: return code as int
+ p.terminate(1) !_: {}
+ done=p.wait(2000) !_ {return 1}
+ if done==none||probe: return 1
+ if rc==_UNUSED: 0 else: rc
+
+pkg probe(tool,name str,until uint) Buf:
+ gdb=name=="gdb"
+ use args=vec.new<str>()
+ args.push(tool)
+ if gdb:
+  // GDB closes stderr during DAP initialization. Read the version separately.
+  version="python import gdb.dap,os;os.write(3,gdb.VERSION.split('.')[0].encode())"
+  args.extend_slice(["-q","-nx","--batch","--interpreter=dap","-iex",version])
+ elif name=="xcrun": args.extend_slice(["--find","lldb-dap"])
+ else: args.push("--help")
+ limit=os.now_ns()+5_000_000_000
+ if limit<until: until=limit
+ if _remaining(until)==0: return Buf{}
+ p,input,out,err=child.start(tool,args[..],aux=gdb) !_ {return Buf{}}
+ defer p.close()
+ input.close()
+ reply=Buf{}
+ ok=_drain(&out,&err,until,&reply,gdb)
+ if _finish(&p,&out,&err,until,if ok: 0 else: 1,true)!=0 {reply.close();return Buf{}}
+ reply
+
+pkg session(args const []str,bin,backend,printer str) int:
+ p,input,out,err=child.start(args[0],args) !_ {return unavailable("Cannot start the debugger.")}
+ defer p.close()
+ rc,until=_forward(bin,backend,printer,input.descriptor(),out.descriptor(),err.descriptor())
+ input.close()
+ // LLDB may emit final events after its disconnect reply.
+ if until==0: until=os.now_ns()+2_000_000_000
+ if rc==0&&!_drain(&out,&err,until): rc=_UNUSED
+ _finish(&p,&out,&err,until,rc,false)
