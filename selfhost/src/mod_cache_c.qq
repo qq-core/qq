@@ -189,13 +189,15 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  if memo=scan: memo.save(name,out)
  out
 
+pkg cacheable_cpu(s str) bool:
+ s in "-march=x86-64","-march=x86-64-v2","-march=x86-64-v3","-march=x86-64-v4"
+
 // Cache known code generation flags only. Other flags may let Clang consume external inputs.
 _flag(s str) bool:
  (s in "-std=c11","-O0","-O1","-O2","-O3","-Os","-Oz","-fno-strict-aliasing","-ffp-contract=off",
   "-fno-omit-frame-pointer","-momit-leaf-frame-pointer","-pthread","-Wno-unused-label","-Wno-unused-variable",
   "-Wno-unused-function","-Wno-parentheses-equality","-Wno-address-of-packed-member",
-  "-march=x86-64","-march=x86-64-v2","-march=x86-64-v3","-march=x86-64-v4",
-  "-DQQ_STATIC","-fPIC","-fvisibility=hidden")
+  "-DQQ_STATIC","-fPIC","-fvisibility=hidden")||cacheable_cpu(s)
 
 // Normalize the private staging paths only after checking the exact driver shape.
 pkg object_args(h *crypto.Sha256,root str,argv const []str) ?Vec<str> uses io alloc:

@@ -37,8 +37,10 @@ pub bump(x uint) uint: apply(offset,base(x))
     settings = dict(QQ_STD=str(ROOT / "std"), PATH="/usr/bin:/bin", LC_ALL="C", QQ_CLANG_JOBS="2",
                     HOME=str(base), TMPDIR=str(base), QQ_CACHE_DIR=str(cache))
 
-    def build(expected, opt="-O1", compiler=qq, stdout=b"", **options):
+    def build(expected, opt="-O1", compiler=qq, stdout=b"", cpu="", **options):
         command = [compiler, "build", "--release", "-t", "native", opt, "-o", output, entry]
+        if cpu:
+            command.append(f"--cpu={cpu}")
         p = subprocess.run(command, cwd=project, env={**settings, **options}, capture_output=True, timeout=90)
         require(not p.returncode and not p.stderr and not p.stdout, p)
         app = subprocess.run([output], timeout=5, capture_output=True)
@@ -55,6 +57,9 @@ pub bump(x uint) uint: apply(offset,base(x))
 
     original = build(181, QQ_NO_CACHE="1")
     require(not records(), "disabled cache published generated objects")
+    host = build(181, cpu="host")
+    require(not records("cplan") and not records(), "host CPU selection probed the object cache")
+    require(host == build(181, cpu="native", QQ_NO_CACHE="1"), "host CPU output differed from a fresh build")
     require(build(181, QQ_CLANG_JOBS="1") == original, "single-worker fill changed the linked image")
     n = len(records())
     require(n > 1, "function values and strings must allow caching split objects")

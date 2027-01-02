@@ -253,7 +253,8 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
   if debug: compiler.push("-fno-optimize-sibling-calls")
  if cpu.len!=0: compiler.push(cpu)
  use bundle_objects=vec.with_cap<str>(groups.len)
- reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
+ // Host CPU selection cannot reuse objects. Skip the toolchain probe and keep split builds parallel.
+ reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)&&(cpu.len==0||mod_cache_c.cacheable_cpu(cpu))
  if reuse:
   reuse=if is_st||is_sh: release&&groups.len>0&&check_cache.available() else: bundles
  images=mod_cache_c_tool.ImageKey{compiler=if sm=owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
