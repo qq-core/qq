@@ -6,7 +6,7 @@ pkg struct Args:
  count,json,tests,full,dense bool
  limit,budget uint
 
-pkg parse(st,n uint,cmd str,args *Args,files *Vec<str>) int uses io alloc:
+pkg parse(st,n uint,cmd str,args *Args,files *Vec<str>) int uses io alloc mem:
  own=cmd=="ownership";context=cmd=="context";bad=false;all=false;i=st
  while i < n:
   a=os.argv(i)
@@ -14,32 +14,33 @@ pkg parse(st,n uint,cmd str,args *Args,files *Vec<str>) int uses io alloc:
   elif context&&a=="--dense": args.dense=true
   elif context&&a=="--all": all=true
   elif context&&(a in "--limit","-b","--bytes"):
-   if i+1>=n: return err_arg(cmd,a)
+   if i+1>=n: return query_flag(st,n,cmd,a,": missing value for ")
    i++;ok=true;value=str.parse_u64(os.argv(i)) !_ {ok=false;0}
    if a=="--limit":
-    if !ok {io.eprintln("qq context: invalid --limit");return 2}
+    if !ok: return check_usage(st,n,"qq context: invalid --limit")
     args.limit=value
-   elif !ok||value < 4 {io.eprintln("qq context: --bytes needs at least 4 bytes");return 2}
+   elif !ok||value < 4: return check_usage(st,n,"qq context: --bytes needs at least 4 bytes")
    else: args.budget=value
   elif !context&&!own&&a=="--count": args.count=true
   elif cmd=="impact"&&a=="--tests": args.tests=true
   elif own&&a=="--full"&&!args.full: args.full=true
   elif str.starts_with(a,"-"):
    // Ownership accepts --json after a bad flag, so defer the diagnostic.
-   if !own: return err_flag(cmd,a)
+   if !own: return query_flag(st,n,cmd,a)
    bad=true
   elif args.query.len==0: args.query=a
   else: files.push(a)
   i++
  if all: args.limit=0
- if args.budget>0&&args.json {io.eprintln("qq context: --bytes cannot be combined with --json");return 2}
+ if args.budget>0&&args.json: return check_usage(st,n,"qq context: --bytes cannot be combined with --json")
  if own&&(bad||args.query.len==0):
   if args.json: _=query_error(args.query,ownership.USAGE,true)
   else: io.eprintln(ownership.USAGE)
   return 2
- if args.query.len==0:
-  if context: io.eprintln("usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--json] [files...]")
-  elif cmd=="impact": io.eprintln("usage: qq impact <Name> [--tests] [--count] [--json] [files...]")
-  else: io.eprintln("usage: qq refs <Name> [--count] [--json] [files...]")
-  return 2
+ if args.query.len==0: return check_usage(st,n,_usage(cmd))
  0
+
+_usage(cmd str) str:
+ if cmd=="context": return "usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--json] [files...]"
+ if cmd=="impact": return "usage: qq impact <Name> [--tests] [--count] [--json] [files...]"
+ "usage: qq refs <Name> [--count] [--json] [files...]"

@@ -107,15 +107,32 @@ def check_help(qq, work, *, seed=False):
             raise AssertionError((args, result))
         return result
 
+    def usage_error(*args):
+        report = json.loads(run(*args, status=2, json_error=True).stdout)
+        error, = report["errors"]
+        if report["ok"] is not False or (error["code"], error["file"]) != ("E001", "<input>"):
+            raise AssertionError((args, report))
+        return error["msg"]
+
     bad = '--bad"flag'
-    for cmd in ("check", "sigs"):
-        run(cmd, bad, "--", "--json", status=2)
-        for flags in ((bad, "--json"), ("--json", bad)):
-            result = run(cmd, *flags, status=2, json_error=True)
-            report = json.loads(result.stdout)
-            error, = report["errors"]
-            if report["ok"] is not False or error["code"] != "E001" or bad not in error["msg"]:
-                raise AssertionError((cmd, flags, report))
+    queries = () if seed else ("map", "std", "sym", "refs", "impact", "context")
+    for cmd in ("check", "sigs", *queries):
+        plain = run(cmd, bad, "--", "--json", status=2).stderr.decode().rstrip()
+        if bad not in plain or usage_error(cmd, bad, "--json") != plain or usage_error(cmd, "--json", bad) != plain:
+            raise AssertionError((cmd, plain))
+
+    if not seed:
+        for cmd, flag in (("sym", "--count"), ("refs", "--dense"), ("impact", "--full"), ("context", "--count")):
+            missing = usage_error(cmd, "--json")
+            unknown = usage_error(cmd, "f", flag, "--json")
+            if not missing.startswith(f"usage: qq {cmd} <Name>") or unknown != f"qq {cmd}: unknown flag {flag}":
+                raise AssertionError((cmd, missing, unknown))
+        for flags, msg in ((("--limit",), "missing value for --limit"), (("--limit", "many"), "invalid --limit"),
+                           (("-b", "3"), "--bytes needs at least 4 bytes"),
+                           (("--bytes", "4"), "--bytes cannot be combined with --json")):
+            actual = usage_error("context", "--json", "f", *flags)
+            if actual != "qq context: " + msg:
+                raise AssertionError((flags, actual))
 
     # Check levels before loading any files, including when a valid level follows.
     for cmd in ("build", "run", "test"):

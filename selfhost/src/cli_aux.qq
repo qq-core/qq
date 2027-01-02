@@ -203,6 +203,10 @@ pkg check_usage(st,n uint,msg str) int uses io alloc mem:
  io.eprintln(msg)
  2
 
+pkg query_flag(st,n uint,cmd,flag str,kind str=": unknown flag ") int uses io alloc mem:
+ use msg=f"qq {cmd}{kind}{flag}"
+ check_usage(st,n,msg.as_str())
+
 pkg named_arg(i,n uint) ?str uses io:
  if i+1>=n: return none
  arg=os.argv(i+1)
@@ -245,7 +249,7 @@ cmd_check(st,n uint,compact bool) int uses io alloc mem sync:
     return check_usage(st,n,join3(&fsp,"qq check: invalid --stack-limit '",s,"' (expected unsigned bytes)"))
    }
    has_sl=true
-  elif str.starts_with(a,"-"): return check_usage(st,n,join2(&fsp,"qq check: unknown flag ",a))
+  elif str.starts_with(a,"-"): return query_flag(st,n,"check",a)
   else { files.push(a); given.push(a) }
   i++
  if cfg_shadow && cfg_cutover: return check_usage(st,n,"qq check: choose either --safety-cfg-shadow or --safety-cfg-cutover")
@@ -278,7 +282,7 @@ cmd_sigs(st,n uint,no_deps bool) int uses io alloc mem:
   elif a == "--lines": opts.lines = true
   elif a == "--json": opts.json = true
   elif a == "--timings": timings = true
-  elif str.starts_with(a, "-"): return check_usage(st,n,join2(&fsp,"qq sigs: unknown flag ",a))
+  elif str.starts_with(a,"-"): return query_flag(st,n,"sigs",a)
   else: files.push(a)
  t0 = os.now_ns()
  ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
@@ -355,10 +359,10 @@ cmd_sym(st, n uint) int uses io alloc mem:
   a = os.argv(i)
   if a == "--dense": dense = true
   elif a == "--json": as_json = true
-  elif str.starts_with(a, "-"): return err_flag("sym", a)
+  elif str.starts_with(a,"-"): return query_flag(st,n,"sym",a)
   elif query.len == 0: query = a
   else: files.push(a)
- if query.len == 0 { io.eprintln("usage: qq sym <Name> [--dense] [--json] [files...]"); return 2 }
+ if query.len==0: return check_usage(st,n,"usage: qq sym <Name> [--dense] [--json] [files...]")
  use fsp=pool_new(); ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
  rc=refs.load_cli(&fsp,&files,&ctx,as_json)
  if rc!=0: return rc
@@ -387,8 +391,8 @@ cmd_map(st,n uint,summary bool) int uses io alloc mem:
    i++
    opts.module=if i<n: os.argv(i) else: ""
    if (opts.module in "","-m","-s")||str.starts_with(opts.module,"--"):
-    return check_usage(st,n,join2(&fsp,"qq map: missing value for ",a))
-  elif str.starts_with(a, "-"): return check_usage(st,n,join2(&fsp,"qq map: unknown flag ",a))
+    return query_flag(st,n,"map",a,": missing value for ")
+  elif str.starts_with(a,"-"): return query_flag(st,n,"map",a)
   else: files.push(a)
   i++
  if mermaid && (opts.json || opts.summary || opts.no_edges || dead):

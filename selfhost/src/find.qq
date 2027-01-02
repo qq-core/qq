@@ -455,7 +455,7 @@ cmd_std(st,n uint) int uses io alloc mem:
   if a=="--json": as_json=true
   elif a=="--all": show_all=true
   elif a=="--lines": _=0
-  elif str.starts_with(a,"-"): return err_flag("std",a)
+  elif str.starts_with(a,"-"): return query_flag(st,n,"std",a)
   else: mod_args.push(a)
  use sp=pool_new();sdir=find_cli_std_dir(&sp)
  if sdir.len==0: return query_error("std","qq std: std/ directory not found (set QQ_STD)",as_json)
