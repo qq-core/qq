@@ -66,20 +66,33 @@ _record_push_literal(events *mod_cache_x64_state.Events,ctx const *ast.Ctx,text,
  events.text(off,ctx.strs[text])
 
 // Literal bytes remain in the semantic context during emission.
-_lit_offset<G>(g *G,text,length uint) uint uses alloc mem:
- if length==0:
-  if G.type_id==rv_common.RGen.type_id:
-   if g.empty_ro==ast.NO {g.empty_ro=g.ro.len;g.ro.push_byte(0)}
-   return g.empty_ro
-  else: return 0
- off=g.ro.len
- if known=g.ro_map.get(g.sm.ctx.strs[text]): off=known
+pkg emit_literal<G>(g *G,text uint) uses alloc mem:
+ length=g.sm.ctx.strs[text].len
+ s=_slot(g,16);ro=0
+ if length!=0:
+  if known=g.ro_map.get(g.sm.ctx.strs[text]): ro=known
+  else:
+   ro=g.ro.len
+   _append_push_literal(&g.ro,g.sm.ctx,text)
+   _register_push_literal(&g.ro_map,g.sm.ctx,text,ro)
+  if G.type_id==XGen.type_id:
+   if g.interns.active: _record_push_literal(&g.interns,g.sm.ctx,text,ro)
+ elif G.type_id==rv_common.RGen.type_id:
+  if g.empty_ro==ast.NO {g.empty_ro=g.ro.len;g.ro.push_byte(0)}
+  ro=g.empty_ro
+ if G.type_id==AGen.type_id:
+  a64_gen.fp_addr(g,1,s);a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,length)
+  g.a.str_uoff(2,1,8,0);g.a.str_uoff(3,1,8,8)
+ elif G.type_id==XGen.type_id:
+  x64_gen.fp_addr(g,RAX,s);x64_rt_linux.lea_ro(&g.a,R10,ro);g.a.mov_ri64(R11,length)
+  g.a.store(RAX,0,R10,8);g.a.store(RAX,8,R11,8);g.a.mov_rr(arg_reg(g.is_win,1),RAX)
+ elif G.type_id==WGen.type_id:
+  w.lget(&g.b,g.fp_loc);w.i64c(&g.b,if length==0: 0 else: w.RODATA_BASE+ro);w.mem_op(&g.b,w.I64_ST,0,s)
+  w.lget(&g.b,g.fp_loc);w.i64c(&g.b,length);w.mem_op(&g.b,w.I64_ST,0,s+8)
+  wasm_gen.fp_addr(g,s)
  else:
-  _append_push_literal(&g.ro,g.sm.ctx,text)
-  _register_push_literal(&g.ro_map,g.sm.ctx,text,off)
- if G.type_id==XGen.type_id:
-  if g.interns.active: _record_push_literal(&g.interns,g.sm.ctx,text,off)
- off
+  rv_common.fp_addr(g,A1,s);rv_common.emit_ro_addr(&g.a,T0,ro);g.a.li(T1,length)
+  rv_common.st_fat_pair(&g.a,A1,T0,T1)
 
 pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
  eid=ei.r1
@@ -149,7 +162,7 @@ pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
   if G.type_id==AGen.type_id: a64_call.emit_fstr(g,fex,info,tmp)
   elif G.type_id==XGen.type_id: x64_call.emit_fstr(g,fex,info,tmp)
   elif G.type_id==WGen.type_id {wasm_stmt.emit_fstr(g,fex,info,tmp);wasm_gen.emit_drop_fp(g)}
-  else: rv64_fstr.emit_fstr(g,fex,info,tmp)
+  else: rv64_expr.emit_fstr(g,eid,tmp)
   _finish(g,ei,recv,tmp,ast.NO,r0,r1);return
  tgt=recv;flag=ast.NO;tmp=0
  if ei.r4!=0:
@@ -160,21 +173,7 @@ pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
   pf=g.sm.tids[info.ord_s+i]
   text=text_s+i
   if G.type_id==WGen.type_id: wasm_gen.ld_fp(g,tgt)
-  if g.sm.ctx.ids[expr_s+i]==ast.NO:
-   length=g.sm.ctx.strs[text].len
-   s=_slot(g,16);ro=_lit_offset(g,text,length)
-   if G.type_id==AGen.type_id:
-    a64_gen.fp_addr(g,1,s);a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,length)
-    g.a.str_uoff(2,1,8,0);g.a.str_uoff(3,1,8,8)
-   elif G.type_id==XGen.type_id:
-    x64_gen.fp_addr(g,RAX,s);x64_rt_linux.lea_ro(&g.a,R10,ro);g.a.mov_ri64(R11,length)
-    g.a.store(RAX,0,R10,8);g.a.store(RAX,8,R11,8);g.a.mov_rr(r1,RAX)
-   elif G.type_id==WGen.type_id:
-    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,if length==0: 0 else: w.RODATA_BASE+ro);w.mem_op(&g.b,w.I64_ST,0,s)
-    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,length);w.mem_op(&g.b,w.I64_ST,0,s+8);wasm_gen.fp_addr(g,s)
-   else:
-    rv_common.fp_addr(g,A1,s);rv_common.emit_ro_addr(&g.a,T0,ro);g.a.li(T1,length)
-    rv_common.st_fat_pair(&g.a,A1,T0,T1)
+  if g.sm.ctx.ids[expr_s+i]==ast.NO: emit_literal(g,text)
   else:
    scalar=bk_util.is_scalar(g.sm,g.sm.fparams[g.sm.fns[pf].par_s].ty);s=slots[i]
    code=fstr.parse_fspec(g.sm.ctx.strs[text])

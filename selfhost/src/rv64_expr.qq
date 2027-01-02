@@ -92,7 +92,7 @@ _emit_val(g *RGen, eid, dst uint):
  if k == EK_BOOL { g.a.li(A0, if ex.flag: 1 else: 0); return }
  if k == EK_CHAR { g.a.li(A0, ex.ival & 0xff); return }
  if k==EK_STR||ei.rk==RK_CONST_STR {rv_slice.emit_literal(g,eid,dst);return}
- if k == EK_FSTR { rv64_fstr.emit_fstr(g, ex, ei, dst); return }
+ if k==EK_FSTR {emit_fstr(g,eid,dst);return}
  if k == EK_NONE { d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty); emit_zero_fp(g, d, g.sm.ty_size(ei.ty)); fp_addr(g, A0, d); return }
  if k == EK_IDENT || k == EK_DEREF { _load_lval(g, eid, ei.ty, dst); if k == EK_IDENT { emit_expr_acts(g, eid) }; return }
  if k == EK_UNARY:
@@ -239,3 +239,34 @@ _emit_in(g *RGen, ex Expr):
  g.a.li(A0, 0); j_end = g.a.j_fwd()
  for h in hits: g.a.patch_j_here(h)
  g.a.li(A0, 1); g.a.patch_j_here(j_end)
+
+pkg emit_fstr(g *RGen,eid,dst uint) uses alloc mem:
+ ex=g.sm.ctx.exprs[eid];ei=g.sm.einfo[eid]
+ stk=ei.r3==fstr.FSTR_STACK;guard=ei.r2!=NO
+ capacity=if stk: 0 else: fstr_push.fstr_est(g.sm.ctx,ex)
+ d=dst
+ if stk: d=alloc_tmp(g,288,16)
+ elif d==0||!fstr_push.can_write_into(g.sm,g.cur_fn,d,&g.loc_off,ei): d=alloc_tmp_ty(g,g.sm.fns[ei.r1].ret)
+ if guard: g.clean.push(Cleanup{is_use=true is_guard=ei.r3==fstr.FSTR_GUARD is_stack=stk lid=NO s=d cfid=ei.r2})
+ fp_addr(g,A0,d)
+ if stk:
+  g.a.add_imm(T0,A0,25);g.a.sd(T0,A0,0);g.a.sd(ZERO,A0,8)
+  g.a.li(T0,256);g.a.sd(T0,A0,16)
+ else {g.a.li(A1,capacity);call_fn(g,ei.r1)}
+ cb=g.clean.len
+ for i..ex.c:
+  pfid=g.sm.tids[ei.ord_s+i];pe=g.sm.ctx.ids[ex.a+i]
+  if pe==NO: fstr_push.emit_literal(g,ex.b+i)
+  else:
+   pt=g.sm.fparams[g.sm.fns[pfid].par_s].ty
+   if g.sm.is_ptr(pt):
+    if g.sm.is_ptr(g.sm.einfo[pe].ty): emit_val(g,pe,0) else: emit_addr(g,pe)
+   else {at=if is_scalar(g.sm,pt): 0 else: alloc_tmp_ty(g,pt);emit_coerce(g,pe,pt,at)}
+   g.a.mv(A1,A0)
+   code=fstr.parse_fspec(g.sm.ctx.strs[ex.b+i])
+   if (code & 0x10000)!=0: g.a.li(A2,fstr.fspec_arg(code))
+  fp_addr(g,A0,d);call_fn(g,pfid)
+  if g.clean.len > cb {rv64_stmt.emit_cleanups(g,cb);g.clean.len=cb}
+ if guard&&ei.r3==0: g.clean.len--
+ if dst!=0&&d!=dst {emit_copy_fp(g,dst,d,g.sm.ty_size(ei.ty));d=dst}
+ fp_addr(g,A0,d)
