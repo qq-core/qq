@@ -286,6 +286,13 @@ def check(qq: Path, std: Path) -> None:
         direct = invoke("yaml", typo)
         require((direct.returncode, direct.stdout, direct.stderr) == (p.returncode, p.stdout, p.stderr), direct)
 
+    for module, topic in (("fs_ops", "fs"), ("fs_walk", "fs"), ("http_host", "http")):
+        miss = guide("std/" + module + ".qq")
+        require(miss.returncode == 2 and not miss.stdout, miss)
+        require(miss.stderr.endswith(f"Use qq doc --compact std/{module}. See also qq guide std {topic}.\n"), miss)
+        related = guide(topic)
+        require(related.returncode == 0 and related.stdout.startswith(f"std/{topic}  "), related)
+
     def suggested_find(query: str) -> list[str]:
         hint = guide(query)
         require(hint.returncode == 2 and not hint.stdout, hint)

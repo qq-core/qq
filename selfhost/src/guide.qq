@@ -19,7 +19,14 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
  use sp=pool_new()
  dir=find_cli_std_dir(&sp)
  if cli_sdk_hint.module_exists(&sp,dir,name):
-  io.eprintln(f"qq guide std: no selection for '{arg}'. Use qq doc --compact std/{name}.")
+  // A module with no guide can hold helpers for a public topic such as fs.
+  topic=""
+  for row in rows:
+   n=row.name.len
+   if n>topic.len&&n+1<name.len&&name[n]=='_'&&name[..n]==row.name: topic=row.name
+  msg=f"qq guide std: no selection for '{arg}'. Use qq doc --compact std/{name}."
+  if topic.len>0&&cli_sdk_hint.module_exists(&sp,dir,topic): io.eprintln(f"{msg} See also qq guide std {topic}.")
+  else: io.eprintln(msg)
   return 2
  hints=cli_sdk_hint.Hints{}
  for i..rows.len: hints.offer(name,rows[i].name,i)
