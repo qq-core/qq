@@ -83,6 +83,34 @@ def check(compiler, source, program, want):
         raise AssertionError((compiler, source.name, got, want))
 
 
+def check_raw_once(qq, tmp):
+    # Raw targets have atomics but no timer. Only the SDK backoff may use a processor hint.
+    once, other = tmp / "once.qq", tmp / "sync_pool.qq"
+    once.write_text("""import std/sync
+
+main() int uses sync:
+ o=sync.once()
+ if !o.begin(): return 1
+ o.finish()
+ if o.begin(): 2 else: 0
+""")
+    other.write_text("""_wait_hint(ns uint) uses sync: sleep_ns(ns)
+main() uses sync: _wait_hint(1)
+""")
+    for target in ("x86_64-raw", "aarch64-raw", "riscv64-raw"):
+        for source in (once, other):
+            out = tmp / f"{target}-{source.stem}.bin"
+            result = subprocess.run(
+                [qq, "build", "-t", target, "--release", "--no-installed-sdk", "-o", out, source],
+                cwd=tmp, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, timeout=30,
+            )
+            if source == once:
+                if result.returncode or result.stderr or not out.read_bytes():
+                    raise AssertionError((target, source, result))
+            elif result.returncode != 1 or b"does not support OS runtime" not in result.stderr or out.exists():
+                raise AssertionError((target, source, result))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -92,6 +120,7 @@ def main():
     private = [("E113", msg) for msg in PRIVATE_ERRORS]
     send = [("E134", "'par.go_void' requires a Send type argument, got 'MutexGuard'")]
     with tempfile.TemporaryDirectory() as tmp:
+        check_raw_once(args.qq.resolve(), Path(tmp))
         for compiler in (args.qq.resolve(), args.qqc.resolve()):
             cases = (
                 ("raw", RAW, missing_mem),

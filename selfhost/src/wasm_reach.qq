@@ -49,6 +49,9 @@ _mark_bi(g *WGen,bid,callee,args uint):
  if bid==BI_ARG {g.rt_used|=(1 <<RT_ARG_PTR)|(1 <<RT_ARG_LEN);g.need_alloc=true;return}
  if bid==BI_RUN_PROC {g.rt_used|=(1 <<RT_RUN_PROC);return}
  if bid==BI_GETENV {g.rt_used|=(1 <<RT_GETENV);g.need_alloc=true;return}
+ if bid==BI_SLEEP_NS&&g.is_wasi:
+  g.rt_used|=1 <<RT_SLEEP_NS
+  return
  if bid==BI_CLOCK_NS {g.rt_used|=(1 <<RT_CLOCK_NS);return}
  if bid in BI_UNIX_MS,BI_CLOCK_MS {g.rt_used|=1 <<(if bid==BI_UNIX_MS: RT_UNIX_MS else: RT_CLOCK_MS);return}
  if bid==BI_EXIT {g.rt_used|=(1 <<RT_EXIT);return}

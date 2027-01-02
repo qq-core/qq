@@ -84,6 +84,10 @@ _rt_str(g *RGen, ex Expr, rtid uint):
  _ev(g, ex, 0, T_STR); ld_fat_pair(&g.a, A0, A1, A0); call_rt(g, rtid)
 
 _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
+ if g.is_raw&&bid==BI_SLEEP_NS&&bk_util.is_wait_hint(g.sm,g.cur_fn):
+  _ev(g,ex,0,T_U64)
+  g.a.emit(0x0100000f) // pause
+  return
  if bid == BI_CAST { rv64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
  if bid==BI_LOAD:
   _ev(g,ex,0,NO);rv_packed_opt.load_value(g,rty,dst);return

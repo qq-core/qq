@@ -231,6 +231,10 @@ _rt_str(g *XGen, ex ast.Expr, rtid uint):
  x64_sroa.load_str_pair(g, ae, x64_rt_linux.arg_reg(g.is_win, 0), x64_rt_linux.arg_reg(g.is_win, 1))
  call_rt(g, rtid); g.a.mark_call(2, g.is_win)
 _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
+ if g.is_raw&&bid==BI_SLEEP_NS&&bk_util.is_wait_hint(g.sm,g.cur_fn):
+  _ev(g,ex,0,T_U64)
+  g.a.u8(0xf3);g.a.u8(0x90) // pause
+  return
  w = g.is_win
  if bid == BI_RESET_CHILD_SIGNAL { if !g.is_raw && !w: cli_child_signal_emit.linux_x64(&g.a); return }
  if bid == BI_CAST { x64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }

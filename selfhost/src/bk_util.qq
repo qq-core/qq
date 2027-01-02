@@ -96,6 +96,15 @@ pkg exportable(f const *FnInfo) bool:
  if f.module!=0 || f.recv!=NO || f.is_mono || f.is_test || f.fallible || f.decl==0: return false
  !f.is_priv && !pool.is_priv(f.name) && f.name!="main"
 
+// Only this private SDK helper permits PAUSE or YIELD in place of a timed sleep.
+pkg is_wait_hint(sm const *Sema,fid uint) bool:
+ if fid>=sm.fns.len: return false
+ f=&sm.fns[fid]
+ if f.name!="_wait_hint"||!f.is_priv||f.recv!=NO||f.is_mono||f.fallible||f.ret!=T_VOID: return false
+ if f.decl_eff!=EFF_SYNC||f.req_n!=0||f.ens_n!=0||f.par_n!=1||sm.fparams[f.par_s].ty!=T_U64: return false
+ if f.file>=sm.ctx.files.len||sm.ctx.files[f.file].sdk_name!="std/sync_pool.qq": return false
+ safety_util.is_std_mod(sm.ctx,f.module)
+
 // Inlining must use the same decision as emission, or it sees the -2 fallback body.
 pkg is_run_proc_stderr(sm const *Sema,f const *FnInfo) bool:
  if f.ret != T_I64 || f.par_n != 3 || f.name != "_run_proc_stderr" || f.recv != ast.NO || f.fallible: return false

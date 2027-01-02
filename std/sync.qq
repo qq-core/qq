@@ -42,9 +42,11 @@ SpinLock.unlock() uses sync: state.store(0)
 struct Once: state Atomic
 /// Creates a one-time initialization guard in its initial state.
 once() Once: Once{state=atomic(0)}
-/// Returns true to one initializer. Other callers spin until `finish()` and return false.
+/// Returns true to one initializer. Others wait for `finish()` and return false.
 Once.begin() bool uses sync:
- while true {s=state.load();if s==2: return false;if s==0&&state.cas(0,1)==0: return true}
+ if state.load()!=2:
+  if state.cas(0,1)==0: return true
+  sync_pool.wait_equal(&state,2)
  false
 /// Marks initialization complete. Call this after `begin()` returns true.
 Once.finish() uses sync: state.store(2)

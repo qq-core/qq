@@ -329,6 +329,7 @@ _emit_enum_call(g *AGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
 _ev(g *AGen, ex ast.Expr, i, to uint) { a64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + i].val, to, 0) }
 _ev_slot(g *AGen, ex ast.Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 8); st64_fp(g, 0, s); s }
 _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
+ if g.is_raw&&bid==BI_SLEEP_NS&&bk_util.is_wait_hint(g.sm,g.cur_fn) {_ev(g,ex,0,T_U64);g.a.emit(0xd503203f);return}
  if bid == BI_CAST { a64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
  if bid in BI_VOLATILE_LOAD,BI_VOLATILE_STORE {a64_mmio.emit(g,ex,bid);return}
  if bid == BI_LOAD { g.raw_mem = true; _ev(g, ex, 0, ast.NO); if is_scalar(g.sm, rty) { ld_scalar(g, 0, 0, rty) } elif dst != 0 { fp_addr(g, 14, dst); emit_copy(g, 14, 0, g.sm.ty_size(rty)) }; return }

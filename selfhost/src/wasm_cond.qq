@@ -391,6 +391,10 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
  if bid == BI_FILE_SIZE { _fd_arg(g, ex, 0, T_U64, 0x7fff_ffff); call_rt(g, RT_FILE_SIZE); return }
  if bid >= BI_FILE_SYNC && bid <= BI_PATH_STAT { _emit_fs(g, ex, bid); return }
  if bid == BI_ARGS_LEN || bid == BI_GETPID { call_rt(g, if bid == BI_ARGS_LEN: RT_ARGS_LEN else: RT_GET_PID); wasm_enc.op(&g.b, I64_ZEXT32); return }
+ if bid==BI_SLEEP_NS&&g.is_wasi:
+  _ev(g,ex,0,T_U64)
+  call_rt(g,RT_SLEEP_NS)
+  return
  if bid == BI_CLOCK_NS { call_rt(g, RT_CLOCK_NS); return }
  if bid == BI_CLOCK_MS { _ev(g, ex, 0, T_BOOL); op(&g.b, I32_WRAP); call_rt(g, RT_CLOCK_MS); return }
  if bid == BI_UNIX_MS || bid == BI_HASH_SEED { call_rt(g, if bid == BI_UNIX_MS: RT_UNIX_MS else: RT_HASH_SEED); return }

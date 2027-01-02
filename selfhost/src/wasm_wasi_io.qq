@@ -2,7 +2,6 @@
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 
 const _ERRNO_BADF=8
-const _ERRNO_INTR=27
 const _ERRNO_NOTCAPABLE=76
 const _FD_TELL=0x20
 const _FD_FILESTAT_SET_SIZE=0x400000
@@ -30,7 +29,8 @@ _call_io(b *Buf,g *WGen,imp,errno uint):
  _retry_end(b,errno)
 
 _retry_end(b *Buf,errno uint):
- ltee(b,errno);i32c(b,_ERRNO_INTR);op(b,I32_EQ);br_if(b,0)
+ ltee(b,errno);i32c(b,wasm_wasi.ERRNO_INTR)
+ op(b,I32_EQ);br_if(b,0)
  op(b,END);lget(b,errno)
 
 /// Emit the write-all helper. Failed or stalled output traps.

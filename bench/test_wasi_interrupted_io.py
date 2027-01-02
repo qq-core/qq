@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise WASI Preview 1 transfers interrupted before making progress."""
+"""Exercise WASI Preview 1 transfer and clock interruptions."""
 
 import argparse
 from pathlib import Path
@@ -82,6 +82,90 @@ assert.equal(step, steps.length)
     require(result.returncode == 0, result.stderr.decode())
 
 
+def check_sleep(qq, node, root, release):
+    wasm, _ = build(qq, root, "sleep", '''
+import std/sync
+
+mut _once sync.Once=sync.once()
+
+finish() uses sync state: _once.finish()
+pause(ns uint) uses sync: sleep_ns(ns)
+sample() uint uses io: clock_ns()
+main() int uses sync state:
+ if !_once.begin(): return 1
+ if _once.begin(): return 2
+ if _once.begin(): return 3
+ 0
+''', release, exports=("finish", "pause", "sample"))
+    source = r'''
+const assert = require('node:assert/strict')
+const {readFileSync} = require('node:fs')
+const mod = new WebAssembly.Module(readFileSync(process.argv[1]))
+let guest, now = 100n, steps = []
+const wasi_snapshot_preview1 = {
+  proc_exit(code) { assert.fail('unexpected exit ' + code) },
+  fd_write() { assert.fail('unexpected output') },
+  clock_time_get(id, precision, out) {
+    assert.equal(id, 1)
+    new DataView(guest.memory.buffer).setBigUint64(out, now, true)
+    return 0
+  },
+  poll_oneoff(sub, event, count, out) {
+    const v = new DataView(guest.memory.buffer)
+    assert.equal(count, 1)
+    assert.equal(v.getUint32(out, true), 0)
+    assert.equal(v.getUint8(sub + 8), 0)
+    assert.equal(v.getUint32(sub + 16, true), 1)
+    assert.equal(v.getUint16(sub + 40, true), 0)
+    const duration = v.getBigUint64(sub + 24, true)
+    const {want, elapsed = 0n, error, status = 0, kind = 0, finish} = steps.shift()
+    if (finish) {
+      assert(duration > 0n)
+      guest.finish()
+      now += duration
+    } else {
+      assert.equal(duration, want)
+      now += elapsed
+    }
+    if (error === 27) assert.equal(guest.sample(), now)
+    if (error !== undefined) return error
+    v.setUint32(out, 1, true)
+    v.setBigUint64(event, v.getBigUint64(sub, true), true)
+    v.setUint8(event + 10, kind)
+    v.setUint16(event + 8, status, true)
+    return 0
+  }
+}
+guest = new WebAssembly.Instance(mod, {wasi_snapshot_preview1}).exports
+// Publish while the second caller waits. The completed path must never poll.
+steps = [{finish: true}]
+assert.equal(guest.main(), 0n)
+assert.equal(steps.length, 0)
+guest.pause(0n)
+// Interrupt the call, interrupt the event, wake early, then overshoot across clock wrap.
+const large = 0xffff_ffff_ffff_fff0n
+steps = [
+  {want: large, elapsed: 10n, error: 27},
+  {want: large - 10n, elapsed: 10n, status: 27},
+  {want: large - 20n, elapsed: large - 27n},
+  {want: 7n, elapsed: 100n},
+]
+guest.pause(large)
+assert.equal(steps.length, 0)
+for (const result of [{error: 28}, {status: 28}, {error: 0}, {kind: 1}]) {
+  steps = [{want: 302n, ...result}]
+  guest.pause(302n)
+  assert.equal(steps.length, 0)
+}
+// A frozen host clock must not turn an early wake into an infinite loop.
+steps = Array(128).fill({want: 1n})
+guest.pause(1n)
+assert(steps.length > 0 && steps.length < 128)
+'''
+    result = run([node, "-e", source, str(wasm)])
+    require(result.returncode == 0, result.stderr.decode())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -93,7 +177,8 @@ def main():
         root = Path(directory)
         for release in (False, True):
             check_interrupted_io(args.qq.resolve(), args.node, root, release)
-    print("WASI checked and release interrupted transfers passed")
+            check_sleep(args.qq.resolve(), args.node, root, release)
+    print("WASI checked and release interrupted transfers and timer waits passed")
 
 
 if __name__ == "__main__":

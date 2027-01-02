@@ -317,9 +317,10 @@ main() int uses io:
             require((directory / "exclusive.bin").read_bytes() == b"x", (engine, "wrong exclusive bytes"))
 
     clocks, _ = build(qq, root, "clocks", '''
-main() uses io mem:
- before=clock_ns(); after=clock_ns()
- assert(after>=before)
+main() uses io mem sync:
+ before=clock_ns()
+ sleep_ns(3_000_000)
+ assert(clock_ns()>=before+3_000_000)
  print_i(sys_unix_ms())
  print_i(sys_clock_ms(false))
  assert(sys_clock_ms(true)==(0x8000_0000_0000_0000 as int))
@@ -394,7 +395,6 @@ main() uses state: _=saved
         ("pid", "main() uses io: _=sys_getpid()\n", "get_pid"),
         ("wait", "main() uses sync mem: trust {cond_wait(1,2)}\n", "cond_wait"),
         ("join", "main() uses sync mem: trust {_=thread_join(1)}\n", "thread_join"),
-        ("sleep", "main() uses sync: sleep_ns(1)\n", "wasm32-wasi"),
         ("host", 'extern "host_ping" ping() word uses io\nmain() uses io: trust { _=ping() }\n', "external host functions"),
     ):
         path = root / f"unsupported_{stem}.qq"

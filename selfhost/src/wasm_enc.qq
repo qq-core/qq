@@ -21,7 +21,8 @@ RT_PATH_KIND = 21; RT_READ_DIR = 22; RT_RENAME = 23; RT_REMOVE_DIR = 24; RT_REAL
 RT_SYS_RANDOM = 27; RT_UNIX_MS = 28
 RT_FILE_SYNC = 29; RT_SEEK_FD = 30; RT_PREAD_FD = 31; RT_PWRITE_FD = 32
 RT_FILE_STAT=33;RT_TRUNCATE_FD=34;RT_PATH_STAT=35;RT_HASH_SEED=36;RT_CAPTURE_PROC=37;RT_CLOCK_MS=38
-RT_SAME_FILE=39;RT_HOST_ABI=40;RT_COUNT=41
+RT_SAME_FILE=39;RT_HOST_ABI=40
+RT_SLEEP_NS=41;RT_COUNT=42
 
 // Control & variable opcodes
 UNREACHABLE = 0x00; BLOCK = 0x02; LOOP = 0x03; IF = 0x04; ELSE = 0x05
@@ -119,6 +120,7 @@ rt_name(r uint) str:
   RT_PRINT_I: "print_i64"
   RT_PRINT_F: "print_f64"
   RT_EXIT: "exit"
+  RT_SLEEP_NS: "sleep_ns"
   RT_WRITE_FD: "write_fd"
   RT_READ_FD: "read_fd"
   RT_OPEN_FD: "open_fd"
@@ -157,7 +159,7 @@ rt_name(r uint) str:
 
 rt_sc(r uint) uint:
  if r <= RT_EPUTS: 0
- elif r <= RT_PRINT_I || r == RT_EXIT: 1
+ elif r<=RT_PRINT_I||r in RT_EXIT,RT_SLEEP_NS: 1
  elif r == RT_PRINT_F: 2
  elif r == RT_WRITE_FD || r == RT_READ_FD || r == RT_RUN_PROC || r == RT_GETENV || r == RT_REAL_PATH: 3
  elif r == RT_READ_DIR: 21
