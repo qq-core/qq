@@ -381,6 +381,10 @@ def check_seed_codegen(pure, seed, root, run):
         page = run(pure, "help", cmd)[1]
         synopsis = b" ".join(takewhile(lambda line: line.startswith((b"usage:", b"  [")), page.splitlines()))
         commands = [row for row in rows if row.startswith(f"qq {cmd} ".encode())]
+        # Matching option sets can still omit the same accepted flag in both drivers.
+        for form in (synopsis, commands[0]):
+            if b"[--cpu=ISA|--cpu=host]" not in form:
+                raise AssertionError((cmd, form))
         advertised = targets(synopsis) if cmd == "test" else target_names(page)
         actual = targets(commands[0])
         flags = options(synopsis) ^ options(b" ".join(commands))

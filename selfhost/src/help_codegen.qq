@@ -1,7 +1,8 @@
-/// Usage for build and run with a shared description of debug flags.
+/// Compiler options shared by build, run and test.
 pkg const BUILD=r"usage: qq build [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
   [--verify-output] [--receipt path|-] [--export Name] [--emit-header[=out.h]] [--emit-def[=out.def]]
-  [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
+  [-O0..-O3] [--release] [--cpu=ISA|--cpu=host] [--wasm-simd] [--unchecked]
+  [--freestanding] [--stack-limit N] [--warn-leaks]
   [--no-installed-sdk] [--timings] [-o out] [files...]
 Build a program, C source, a web bundle or a library.
 Targets
@@ -18,12 +19,14 @@ With --release, --wasm-simd permits SIMD128 instructions. Repeat --export Name f
 wasm32-wasi emits a Preview1 command with stdio, integers, arguments, environment, fd I/O and clocks.
 Unsupported runtime operations are compile errors. Run the resulting file with wasmtime.
 Library targets accept --emit-header. Only dll accepts --emit-def.
+--cpu works with dylib, so and staticlib. On Windows it also works with dll for binary output.
 --profile supports native, C ABI libraries, C11, Linux ELF and ARM64 macOS. C11 gets source line directives.
   qq build --release -t aarch64 --verify-output --receipt build.json -o app src/main.qq
 "
 
 pkg const RUN=r"usage: qq run [-t target] [-g|--debug] [--profile] [--strip-traps] [-L dir] [-l lib]
-  [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks]
+  [-O0..-O3] [--release] [--cpu=ISA|--cpu=host] [--wasm-simd] [--unchecked]
+  [--freestanding] [--stack-limit N] [--warn-leaks]
   [--interleave[=N]] [--strict-borrows] [--no-installed-sdk] [--timings] [files...] [-- args...]
 Run a program.
 Targets
@@ -38,7 +41,19 @@ On interp, --interleave[=N] samples up to N seeded schedules. The bare flag samp
   qq run -t interp --strict-borrows src/main.qq -- arg1
 "
 
-pkg const DEBUG=r"
+pkg const CPU=r"
+CPU selection
+--cpu requires a host C compiler target. Without -t it selects native.
+  --cpu=ISA   Choose an instruction set for the output.
+              x86-64 Linux and Windows accept x86-64, x86-64-v2, x86-64-v3 and x86-64-v4.
+              ARM64 Linux and macOS accept armv8-a. RISC-V 64 Linux accepts rv64gc.
+  --cpu=host  Use this machine's features on x86-64 or ARM64. --cpu=native means the same thing.
+              The result may require instructions other machines lack.
+"
+
+pkg options() uses io:
+ io.print(CPU)
+ io.print(r"
 Debug and profiling
   -g, --debug   Emit debug information or function symbols and request detailed traps where supported.
   --profile     Enable release mode with profiling symbols and frame pointers on supported binary targets.
@@ -46,4 +61,4 @@ Debug and profiling
 On supported binary targets, -g and --profile limit tail-call optimization to keep callers visible.
 With either flag, -t native compiles the generated C as one translation unit.
 C compilation defaults to -O2, or -O3 in release mode. An explicit -O level takes precedence.
-"
+")

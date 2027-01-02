@@ -150,7 +150,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq lint [--fix] [--json] [--export Name]... [files...] (via bin/qq)\n  \
            qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
            qq refactor extract <file> <start> <end> <name> [--dry-run|--write] [--json] (via bin/qq)\n  \
-           qq build [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
+           qq build [--cpu=ISA|--cpu=host] [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
            [-t native|aarch64|aarch64-linux|aarch64-raw|x86_64-linux|x86_64-windows|x86_64-raw|riscv64-linux|\
            riscv64-raw|riscv32-raw|thumbv7em-raw|wasm32|wasm32-wasi|web|c11|dylib|so|dll|staticlib] \
            [--emit-header[=out.h]] [--emit-def[=out.def]] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] \
@@ -158,16 +158,17 @@ fn print_usage(stdout: Option<&mut Output>) {
            [--timings] [-o out] [-L dir] [-l lib] [files...]\n  \
            qq build -t wasm32|wasm32-wasi|web [--export Name]... [files...] (via bin/qq)\n  \
            qq build -t thumbv7em-raw --freestanding [files...] (requires Clang and LLD)\n  \
-           qq run [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
+           qq run [--cpu=ISA|--cpu=host] [--no-installed-sdk] [-g|--debug] [--profile] [--strip-traps] \
            [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
            [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] \
            [--interleave[=N]] [--strict-borrows] [--timings] [-L dir] [-l lib] [files...] [-- args...]\n  \
-           qq test [--no-cache] [--workspace] [--doc] \
+           qq test [--cpu=ISA|--cpu=host] [--no-cache] [--workspace] [--doc] \
            [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
            [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--verify-output] [--wasm-simd] \
            [--coverage [--min-coverage N] [--lcov path]] [--unchecked] [--warn-leaks] [--freestanding] [--json] \
            [--fail-only] [-k|--filter substr] [--allow-empty] [-L dir] [-l lib] [paths...]\n  \
            qq test --affected Name [...] (via bin/qq)\n  \
+           --cpu requires a host C compiler target (via bin/qq). Without -t it selects native.\n  \
            qq get|add|rm|sync|tidy|list|pkg-verify|pkg-audit|cache|info|vendor|why [...]\n  \
            qq dap [--adapter auto|lldb|gdb] [--formatters DIR] (via bin/qq)\n  \
            qq help <cmd> | qq lsp | qq version\n\n\
