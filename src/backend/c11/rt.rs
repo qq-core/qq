@@ -187,7 +187,19 @@ pub(super) fn emit_rt_helpers(
          return (uint64_t)QQ_PATH_KIND((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n)); }\n"),
         (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_fs_at.qq"))),
         (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_host_abi.qq"))),
-        (u.has(FsAt), super::fs_at::C11_FS_AT),
+        (u.has(FsAt), "#if defined(__linux__) || defined(__APPLE__)
+#include <sys/file.h>
+#endif
+static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t qp,uint64_t qn){
+ const char *p=(const char*)(uintptr_t)pp,*q=(const char*)(uintptr_t)qp;
+ if(op==0x100)return f==UINT64_MAX&&!n&&!qn?qq_process_abi():-2;
+#ifdef _WIN32
+ if(!op)return 2;
+ (void)q;
+ return (uint64_t)qq_win_fs_at(f,op,p,n,qn);
+#elif defined(__linux__) || defined(__APPLE__)
+ if(!op)return 0;\n"),
+        (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_fs_at.qq"))),
         (u.has(ReadDir), "#define QQ_DIR_ENTRIES 1000000\n#define QQ_DIR_BYTES 16777216\n\
          #define QQ_DIR_COPY(p,n) qq_cstr((uint64_t)(uintptr_t)(p),(n))\n"),
         (u.has(ReadDir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_read_dir.qq"))),

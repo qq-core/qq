@@ -4,7 +4,6 @@ mod emit;
 mod trap;
 mod extern_abi;
 mod file_pos;
-mod fs_at;
 mod layout;
 mod link;
 mod ptr_params;
