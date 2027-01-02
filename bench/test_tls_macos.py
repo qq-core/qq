@@ -9,6 +9,8 @@ import tempfile
 
 from direct_host import build_verified
 
+CI_SUITE = "both"
+
 ROOT = Path(__file__).resolve().parents[1]
 DOUBLE = ROOT / "bench" / "tls_macos_double.c"
 MACOS = "defined(__APPLE__) && defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__)"

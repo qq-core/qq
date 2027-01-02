@@ -7,6 +7,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+CI_SUITE = "pair"
+
 ROOT = Path(__file__).resolve().parents[1]
 PRIMARY = """\
 #define QQ_SHARED

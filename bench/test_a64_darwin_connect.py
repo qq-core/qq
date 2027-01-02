@@ -12,6 +12,8 @@ from unicorn import arm64_const as arm64
 from direct_host import verified_artifact
 from test_a64_darwin_udp import ARGS, ERRNO, FD, IPV4, STACK, STACK_TOP, STUBS, load_image, require
 
+CI_SUITE = "sh"
+
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = """main() int uses io net:
  fd=tcp_connect("127.0.0.1",48879%s)

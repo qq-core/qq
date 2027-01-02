@@ -9,6 +9,8 @@ from textwrap import indent
 
 from scfg_test_args import parse_compilers
 
+CI_SUITE = "pair"
+
 ROW = "struct Row: a,b uint, mark *uint\n"
 START = "main():\n x uint=0\n r=Row{mark=&x}\n"
 

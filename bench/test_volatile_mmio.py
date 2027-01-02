@@ -17,6 +17,8 @@ from typing import NamedTuple
 from test_thumbv7em import BUILD, ROOT, START, build_raw, build_thumb, run
 from thumb_fault_trace import handler_pc, wait_for_fault
 
+CI_SUITE = "both"
+
 
 class Board(NamedTuple):
     target: str
@@ -190,8 +192,8 @@ def device_register(board: Board, addr: int):
 
 def boot_with_trace(tmp: Path, board: Board, *, expect_halt=False):
     steps = ["-singlestep", "-d", "int,exec,nochain"] if board == M4 else ["-d", "int"]
-    command = [*board.machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-               "-kernel", "image.bin", *steps, "-trace", "enable=memory_region_ops_read",
+    command = [*board.machine, "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
+               "-no-reboot", "-kernel", "image.bin", *steps, "-trace", "enable=memory_region_ops_read",
                "-trace", "enable=memory_region_ops_write", "-D", "trace"]
     trace_path = tmp / "trace"
     if expect_halt:
