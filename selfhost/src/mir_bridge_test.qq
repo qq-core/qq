@@ -85,14 +85,19 @@ main() int uses io:
  u(Cell<uint>{99,arg(1).len,5},7) as int
 ",1)
 
-test "MIR declines the whole function after an unsupported tail":
- _check(r"late(x uint) uint:
- if x<5: return x
- popcnt(x)
-main() int uses io:
+_late(tail str,count uint) uses alloc mem io:
+ use src=f"late(x uint) uint:\n if x<5: return x\n {tail}\n"
+ src.push(r"main() int uses io:
  p fn(uint) uint=late
  p(arg(1).len) as int
-",0)
+")
+ _check(src.as_str(),count)
+
+test "MIR declines the whole function after an unsupported tail":
+ _late("x/(x-3)",0)
+
+test "MIR selects a population count after an early return":
+ _late("popcnt(x)",1)
 
 test "MIR retains vector reductions and reciprocal division":
  _check(r"sum(s const []byte) uint:

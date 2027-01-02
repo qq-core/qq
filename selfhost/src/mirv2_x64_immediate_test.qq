@@ -3,6 +3,7 @@ import mir2/types
 import mir2/signatures
 import mir2/verify
 import x64_asm
+import verify_x64_decode
 
 // All eight volatile homes are in use before the literal. Only a
 // materialized operand needs to borrow and restore a ninth register.
@@ -132,3 +133,20 @@ test "word masks zero extend both incoming words and wide sums":
    else: expected.mov_rr32(x64_asm.RAX,src)
    expected.ret_()
    assert(out.code.as_str()==expected.code.as_str())
+
+// The third incoming word remains in RDX until after the count.
+test "population count preserves a live product register":
+ use m=ir.Mir{result=types.U64}
+ b=m.start([types.U64,types.U64,types.U64])
+ n=m.add(ir.Inst{op=ir.POPCNT ty=types.U64 x=0})
+ x=m.add(ir.Inst{op=ir.ADD ty=types.U64 x=n y=1})
+ value=m.add(ir.Inst{op=ir.ADD ty=types.U64 =x y=2})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ assert(verify.check(&m)==none)
+ use out=mirv2_x64_emit.emit(&m,0) else: trap()
+ code=out.code.as_str()
+ pc=0
+ while pc<code.len:
+  d=verify_x64_decode.decode(code.ptr,pc,code.len)
+  assert(d.ok&&d.len!=0&&d.wmask&(1<<x64_asm.RDX)==0)
+  pc+=d.len

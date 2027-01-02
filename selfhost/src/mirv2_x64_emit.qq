@@ -46,7 +46,7 @@ _unary(op byte) bool: op in ir.INT_CAST,ir.CLZ,ir.CTZ,ir.BSWAP,ir.POPCNT
 // An absent literal home means every use can encode the value directly.
 // Counts also protect the combined operations from extra reads.
 _operands(m const *ir.Mir,plan const *regalloc.Plan) ?Vec<Operand> uses alloc:
- high=false
+ scratch=false
  use fold=vec.filled(m.code.len,Operand{})
  for id,v in m.code:
   if !mirv2_native_ssa.word_type(v.ty): return none
@@ -59,7 +59,7 @@ _operands(m const *ir.Mir,plan const *regalloc.Plan) ?Vec<Operand> uses alloc:
    if v.op!=ir.UMULH&&(!ir.infix(v.op)||v.op in ir.DIV,ir.REM): return none
    fold[v.x]._read()
    fold[v.y]._read()
-   if v.op==ir.UMULH: high=true
+  if v.op in ir.UMULH,ir.POPCNT: scratch=true
  // Only call and edge spans name operands. Unused argument rows
  // can remain after an instruction or an edge has been removed.
  for b in m.blocks:
@@ -69,11 +69,11 @@ _operands(m const *ir.Mir,plan const *regalloc.Plan) ?Vec<Operand> uses alloc:
   for arm..ir.successor_count(t):
    edge=m.successor(t,arm)
    for arg in m.args[edge.first..edge.first+edge.count]: fold[arg]._read()
- if high: _live(m,plan,fold[..])
+ if scratch: _live(m,plan,fold[..])
  fold.take()
 
-// MUL reads both operands before writing RDX and RAX. Walk each
-// closed block backwards to find which of those writes need a save.
+// Track RDX and RAX across products and population counts. Each
+// instruction reads its inputs before either register can change.
 _mask(plan const *regalloc.Plan,id uint) uint:
  h=plan.home_at(id,id)
  if h.kind!=.gp: return 0
@@ -412,6 +412,10 @@ Code._block(i,next uint,b ir.Block) bool uses alloc:
    a.lea_idx(dst,scaled.base,scaled.index,scaled.shift,scaled.disp)
    continue
   x=_read(v.x,id) else: return false
+  if v.op==ir.POPCNT:
+   reuse=fold[v.x].reads==1&&(v.x>=6||pinned[v.x]==0)
+   if !mirv2_x64_word.count(&a,dst,x,fold[id].keep as uint,reuse): return false
+   continue
   if _unary(v.op):
    if !mirv2_x64_word.unary(&a,m,v,dst,x): return false
    continue
