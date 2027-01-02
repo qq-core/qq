@@ -1,9 +1,18 @@
 import ast
 import verify_x64_decode.*
 
-// The program takes the address of fold once. Follow its reference so the
-// checks are independent of the order of the functions in the image.
-_check(text str):
+// Follow the one function address in each program after layout and folding.
+_check(src str,inspect fn(str)) uses alloc io mem panic:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="leaf.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ data=out.data.as_str()
+ assert(out.ok&&count==1&&receipt.verify_bytes("x86_64-linux",data).ok)
+ sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+ base=read_u64(data.ptr,sh+24)
+ text=data[base..base+read_u64(data.ptr,sh+32)]
  pc=0
  while pc<text.len:
   d=decode(text.ptr,pc,text.len)
@@ -12,28 +21,42 @@ _check(text str):
   if d.kind!=XK_LEA_RIP: continue
   start=((pc as int)+d.imm) as uint
   if start>=text.len: continue
-  i=start
-  while i<text.len:
-   ins=decode(text.ptr,i,text.len)
-   assert(ins.ok&&ins.len!=0&&ins.kind!=XK_RET)
-   end=i+ins.len
-   if ins.kind==XK_JCC&&ins.imm<0:
-    j=((end as int)+ins.imm) as uint
-    assert(j>=start&&j<i)
-    products=0
-    while j<i:
-     m=decode(text.ptr,j,i)
-     assert(m.ok&&m.len!=0&&m.val_kind!=verify_x64_scalar.XV_CONST&&m.kind!=XK_EAX_IMM)
-     // A MOV with a sign-extended or full-width immediate can load the high mask.
-     if (text[j]&0xf8)==0x48:
-      assert(!(m.len==7&&text[j+1]==0xc7))
-      assert(!(m.len==10&&(text[j+1]&0xf8)==0xb8))
-     if m.val_kind==verify_x64_scalar.XV_IMUL: products++
-     j+=m.len
-    assert(products==1)
-    return
-   i=end
-  break
+  inspect(text[start..])
+  return
+ assert(false)
+
+_loop(text str):
+ i=0
+ while i<text.len:
+  ins=decode(text.ptr,i,text.len)
+  assert(ins.ok&&ins.len!=0&&ins.kind!=XK_RET)
+  end=i+ins.len
+  if ins.kind==XK_JCC&&ins.imm<0:
+   j=((end as int)+ins.imm) as uint
+   assert(j<i)
+   products=0
+   while j<i:
+    m=decode(text.ptr,j,i)
+    assert(m.ok&&m.len!=0&&m.val_kind!=verify_x64_scalar.XV_CONST&&m.kind!=XK_EAX_IMM)
+    // A MOV with a sign-extended or full-width immediate can load the high mask.
+    if (text[j]&0xf8)==0x48:
+     assert(!(m.len==7&&text[j+1]==0xc7))
+     assert(!(m.len==10&&(text[j+1]&0xf8)==0xb8))
+    if m.val_kind==verify_x64_scalar.XV_IMUL: products++
+    j+=m.len
+   assert(products==1)
+   return
+  i=end
+ assert(false)
+
+_pack(text str):
+ pc=0
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0&&d.mem_width==0)
+  assert(!(d.kind in XK_PUSH,XK_POP,XK_JMP,XK_JCC,XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND))
+  if d.kind==XK_RET: return
+  pc+=d.len
  assert(false)
 
 test "MIR holds the mask constants outside the unsigned loop":
@@ -50,13 +73,14 @@ main() uses io:
  f fn(uint,uint,uint) uint=fold
  print_u(f(arg(1).len,arg(2).len,arg(3).len))
 "
- use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="loop.qq" =src})
- use sm=mirv2_bridge_fixture.check(&ctx)
- count=0
- use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
- data=out.data.as_str()
- assert(out.ok&&count==1&&receipt.verify_bytes("x86_64-linux",data).ok)
- sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
- start=read_u64(data.ptr,sh+24)
- _check(data[start..start+read_u64(data.ptr,sh+32)])
+ _check(src,_loop)
+
+test "a six-word bit pack needs no stack saves or loads":
+ src=r"pack(a,b,c,d,e,f uint) uint:
+ ((f&127)<<25)|((e&31)<<20)|((d&31)<<15)|((c&7)<<12)|((b&31)<<7)|(a&127)
+main() uses io:
+ g fn(uint,uint,uint,uint,uint,uint) uint=pack
+ n=arg(1).len
+ print_u(g(n,n+1,n+2,n+3,n+4,n+5))
+"
+ _check(src,_pack)

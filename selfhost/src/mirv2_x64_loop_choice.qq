@@ -1,29 +1,36 @@
-/// Compare two verified word loops before layout and folding. A smaller
+/// Compare verified word bodies before layout and folding. A smaller
 /// setup alone cannot justify a more expensive iteration.
 import ast: NO
 import std/mem
-import verify_x64_decode: decode,XK_JMP,XK_JCC,XK_MUL
+import verify_x64_decode: decode,XK_JMP,XK_JCC,XK_MUL,XK_PUSH
 
-struct _Loop: span,steps,products uint
+struct _Cost: span,steps,products,saves uint,loop bool
 
-// Only a single conditional back edge may close the iteration.
+// Measure the whole straight-line leaf or a single loop iteration.
 // An intervening branch would make the instruction count path dependent.
-_cost(code str) ?_Loop:
+_cost(code str,initial bool=false) ?_Cost:
  pc=0
  end=0
  span=0
+ saves=0
  while pc<code.len:
   d=decode(code.ptr,pc,code.len)
   if !d.ok||d.len==0||d.kind==XK_MUL||d.xmask!=0: return none
+  if d.kind==XK_PUSH: saves++
   pc+=d.len
   if !(d.kind in XK_JMP,XK_JCC)||d.imm>=0: continue
   if end!=0||d.kind==XK_JMP: return none
   end=pc
   span=(0-d.imm) as uint
   if span>end||span<d.len: return none
- if end==0: return none
+ loop=end!=0
+ if !loop:
+  // A second allocation is worthwhile only when it can avoid saving registers.
+  if initial&&saves==0: return none
+  span=code.len
+  end=code.len
  pc=end-span
- cost=_Loop{=span}
+ cost=_Cost{=span =loop =saves}
  while pc<end:
   d=decode(code.ptr,pc,end)
   if !d.ok||d.len==0||d.mem_width!=0: return none
@@ -31,7 +38,7 @@ _cost(code str) ?_Loop:
   imm=d.len>=3&&(code[pc]&0xf8)==0x48&&(code[pc+1] in 0x69,0x6b)
   if d.val_kind==verify_x64_scalar.XV_IMUL||imm: cost.products++
   pc+=d.len
-  if pc<end&&(d.kind in XK_JCC,XK_JMP): return none
+  if (!loop||pc<end)&&(d.kind in XK_JCC,XK_JMP): return none
   cost.steps++
  cost
 
@@ -42,9 +49,10 @@ pkg prefer(sm *tys.Sema,native const *mirv2_x64.Candidates,b *mir_bridge.Body,
  // Folded byte comparisons can read memory without a separate load.
  view=mirv2_x64_scan.argument(&native.table,b.fid) else: return
  if view!=NO: return
- before=_cost(b.code.as_str()) else: return
+ before=_cost(b.code.as_str(),initial=true) else: return
  use other=mirv2_x64.select(sm,native,b.fid,text,fixes) else: return
  if other.fixes.len!=0||other.code.len>=b.code.len: return
  after=_cost(other.code.as_str()) else: return
+ if after.loop!=before.loop||!before.loop&&after.saves>=before.saves: return
  if after.span<=before.span&&after.steps<before.steps&&after.products<=before.products:
   mem.swap(b,&other)
