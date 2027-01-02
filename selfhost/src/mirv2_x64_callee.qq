@@ -4,8 +4,8 @@ import tys.*
 import mir2/ir
 import mir2/signatures
 import mir2/mir2_opt
-import x64_gen: XGen,ld_loc
-import x64_asm: RBX,R12,R13,R14,R15
+import x64_gen: XGen,alloc_tmp,ld64_fp,ld_loc,st64_fp
+import x64_asm: RAX,RBX,R12,R13,R14,R15
 import verify_x64_decode.*
 
 // The selected body must be a straight line through the original result
@@ -28,14 +28,35 @@ _leaf(code str,inputs const []uint) bool:
   pc+=d.len
  pc==end
 
-// Incoming registers must be outside the leaf allocator's volatile bank.
-_simple(g *XGen,id,ty uint) bool:
+// A local under a no-op cast can stay in its preserved register.
+_local(g *XGen,arg,ty uint) uint:
  sm=g.sm
+ id=reg_alloc.peel_cast(sm,arg)
+ if id==NO||sm.ctx.exprs[id].kind!=EK_IDENT: return NO
  e=sm.einfo[id]
- if sm.ctx.exprs[id].kind!=EK_IDENT||e.rk!=RK_LOCAL||e.ty!=ty||e.fallible: return false
- if e.r1<g.loc_xreg.len&&g.loc_xreg[e.r1]!=0: return false
- if e.r1>=g.loc_reg.len||e.r1>=g.loc_off.len||!(g.loc_reg[e.r1] in 0,RBX,R12,R13,R14,R15): return false
- !drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+ if e.rk!=RK_LOCAL||e.ty!=ty||e.fallible: return NO
+ if e.r1<g.loc_xreg.len&&g.loc_xreg[e.r1]!=0: return NO
+ if e.r1>=g.loc_reg.len||e.r1>=g.loc_off.len||!(g.loc_reg[e.r1] in 0,RBX,R12,R13,R14,R15): return NO
+ id
+
+// Evaluate in source order even when an unused argument can trap.
+// Only the last expression can keep its result across the remaining loads.
+_arguments(g *XGen,ex Expr,locals,inputs const []uint,last uint) uses alloc mem:
+ slots uint[6]
+ for i..ex.ival:
+  if locals[i]!=NO: continue
+  x64_expr.emit_val(g,g.sm.ctx.cargs[ex.d+i].val,0)
+  if inputs[i]==NO: continue
+  if i==last: g.a.mov_rr(inputs[i],RAX)
+  else:
+   slots[i]=alloc_tmp(g,8,8)
+   st64_fp(g,RAX,slots[i])
+ for i..ex.ival:
+  if inputs[i]==NO||i==last: continue
+  if locals[i]==NO: ld64_fp(g,inputs[i],slots[i])
+  else:
+   v=g.sm.einfo[locals[i]]
+   ld_loc(g,inputs[i],v.r1,v.ty)
 
 // Promotion makes a literal visible through copies of a local.
 // A cast between full words preserves its bits. Use the destination
@@ -64,12 +85,21 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  for id in [eid,ex.a]:
   if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
  inputs uint[6]
+ locals uint[6]
+ last=NO
+ nodes=0
  for i..ex.ival:
   p=sm.fparams[f.par_s+i].ty
   a=sm.ctx.cargs[ex.d+i]
   if a.has_name||p!=sm.tids[t.a+i]||!mirv2_native_ssa.word_type(mirv2_bridge_expr.scalar(p)): return false
-  if !_simple(g,a.val,p): return false
-  inputs[i]=g.loc_reg[sm.einfo[a.val].r1]
+  v=sm.einfo[a.val]
+  if v.ty!=p||v.fallible: return false
+  locals[i]=_local(g,a.val,p)
+  if locals[i]!=NO: inputs[i]=g.loc_reg[sm.einfo[locals[i]].r1]
+  else:
+   if sm.ctx.exprs[a.val].kind==EK_IDENT||x64_opt.const_u64(sm,a.val).ok: return false
+   if !x64_inl.pure_cond(sm,a.val,&nodes): return false
+   last=i
  use table=signatures.new(fid+1)
  mirv2_bridge_calls.define(sm,fid,result,none,&table,false)
  use raw=ir.Mir{}
@@ -79,14 +109,10 @@ pkg emit(g *XGen,eid uint,ex Expr,ei,ci ExprInfo) bool uses alloc mem:
  if _fold_literals(&body)&&!mir2_opt.optimize(&body,&table,fid): return false
  if body.blocks.len!=1||body.blocks[0].term.kind!=ir.RET||body.calls.len!=0: return false
  if body.blocks[0].params!=ex.ival: return false
- // Retain live arguments in preserved registers and load the rest
- // directly into allocated registers before committing any code.
+ // Finish selection before emitting any part of the call.
  use out=mirv2_x64_emit.emit(&body,fid,inputs=inputs[..ex.ival]) else: return false
  if out.fixes.len!=0||!_leaf(out.code.as_str(),inputs[..ex.ival]): return false
- for i..ex.ival:
-  if inputs[i]==NO: continue
-  v=sm.einfo[sm.ctx.cargs[ex.d+i].val]
-  ld_loc(g,inputs[i],v.r1,v.ty)
+ _arguments(g,ex,locals[..ex.ival],inputs[..ex.ival],last)
  g.a.code.push(out.code.as_str()[..out.code.len-1])
  mirv2_x64_index.note(g)
  true

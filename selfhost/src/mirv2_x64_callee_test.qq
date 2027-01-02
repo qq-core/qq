@@ -116,3 +116,27 @@ main() uses io:
   x=f(x,y)
  print_u(x as uint)
 ",0)
+
+test "a word callback keeps earlier expressions live across later arguments":
+ _calls(r"mix(x,y,z uint) uint: (x^z)-y
+main() uses io:
+ f fn(uint,uint,uint) uint=mix
+ x=arg(1).len
+ y=arg(2).len
+ for i..arg(3).len:
+  x=f(x*13,y^i,(i+1) as uint)
+ print_u(x)
+",0)
+
+test "an unused callback input still evaluates a call":
+ _calls(r"mix(x,y uint) uint: x^13
+trace(y uint) uint uses io:
+ print_u(y)
+ y
+main() uses io:
+ f fn(uint,uint) uint=mix
+ x=arg(1).len
+ for i..arg(2).len:
+  x=f(x+1,trace(i))
+ print_u(x)
+",1)

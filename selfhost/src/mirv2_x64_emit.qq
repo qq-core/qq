@@ -128,7 +128,10 @@ pkg arithmetic(a *Asm,op byte,dst,x,y uint,imm int) bool uses alloc:
   else:
    code=_alu(op) else: return false
    mirv2_x64_word.word_imm(a,code,dst,x,imm)
- elif op==ir.ADD&&dst!=x&&dst!=y: a.lea_idx(dst,x,y,0,0)
+ elif op==ir.ADD&&dst!=x&&dst!=y:
+  // A base of R13 needs an explicit displacement. Use it as the unscaled index.
+  if x==R13: a.lea_idx(dst,y,x,0,0)
+  else: a.lea_idx(dst,x,y,0,0)
  elif op==ir.SUB&&dst==y&&x!=y:
   a.neg(dst)
   a.add(dst,x)
