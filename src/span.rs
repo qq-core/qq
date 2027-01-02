@@ -185,6 +185,8 @@ pub struct Diag {
     pub origin: Option<EffectOrigin>,
     pub fix: Option<Fix>,
     pub(crate) validated: bool,
+    /// Prefix for a typed local argument. Only a successful group trial can turn it into a fix.
+    pub(crate) argument_prefix: Option<char>,
     pub(crate) close_help: Option<CloseHelp>,
     pub(crate) timeline: Option<Box<Timeline>>,
 }
@@ -213,6 +215,7 @@ impl DiagBag {
             binding: None,
             origin: None,
             validated: false,
+            argument_prefix: None,
             close_help: None,
             timeline: matches!(code, "E123" | "E130" | "E132").then(Box::default),
             fix,

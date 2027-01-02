@@ -159,7 +159,8 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
     let mut tm = Timings::default();
     let (ok, mut single, mut multiple) = loop {
         let can_fix = fix && passes < 8 && !aborted;
-        let repair = !dead && ((json && !fix) || (can_fix && (batch.dry_run || batch.atomic)));
+        let preview = !fix && (json || (!compact && !jsonl));
+        let repair = !dead && (preview || (can_fix && (batch.dry_run || batch.atomic)));
         let mut plan = repair::Plan {
             opts, sdk, shadow: safety_shadow, manifest: manifest_src.as_deref(), left: repair::LIMIT,
         };

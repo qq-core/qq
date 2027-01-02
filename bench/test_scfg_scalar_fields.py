@@ -339,7 +339,8 @@ def main():
                 raw, = rows.elements()
                 row = json.loads(raw)
                 replacement = 'saved_len uint=v.len\n b.push("more")\n saved_len'
-                if row.get("validated") is not True or row.get("suggest") != {"p": [72, 93], "s": replacement}:
+                fix = dict(line=5, p=[72, 93], old=source[72:93], new=replacement)
+                if row.get("validated") is not True or row.get("fix") != fix or "suggest" in row:
                     raise AssertionError(row)
             if first != second or imported or local != Counter(expected):
                 print(f"FAIL {name}", first[:2], second[:2], "expected", expected)

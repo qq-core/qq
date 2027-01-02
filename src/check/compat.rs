@@ -185,6 +185,7 @@ impl Checker<'_> {
         if self.is_owned_closure(to) && self.is_owned_closure(from) && self.types.erased_signature(to).is_none() && self.types.erased_signature(from).is_none() {
             self.diags.error("E116", span, "type mismatch: each 'move' closure expression has a distinct type");
         } else {
+            let mut argument_prefix = None;
             let mut msg = match site {
                 CompatSite::Argument(ArgSite::Written(callee, index)) => {
                     let label = call_arg_name(arena, callee).unwrap_or_else(|| {
@@ -196,8 +197,9 @@ impl Checker<'_> {
                     let mut msg = self.type_mismatch(Some(eid), from, to, Some((&label, index)));
                     if let Some(hint) = self.mutable_arg_hint(from, to) {
                         msg.push_str(" ("); msg.push_str(hint); msg.push(')');
-                    } else if let Some(hint) = self.local_argument_hint(arena, ctx, eid, from, to, callee) {
+                    } else if let Some((hint, prefix)) = self.local_argument_hint(arena, ctx, eid, from, to, callee) {
                         msg.push_str(&hint);
+                        argument_prefix = prefix;
                     }
                     msg
                 }
@@ -211,7 +213,11 @@ impl Checker<'_> {
             {
                 msg.push_str(&hint);
             }
+            let first = self.diags.items.len();
             self.emit_compat_mismatch(ctx, Some(eid), span, msg, site);
+            if argument_prefix.is_some() && self.diags.items.len() == first + 1 && arena.get_expr(eid).1 == span {
+                self.diags.items[first].argument_prefix = argument_prefix;
+            }
         }
     }
 
@@ -235,7 +241,7 @@ impl Checker<'_> {
 
     fn local_argument_hint(
         &self, arena: &Arena, ctx: &FnCtx, id: ExprId, from: TyId, to: TyId, callee: ExprId,
-    ) -> Option<String> {
+    ) -> Option<(String, Option<char>)> {
         let borrow = match (self.types.get(from), self.types.get(to)) {
             (_, Ty::Ptr { is_const: true, inner }) if *inner == from => true,
             (Ty::Ptr { inner, .. }, Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) if *inner == to => false,
@@ -247,10 +253,9 @@ impl Checker<'_> {
         let fid = self.free_call(callee)?;
         let f = &self.fns[fid.0 as usize];
         if f.params.len() != 1 || !self.independent_result(f) { return None; }
-        if !borrow {
-            let bounded = |f: &FnSig| !f.is_private && !f.is_test && f.declared_effects.0 & Effects::MEM.0 == 0;
-            if ctx.in_trust || !bounded(f) || !bounded(&self.fns[ctx.fn_id?.0 as usize]) { return None; }
-        }
+        let bounded = |f: &FnSig| !f.is_private && !f.is_test && f.declared_effects.0 & Effects::MEM.0 == 0;
+        let editable = !ctx.in_trust && bounded(f) && ctx.fn_id.is_some_and(|id| bounded(&self.fns[id.0 as usize]));
+        if !borrow && !editable { return None; }
         let (Stmt::Expr(value) | Stmt::Return(Some(value))) = self.single_body(arena, fid)? else { return None };
         if super::fstr::may_exit(arena, *value) { return None; }
         let (Expr::Ident(name), span) = arena.get_expr(id) else { return None };
@@ -260,7 +265,10 @@ impl Checker<'_> {
         if index >= ctx.parsed_exprs && arena.exprs[ctx.parsed_exprs..].iter().enumerate().any(|(i, (other, at))| {
             ctx.parsed_exprs + i != index && *at == span && matches!(other, Expr::Ident(s) if s == name)
         }) { return None; }
-        Some(if borrow { format!(" (pass '&{name}' to borrow it)") } else { format!(" (pass '*{name}' to read the value)") })
+        let hint = if borrow { format!(" (pass '&{name}' to borrow it)") } else { format!(" (pass '*{name}' to read the value)") };
+        let exact = self.sm.files.get(span.file.0 as usize)
+            .and_then(|f| f.src.get(span.start as usize..span.end as usize)) == Some(name.as_str());
+        Some((hint, (editable && exact).then_some(if borrow { '&' } else { '*' })))
     }
 
     pub(super) fn mutable_arg_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {

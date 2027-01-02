@@ -1,4 +1,4 @@
-//! Offer a local replacement only for an adjacent append and a pure length read.
+//! Plan bounded local replacements from typed diagnostics.
 //! Recheck the whole group in memory before marking any proposed edit as validated.
 use super::{CheckOpts, Checked, LabelPolicy, SdkLookup, check_report::Group, fix, loader};
 use crate::ast::{Expr, ExprId, Stmt};
@@ -77,6 +77,14 @@ fn length(c: &Checked, sm: &SourceMap, row: &Diag) -> Option<Fix> {
     None
 }
 
+fn argument(sm: &SourceMap, row: &Diag) -> Option<Fix> {
+    let prefix = row.argument_prefix?;
+    let f = sm.files.get(row.span.file.0 as usize)?;
+    let at = row.span.start as usize;
+    let old = f.src.get(at..row.span.end as usize)?;
+    Some(Fix { line: f.line_number(row.span.start), at, old: old.into(), new: format!("{prefix}{old}") })
+}
+
 // Only the audited transfer diagnostic records an exact identifier replacement.
 fn transfer(sm: &SourceMap, row: &Diag) -> Option<Fix> {
     let span = row.timeline.as_ref()?.edit?;
@@ -117,6 +125,10 @@ impl Plan<'_> {
         for (i, row) in group.diags.items.iter().enumerate() {
             if row.fix.is_some() { return; }
             let change = match row.code {
+                "E116" => {
+                    let Some(fx) = argument(&group.sm, row) else { continue };
+                    fx
+                }
                 "E130" if row.hint.is_none() => {
                     let Some(fx) = length(c, &group.sm, row) else { return };
                     fx
@@ -142,15 +154,10 @@ impl Plan<'_> {
             group.diags.items[*i].fix = change.take();
         }
         let ok = self.trial(group, batch, edits.len());
-        for (i, span, _) in edits {
+        for (i, _, _) in edits {
             let row = &mut group.diags.items[i];
             row.validated = ok;
-            if !ok {
-                row.fix = None;
-            } else if !batch.dry_run && !batch.atomic {
-                row.hint = row.fix.take().map(|fx| fx.new);
-                if let Some(t) = &mut row.timeline { t.edit = Some(span); }
-            }
+            if !ok { row.fix = None; }
         }
     }
 }

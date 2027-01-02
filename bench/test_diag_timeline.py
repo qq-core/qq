@@ -238,8 +238,8 @@ def events(*sites):
     return [dict(kind=kind, file=NAME, line=line, col=col) for kind, line, col in sites]
 
 
-def errors(binary, wd, *flags):
-    result = run(binary, wd, NAME, "--json", CUTOVER, *flags)
+def errors(binary, wd, *, transfers=False):
+    result = run(binary, wd, NAME, "--json", CUTOVER)
     report = json.loads(result.stdout)
     require(report["safety_cfg_cutover"]["legacy_safety_runs"] == 0, report)
     rows = report["errors"]
@@ -248,7 +248,7 @@ def errors(binary, wd, *flags):
         timeline = row.get("timeline", [])
         require(1 <= len(timeline) <= 4, row)
         require(sum(e["kind"] == CONFLICT for e in timeline) == 1, row)
-        require("fix" not in row, row)
+        require(("fix" in row) == transfers and row.get("validated", False) is transfers, row)
     return rows
 
 
@@ -457,13 +457,17 @@ def repairs(binary, wd):
     legacy = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
     move = next(r for r in legacy if r["code"] == "E123" and r["line"] == 8)
     require(move["timeline"][-3:] == events((MOVE, 8, 10), (CONFLICT, 8, 10), (CLEANUP, 7, 2)))
-    rows = errors(binary, wd)
+    rows = errors(binary, wd, transfers=True)
     require([(r["line"], r["msg"]) for r in rows] == [
         (7, "close of moved owning value 'greeting'"),
         (11, "close of moved owning value 'ids'"),
     ], rows)
     for r in rows:
-        line, col = r["line"], 10 if r["line"] == 7 else 7
+        line = r["line"]
+        col, name = (10, "greeting") if line == 7 else (7, "ids")
+        at = src.index(f"({name})".encode()) + 1
+        fix = dict(line=line+1, p=[at, at+len(name)], old=name, new=name+".take()")
+        require(r["fix"] == fix and "suggest" not in r, r)
         require(r["timeline"] == events((OWNER, line-1, 2), (MOVE, line+1, col), (CONFLICT, line, 8), (CLEANUP, line, 2)), r)
     path.write_text(NEGATIVE)
     rows = errors(binary, wd)

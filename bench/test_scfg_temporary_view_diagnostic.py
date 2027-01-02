@@ -112,7 +112,8 @@ def check(pair, path, fmt, cutover):
         row["validated"] = True
         if cutover:
             row["binding"] = binding
-        row["suggest"] = dict(p=span, s=replacement)
+        old = path.read_bytes()[span[0]:span[1]].decode()
+        row["fix"] = dict(line=3, p=span, old=old, new=replacement)
         expected = json.dumps(report, separators=(",", ":")).encode() + b"\n"
     if (a.returncode, expected, a.stderr) != (b.returncode, b.stdout, b.stderr):
         raise AssertionError((a, b))

@@ -34,7 +34,11 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
  t0=os.now_ns()
  ctx=ctx_new()
  defer close_ctx_srcs(&ctx)
+ // Plain output needs the same checked replacements as JSON. Render after validation.
+ preview=!o.fix&&(o.as_json||!o.compact)
+ repair=!o.dead&&state.repair_budget>0&&(preview||(can_fix&&(o.dry_run||o.atomic)))
  ctx.quiet=o.compact||o.as_json||o.fix||grouped
+ batch=if repair&&!ctx.quiet: diag_ownership.buffer(&ctx) else: diag_ownership.Batch{}
  use plan=query_cache.new(false)
  plan.no_installed_sdk=o.no_installed_sdk
  plan.snapshot=reuse&&!o.warn_leaks&&!o.freestanding&&!o.has_sl&&!o.library_mode
@@ -50,7 +54,6 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
  else: check_cache.Entry{}
  miss=loaded&&(!reuse||!key.clean())
  repairs=check_repair.Plan{}
- repair=!o.dead&&state.repair_budget>0&&((o.as_json&&!o.fix)||(can_fix&&(o.dry_run||o.atomic)))
  if miss&&plan.snapshot&&key.name.len!=0:
   use checked=mod_cache_check.checked(&ctx)
   checked.check(sp,&plan,"check","",false,false,false,false,false,false,0,false,key.image)
@@ -83,6 +86,7 @@ _check_group(sp *Pool,files,all_files,given const *Vec<str>,mf load.Manifest,exp
   state.validated+=check_repair.validate(&ctx,files,mf,o,state.edits[..],&left)
   state.repair_budget=left
   state.check_ns+=os.now_ns()-before
+ if batch.active: diag_ownership.flush(&ctx,batch)
  if can_fix&&failed&&ctx.diags.len > 0:
   fr=autofix.apply_fixes(&ctx,files,mf,o.dry_run,o.as_json,o.atomic,&state.touched,pending,&state.preview)
   state.fixed+=fr.edits

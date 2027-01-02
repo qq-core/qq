@@ -213,6 +213,17 @@ def check_ordinary(binary, source, sdk, changed):
         raise AssertionError
 
 
+def check_fixes(data, original, edits):
+    rows = [r for r in data["errors"] if r.get("validated")]
+    fixes = []
+    for edit in edits:
+        start, end = edit["p"]
+        fixes.append(dict(line=original[:start].count(b"\n") + 1, p=edit["p"],
+                          old=original[start:end].decode(), new=edit["s"]))
+    if [r.get("fix") for r in rows] != fixes or any("suggest" in r for r in rows):
+        raise AssertionError(rows)
+
+
 def check_validated(binary, source, sdk, changed, stage0):
     original = """import std/str
 finish(b str.Buf) uses alloc:
@@ -243,9 +254,7 @@ main() uses alloc:
             shadow = check("--safety-cfg-shadow")
             if not shadow.pop("safety_cfg_shadow")["ok"] or shadow != data:
                 raise AssertionError((data, shadow))
-        rows = data["errors"]
-        if [row.get("suggest") for row in rows if row.get("validated")] != [edit]:
-            raise AssertionError(rows)
+        check_fixes(data, original, [edit])
         preview = check("--fix", "--dry-run")
         if preview.get("edits") != [dict(edit, file=source.name, validated=True)] or source.read_bytes() != original:
             raise AssertionError(preview)
@@ -299,29 +308,23 @@ def check_local_edits(binary, source, sdk, original, expected, edits, code):
         run = invoke(binary, source, sdk, "check", "--json", *flags, status=1)
         data = json.loads(run.stdout)
         rows = [row for row in data["errors"] if row["code"] == code and row.get("validated")]
-        if code == "E116":
-            fixes = [row.get("fix") for row in rows]
-            if "edits" in data or "fixed" in data or any("suggest" in row for row in rows):
-                raise AssertionError(data)
-            if [(fix["p"], fix["new"]) for fix in fixes] != [(edit["p"], edit["s"]) for edit in edits]:
-                raise AssertionError(fixes)
-            invoke(binary, source, sdk, "check", "--fix", "--json", *flags, status=1)
-            if source.read_bytes() != original:
-                raise AssertionError(source.read_bytes())
-        elif [row.get("suggest") for row in rows] != edits:
-            raise AssertionError(rows)
+        if "edits" in data or "fixed" in data or len(rows) != len(edits):
+            raise AssertionError(data)
+        check_fixes(data, original, edits)
+        if not flags:
+            human = invoke(binary, source, sdk, "check", status=1)
+            lines = [s for s in human.stderr.splitlines() if s.startswith(b"fix (line ")]
+            starts = [f"fix (line {r['fix']['line']}, byte {r['fix']['p'][0]}): replace ".encode() for r in rows]
+            if len(lines) != len(starts) or any(not line.startswith(start) for line, start in zip(lines, starts)):
+                raise AssertionError((lines, starts))
+        invoke(binary, source, sdk, "check", "--fix", "--json", *flags, status=1)
+        if source.read_bytes() != original:
+            raise AssertionError(source.read_bytes())
         preview = invoke(binary, source, sdk, "check", "--json", *flags, "--fix", "--dry-run", status=1)
         reverse = [dict(edit, file=source.name, validated=True) for edit in reversed(edits)]
         if json.loads(preview.stdout).get("edits") != reverse or source.read_bytes() != original:
             raise AssertionError(preview.stdout)
-        reported = [r for r in json.loads(preview.stdout)["errors"] if r.get("validated")]
-        fixes = []
-        for edit in edits:
-            start, end = edit["p"]
-            fixes.append(dict(line=original[:start].count(b"\n") + 1, p=edit["p"],
-                              old=original[start:end].decode(), new=edit["s"]))
-        if [r.get("fix") for r in reported] != fixes or any("suggest" in r for r in reported):
-            raise AssertionError(reported)
+        check_fixes(json.loads(preview.stdout), original, edits)
         dry = invoke(binary, source, sdk, "check", *flags, "--fix", "--dry-run", status=1)
         lines = [original[:edit["p"][0]].count(b"\n") + 1 for edit in edits]
         if any(f"{source.name}:{n}: ".encode() not in dry.stdout for n in lines) or source.read_bytes() != original:
@@ -514,12 +517,12 @@ def main():
         path = unrelated / "_core_unsafe.qq"
         with path.open("a", encoding="utf-8") as output:
             output.write("\npkg _diagnostic_control() uint: 19\n")
-        check_borrow(args.qq.resolve(), root / "owner.qq", sdk)
         check_view(args.qq.resolve(), root / "owner.qq", sdk)
         for binary in (args.qqc, args.qq):
             folder = root / ("stage0" if binary == args.qqc else "selfhost")
             folder.mkdir()
             check_validated(binary.resolve(), folder / "owner.qq", sdk, changed, binary == args.qqc)
+            check_borrow(binary.resolve(), root / "owner.qq", sdk)
             check_length(binary.resolve(), root / "owner.qq", sdk)
             check_repairs(binary.resolve(), root / "owner.qq", sdk, changed, unrelated)
             check_ordinary(binary.resolve(), root / "owner.qq", sdk, changed)
