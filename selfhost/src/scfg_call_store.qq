@@ -418,18 +418,19 @@ pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op S
 import scfg_typed_path: typed_expr_place
 
 // A call can invalidate its own evaluated address before applying its
-// stores. Only accept the same direct local address at this operation.
+// stores. A descriptor may also occupy an inline field of the local.
 pkg current_address(sm *Sema,cfg const *Scfg,st const *ScfgState,old const *Vec<ScfgDep>,
- expr,key uint,allow_live bool=false) uint:
+ expr,key uint,descriptor bool=false) uint:
  if st.saturated||st.trust_depth!=0||st.current_op==0||key_root_kind(key)!=SC_ROOT_TEMP: return NO
  p=typed_expr_place(sm,cfg.fn_id,expr)
- if !p.address||p.local==NO||p.slot!=NO||p.path.unknown||p.path.len!=0: return NO
- owner=local_root_key(sm,cfg.fn_id,p.local)
+ if !p.address||p.local==NO||p.slot!=NO||p.path.unknown||p.path.loads!=0: return NO
+ if !descriptor&&p.path.len!=0: return NO
+ owner=local_root_key(sm,cfg.fn_id,p.local)|p.path.key
  found=false
  for d in *old:
   if d.place!=key||!dep_physical(d): continue
   if found||d.target!=owner||d.kind!=1||d.flags!=1||d.storage_place!=0: return NO
-  if d.gen!=st.current_op+1&&!(allow_live&&d.gen==0): return NO
+  if d.gen!=st.current_op+1&&!(descriptor&&d.gen==0): return NO
   found=true
  if found: owner else: NO
 

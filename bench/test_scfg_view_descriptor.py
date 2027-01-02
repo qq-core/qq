@@ -67,6 +67,59 @@ main() uses alloc:
 {change} _=dst.len
 """, clear
 
+    for ty, elem in (("bytes", "byte"), ("[]uint", "uint")):
+        exchange = f"""import std/vec
+exchange(left,right *{ty}):
+ saved=*left
+ *left=*right
+ *right=saved
+observe() uses alloc:
+ use first=vec.zeros<{elem}>(3)
+ use second=vec.zeros<{elem}>(4)
+ a {ty}=first.as_slice()
+ b {ty}=second.as_slice()
+ exchange(&a,&b)
+"""
+        yield f"{elem}_loaded", exchange + " _=b.len\n", False
+        for changed, read in (("first", "b"), ("second", "a")):
+            yield f"{elem}_swap_{read}", exchange + f" {changed}.clear()\n _={read}.len\n", True
+
+        copy = f"""import std/vec
+struct Pair: view,other {ty}
+struct Record: pair Pair
+copy(left,right *{ty},enabled bool):
+ if enabled: *left=*right
+observe(enabled bool) uses alloc:
+ use first=vec.zeros<{elem}>(3)
+ use second=vec.zeros<{elem}>(4)
+ use adjacent=vec.zeros<{elem}>(5)
+ use spare=vec.zeros<{elem}>(6)
+ a=Record{{Pair{{first.as_slice() adjacent.as_slice()}}}}
+ b=Record{{Pair{{second.as_slice() spare.as_slice()}}}}
+ dst=&a.pair.view
+ src=&b.pair.view
+ copy(dst,src,enabled)
+"""
+        for changed, read in (("first", "view"), ("second", "view"), ("second", "other"), ("spare", "view")):
+            tail = f" {changed}.clear()\n _=a.pair.{read}.len\n"
+            yield f"{elem}_{changed}_{read}", copy + tail, read == "view" and changed != "spare"
+
+    branch = """import std/str
+struct Part: text str
+struct Record: part Part
+wrap(value str) Part: Part{value}
+copy(out,input *str): *out=*input
+observe(flag bool) uses alloc:
+ use initial=str.buf_from("one")
+ use alternate=str.buf_from("two")
+ field=Record{wrap(initial.as_str())}
+ if flag: field.part.text=alternate.as_str()
+ result=""
+ copy(&result,&field.part.text)
+"""
+    for owner in ("initial", "alternate"):
+        yield f"joined_{owner}", branch + f" {owner}.clear()\n _=result.len\n", True
+
 
 def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
