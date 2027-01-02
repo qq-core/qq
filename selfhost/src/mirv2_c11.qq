@@ -29,7 +29,8 @@ pkg emit_startup(g *CGen,m const *ir.Mir,table const *signatures.Signatures,file
 _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint,
  layouts ?const *Storage,fallible_type,frame ?uint) bool uses alloc mem:
  use required=Vec<bool>{}
- if !_supported_body(g,m,table,files,layouts,&required): return false
+ use reads=Vec<byte>{}
+ if !_supported_body(g,m,table,files,layouts,&required,&reads): return false
  use empty=Storage{}
  local_types=if available=layouts: available else: &empty
  if !mirv2_c11_place.select(&required,m,local_types,g,table): return false
@@ -42,7 +43,7 @@ _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files 
  w(g,if frame==none: "/* MirV2 startup */\n" else: "/* MirV2 */\n")
  saved=g.cur_fn
  g.cur_fn=if id=frame: id else: ast.NO
- _body(g,m,local_types,required[..],fallible_type,table.param_modes[params.first..params.first+params.count])
+ _body(g,m,local_types,required[..],reads[..],fallible_type,table.param_modes[params.first..params.first+params.count])
  g.cur_fn=saved
  true
 
@@ -140,11 +141,14 @@ _range_types(g const *CGen,m const *ir.Mir,call ir.Call) bool:
 
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
 _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint,
- layouts ?const *Storage,required *Vec<bool>) bool uses alloc:
+ layouts ?const *Storage,required *Vec<bool>,reads *Vec<byte>) bool uses alloc:
  for i..m.code.len:
   v=&m.code[i]
   if v.ty>types.F64&&v.ty!=types.ERROR_TAG: return false
   if !_location(v.loc,files)||!_supported_inst(g,m,table,v,layouts,required): return false
+  if v.op==ir.BYTE_LOAD&&m.byte_spans[v.x].count>ir.VIEW_WORD_MAX:
+   if reads.len==0: reads.grow_zeros(m.byte_spans.len)
+   if reads[v.x]<2: reads[v.x]++
   if v.op==ir.CALL&&!_range_types(g,m,m.calls[v.x]): return false
  for b in m.blocks:
   t=b.term
@@ -206,9 +210,10 @@ _edge_temp(g *CGen,id uint) uses alloc mem:
  w(g,"qqme_")
  wu(g,id)
 
-_body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
+_body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,reads const []byte,
  fallible_type ?uint,inputs const []byte) uses alloc mem:
  mirv2_c11_place.declare(g,m,layouts,required)
+ mirv2_c11_place.byte_names(g,m,reads)
  for bid in 1..m.blocks.len:
   b=m.blocks[bid]
   for id in b.first..b.first+b.params:
@@ -228,11 +233,11 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
     mirv2_c11_place.formal(g,ordinal)
     w(g,";\n")
     id++
-  for id in b.first+b.params..b.end: _inst(g,m,id,layouts,inputs)
+  for id in b.first+b.params..b.end: _inst(g,m,id,layouts,inputs,reads)
   _term(g,m,b.term,fallible_type)
   w(g,"}\n")
 
-_inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte) uses alloc mem:
+_inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs,reads const []byte) uses alloc mem:
  v=m.code[id]
  match v.op:
   ir.VIEW_RANGE: mirv2_c11_place.range_length(g,m,v,id,layouts)
@@ -283,7 +288,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs const []byte
    wb(g,'=')
    mirv2_c11_place.write(g,m,v.x)
    w(g,";\n")
-  ir.TABLE_LOAD,ir.BYTE_LOAD: mirv2_c11_place.table(g,m,v,id)
+  ir.TABLE_LOAD,ir.BYTE_LOAD: mirv2_c11_place.table(g,m,v,id,reads)
   ir.INIT_TABLE: mirv2_c11_place.init_table(g,m,v)
   ir.GLOBAL_LOAD:
    decl(g,v.ty,id)

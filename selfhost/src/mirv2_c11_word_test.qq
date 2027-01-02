@@ -52,3 +52,27 @@ test "MirV2 C11 passes the exact length and bytes of a static argument":
  text=g.out.as_str()
  assert(str.contains(text,"\"A\\000\\3777\",4ULL"))
  assert(str.contains(text,f"qqf_0(qqmv_{arg})"))
+
+test "MirV2 C11 shares a byte span across blocks without merging the index checks":
+ use sigs=signatures.new(1)
+ sigs.define(0,[U64],U8)
+ use m=Mir{result=U8}
+ entry=m.start([U64])
+ loc=SourceLoc{line=1 col=1}
+ text="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\0xyz"
+ span=m.save_bytes(text)
+ i=m.blocks[entry].first
+ _=m.load_byte(span,i,loc)
+ next=m.start([U64])
+ j=m.blocks[next].first
+ value=m.load_byte(span,j,loc)
+ edge=m.edge(next,[i])
+ m.finish(entry,Term{kind=JUMP yes=edge})
+ m.finish(next,Term{kind=RET =value})
+ use sm=tys.Sema{}
+ use g=cgen.CGen{sm=&sm out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&m,&sigs,0,1))
+ out=g.out.as_str()
+ assert(str.count(out,"abcdefghijklmnopqrstuvwxyz")==1)
+ assert(str.count(out,"qqmv_bytes_0[")==2)
+ assert(str.count(out,"qq_idx(")==2)
