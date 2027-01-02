@@ -207,8 +207,7 @@ def exercise(qq, target, arm_sysroot, work):
                 expected = 0 if case == "typed" else 17 if args else 23
                 require_output(name, result.returncode, result.stdout, result.stderr, expected_status=expected)
                 print(f"PASS {name} record arguments and results")
-    if arm:
-        check_trace(qq, target, work, runner, build)
+    check_trace(qq, target, work, runner, build)
 
 
 def main():
