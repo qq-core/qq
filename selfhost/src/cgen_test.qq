@@ -1,0 +1,100 @@
+import ast;import chk;import lex;import prs;import reach
+
+_checked(ctx *ast.Ctx,path,src str) tys.Sema uses alloc mem io:
+ ctx.files.push(ast.File{=path =src})
+ tokens=lex.lex_vec(ctx,0,src)
+ _=prs.parse_module(ctx,"app",0,tokens)
+ sm=chk.check(ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ sm
+
+// A byte initializer would freeze the compiler's storage order into the C output.
+test "C11 constant arrays let the target lay out integer and floating point bits":
+ src=r"const S i16[2]=[-32768,4660]
+const F f32[2]=[1.5,-2.5]
+const D f64[2]=[-0.0,4.9406564584124654e-324]
+const B bool[2]=[false,true]
+const E u16[0]=[]
+main() int:
+ if B[0]: return E[S[0] as uint] as int
+ S[0] as int+F[1] as int+D[0] as int
+"
+ use ctx=ast.ctx_new()
+ use sm=_checked(&ctx,"constants.qq",src)
+ _check_arrays(&sm)
+
+_check_arrays(sm *tys.Sema) uses alloc mem:
+ entry=sm.main_fn
+ use live=reach.compute(sm,entry,false)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ cgen_rt.emit_const_arrs(&g,&live)
+ text=g.out.as_str()
+ assert(str.contains(text,"uint16_t b[2]")&&str.contains(text,"32768,4660"))
+ assert(str.contains(text,"uint32_t b[2]")&&str.contains(text,"1069547520,3223322624"))
+ assert(str.contains(text,"uint64_t b[2]")&&str.contains(text,"9223372036854775808ULL,1"))
+ assert(str.contains(text,"uint8_t b[2]")&&str.contains(text,"{0,1}"))
+ assert(str.contains(text,"uint8_t b[1]")&&str.contains(text,"{0}"))
+
+const _SOURCE=r"struct Cell: value uint
+
+Cell.forward() uint: self.left() + self.right()
+Cell.top() uint: self.forward()
+Cell.left() uint:
+ if self.value == 0: return self.forward()
+ self.set_value()
+Cell.right() uint: self.set_value()
+Cell.set_value() uint:
+ self.value += 1
+ self.value
+
+Cell.read_cycle(n uint) uint:
+ if n == 0: return self.value
+ self.read_tail(n - 1)
+Cell.read_tail(n uint) uint: self.read_cycle(n)
+Cell.other(c *Cell) uint: c.set_value() + self.value
+
+get(n uint,c const *Cell) uint: n+c.value
+put(n uint,c *Cell):
+ c.value=n
+Cell.read_via(n uint) uint: get(c=self,n=n)
+Cell.write_via(n uint): put(c=self,n=n)
+struct Link: target *Cell
+Link.read_target() uint:
+ with target
+ value
+struct Holder: cell Cell
+plus(n uint,p const *uint) uint: n+*p
+write(p *uint,n uint):
+ *p=n
+Cell.plus_by(n uint) uint: plus(p=&self.value,n=n)
+Cell.write_to(n uint): write(n=n,p=&self.value)
+Holder.apply(n uint) uint: self.cell.plus_by(n)
+Holder.change(n uint): self.cell.write_to(n)
+main():
+ a = Cell{1}
+ b = Cell{2}
+ h=Holder{Cell{3}}
+ h.change(h.apply(7))
+ a.write_via(a.read_via(2))
+ link=Link{&a}
+ _=link.read_target()
+ _ = a.top() + a.read_cycle(3) + a.other(&b)
+"
+
+test "receiver writes propagate without changing independent readers":
+ use ctx=ast.ctx_new()
+ use sm=_checked(&ctx,"qualifiers.qq",_SOURCE)
+ entry=sm.main_fn
+ use live=reach.compute(&sm,entry,false)
+ use flags=cgen_self.compute(&sm,&live)
+ reads=0
+ writes=0
+ for fi,f in sm.fns:
+  if !(live.fn_live[fi]&&f.recv!=ast.NO): continue
+  if f.name in "read_cycle","read_tail","other","plus_by","apply","read_via","read_target":
+   assert(flags[fi]!=0)
+   reads++
+  elif f.name in "forward","top","left","right","set_value","write_to","change","write_via":
+   assert(flags[fi]==0)
+   writes++
+ assert(reads==7&&writes==8)

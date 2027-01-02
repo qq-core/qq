@@ -1,4 +1,4 @@
-from mir_driver import PILOT, ROOT, case_names
+from mir_driver import PILOT, ROOT, case_names, declared_tests
 
 from . import Variant, _MIN_SUITES
 
@@ -59,10 +59,15 @@ def suites(c):
             label = "mir_typed_abi" if folder == PILOT and "mir_abi" in names else names[0]
             args = (*c.both, *options, "--tests-only", *paths)
             jobs.append((prefix + label, Variant("test_shared_mir", args, lambda: None)))
-    roots = {"agg_eq", "cgen_const_arr", "cgen_self", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
+    minimum = {"cgen": 2}
+    roots = {*minimum, "agg_eq", "mir_bridge", "mir_bridge_cfg", "mir_bridge_receiver_x64",
              "rv32_result", "serve_inc_chk", "word_ranges", "verify_elf_layout", "verify_mc_a64", "x64_opt2"}
     def direct(name, file):
-        return file not in covered and (name in roots or name.startswith(("pe_", "verify_", "x64_")))
+        if file in covered:
+            return False
+        if name in minimum:
+            return len(declared_tests(ROOT / file)) >= minimum[name]
+        return name in roots or name.startswith(("pe_", "verify_", "x64_"))
     files = [p for _, p in _test_files("selfhost/src", roots, "*_test.qq", "verify_*.qq", include=direct)]
     # Spread costly compiler builds across jobs, with at most eight drivers per timeout.
     for index, batch in enumerate(_batches(files, 8)):
