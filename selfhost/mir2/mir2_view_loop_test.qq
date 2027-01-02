@@ -1,7 +1,7 @@
 import ir.*
 import types.*
 import verify
-import mir2_view_loop
+import mir2_checks
 import signatures: VIEW_SHARED,BY_VALUE
 import mir2_opt_test: check
 import mir2_bounds_test: observe
@@ -73,4 +73,4 @@ test "a literal from the entry cannot be a body recipe and the entry cannot be a
   if back: m.blocks[1].term.yes.target=0
   else: m.code[m.blocks[2].end-2].y=m.blocks[0].end-2
   assert(verify.check_body(&m,&table,0)!=none)
-  assert(!mir2_view_loop.plan(&m).active())
+  assert(!mir2_checks.plan_lift(&m).active())
