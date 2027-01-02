@@ -223,12 +223,11 @@ plan_in_list_view(sc *SCtx, id, val, it_s, it_n uint) uses alloc mem io:
 
 // A byte getter borrows its receiver. A sliced field borrows the whole record.
 _byte_owner(sm *Sema,id uint) uint:
- _,owner=view_parts(sm,id)
+ owner=slice_source(sm,id)
  if owner==id && sm.einfo[id].ty==T_STR:
   recv=drop_projection.argumentless_receiver(sm,id)
   if recv!=NO: owner=recv
- root=drop_array.indexed_root(sm,owner)
- if root==NO: owner else: root
+ drop_compare.receiver_root(sm,owner)
 
 _byte_cleanup(sc *SCtx,id uint,later bool) uint uses alloc mem:
  if !sc.fc.global_close||sc.dl.pend_seen.len==0: return NO

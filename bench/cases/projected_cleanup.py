@@ -1,4 +1,5 @@
 """Check which local a helper closes or replaces through a pointer field."""
+from . import ALL_RT_INTERP_PROFILES, Case
 from .implicit import _check, _run
 
 
@@ -7,7 +8,37 @@ _PADDING = ",".join(f"n{i} uint" for i in range(62))
 _ARGS = ",".join(f"n{i}={i}" for i in range(62))
 
 
+_FIELD_COMPARISON = """import std/str
+mut order=0
+struct Entry: key,value str.Buf, id uint
+Entry.close() uses alloc state:
+ order=order*10+id
+ key.close()
+ value.close()
+new_entry(id uint) Entry uses alloc state:
+ order=order*10+id
+ Entry{str.buf_from("ant"),str.buf_from("bee"),id+4}
+marker() str uses state:
+ order=order*10+3
+ "bee"
+main() int uses alloc state:
+ if new_entry(1).key.as_str()==new_entry(2).value.as_str() || order!=1265: return 1
+ order=0
+ if marker()!=new_entry(2).value || order!=326: return 2
+ order=0
+ kept=new_entry(1)
+ if kept.key!=new_entry(2).key.as_str() || order!=126: return 3
+ order=0
+ if new_entry(2).value!=marker() || order!=236: return 4
+ 0
+"""
+
+
 CASES = [
+    Case("temporary_field_comparison", "temporal", "run", "pass", _FIELD_COMPARISON,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("temporary_field_comparison_cleanup", "temporal", "check", "pass", _FIELD_COMPARISON,
+         check_flags=("--warn-leaks",), must_not_contain_re="E131", selfhost_strict=True),
     _run("scalar_copy_before_first_pointer", """struct Cell: tag uint
 mut num=3
 stamp(h *Cell) uses state: h.tag=num
