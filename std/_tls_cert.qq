@@ -19,42 +19,77 @@ pkg const COMPRESSED byte=25
 
 // RFC 8879 compresses only the Certificate body. Rebuild its header for the
 // usual parser and leave the compressed message intact for the transcript.
-pkg unpack(msg str) flight.Plain!badcompression uses alloc:
- if msg.len<=12||msg.len>MAX_CERT_HS_BYTES||msg[0]!=COMPRESSED: fail badcompression
- if read_u24_be(msg,1)!=msg.len-4||read_u16_be(msg,4)!=ZLIB||read_u24_be(msg,9)!=msg.len-12: fail badcompression
+pkg unpack(msg str) flight.Plain!badframe|badparam|badcompression uses alloc:
+ if msg.len<=12||msg.len>MAX_CERT_HS_BYTES||msg[0]!=COMPRESSED: fail badframe
+ if read_u24_be(msg,1)!=msg.len-4||read_u24_be(msg,9)!=msg.len-12: fail badframe
+ if read_u16_be(msg,4)!=ZLIB: fail badparam
  n=read_u24_be(msg,6)
- if n<=4||n>MAX_CERT_HS_BYTES-4: fail badcompression
+ if n>MAX_CERT_HS_BYTES-4: fail badcompression
  plain=flight.with_cap(n+4)
  plain.push("\x0b")
  plain.push(msg[6..9])
  plain.inflate(msg[12..],n)?
  plain
 
+type ChainErr=badcert|badframe|badparam|unsolicited|chainlimit
+
+// These TLS 1.3 extensions belong in neither Certificate nor CertificateRequest.
+_outside_certificate_auth(id uint) bool:
+ id in 0,1,10,14,15,16,17,19,20,21,25,28,29,30,31,32,33,39,41,42,43,44,45,49,51,54,55,56,57,58,60,61
+
+// RFC 9846 §4.3 distinguishes misplaced extensions from unsolicited responses.
+_entry_extensions(msg str,pos,end uint) bool!badframe:
+ misplaced=false
+ while pos<end:
+  if end-pos<4: fail badframe
+  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
+  if n>end-pos: fail badframe
+  if _outside_certificate_auth(id)||id in 13,27,47,48,50,64768,65037: misplaced=true
+  pos+=n
+ misplaced
+
 /// Parses a complete TLS 1.3 Certificate handshake into caller-owned certificate slots.
 parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint uses alloc:
- if msg.len<=8||msg.len>MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: return none
- if msg[4]!=0||read_u24_be(msg,5)!=msg.len-8: return none
- pos=8
+ n=parse_chain(msg,out) !_: return none
+ n
+
+pkg parse_chain(msg str,out []_tls_x509.Certificate) uint!ChainErr uses alloc:
+ if msg.len<=8||msg.len>MAX_CERT_HS_BYTES||msg[0]!=0x0b||read_u24_be(msg,1)!=msg.len-4: fail badframe
+ ctx=msg[4] as uint
+ if ctx>=msg.len-8||read_u24_be(msg,5+ctx)!=msg.len-8-ctx: fail badframe
+ pos=8+ctx
+ misplaced=ctx!=0
+ extra=false
  entries=0
  count=0
  while pos<msg.len:
-  if entries>=MAX_CHAIN_DEPTH||entries>=out.len||msg.len-pos<5: return none
+  if entries>=MAX_CHAIN_DEPTH||entries>=out.len: fail chainlimit
+  if msg.len-pos<5: fail badframe
   entries++
   cert_len=read_u24_be(msg,pos); pos+=3
-  if cert_len==0||cert_len>msg.len-pos-2: return none
+  if cert_len==0||cert_len>msg.len-pos-2: fail badframe
   der=msg[pos..pos+cert_len]; pos+=cert_len
   ext_len=read_u16_be(msg,pos); pos+=2
-  // RFC 8446 §4.4.2 forbids unsolicited CertificateEntry extensions.
-  if ext_len!=0: return none
+  if ext_len>msg.len-pos: fail badframe
+  // Finish checking the list lengths even after a forbidden response.
+  // This client requests no CertificateEntry extensions.
+  if ext_len!=0:
+   wrong=_entry_extensions(msg,pos,pos+ext_len)?
+   misplaced=misplaced||wrong
+   extra=true
+   pos+=ext_len
+  if extra||misplaced: continue
   if cert=_tls_x509.parse_cert(der):
    out[count]=cert
    count++
   else:
    // RFC 8446 §4.4.2 allows extra entries after the leaf. Skip self-issued
    // CAs that only parse as local roots. Trust still comes from the local store.
-   if entries==1: return none
-   root=_tls_x509.parse_anchor(der)?
-   if !_tls_name.equal_parsed(root.subject,root.issuer): return none
+   if entries==1: fail badcert
+   root=_tls_x509.parse_anchor(der) else fail badcert
+   if !_tls_name.equal_parsed(root.subject,root.issuer): fail badcert
+ if misplaced: fail badparam
+ if extra: fail unsolicited
  count
 
 _authorities(names str) bool:
@@ -96,7 +131,6 @@ pkg request_alert(msg str) byte:
    p+=n;continue
   bit=(1 as uint)<<id
   if seen&bit!=0: return tls_hs.ALERT_ILLEGAL_PARAMETER
-  seen|=bit
   if id==tls.EXT_SIG_ALGS||id==50:
    if n<4||n&1!=0||read_u16_be(msg,p)!=n-2: return tls_hs.ALERT_DECODE_ERROR
    if p+n==msg.len&&id==tls.EXT_SIG_ALGS&&!overlap: return 0
@@ -109,7 +143,8 @@ pkg request_alert(msg str) byte:
    if n!=0: return tls_hs.ALERT_DECODE_ERROR
   // RFC 9261 §8.1 allows SNI only in an exported authenticator request.
   // RFC 9846 §§4.3 and 4.5.1.1 exclude these extensions from this message.
-  elif id in 0,1,10,14,15,16,17,19,20,21,25,28,29,30,31,32,33,39,41,42,43,44,45,49,51,54,55,56,57,58,59,60,61: return tls_hs.ALERT_ILLEGAL_PARAMETER
+  elif id==59||_outside_certificate_auth(id): return tls_hs.ALERT_ILLEGAL_PARAMETER
+  seen|=bit
   p+=n
  if overlap&&!tls_hs.exts_ok(msg,7,msg.len): return tls_hs.ALERT_ILLEGAL_PARAMETER
  if seen&(1<<tls.EXT_SIG_ALGS)==0: return _MISSING_EXTENSION
@@ -133,7 +168,7 @@ test "compressed Certificate restores only the handshake header and requires one
  assert(_bad_compression(bad.as_str()))
 
 _bad_compression(msg str) bool uses alloc:
- use plain=unpack(msg) !badcompression: return true
+ use plain=unpack(msg) !_: return true
  false
 
 test "CertificateRequest accepts a signature list after 65 distinct extensions":

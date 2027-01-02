@@ -211,9 +211,7 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,flight _tls_cl
   s=if buffered: hs_buf.as_str() else: pt[..pn] as str
   // Send at most one fatal alert with the handshake keys and original deadline.
   defer {if flight.alert!=0: _tls_client.send_fatal(&conn,&hs_w,dl,flight.alert)}
-  consumed=flight.consume(s,&hs.tr,&suite,&hs.leaf_spki,whole_webpki) !badcompression {
-   flight.alert=42;fail badcert // RFC 8879 §4
-  }
+  consumed=flight.consume(s,&hs.tr,&suite,&hs.leaf_spki,whole_webpki)?
   if consumed==0&&s.len>0: room+=flight.fragment_credit(s[0],pn,rec.len,whole_webpki)
   if buffered:
    if consumed>0: hs_buf.discard(consumed)
