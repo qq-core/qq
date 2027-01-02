@@ -187,18 +187,33 @@ _emit_fn_once(g *RGen,fid uint,f const *_Params,hs,any_agg,frameless bool,tco_k 
  rv64_stmt.emit_fn_body(g,fid)
  if !frameless: rv64_cfi.finish(g,fp_p)
 
+// The emitted body and the inliner must agree on which SDK functions are runtime calls.
+pkg process_rt(sm const *Sema,f const *FnInfo) uint:
+ if bk_util.is_run_proc_stderr(sm,f): return RT_RUN_PROC
+ if cgen_proc.is_capture_proc(sm,f): return RT_CAPTURE_PROC
+ if cgen_proc.is_capture_proc_timeout(sm,f): return RT_CAPTURE_PROC_TIMEOUT
+ child=child_proc_abi.kind(sm,f,true)
+ if child!=0: return RT_COUNT+ctz(child)
+ NO
+
 _emit_fn(g *RGen,fid uint):
  f=&g.sm.fns[fid]
- if !g.is_raw&&test_hooks.is_thread(f) {g.a.li(A7,178);g.a.ecall();g.a.ret();return}
- if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,f):
-  g.a.li(A3,1);g.rt_used|=1 <<RT_RUN_PROC
-  emit_call_fix(&g.a,FX_RT,RT_RUN_PROC,true);return
- if !g.is_raw&&cgen_proc.is_capture_proc(g.sm,f):
-  g.rt_used|=1 <<RT_CAPTURE_PROC
-  emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC,true);return
- if !g.is_raw&&cgen_proc.is_capture_proc_timeout(g.sm,f):
-  g.a.need_capture_timeout=true
-  emit_call_fix(&g.a,FX_RT,RT_CAPTURE_PROC_TIMEOUT,true);return
+ if !g.is_raw:
+  if test_hooks.is_thread(f):
+   g.a.li(A7,178)
+   g.a.ecall()
+   g.a.ret()
+   return
+  rt=process_rt(g.sm,f)
+  if rt!=NO:
+   if rt==RT_RUN_PROC: g.a.li(A3,1)
+   if rt==RT_CAPTURE_PROC_TIMEOUT: g.a.need_capture_timeout=true
+   elif rt>=RT_COUNT:
+    g.a.child_ops|=(1<<(rt-RT_COUNT)) as byte
+    if rv64_linux_child.launches(&g.a): g.rt_used|=(1<<RT_ALLOC)|(1<<RT_FREE)
+   else: g.rt_used|=1<<rt
+   emit_call_fix(&g.a,FX_RT,rt,true)
+   return
  params=_Params{f.par_s,f.par_n,f.recv};scan=g.release&&!g.a.bt.active&&!g.is_raw&&f.nlocals==3
  if rv64_tco.try_emit_shrinkwrap(g,fid): return
  wide=if scan: bk_scan.widen(g.sm,fid,true) else: none
@@ -248,6 +263,7 @@ _entry_transfer(a *Asm,pos uint,tail bool=false):
  else: a.call_pos(pos)
 
 _launches(g const *RGen) bool:
+ if rv64_linux_child.launches(&g.a): return true
  g.a.need_capture_timeout||has_rt(g.rt_used,RT_RUN_PROC)||has_rt(g.rt_used,RT_CAPTURE_PROC)
 
 // Linux supplies argc at sp followed by argv. Exit directly from this entry point.

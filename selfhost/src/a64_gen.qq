@@ -331,6 +331,8 @@ _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
   if g.is_linux: svc(&g.a,178) // gettid
   else: g.a.emit(0xd53bd060) // mrs x0, TPIDRRO_EL0 on Darwin
   g.a.ret(); return 0
+ child=if g.is_linux&&!g.is_raw: child_proc_abi.kind(g.sm,&f,true) else: 0
+ if child!=0 {a64_linux_child.emit_stub(g,child);return 0}
  if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,&f):
   if g.is_linux: a64_linux_proc.redirect(g)
   else:

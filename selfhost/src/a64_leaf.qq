@@ -41,6 +41,7 @@ _is_pure_if_id(sm *Sema, if_id, rty, lim uint, nodes *uint) bool:
 
 // The backend supplies these bodies. Their source stubs cannot justify a leaf call.
 _runtime_body(sm const *Sema,f const *FnInfo) bool:
+ if child_proc_abi.kind(sm,f,true)!=0: return true
  match f.par_n:
   1,2: bk_util.darwin_sdk(sm,f)!=0
   3: bk_util.is_run_proc_stderr(sm,f)

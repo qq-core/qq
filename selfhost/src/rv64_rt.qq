@@ -75,6 +75,7 @@ emit_linux_runtime(a *Asm, glob_sz, argc_off, hs_off, used uint, need_fs_at, nee
  if run||cap||has_rt(used,RT_GETENV): rpos[RT_GETENV]=rv64_linux_args.emit_str(a,argc_off,true)
  if run { rpos[RT_RUN_PROC] = a.pos(); _save_s(a, 48, 3); rv64_proc.emit_run(a, ro, argc_off, rpos[RT_GETENV], alloc_pos, free_pos); _rest_s(a, 48, 3) }
  if cap: rv64_cap.emit_routes(a,ro,argc_off,&rpos,alloc_pos,free_pos,mm_pos,has_rt(used,RT_CAPTURE_PROC))
+ if a.child_ops!=0: rv64_linux_child.emit(a,&rpos,argc_off,alloc_pos,free_pos)
  if has_rt(used, RT_CPU_COUNT): rpos[RT_CPU_COUNT] = _emit_cpu_count(a)
  if has_rt(used,RT_CLOCK_NS)||has_rt(used,RT_TCP_TIMED)||has_rt(used,RT_POLL)||(need_signal&&has_rt(used,RT_TCP_ACCEPT)):
   rpos[RT_CLOCK_NS]=_emit_clock_ns(a)

@@ -66,18 +66,18 @@ _PF=104;_MAP=120
 _GOT=128;_TMP=144
 _FRAME=4240
 
-_close_slot(a *Asm,off uint):
+pkg close_slot(a *Asm,off uint):
  a.ldr_uoff(0,29,4,off);a.sxtw(0,0);skip=a.reserve()
  svc(a,SYS_CLOSE);a.movn(9,0,0);a.str_uoff(9,29,4,off)
  a.patch_tbnz_here(skip,0,63)
 
-_pipe_cloexec(a *Asm,off uint) uint:
+pkg pipe_cloexec(a *Asm,off uint) uint:
  a.add_imm(0,29,off);a.movz(1,O_CLOEXEC>>16,1);svc(a,SYS_PIPE2)
  a.reserve()
 
-_hoist_fd(a *Asm,off uint) uint:
- a.ldr_uoff(0,29,4,off);a.cmp_imm(0,2);safe=a.reserve()
- a.movz(1,F_DUPFD_CLOEXEC,0);a.movz(2,3,0);retry(a,SYS_FCNTL)
+pkg hoist_fd(a *Asm,off uint,first uint=3) uint:
+ a.ldr_uoff(0,29,4,off);a.cmp_imm(0,first-1);safe=a.reserve()
+ a.movz(1,F_DUPFD_CLOEXEC,0);a.movz(2,first,0);retry(a,SYS_FCNTL)
  err=a.reserve()
  a.mov_reg(20,0);a.ldr_uoff(0,29,4,off);svc(a,SYS_CLOSE)
  a.str_uoff(20,29,4,off);ok=a.reserve()
@@ -116,19 +116,19 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.movn(9,0,0)
  for i..3: a.str_uoff(9,29,8,i * 8)
  invalid=a64_linux_proc.argv_buf(a,alloc_pos) // sets X19 = argv
- p1=_pipe_cloexec(a,_OP)
- p2=_pipe_cloexec(a,_EP)
- p3=_pipe_cloexec(a,_XP)
+ p1=pipe_cloexec(a,_OP)
+ p2=pipe_cloexec(a,_EP)
+ p3=pipe_cloexec(a,_XP)
  a.movz(0,SIGCHLD,0)
  for reg in 1..5: a.movz(reg,0,0)
  svc(a,SYS_CLONE);child=a.reserve()
  a.str_uoff(0,29,8,_PID)
- _close_slot(a,_OP+4);_close_slot(a,_EP+4);_close_slot(a,_XP+4)
+ close_slot(a,_OP+4);close_slot(a,_EP+4);close_slot(a,_XP+4)
  a.mov_reg(0,19);a.bl_pos(free_pos)
  a.ldr_uoff(0,29,8,_PID);fork_err=a.reserve()
  // Read exec-status pipe: 0 bytes means child exec succeeded.
  a.ldr_uoff(0,29,4,_XP);a.add_imm(1,29,_MAP);a.movz(2,1,0)
- retry(a,SYS_READ);a.mov_reg(20,0);_close_slot(a,_XP)
+ retry(a,SYS_READ);a.mov_reg(20,0);close_slot(a,_XP)
  exec_fail=a.reserve()
  // Poll/drain loop over op[0] (idx 0) and ep[0] (idx 1).
  drain=a.pos()
@@ -198,7 +198,7 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.patch_tbnz_here(poll_err,0,63);a.patch_tbnz_here(read_err,0,63)
  a.movn(9,2,0);a.str_uoff(9,29,8,_RC) // -3
  a.patch_b_here(abort1);a.patch_cbz_here(drain_done,20)
- _close_slot(a,_OP);_close_slot(a,_EP)
+ close_slot(a,_OP);close_slot(a,_EP)
  a.ldr_uoff(9,29,8,_RC);no_kill=a.reserve()
  a.ldr_uoff(0,29,8,_PID);a.movz(1,9,0);svc(a,SYS_KILL)
  a.patch_cbz_here(no_kill,9)
@@ -222,16 +222,16 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.bl_pos(free_pos);a.patch_cbz_here(f1,0)
  a.mov_reg(0,21);done2=a.reserve()
  a.patch_cbnz_here(exec_fail,20)
- _close_slot(a,_OP);_close_slot(a,_EP)
+ close_slot(a,_OP);close_slot(a,_EP)
  a.ldr_uoff(0,29,8,_PID);a.add_imm(1,29,_MAP)
  a.movz(2,0,0);a.movz(3,0,0);retry(a,SYS_WAIT4)
  a.movn(0,0,0);done3=a.reserve()
  a.patch_cbnz_here(p1,0);a.patch_cbnz_here(p2,0);a.patch_cbnz_here(p3,0)
- for i..6: _close_slot(a,i * 4)
+ for i..6: close_slot(a,i * 4)
  a.mov_reg(0,19);a.bl_pos(free_pos)
  a.movn(0,2,0);done4=a.reserve()
  a.patch_tbnz_here(fork_err,0,63)
- _close_slot(a,_OP);_close_slot(a,_EP);_close_slot(a,_XP)
+ close_slot(a,_OP);close_slot(a,_EP);close_slot(a,_XP)
  a.patch_b_here(invalid);a.patch_cbz_here(no_out,4);a.movn(0,0,0)
  a.patch_b_here(done);a.patch_b_here(done2)
  a.patch_b_here(done3);a.patch_b_here(done4)
@@ -240,9 +240,9 @@ pkg emit_capture(a *Asm,ro *Buf,argc_off,env_pos,alloc_pos,realloc_pos,free_pos,
  a.ldp_off(19,20,SP,16);a.ldp_post(29,30,SP,64);a.ret()
  // Child process path.
  a.patch_cbz_here(child,0)
- _close_slot(a,_OP);_close_slot(a,_EP);_close_slot(a,_XP)
- h_xp=_hoist_fd(a,_XP+4)
- h_ew=_hoist_fd(a,_EP+4)
+ close_slot(a,_OP);close_slot(a,_EP);close_slot(a,_XP)
+ h_xp=hoist_fd(a,_XP+4)
+ h_ew=hoist_fd(a,_EP+4)
  d1=_dup_std(a,_OP+4,1)
  d2=_dup_std(a,_EP+4,2)
  a64_linux_proc.search_exec(a,ro,argc_off,env_pos)

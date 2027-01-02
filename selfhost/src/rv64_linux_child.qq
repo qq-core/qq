@@ -1,0 +1,193 @@
+/// Owned child processes and pipes on Linux RV64.
+import rv_common.*
+import rv64_asm: RT_COUNT
+import rv64_rt: retry,syscall,emit_exit
+import rv64_cap: close_slot,pipe_cloexec,hoist_fd
+import child_proc_abi: SPAWN,AUX,WAIT,TERMINATE,CLOSE
+import linux_abi.*
+
+pkg launches(a const *Asm) bool: (a.child_ops as uint&(SPAWN|AUX))!=0
+
+// Four pipe pairs, the caller's output pointer and a byte reused after clone.
+_IN int=0
+_OUT int=8
+_ERR int=16
+_LAUNCH int=24
+_RESULT int=32
+_AUX int=40
+
+_dup(a *Asm,off int,dst uint) uint:
+ a.lw(A0,SP,off)
+ a.li(A1,dst)
+ a.li(A2,0)
+ retry(a,SYS_DUP3)
+ a.b_fwd(BR_LT,A0,ZERO)
+
+_child(a *Asm,argc_off uint):
+ rv64_proc.restore_sigpipe(a,argc_off)
+ in_err=_dup(a,_IN,0)
+ out_err=_dup(a,_OUT+4,1)
+ a.lbu(T0,SP,_AUX)
+ plain=a.b_fwd(BR_EQ,T0,ZERO)
+ merge_err=_dup(a,_OUT+4,2)
+ aux_err=_dup(a,_ERR+4,3)
+ ready=a.j_fwd()
+ a.patch_j_here(plain)
+ err_err=_dup(a,_ERR+4,2)
+ a.patch_j_here(ready)
+ a.ld(A0,S1,8)
+ a.lbu(T0,A0,0)
+ inherit=a.b_fwd(BR_EQ,T0,ZERO)
+ syscall(a,SYS_CHDIR)
+ bad_dir=a.b_fwd(BR_NE,A0,ZERO)
+ a.patch_j_here(inherit)
+ a.ld(A0,S1,0)
+ a.addi(S1,S1,16)
+ rv64_proc.execve(a,argc_off)
+ for j in [in_err,out_err,merge_err,aux_err,err_err,bad_dir]: a.patch_j_here(j)
+ // Successful exec closes the launch pipe, even if the program later exits 127.
+ a.lw(A0,SP,_LAUNCH+4)
+ a.mv(A1,SP)
+ a.li(A2,1)
+ retry(a,SYS_WRITE)
+ a.li(A0,127)
+ emit_exit(a)
+
+// A0 and A1 describe exe, cwd, then the A2 arguments. A3 receives four owned handles.
+_spawn(a *Asm,argc_off,alloc_pos,free_pos uint) uint:
+ p=a.pos()
+ rv64_rt_frame.save_s(a,80,3)
+ no_out=a.b_fwd(BR_EQ,A3,ZERO)
+ a.sd(A3,SP,_RESULT)
+ a.sb(A4,SP,_AUX)
+ a.addi(A2,A2,2)
+ a.li(T0,3)
+ bad_count=a.b_fwd(BR_LTU,A2,T0)
+ invalid=rv64_proc.argv_buf(a,alloc_pos)
+ a.li(T0,-1 as uint)
+ for i..4: a.sd(T0,SP,(i*8) as int)
+ // Reserve descriptors 0 through 3 for the child, even if the parent closed them.
+ failed uint[13]
+ for i..4:
+  off=(i*8) as int
+  failed[i*3]=pipe_cloexec(a,off)
+  failed[i*3+1]=hoist_fd(a,off,4)
+  failed[i*3+2]=hoist_fd(a,off+4,4)
+ a.li(A0,SIGCHLD)
+ a.li(A1,0)
+ a.li(A2,0)
+ a.li(A3,0)
+ a.li(A4,0)
+ syscall(a,SYS_CLONE)
+ child=a.b_fwd(BR_EQ,A0,ZERO)
+ failed[12]=a.b_fwd(BR_LT,A0,ZERO)
+ a.mv(S2,A0)
+ for off in [_IN,_OUT+4,_ERR+4,_LAUNCH+4]: close_slot(a,off)
+ a.lw(A0,SP,_LAUNCH)
+ a.addi(A1,SP,_AUX)
+ a.li(A2,1)
+ retry(a,SYS_READ)
+ launched=a.b_fwd(BR_EQ,A0,ZERO)
+ reap=a.b_fwd(BR_LT,ZERO,A0)
+ a.mv(A0,S2)
+ a.li(A1,9)
+ syscall(a,SYS_KILL)
+ a.patch_j_here(reap)
+ a.mv(A0,S2)
+ a.li(A1,0)
+ a.li(A2,0)
+ a.li(A3,0)
+ retry(a,SYS_WAIT4)
+ for j in failed: a.patch_j_here(j)
+ for i..8: close_slot(a,(i*4) as int)
+ a.li(S2,-1 as uint)
+ done=a.j_fwd()
+ a.patch_j_here(launched)
+ close_slot(a,_LAUNCH)
+ a.ld(T0,SP,_RESULT)
+ a.sd(S2,T0,0)
+ for i,off in [_IN+4,_OUT,_ERR]:
+  a.lw(T1,SP,off)
+  a.sd(T1,T0,((i+1)*8) as int)
+ a.li(S2,0)
+ a.patch_j_here(done)
+ a.mv(A0,S1)
+ a.call_pos(free_pos)
+ a.mv(A0,S2)
+ finish=a.j_fwd()
+ for j in [no_out,bad_count,invalid]: a.patch_j_here(j)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(finish)
+ rv64_rt_frame.rest_s(a,80,3)
+ a.patch_j_here(child)
+ _child(a,argc_off)
+ p
+
+_valid_pid(a *Asm):
+ a.addi(T0,A0,-1)
+ a.li(T1,0x7fffffff)
+ valid=a.b_fwd(BR_LTU,T0,T1)
+ a.li(A0,-1 as uint)
+ a.ret()
+ a.patch_j_here(valid)
+
+// Process.wait handles the monotonic timeout. Only a completed wait writes the status.
+_wait(a *Asm) uint:
+ p=a.pos()
+ _valid_pid(a)
+ no_out=a.b_fwd(BR_EQ,A2,ZERO)
+ a.mv(T2,A2)
+ a.addi(SP,SP,-16)
+ a.mv(A1,SP)
+ a.li(A2,1)
+ a.li(A3,0)
+ retry(a,SYS_WAIT4)
+ a.lw(T3,SP,0)
+ a.addi(SP,SP,16)
+ pending=a.b_fwd(BR_EQ,A0,ZERO)
+ error=a.b_fwd(BR_LT,A0,ZERO)
+ a.andi(A0,T3,127)
+ exited=a.b_fwd(BR_EQ,A0,ZERO)
+ a.li(T0,127)
+ stopped=a.b_fwd(BR_EQ,A0,T0)
+ a.addi(A0,A0,128)
+ save=a.j_fwd()
+ a.patch_j_here(exited)
+ a.srli(A0,T3,8)
+ a.andi(A0,A0,255)
+ a.patch_j_here(save)
+ a.sw(A0,T2,0)
+ a.li(A0,0)
+ a.ret()
+ a.patch_j_here(pending)
+ a.li(A0,2)
+ a.ret()
+ a.patch_j_here(no_out)
+ a.patch_j_here(error)
+ a.patch_j_here(stopped)
+ a.li(A0,-1 as uint)
+ a.ret()
+ p
+
+pkg emit(a *Asm,rpos *Vec<uint>,argc_off,alloc_pos,free_pos uint):
+ used=a.child_ops as uint
+ assert(rpos.len==RT_COUNT)
+ for _..5: rpos.push(ast.NO)
+ if launches(a):
+  spawn=_spawn(a,argc_off,alloc_pos,free_pos)
+  for id in [SPAWN,AUX]:
+   if (used&id)==0: continue
+   rpos[RT_COUNT+ctz(id)]=a.pos()
+   a.li(A4,if id==AUX: 1 else: 0)
+   a.j_pos(spawn)
+ if (used&WAIT)!=0: rpos[RT_COUNT+ctz(WAIT)]=_wait(a)
+ if (used&TERMINATE)!=0:
+  rpos[RT_COUNT+ctz(TERMINATE)]=a.pos()
+  _valid_pid(a)
+  a.li(A1,9)
+  syscall(a,SYS_KILL)
+  a.srai(A0,A0,63)
+  a.ret()
+ if (used&CLOSE)!=0:
+  rpos[RT_COUNT+ctz(CLOSE)]=a.pos()
+  a.ret()

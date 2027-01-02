@@ -1,0 +1,210 @@
+/// AArch64 Linux child processes with separate input, output and auxiliary streams.
+import a64_asm.*
+import a64_linux: retry,svc,norm_err
+import a64_linux_cap: close_slot,pipe_cloexec,hoist_fd
+import child_proc_abi: SPAWN,AUX,WAIT,TERMINATE,CLOSE
+import linux_abi.*
+
+// The capture thunk already occupies RT_COUNT.
+_FIRST=a64_rt.RT_COUNT+1
+
+pkg emit_stub(g *a64_gen.AGen,id uint):
+ if (id&(SPAWN|AUX))!=0: g.rt_used|=(1<<a64_rt.RT_ALLOC)|(1<<a64_rt.RT_FREE)
+ g.a.child_ops|=id as byte
+ j=g.a.reserve()
+ g.a.add_fix(FX_RT,j,_FIRST+ctz(id),0,true)
+
+// The frame holds six saved registers, four pipe pairs, the output pointer and a status word.
+_IN=48
+_OUT=56
+_ERR=64
+_LAUNCH=72
+_RESULT=80
+_STATUS=88
+
+_dup(a *Asm,off,dst uint) uint:
+ a.ldr_uoff(0,FP,4,off)
+ a.movz(1,dst,0)
+ a.movz(2,0,0)
+ retry(a,SYS_DUP3)
+ a.reserve()
+
+_child(a *Asm,argc_off uint):
+ a64_linux_proc.restore_sigpipe(a,argc_off)
+ input=_dup(a,_IN,0)
+ output=_dup(a,_OUT+4,1)
+ a.ldr_uoff(9,FP,1,_STATUS)
+ plain=a.reserve()
+ merge=_dup(a,_OUT+4,2)
+ aux=_dup(a,_ERR+4,3)
+ ready=a.reserve()
+ a.patch_cbz_here(plain,9)
+ err=_dup(a,_ERR+4,2)
+ a.patch_b_here(ready)
+ a.ldr_uoff(0,19,8,8)
+ a.ldr_uoff(9,0,1,0)
+ inherit=a.reserve()
+ svc(a,SYS_CHDIR)
+ bad_dir=a.reserve()
+ a.patch_cbz_here(inherit,9)
+ a64_linux_args.envp(a,argc_off)
+ a.mov_reg(2,3)
+ a.ldr_uoff(0,19,8,0)
+ a.add_imm(1,19,16)
+ svc(a,SYS_EXECVE)
+ for j in [input,output,merge,aux,err,bad_dir]: a.patch_tbnz_here(j,0,63)
+ // Successful exec closes this pipe. A child that later exits with 127 is still a successful launch.
+ a.ldr_uoff(0,FP,4,_LAUNCH+4)
+ a.add_imm(1,FP,_STATUS)
+ a.movz(2,1,0)
+ retry(a,SYS_WRITE)
+ a.movz(0,127,0)
+ svc(a,SYS_EXIT_GROUP)
+ a.brk(0)
+
+_spawn(a *Asm,argc_off,alloc_pos,free_pos uint) uint:
+ p=a.pos()
+ a.stp_pre(FP,LR,SP,-96)
+ a.mov_sp(FP,SP)
+ a.stp_off(19,20,SP,16)
+ a.stp_off(21,22,SP,32)
+ no_out=a.reserve()
+ empty=a.reserve()
+ a.str_uoff(3,FP,8,_RESULT)
+ a.str_uoff(4,FP,1,_STATUS)
+ // The pointer and length tables start with exe and cwd before argv.
+ a.adds_imm(2,2,2)
+ overflow=a.reserve()
+ invalid=a64_linux_proc.argv_buf(a,alloc_pos)
+ a.movn(9,0,0)
+ for i..4: a.str_uoff(9,FP,8,_IN+i*8)
+ // Keep all pipes above the four child destinations, even with closed standard streams.
+ pipes uint[4]
+ moves uint[8]
+ for i..4:
+  off=_IN+i*8
+  pipes[i]=pipe_cloexec(a,off)
+  moves[i*2]=hoist_fd(a,off,4)
+  moves[i*2+1]=hoist_fd(a,off+4,4)
+ a.movz(0,SIGCHLD,0)
+ for reg in 1..5: a.movz(reg,0,0)
+ svc(a,SYS_CLONE)
+ child=a.reserve()
+ no_pid=a.reserve()
+ a.mov_reg(20,0)
+ for off in [_IN,_OUT+4,_ERR+4,_LAUNCH+4]: close_slot(a,off)
+ a.ldr_uoff(0,FP,4,_LAUNCH)
+ a.add_imm(1,FP,_STATUS)
+ a.movz(2,1,0)
+ retry(a,SYS_READ)
+ launched=a.reserve()
+ a.cmp_imm(0,0)
+ reap=a.reserve()
+ a.mov_reg(0,20)
+ a.movz(1,9,0)
+ svc(a,SYS_KILL)
+ a.patch_cc_here(reap,CC_GT)
+ a.mov_reg(0,20)
+ for reg in 1..4: a.movz(reg,0,0)
+ retry(a,SYS_WAIT4)
+ for j in pipes: a.patch_cbnz_here(j,0)
+ for j in moves: a.patch_b_here(j)
+ a.patch_tbnz_here(no_pid,0,63)
+ for i..8: close_slot(a,_IN+i*4)
+ a.movn(20,0,0)
+ done=a.reserve()
+ a.patch_cbz_here(launched,0)
+ close_slot(a,_LAUNCH)
+ a.ldr_uoff(10,FP,8,_RESULT)
+ a.str_uoff(20,10,8,0)
+ for i,off in [_IN+4,_OUT,_ERR]:
+  a.ldr_uoff(9,FP,4,off)
+  a.str_uoff(9,10,8,(i+1)*8)
+ a.movz(20,0,0)
+ a.patch_b_here(done)
+ a.mov_reg(0,19)
+ a.bl_pos(free_pos)
+ a.mov_reg(0,20)
+ finish=a.reserve()
+ a.patch_cbz_here(no_out,3)
+ a.patch_cbz_here(empty,2)
+ a.patch_cc_here(overflow,CC_HS)
+ a.patch_b_here(invalid)
+ a.movn(0,0,0)
+ a.patch_b_here(finish)
+ a.ldp_off(21,22,SP,32)
+ a.ldp_off(19,20,SP,16)
+ a.ldp_post(FP,LR,SP,96)
+ a.ret()
+ a.patch_cbz_here(child,0)
+ _child(a,argc_off)
+ p
+
+_valid_pid(a *Asm):
+ a.cbz(0,3)
+ a.lsr_imm(9,0,31)
+ a.cbz(9,3)
+ a.movn(0,0,0)
+ a.ret()
+
+_wait(a *Asm):
+ _valid_pid(a)
+ no_out=a.reserve()
+ a.mov_reg(10,2)
+ a.sub_imm(SP,SP,16)
+ a.mov_sp(1,SP)
+ a.movz(2,1,0)
+ a.movz(3,0,0)
+ retry(a,SYS_WAIT4)
+ a.ldr_uoff(9,SP,4,0)
+ a.add_imm(SP,SP,16)
+ pending=a.reserve()
+ error=a.reserve()
+ a.movz(0,127,0)
+ a.and_(0,9,0)
+ exited=a.reserve()
+ a.cmp_imm(0,127)
+ stopped=a.reserve()
+ a.add_imm(0,0,128)
+ save=a.reserve()
+ a.patch_cbz_here(exited,0)
+ a.lsr_imm(0,9,8)
+ a.uxtb(0,0)
+ a.patch_b_here(save)
+ a.str_uoff(0,10,4,0)
+ a.movz(0,0,0)
+ a.ret()
+ a.patch_cbz_here(pending,0)
+ a.movz(0,2,0)
+ a.ret()
+ a.patch_cbz_here(no_out,2)
+ a.patch_tbnz_here(error,0,63)
+ a.patch_cc_here(stopped,CC_EQ)
+ a.movn(0,0,0)
+ a.ret()
+
+pkg emit(a *Asm,rp *Vec<uint>,argc_off,alloc_pos,free_pos uint):
+ used=a.child_ops as uint
+ if used==0: return
+ assert(rp.len==_FIRST)
+ for _i..5: rp.push(ast.NO)
+ if (used&(SPAWN|AUX))!=0:
+  spawn=_spawn(a,argc_off,alloc_pos,free_pos)
+  for id in [SPAWN,AUX]:
+   if (used&id)==0: continue
+   rp[_FIRST+ctz(id)]=a.pos()
+   a.movz(4,if id==AUX: 1 else: 0,0)
+   a.b((spawn as int)-(a.pos() as int))
+ if (used&WAIT)!=0:
+  rp[_FIRST+ctz(WAIT)]=a.pos()
+  _wait(a)
+ if (used&TERMINATE)!=0:
+  rp[_FIRST+ctz(TERMINATE)]=a.pos()
+  _valid_pid(a)
+  a.movz(1,9,0)
+  svc(a,SYS_KILL)
+  norm_err(a)
+  a.ret()
+ if (used&CLOSE)!=0:
+  rp[_FIRST+ctz(CLOSE)]=a.pos()
+  a.ret()

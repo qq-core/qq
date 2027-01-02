@@ -9,6 +9,7 @@ import signal
 import subprocess
 import tempfile
 
+from direct_host import build_verified, direct_runner
 from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -132,19 +133,25 @@ def main():
                 raise AssertionError((cmd, p.returncode, p.stdout, p.stderr))
 
         run([cc, "-std=c11", "child.c", "-o", exe])
-        builds = [(args.qq.resolve(), "c11")]
-        if platform.system() == "Linux" and platform.machine() == "x86_64":
-            builds.append((args.qq.resolve(), "x86_64-linux"))
+        builds = [(args.qq.resolve(), "c11", ())]
         if args.qqc:
-            builds.append((seed_copy(work, args.qqc.resolve()), "c11"))
-        for compiler, target in builds:
+            builds.append((seed_copy(work, args.qqc.resolve()), "c11", ()))
+        if platform.system() == "Linux":
+            for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
+                builds.append((args.qq.resolve(), target, direct_runner(target, ROOT, test_driver=True)))
+        for compiler, target, runner in builds:
             for mode in ("-O0", "--release"):
-                output = work / "parent.c" if target == "c11" else parent
-                run([compiler, "build", mode, "-t", target, source, "-o", output])
                 if target == "c11":
+                    output = work / "parent.c"
+                    run([compiler, "build", mode, "-t", target, source, "-o", output])
                     run([cc, "-std=c11", "-O2", output, "-o", parent, "-lm", "-pthread"])
+                else:
+                    build_verified(compiler, target, source, parent, mode, cwd=work, env=settings)
+                if runner is None:
+                    print(f"BUILD ONLY {target} {mode}, no native or QEMU runner")
+                    continue
                 for closed in (False, True):
-                    run([parent, exe, cwd, work / "absent", "ignore" if closed else "default"],
+                    run([*runner, parent, exe, cwd, work / "absent", "ignore" if closed else "default"],
                         lambda: bounded_fds(closed))
                 print(f"PASS {compiler.name} {target} {mode} argv, cwd, streams, wait and cleanup")
 
