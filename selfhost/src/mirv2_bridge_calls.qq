@@ -143,15 +143,6 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   pi=source+offset
   if order[pi]!=NO: return none
   eid=b.sm.ctx.cargs[first+ai].val
-  if b.sm.ctx.exprs[eid].kind==EK_STR||b.sm.einfo[eid].rk==RK_CONST_STR:
-   slot=inputs+pi
-   if b.declarations.param_modes[slot]!=signatures.VIEW_SHARED||b.declarations.param_types[slot]!=types.U8: return none
-   if b.sm.einfo[eid].ty!=T_STR||b.sm.einfo[eid].fallible: return none
-   if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return none
-   order[pi]=eid
-   // Save static operands in the empty witness buffer until the call block is known.
-   witness.push(pi)
-   continue
   param=inputs+pi
   ty=b.declarations.param_types[param]
   mode=b.declarations.param_modes[param]
@@ -167,6 +158,11 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
     _borrow(b,order,&roots,root)
    signatures.VIEW_SHARED,signatures.VIEW_MUTABLE:
     write=mode==signatures.VIEW_MUTABLE
+    if !write&&ty==types.U8&&_literal_source(b.sm,eid):
+     // Materialize the bytes in the call block after all arguments have run.
+     order[pi]=eid
+     witness.push(pi)
+     continue
     view=mirv2_bridge_array.slice_view(b,eid,loc,whole=true,write=write) else: return none
     data=b.m.views[b.m.code[view.id].x]
     if data.element!=ty||(write&&data.read_only): return none
@@ -181,8 +177,7 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
    order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
  for pi in witness[..]:
   m=b.m
-  id=order[pi]
-  data=if b.sm.einfo[id].rk==RK_CONST_STR: b.sm.strs[b.sm.einfo[id].r1] else: b.sm.ctx.exprs[id].s
+  data=_static_text(b.sm,order[pi]) else: return none
   order[pi]=m.arg_bytes(data,loc)
  witness.clear()
  mirv2_bridge_borrow.order(roots[..])
@@ -221,3 +216,30 @@ pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
  use witness=Vec<uint>{}
  fid=arguments(b,call_id,loc,&order,false,&witness) else return none
  b.m.call(fid,b.declarations.entries[fid].result,order[..],loc,borrow_order=witness[..])
+
+// Only literal storage can cross a call without a borrow witness.
+_literal_source(sm const *Sema,id uint) bool:
+ root=id
+ while sm.ctx.exprs[root].kind==EK_SLICE: root=sm.ctx.exprs[root].a
+ sm.ctx.exprs[root].kind==EK_STR||sm.einfo[root].rk==RK_CONST_STR
+
+_endpoint(sm const *Sema,id,fallback uint) ?uint:
+ if id==NO: return fallback
+ info=sm.einfo[id]
+ if info.fallible||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return none
+ // A known length can still require evaluation of its receiver.
+ if info.rk!=RK_CONST&&!(sm.ctx.exprs[id].kind in EK_INT,EK_CHAR): return none
+ value=bk_util.const_u64(sm,id)
+ if value.ok: value.v else: none
+
+_static_text(sm const *Sema,id uint) ?str:
+ if sm.einfo[id].ty!=T_STR||sm.einfo[id].fallible: return none
+ if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return none
+ ex=&sm.ctx.exprs[id]
+ if ex.kind!=EK_SLICE: return pkg_audit_guard.known_str(sm,id)
+ if ex.flag: return none
+ data=_static_text(sm,ex.a) else: return none
+ lo=_endpoint(sm,ex.b,0) else: return none
+ hi=_endpoint(sm,ex.c,data.len) else: return none
+ if lo>hi||hi>data.len: return none
+ data[lo..hi]

@@ -62,3 +62,29 @@ test "MirV2 orders all shared roots across heap sizes":
      assert(root.id==id&&root.ordinal==ordinal&&root.formal==formal)
      rank++
   assert(rank==count)
+
+test "MirV2 stages nested literal slices in parameter order after a fallible argument":
+ src=r#"const LABEL="!A\0\xff?"
+const START=1
+need(n uint) uint!bad:
+ if n==0: fail bad
+ n
+take(a,b str,n uint) uint: a.len+b.len+n
+main() int!bad: take(b=LABEL[START..4][1..],n=need(40)?,a="hi"[2..]) as int
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="borrow.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table)
+ assert(body.calls.len==2&&body.blocks[0].term.kind==ir.INVOKE)
+ call=body.calls[1]
+ assert(call.args.count==3&&call.borrows.count==0)
+ for i in 0..2:
+  arg=body.args[call.args.first+i]
+  assert(arg>=body.blocks[body.blocks[0].term.yes.target].first)
+  inst=body.code[arg]
+  assert(inst.op==ir.ARG_BYTES)
+  span=body.byte_spans[inst.x]
+  assert(span.count==2*i)
+  if i==1: assert(body.byte_data[span.first]==0&&body.byte_data[span.first+1]==255)
