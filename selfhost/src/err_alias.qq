@@ -49,19 +49,45 @@ pkg prepare(sm const *Sema) Plan uses alloc mem:
  _order(&plan,deps[..])
  plan
 
+struct _Frame: node,next,low uint
+
+// A finished sibling can still belong to the open component. Keep its
+// one-based position until the component root finishes (iterative Tarjan).
 _order(plan *Plan,deps const []uint) uses alloc mem:
- na=plan.nodes.len
- use color=vec.zeros<byte>(na);use in_pos=vec.zeros<uint>(na)
- use stk_u=Vec<uint>{};use stk_i=Vec<uint>{}
- for root..na:
-  if color[root]!=0: continue
-  color[root]=1;in_pos[root]=0;stk_u.push(root);stk_i.push(0)
-  while stk_u.len>0:
-   top=stk_u.len-1;u=stk_u[top];i=stk_i[top];node=plan.nodes[u]
-   if i>=node.n {stk_u.truncate(top);stk_i.truncate(top);color[u]=2;plan.order.push(u);continue}
-   stk_i[top]=i+1;v=deps[node.start+i]
-   if color[v]==0 {color[v]=1;in_pos[v]=stk_u.len;stk_u.push(v);stk_i.push(0)}
-   elif color[v]==1: for k in in_pos[v]..stk_u.len: plan.cyclic[stk_u[k]]=1
+ use pos=vec.zeros<uint>(plan.nodes.len)
+ use pending=Vec<uint>{}
+ use stack=Vec<_Frame>{}
+ for root..plan.nodes.len:
+  if pos[root]!=0: continue
+  stack.push(_Frame{node=root})
+  while stack.len>0:
+   top=stack.len-1
+   u=stack[top].node
+   node=plan.nodes[u]
+   i=stack[top].next
+   if i==0:
+    pending.push(u)
+    pos[u]=pending.len
+    stack[top].low=pending.len
+   if i<node.n:
+    v=deps[node.start+i]
+    stack[top].next=i+1
+    if pos[v]==0: stack.push(_Frame{node=v})
+    else:
+     if pos[v]<stack[top].low: stack[top].low=pos[v]
+     if u==v: plan.cyclic[u]=1
+    continue
+   low=stack[top].low
+   stack.truncate(top)
+   plan.order.push(u)
+   if low==pos[u]:
+    start=low-1
+    for k in start..pending.len:
+     v=pending[k]
+     if pending.len>low: plan.cyclic[v]=1
+     pos[v]=NO
+    pending.truncate(start)
+   elif top>0&&low<stack[top-1].low: stack[top-1].low=low
 
 pkg apply(sm *Sema,plan const *Plan,report bool) bool uses alloc mem io:
  if report:

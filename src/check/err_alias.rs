@@ -37,26 +37,46 @@ impl Checker<'_> {
             deps
         }).collect();
         let n = nodes.len();
-        let (mut color, mut cyclic, mut in_pos) = (vec![0u8; n], vec![false; n], vec![0usize; n]);
-        let (mut stack, mut order): (Vec<(usize, usize)>, Vec<usize>) = (Vec::new(), Vec::with_capacity(n));
+        let mut order = Vec::with_capacity(n);
+        let mut cyclic = vec![false; n];
+        // A finished sibling can still belong to the open component. Keep its
+        // one-based position until the component root finishes (iterative Tarjan).
+        let mut pos = vec![0usize; n];
+        let mut open = Vec::new();
+        let mut stack = Vec::new();
         for root in 0..n {
-            if color[root] != 0 { continue; }
-            color[root] = 1;
-            in_pos[root] = 0;
-            stack.push((root, 0));
-            while let Some((u, ti)) = stack.last_mut() {
+            if pos[root] != 0 { continue; }
+            stack.push((root, 0, 0));
+            while let Some((u, next, low)) = stack.last_mut() {
                 let u = *u;
-                let Some(&v) = deps[u].get(*ti) else {
-                    stack.pop();
-                    color[u] = 2;
-                    order.push(u);
+                if *next == 0 {
+                    open.push(u);
+                    pos[u] = open.len();
+                    *low = pos[u];
+                }
+                if let Some(&v) = deps[u].get(*next) {
+                    *next += 1;
+                    if pos[v] == 0 {
+                        stack.push((v, 0, 0));
+                    } else {
+                        *low = (*low).min(pos[v]);
+                        if u == v { cyclic[u] = true; }
+                    }
                     continue;
-                };
-                *ti += 1;
-                match color[v] {
-                    0 => { color[v] = 1; in_pos[v] = stack.len(); stack.push((v, 0)); }
-                    1 => { for &(w, _) in &stack[in_pos[v]..] { cyclic[w] = true; } }
-                    _ => {}
+                }
+                let low = *low;
+                stack.pop();
+                order.push(u);
+                if low == pos[u] {
+                    let start = low - 1;
+                    let multi = open.len() > low;
+                    for &v in &open[start..] {
+                        cyclic[v] |= multi;
+                        pos[v] = usize::MAX;
+                    }
+                    open.truncate(start);
+                } else if let Some((_, _, parent)) = stack.last_mut() {
+                    *parent = (*parent).min(low);
                 }
             }
         }

@@ -3,6 +3,17 @@ from . import Case, ALL_RT_INTERP_PROFILES
 
 CASES = [
     Case(
+        "error_alias_component", "cap", "check", "err:E117",
+        """type Read=Header|Body
+type Header=Read
+type Body=Header
+type Request=Read
+main() {}
+""",
+        must_contain=("cyclic error alias 'Read'", "cyclic error alias 'Header'", "cyclic error alias 'Body'"),
+        must_not_contain_re="cyclic error alias 'Request'", selfhost_strict=True,
+    ),
+    Case(
         "nested_element_identity", "cap", "run", "pass",
         """import left
 import right
