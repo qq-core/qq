@@ -1,0 +1,55 @@
+import ast
+import x64_asm: FX_TRAP,Fix
+import mir2/ir
+
+test "guarded reads require both offset checks and the exact return bytes":
+ src=r"big(s const []byte,o uint) uint:
+ if o>s.len||s.len-o<3: return 0
+ ((s[o] as uint)<<16)|((s[o+1] as uint)<<8)|(s[o+2] as uint)
+little(o uint,s str) uint:
+ if s.len<o||2>s.len-o: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<8)
+chain(s str,o uint) uint:
+ if o>s.len: return 0
+ if s.len-o<4: return 0
+ v=s[o] as uint
+ v=(v<<8)|(s[o+1] as uint)
+ v=(v<<8)|(s[o+2] as uint)
+ (v<<8)|(s[o+3] as uint)
+collide(s str,o uint) uint:
+ if o>s.len||s.len-o<3: return 0
+ ((s[o] as uint)<<16)|((s[o+1] as uint)<<16)|(s[o+2] as uint)
+wrap(s str,o uint) uint:
+ if s.len-o<2: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<8)
+short(s str,o uint) uint:
+ if o>s.len||s.len-o<2: return 1
+ (s[o] as uint)|((s[o+1] as uint)<<8)
+gap(s str,o uint) uint:
+ if o>s.len||s.len-o<2: return 0
+ (s[o] as uint)|((s[o+2] as uint)<<8)
+overlap(s str,o uint) uint:
+ if o>s.len||s.len-o<2: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<7)
+main() uses io: print_u(big(arg(1),0))
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="words.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use zero=vec.zeros<uint>(sm.fns.len)
+ use end=vec.filled<uint>(sm.fns.len,96)
+ use c=mirv2_x64.declare(&sm,zero[..],end[..],zero[..],zero[..])
+ checked=0
+ for i in 0..sm.fns.len:
+  name=sm.fns[i].name
+  if !(name in "little","big","chain","collide","wrap","short","gap","overlap"): continue
+  checked++
+  text="PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+  bound=Fix{kind=FX_TRAP a=ir.TRAP_BOUNDS off=8}
+  if !(name in "little","big","chain"):
+   assert(mirv2_x64.select(&sm,&c,i,text,[bound])==none)
+   continue
+  use out=mirv2_x64.select(&sm,&c,i,text,[bound]) else: trap()
+  assert(out.fixes.len==0&&out.code.len<text.len)
+  assert(mirv2_x64.select(&sm,&c,i,text[..out.code.len],[])==none)
+ assert(checked==8)

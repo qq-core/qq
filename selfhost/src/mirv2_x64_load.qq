@@ -1,0 +1,139 @@
+/// Prove a complete guarded word read on a shared byte view.
+/// Follow all three ranges of the offset through the verified SSA edges.
+import mir2/ir
+import mir2/types: U64,U8,BOOL
+import mir2/signatures: Signatures
+import mir2/verify
+import x64_asm.*
+
+// Either offset > length, or the nonwrapping difference is below the width or at least the width.
+const PAST=0
+const SHORT=1
+const FITS=2
+
+const NUMBER=1
+const OFFSET=2
+const LENGTH=3
+const LEFT=4
+const BYTES=5
+const VIEW=6
+const PLACE=7
+
+struct Value: kind,n uint
+struct Path:
+ m const *ir.Mir
+ view,width,range uint
+ values []Value
+
+Path.compare(op byte,x,y Value) ?Value:
+ if op in ir.GT,ir.LE: x,y=(y,x)
+ less=false
+ if x.kind==LENGTH&&y.kind==OFFSET&&y.n==0: less=range==PAST
+ elif x.kind==LEFT&&y.kind==NUMBER&&y.n==width: less=range==SHORT
+ else: return none
+ Value{kind=NUMBER n=(less==(op in ir.LT,ir.GT)) as uint}
+
+// Give each input byte its own bit in every output lane. An OR of two
+// different bytes cannot then be mistaken for either input.
+Path.step(v ir.Inst) ?Value:
+ match v.op:
+  ir.LIT:
+   if !(v.ty in U64,BOOL): return none
+   return Value{kind=NUMBER n=v.x}
+  ir.VIEW_ARG:
+   d=m.views[v.x]
+   if !d.formal||!d.read_only||d.root!=view||d.element!=U8: return none
+   return Value{kind=VIEW}
+  ir.PLACE_INDEX:
+   p=m.places[v.x]
+   if range!=FITS||values[p.base].kind!=VIEW||p.root!=view||!p.formal||!p.read_only||p.ty!=U8: return none
+   index=values[p.item]
+   if index.kind!=OFFSET||index.n>=width: return none
+   return Value{kind=PLACE n=index.n}
+  _: {}
+ if v.x>=values.len: return none
+ x=values[v.x]
+ if v.op==ir.VIEW_LEN&&x.kind==VIEW: return Value{kind=LENGTH}
+ if v.op==ir.LOAD&&v.ty==U8&&x.kind==PLACE: return Value{kind=BYTES n=1<<x.n}
+ if v.op==ir.INT_CAST&&v.ty==U64&&m.code[v.x].ty==U8&&x.kind==BYTES: return x
+ if v.y>=values.len: return none
+ y=values[v.y]
+ match v.op:
+  ir.LT,ir.GT,ir.LE,ir.GE: return compare(v.op,x,y)
+  ir.SUB:
+   if x.kind==LENGTH&&y.kind==OFFSET&&y.n==0&&range!=PAST: return Value{kind=LEFT}
+  ir.ADD:
+   if x.kind==NUMBER: x,y=(y,x)
+   if x.kind==OFFSET&&x.n==0&&y.kind==NUMBER&&y.n<width: return Value{kind=OFFSET n=y.n}
+  ir.SHL:
+   if v.ty==U64&&x.kind==BYTES&&y.kind==NUMBER&&y.n<64&&y.n%8==0: return Value{kind=BYTES n=x.n<<y.n}
+  ir.BIT_OR:
+   if v.ty==U64&&x.kind==BYTES&&y.kind==BYTES: return Value{kind=BYTES n=x.n|y.n}
+  _: {}
+ none
+
+Path.run() ?Value:
+ values[0]=Value{kind=OFFSET}
+ id=0
+ while id<m.blocks.len:
+  b=m.blocks[id]
+  for j in b.first+b.params..b.end:
+   value=step(m.code[j]) else: return none
+   values[j]=value
+  t=b.term
+  if t.kind==ir.RET: return values[t.value]
+  edge=t.yes
+  if t.kind==ir.BRANCH:
+   cond=values[t.value]
+   if cond.kind!=NUMBER: return none
+   if cond.n==0: edge=t.no
+  elif t.kind!=ir.JUMP: return none
+  // Strictly forward edges keep the destination parameters disjoint from their sources.
+  if edge.target<=id: return none
+  id=edge.target
+  first=m.blocks[id].first
+  for j..edge.count: values[first+j]=values[m.args[edge.first+j]]
+ none
+
+_order(m const *ir.Mir,view,width uint) ?bool uses alloc:
+ use vals=vec.filled(m.code.len,Value{})
+ for r in PAST..FITS+1:
+  path=Path{=m =view =width range=r values=vals[..]}
+  value=path.run() else: return none
+  if r!=FITS:
+   if value.kind!=NUMBER||value.n!=0: return none
+   continue
+  if value.kind!=BYTES: return none
+  little=0
+  big=0
+  for i..width:
+   little|=1<<(8*i+i)
+   big|=1<<(8*i+width-1-i)
+  if value.n==little: return false
+  if value.n==big: return true
+ none
+
+pkg emit(a *Asm,m const *ir.Mir,t const *Signatures,fid,view uint) bool uses alloc:
+ // The place count only proposes a width. Require every output lane to match it.
+ width=m.places.len
+ if !(width in 2,3,4,8)||m.blocks.len<2||m.blocks.len>16||m.code.len>160: return false
+ if view>1||m.result!=U64||m.calls.len!=0||m.fallible||verify.check_body(m,t,fid)!=none: return false
+ if t.entries[fid].params.count!=2||m.blocks[0].params!=1||m.code[0].ty!=U64: return false
+ big=_order(m,view,width) else: return false
+ src=x64_rt_linux.arg_reg(false,view)
+ offset=x64_rt_linux.arg_reg(false,1-view)
+ // Subtraction checks the offset before testing the remaining bytes.
+ a.load(RCX,src,8,8)
+ a.sub(RCX,offset)
+ a.jcc_rel8(CC_BE,0)
+ first=a.pos()
+ a.cmp_i(RCX,width as int)
+ a.jcc_rel8(CC_B,0)
+ second=a.pos()
+ mirv2_x64_pack.word(a,src,offset,width,big,true)
+ a.ret_()
+ a.code[first-1]=(a.pos()-first) as byte
+ a.code[second-1]=(a.pos()-second) as byte
+ a.xor32(RAX,RAX)
+ a.ret_()
+ true

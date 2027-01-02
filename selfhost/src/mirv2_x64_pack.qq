@@ -112,15 +112,24 @@ Read.emit(a *Asm,view uint) uses alloc:
   if dynamic&&i==0: continue
   a.cmp_i(RCX,(i+1) as int)
   _guard(a,CC_B,keys[i])
+ word(a,src,offset,width,big,dynamic)
+ a.ret_()
+
+pkg word(a *Asm,src,offset,width uint,big,dynamic bool) uses alloc:
  a.load(RAX,src,0,8)
- if dynamic: a.load_idx(RAX,RAX,offset,0,0,width)
+ if width==3:
+  // Read exactly three bytes, even at the end of a page.
+  a.load_idx(RDX,RAX,offset,0,2,1)
+  a.load_idx(RAX,RAX,offset,0,0,2)
+  a.shl_i(RDX,16)
+  a.or_(RAX,RDX)
+ elif dynamic: a.load_idx(RAX,RAX,offset,0,0,width)
  else: a.load(RAX,RAX,0,width)
  if big:
   if width==8: a.bswap64(RAX)
   else:
    a.bswap32(RAX)
-   if width==2: a.shr_i(RAX,16)
- a.ret_()
+   if width<4: a.shr_i(RAX,8*(4-width))
 
 _read(m const *ir.Mir,t const *Signatures,fid,view uint,fixes const []Fix) ?Read uses alloc:
  if m.blocks.len!=1||m.result!=U64||m.fallible||!(m.views.len in 2,4,8): return none

@@ -98,7 +98,7 @@ pkg emit(m const *ir.Mir,table const *Signatures,fid,view uint,text str) ?Body u
   if p.start==NO: a.xor32(RAX,RAX)
   else: a.mov_rr(RAX,x64_rt_linux.arg_reg(false,p.start))
   _loop(&a,view,RAX,p.needle,false)
- else:
+ elif !mirv2_x64_load.emit(&a,m,table,fid,view):
   key,seed,start=_count(m,table,fid,view) else: return none
   // Preserve the count first. Keep the index out of RDX, which becomes
   // the data pointer even when it originally holds the view or a scalar.
