@@ -160,7 +160,9 @@ _receiver_field(w *LowerWalk,id,pid,first uint) uint uses alloc:
   if pr.kind==SC_PROJ_INDEX:
    if index==NO: index=j
   elif (index!=NO||load!=NO)&&(pr.kind in SC_PROJ_FIELD,SC_PROJ_DEREF):
-   if pr.origin_expr<w.sm.ctx.exprs.len&&pointer_expr(w.sm,w.sm.ctx.exprs[pr.origin_expr].a):
+   // The receiver place can already refer to the addressed element.
+   // Only a pointer in the preceding projection requires another load.
+   if pointer_expr(w.sm,w.cfg.projections[p.projection_s+j-1].origin_expr):
     load=j
     index=NO
  if load!=NO:
