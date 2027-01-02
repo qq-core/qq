@@ -139,10 +139,10 @@ const _EMPTY_EE="\x08\x00\x00\x02\x00\x00"
 pkg const HTTP11="http/1.1"
 pkg client_ee_ok(msg str,sent_sni bool) bool: client_ee_alert(msg,sent_sni)==0
 
-const _UNEXPECTED_MESSAGE byte=10
+pkg const ALERT_UNEXPECTED_MESSAGE byte=10
 const _HANDSHAKE_FAILURE byte=40
-const _ILLEGAL_PARAMETER byte=47
-const _DECODE_ERROR byte=50
+pkg const ALERT_ILLEGAL_PARAMETER byte=47
+pkg const ALERT_DECODE_ERROR byte=50
 const _UNSUPPORTED_EXTENSION byte=110
 
 // Return zero on success or the fatal alert description from RFC 9846 §6.2.
@@ -151,26 +151,26 @@ pkg client_ee_alert(msg str,sent_sni bool,alpn str="",optional bool=false) byte:
  required=!optional&&alpn.len!=0
  if !required&&msg==_EMPTY_EE: return 0
  if !_ee_header(msg):
-  if msg.len!=0&&msg[0]!=_HS_ENC_EXTENSIONS: return _UNEXPECTED_MESSAGE
-  return _DECODE_ERROR
+  if msg.len!=0&&msg[0]!=_HS_ENC_EXTENSIONS: return ALERT_UNEXPECTED_MESSAGE
+  return ALERT_DECODE_ERROR
  seen=0;pos=6
  while pos<msg.len:
-  if msg.len-pos<4: return _DECODE_ERROR
+  if msg.len-pos<4: return ALERT_DECODE_ERROR
   id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
-  if n>msg.len-pos: return _DECODE_ERROR
+  if n>msg.len-pos: return ALERT_DECODE_ERROR
   if id==_EXT_SNI:
    if !sent_sni: return _UNSUPPORTED_EXTENSION
-   if n!=0: return _DECODE_ERROR
+   if n!=0: return ALERT_DECODE_ERROR
   elif id==_EXT_GROUPS:
-   if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return _DECODE_ERROR
+   if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return ALERT_DECODE_ERROR
   elif id==_EXT_ALPN:
    if alpn.len==0: return _UNSUPPORTED_EXTENSION
-   protocol=selected_alpn(msg[pos..pos+n]) else return _DECODE_ERROR
-   if protocol!=alpn: return _ILLEGAL_PARAMETER
+   protocol=selected_alpn(msg[pos..pos+n]) else return ALERT_DECODE_ERROR
+   if protocol!=alpn: return ALERT_ILLEGAL_PARAMETER
   // Registered TLS 1.3 extensions with no EE placement (RFC 9846 §4.3).
-  elif id in 5,13,18,21,27,29,30,31,33,34,41,43,44,45,47,48,49,50,51,52,59,63,64768: return _ILLEGAL_PARAMETER
+  elif id in 5,13,18,21,27,29,30,31,33,34,41,43,44,45,47,48,49,50,51,52,59,63,64768: return ALERT_ILLEGAL_PARAMETER
   else: return _UNSUPPORTED_EXTENSION
-  if seen&(1<<id)!=0: return _ILLEGAL_PARAMETER
+  if seen&(1<<id)!=0: return ALERT_ILLEGAL_PARAMETER
   seen|=1<<id;pos+=n
  // HTTPS permits omission. A required protocol is a local handshake policy.
  if required&&seen&(1<<_EXT_ALPN)==0: return _HANDSHAKE_FAILURE

@@ -133,8 +133,9 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
    alert=tls_hs.client_ee_alert(msg,sent_sni,alpn,optional_alpn)
    if alert!=0: fail badtls
    stage=1
-  elif stage==1&&kind==_tls_cert.REQUEST:
-   if requested||!webpki||!_tls_cert.request_ok(msg): fail badtls
+  elif kind==_tls_cert.REQUEST:
+   alert=if stage!=1||requested: tls_hs.ALERT_UNEXPECTED_MESSAGE else: _tls_cert.request_alert(msg)
+   if alert!=0: fail badtls
    requested=true
   elif stage==1:
    if webpki: roots.certificate(msg,spki)?
@@ -164,9 +165,10 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
 // Only return unused room for a partial message at the certificate stage.
 // Charge at least one eighth of a record, including any padding on the wire.
 pkg ServerFlight<R>.fragment_credit(kind byte,progress,wire uint,zlib bool=false) uint:
- if !webpki||stage!=1||progress<512||wire>=tls13.MAX_PLAINTEXT: return 0
- if kind!=pinned.HS_CERTIFICATE&&!(zlib&&kind==_tls_cert.COMPRESSED)&&
-  (kind!=_tls_cert.REQUEST||requested): return 0
+ if stage!=1||progress<512||wire>=tls13.MAX_PLAINTEXT: return 0
+ if kind==_tls_cert.REQUEST:
+  if requested: return 0
+ elif !webpki||kind!=pinned.HS_CERTIFICATE&&!(zlib&&kind==_tls_cert.COMPRESSED): return 0
  wire max=2048
  tls13.MAX_PLAINTEXT-wire
 
@@ -196,7 +198,7 @@ pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficSta
  cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],wire[off..])?
  _=conn.write_str_deadline(wire[..off+cn] as str,dl)?
 
-test "WebPKI fragments count wire padding and require certificate progress":
+test "Fragment credit accounts for padding, profile and certificate progress":
  flight=ServerFlight<PemRoots>{webpki=true stage=1}
  cert=pinned.HS_CERTIFICATE;req=_tls_cert.REQUEST
  // A maximum CertificateRequest needs 128 partial 512-byte records and a tail.
@@ -214,6 +216,36 @@ test "WebPKI fragments count wire padding and require certificate progress":
  assert(flight.fragment_credit(cert,512,534)==0)
  flight.stage=1;flight.webpki=false
  assert(flight.fragment_credit(cert,512,534)==0)
+ assert(flight.fragment_credit(_tls_cert.COMPRESSED,512,534,true)==0)
+
+test "Only the first initial CertificateRequest joins the transcript on either client":
+ // An unfamiliar signature scheme can still be answered with an empty Certificate.
+ req="\x0d\x00\x00\x0b\x00\x00\x08\x00\x0d\x00\x04\x00\x02\x0a\x0a"
+ for web in [false,true]:
+  for phase in [0,1,2,3]:
+   f=ServerFlight<PemRoots>{webpki=web stage=phase as byte}
+   tr=tls13.transcript_new();suite _tls_suite.SuiteState;spki=str.buf_new()
+   credit=f.fragment_credit(_tls_cert.REQUEST,512,534)
+   assert(credit==if phase==1: tls13.MAX_PLAINTEXT-2048 else: 0)
+   n=f.consume(req,&tr,&suite,&spki) !badtls: 0
+   if phase==1:
+    assert(n==req.len&&f.alert==0&&f.requested&&tr.buf.as_str()==req)
+    assert(f.fragment_credit(_tls_cert.REQUEST,512,534)==0)
+    n=f.consume(req,&tr,&suite,&spki) !badtls: 0
+   assert(n==0&&f.alert==10&&f.stage==phase&&f.requested==(phase==1))
+   assert(tr.buf.len==if phase==1: req.len else: 0)
+
+test "A rejected request leaves the certificate stage and transcript intact":
+ use msg=str.buf_from("\x0d\x00\x00\x0f\x00\x00\x0c\x00\x0d\x00\x04\x00\x02\x08\x07\x00\x00\x00\x00")
+ for id in [0,5,17,18,28,39,55,57,59,64768,65037,0x4a4a]:
+  write_u16_be(msg[..],15,id)
+  f=ServerFlight<PemRoots>{stage=1 webpki=true}
+  tr=tls13.transcript_new();suite _tls_suite.SuiteState;spki=str.buf_new()
+  n=f.consume(msg.as_str(),&tr,&suite,&spki) !badtls: 0
+  accepted=id in 5,18,0x4a4a
+  assert(n==if accepted: msg.len else: 0)
+  assert(f.alert==if accepted: 0 else: 47)
+  assert(f.stage==1&&f.requested==accepted&&tr.buf.len==n)
 
 test "ClientHello separates certificate and CertificateVerify signature schemes":
  cfg=client_hello_config("localhost.",tls13.GROUP_X25519)
