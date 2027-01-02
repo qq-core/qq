@@ -382,7 +382,6 @@ pkg PoolState.begin_work() bool uses sync:
  _=pending.inc()
  true
 PoolState._wait_cv() uses sync: pcv.park_locked(&pmu)
-PoolState._wake_locked() uses sync {pcv.broadcast()}
 PoolState._begin_close() uses sync {_=closing_f.cas(0,1);jobs.shutdown()}
 /// Creates a worker pool for `sync.par_for` and other parallel helpers. Pass `&p` to them.
 /// Call `Pool.close` to release the worker threads.
@@ -422,7 +421,7 @@ Pool.wait_flag(flag *Atomic,want uint,wait_set *Atomic) uses sync:
   while flag.load()!=want:
    if is_closing() {poll=true;break}
    p._wait_cv()
-  _=p.waiters.dec();p._wake_locked()
+  _=p.waiters.dec()
   p.pmu.release();leave_state()
   if !poll: return
  else: wait_set.store(1)
@@ -446,7 +445,7 @@ Pool.wait() uses sync:
  if p.pending.load()==0 {leave_state();return}
  p.pmu.acquire();_=p.waiters.inc()
  while p.pending.load()>0: p._wait_cv()
- _=p.waiters.dec();p._wake_locked()
+ _=p.waiters.dec()
  p.pmu.release();leave_state()
 _empty_pool_state() *PoolState: trust {0 as *PoolState}
 pkg Pool.enter_state() (const *PoolState,bool) uses sync:
@@ -470,7 +469,8 @@ PoolState._join() uses alloc sync:
  // Both callers retain the state allocation through the join.
  assert(self!=_empty_pool_state())
  pmu.acquire();_=waiters.inc()
- while pending.load()>0||waiters.load()>1: _wait_cv()
+ // Admitted waiters have left, or startup failed before the pool was shared.
+ while pending.load()>0: _wait_cv()
  _=waiters.dec();pmu.release()
  threads.close();jobs.close();sync_pool.release_join(join_slots.load())
 PoolState._dispose() uses alloc sync:
