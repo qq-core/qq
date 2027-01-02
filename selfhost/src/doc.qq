@@ -164,9 +164,9 @@ pub_fn(ctx const *Ctx, m Mod, fd FnDecl, public_recv bool=true) bool:
  (!public_recv || !is_priv(fd.recv)) && !m.pkg_item(ctx,fd.recv)
 
 pkg j_type(ctx *Ctx,tid uint,sb,tmp *Buf,al ?const *find.ErrAliases=none,
- names ?const *api_check_types.Names=none):
+ names ?const *api_check_types.Names=none,expand bool=false):
  tmp.clear()
- fmt_te_to(ctx,tid,tmp,al,names)
+ fmt_te_to(ctx,tid,tmp,al,names,expand)
  push_jstr(sb,tmp.as_str())
 
 pkg j_global(ctx *Ctx,dl Decl,opened *bool,sb,tmp *Buf,al ?const *find.ErrAliases=none):
@@ -293,19 +293,19 @@ j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*ty
  if opened: sb.push_byte(']')
 
 _j_ast_params(ctx *Ctx,par_s,par_n,ret uint,sb,tmp *Buf,al ?const *find.ErrAliases=none,
- names ?const *api_check_types.Names=none):
+ names ?const *api_check_types.Names=none,expand bool=false):
  if par_n > 0:
   sb.push(",\"params\":[")
   for i..par_n:
    if i > 0: sb.push_byte(',')
    p=ctx.params[par_s+i]
    _j_param_name(sb,p.name)
-   j_type(ctx,p.ty,sb,tmp,al,names)
+   j_type(ctx,p.ty,sb,tmp,al,names,expand)
    j_param_end(ctx,sb,tmp,p.use_fields,p.def_e)
   sb.push_byte(']')
  if !is_void_te(ctx,ret):
   sb.push(",\"ret\":")
-  j_type(ctx,ret,sb,tmp,al,names)
+  j_type(ctx,ret,sb,tmp,al,names,expand)
 
 _j_ast_uses(ctx const *Ctx,s,n uint,sb *Buf):
  if n > 0 {sb.push(",\"uses\":[");for i..n {if i > 0: sb.push_byte(',');push_jstr(sb,ctx.strs[s+i])};sb.push_byte(']')}
@@ -339,13 +339,13 @@ pkg j_externs(ctx *Ctx,m Mod,opts SigsOpts,sb,tmp *Buf,checked ?*tys.Sema=none,m
   jline(sb,dl.line,opts.lines);sb.push_byte('}')
  if opened: sb.push_byte(']')
 
-j_fn(ctx *Ctx,fd FnDecl,opts SigsOpts,sb,tmp *Buf,al ?const *find.ErrAliases=none) uses alloc:
+j_fn(ctx *Ctx,fd FnDecl,opts SigsOpts,sb,tmp *Buf,al ?const *find.ErrAliases=none,expand bool=false) uses alloc:
  sb.push("{\"name\":\"")
  if fd.recv.len > 0 { push_json_esc(sb, fd.recv); sb.push_byte('.') }
  push_json_esc(sb, fd.name); sb.push_byte('"')
  _j_params(ctx,sb,fd.rtp_s,fd.rtp_n,fd.tp_s,fd.tp_n)
- types=if fd.tp_n+fd.rtp_n>0: none else: al
- _j_ast_params(ctx,fd.par_s,fd.par_n,fd.ret,sb,tmp,types,opts.names)
+ types=doc_sigs_errors.type_aliases(fd,al)
+ _j_ast_params(ctx,fd.par_s,fd.par_n,fd.ret,sb,tmp,types,opts.names,expand)
  find.push_ast_errs_json(ctx,al,fd,sb,opts.names)
  tm=audit.trust_tag(ctx,fd)
  if (tm & 1)!=0: sb.push(if (tm & 2)!=0: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")

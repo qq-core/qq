@@ -473,7 +473,8 @@ cmd_std(st,n uint) int uses io alloc mem:
   use comments=doc_comments.Cache{}
   if !parse_files_only(&ctx,&fv,&labels,&comments,sdk=as_json): return check_failed(&ctx)
   roots=ctx.mods.len
-  use aliases=if show_all: empty_err_aliases() else: find_reexports.values(&ctx,sdir,errors=as_json)
+  use aliases=if show_all: empty_err_aliases() else: find_reexports.values(&ctx,sdir,errors=true)
+  aliases.keep_public=!show_all
   // Format the requested modules only. Imported syntax still owns the literal data.
   ctx.mods.truncate(roots)
   use out=std_view.format_std_modules(&ctx,as_json,show_all,&comments,aliases.linked())

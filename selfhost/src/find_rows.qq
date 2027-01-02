@@ -43,8 +43,7 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
  if !result.keep:
   for term in *terms:
    if term.call {calls_only=true;break}
- use locals=if linked==none&&(need_errs||doc_sigs_errors.local_hidden(ctx,m)): find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
- locals.keep_public=true
+ use locals=doc_sigs_errors.locals_for_view(ctx,m,linked,need_errs)
  aliases=linked ??&locals
  display ?const *find.ErrAliases=if aliases.decls.len>0: aliases else: none
  for i..m.decl_n:

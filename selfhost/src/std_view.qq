@@ -171,7 +171,7 @@ _is_opaque_sync(ctx const *Ctx, dl Decl) bool:
   if te.kind == TE_QUAL && te.s == "sync" && (te.s2 in "Atomic", "Mutex", "Cond", "Thread"): return true
  false
 
-_fmt_std_struct(ctx const *Ctx, dl Decl, show_all bool, sb *Buf) bool uses alloc:
+_fmt_std_struct(ctx const *Ctx,dl Decl,show_all bool,sb *Buf,al ?const *find.ErrAliases) bool uses alloc:
  if show_all: return fmt_ast_struct(ctx, dl, false, false, sb)
  if dl.flag: sb.push("packed ")
  sb.push("struct "); sb.push(dl.name); push_targs(ctx, dl.a, dl.b, sb)
@@ -192,7 +192,7 @@ _fmt_std_struct(ctx const *Ctx, dl Decl, show_all bool, sb *Buf) bool uses alloc
   has_nx = ni < dl.d
   colon=field_colon(fl)
   grouped_field = !colon && has_nx && same_field_scope(ctx.fields[dl.c+ni],fl) && _te_same(ctx, fl.ty, ctx.fields[dl.c + ni].ty)
-  if colon || !grouped_field && (!is_uint_te(ctx, fl.ty) || has_nx): ast_field_type(ctx, fl.ty, sb, colon)
+  if colon||!grouped_field&&(!is_uint_te(ctx,fl.ty)||has_nx): ast_field_type(ctx,fl.ty,sb,colon,al)
  sb.push_byte('}'); true
 
 _te_same(ctx const *Ctx, a, b uint) bool:
@@ -204,9 +204,9 @@ _te_same(ctx const *Ctx, a, b uint) bool:
  if ta.kind in TE_PTR, TE_SLICE, TE_OPT: return _te_same(ctx, ta.a, tb.a)
  false
 
-_fmt_std_decl(ctx const *Ctx, dl Decl, show_all bool, sb *Buf) bool uses alloc:
- if dl.kind == DK_STRUCT: return _fmt_std_struct(ctx, dl, show_all, sb)
- fmt_ast_decl_to(ctx, dl, !show_all, sb)
+_fmt_std_decl(ctx const *Ctx,dl Decl,show_all bool,sb *Buf,al ?const *find.ErrAliases) bool uses alloc:
+ if dl.kind==DK_STRUCT: return _fmt_std_struct(ctx,dl,show_all,sb,al)
+ fmt_ast_decl_to(ctx,dl,!show_all,sb,al)
 
 _push_mod_doc_text(src str, li const *LineIdx, first_decl_line uint, sb *Buf) uses alloc:
  if li.nlines == 0 || !doc.is_doc(str.trim_left(get_line(src, li, 1))): return
@@ -278,13 +278,14 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
   sigs_reexports.push(ctx,m,opts,sb)
   sc = false; sg = false; se = false; ss = false; sf = false
   use templates=map.str_new()
-  use locals=if linked==none: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+  use locals=doc_sigs_errors.locals_for_view(ctx,m,linked,true,show_all)
   aliases=linked ??&locals
+  display ?const *find.ErrAliases=if show_all||aliases.decls.len==0: none else: aliases
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_CONST || (!show_all && !pub_decl(dl)): continue
    j_open(sb, &sc, "consts"); sb.push("{\"name\":"); push_jstr(sb, dl.name)
-   if dl.ty!=NO {sb.push(",\"ty\":");j_type(ctx,dl.ty,sb,&tmp)}
+   if dl.ty!=NO {sb.push(",\"ty\":");j_type(ctx,dl.ty,sb,&tmp,display)}
    if dl.val != NO && dl.val < ctx.exprs.len && (ctx.exprs[dl.val].kind in EK_INT, EK_FLOAT, EK_BOOL, EK_CHAR, EK_STR, EK_UNARY, EK_IDENT, EK_BINARY, EK_CAST):
     tmp.clear(); doc_expr.write(ctx, dl.val, 0, &tmp)
     sb.push(",\"val\":"); push_jstr(sb, tmp.as_str())
@@ -294,7 +295,7 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (!show_all && !pub_decl(dl)): continue
-   j_global(ctx,dl,&sg,sb,&tmp)
+   j_global(ctx,dl,&sg,sb,&tmp,display)
    _push_jdoc(src,&li,comments,dl.line,dl.col,&dtmp,sb)
    jline(sb, dl.line, true); sb.push_byte('}')
   if sg: sb.push_byte(']')
@@ -302,7 +303,7 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_ENUM || (!show_all && (!pub_decl(dl) || !_keep_type(&tmap, &keep, dl.name, false))): continue
    if dl.b != 0: templates.set(dl.name, m.decl_s + di)
-   j_open(sb, &se, "enums"); j_enum(ctx, dl, opts, sb)
+   j_open(sb,&se,"enums");j_enum(ctx,dl,opts,sb,display)
    if has_src&&_collect_doc_compact(src,&li,comments,dl.line,dl.col,&dtmp):
     sb.truncate(sb.len - 1); sb.push(",\"doc\":"); push_jstr(sb, dtmp.as_str()); sb.push_byte('}')
   if se: sb.push_byte(']')
@@ -325,7 +326,7 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
       if _is_hidden_field(ctx, fl): continue
       j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
       if fl.readonly: sb.push(",\"readonly\":true")
-      sb.push(",\"ty\":");j_type(ctx,fl.ty,sb,&tmp);sb.push_byte('}')
+      sb.push(",\"ty\":");j_type(ctx,fl.ty,sb,&tmp,display);sb.push_byte('}')
     if ff: sb.push_byte(']')
     elif dl.d > 0: sb.push(",\"opaque\":true")
     _push_jdoc(src,&li,comments,dl.line,dl.col,&dtmp,sb)
@@ -335,7 +336,7 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
     if has_src&&_collect_doc_compact(src,&li,comments,dl.line,dl.col,&dtmp):
      sb.truncate(sb.len - 1); sb.push(",\"doc\":"); push_jstr(sb, dtmp.as_str()); sb.push_byte('}')
   if ss: sb.push_byte(']')
-  j_ifaces(ctx, mi, ifaces.as_slice(), opts, sb, &tmp)
+  j_ifaces(ctx,mi,ifaces.as_slice(),opts,sb,&tmp,al=display)
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_FN: continue
@@ -343,7 +344,7 @@ _fmt_std_json(ctx *Ctx,show_all bool,sb *Buf,cache *doc_comments.Cache,
    if !show_all && (!pub_fn(ctx, m, fd) || (fd.recv.len > 0 && !_keep_type(&tmap, &keep, fd.recv, false))): continue
    if fd.recv.len > 0 && fd.rtp_n == 0:
     if idx = templates.get(fd.recv) { rec = ctx.decls[idx]; fd.rtp_s = rec.a; fd.rtp_n = rec.b }
-   j_open(sb,&sf,"fns");j_fn(ctx,fd,opts,sb,&tmp,aliases)
+   j_open(sb,&sf,"fns");j_fn(ctx,fd,opts,sb,&tmp,aliases,expand=fd.tp_n+fd.rtp_n==0)
    if has_src&&_collect_doc_compact(src,&li,comments,fd.line,fd.col,&dtmp):
     sb.truncate(sb.len - 1); sb.push(",\"doc\":"); push_jstr(sb, dtmp.as_str()); sb.push_byte('}')
   if sf: sb.push_byte(']')
@@ -369,6 +370,9 @@ format_std_modules(ctx *Ctx,as_json,show_all bool,cache *doc_comments.Cache,
   first_ln = if m.decl_n > 0: ctx.decls[m.decl_s].line else: 0
   if has_src: _push_mod_doc_text(src, &li, first_ln, &sb)
   sigs_reexports.push(ctx,m,opts,&sb)
+  use locals=doc_sigs_errors.locals_for_view(ctx,m,linked,false,show_all)
+  aliases=linked ??&locals
+  display ?const *find.ErrAliases=if aliases.decls.len>0: aliases else: none
   use keep=vec.new<byte>()
   use tmap=if show_all: map.str_new() else: _compute_pub_types(ctx,m,src,&li,comments,&keep)
   for di..m.decl_n:
@@ -377,7 +381,7 @@ format_std_modules(ctx *Ctx,as_json,show_all bool,cache *doc_comments.Cache,
    if !show_all && !pub_decl(dl): continue
    if !show_all && (dl.kind in DK_STRUCT, DK_ENUM, DK_IFACE) && !_keep_type(&tmap, &keep, dl.name, false): continue
    if dl.is_pkg: sb.push("pkg ")
-   if _fmt_std_decl(ctx, dl, show_all, &sb):
+   if _fmt_std_decl(ctx,dl,show_all,&sb,display):
     push_loc_p(ctx, &sb, dl.file, m.file, dl.line, true, pref)
     if !show_all: _push_inline_doc(src,&li,comments,dl.line,dl.col,&dtmp,&sb)
     sb.push_byte('\n')
@@ -387,7 +391,7 @@ format_std_modules(ctx *Ctx,as_json,show_all bool,cache *doc_comments.Cache,
    fd = ctx.fndecls[dl.a]
    if !show_all && (!pub_fn(ctx, m, fd) || (fd.recv.len > 0 && !_keep_type(&tmap, &keep, fd.recv, false))): continue
    if fd.is_pkg: sb.push("pkg ")
-   fmt_ast_fn_to(ctx, fd, &sb)
+   fmt_ast_fn_to(ctx,fd,&sb,al=display)
    push_loc_p(ctx, &sb, fd.file, m.file, fd.line, true, pref)
    if !show_all: _push_inline_doc(src,&li,comments,fd.line,fd.col,&dtmp,&sb)
    sb.push_byte('\n')

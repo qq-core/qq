@@ -60,6 +60,14 @@ plain_cb(f fn() uint!Exposed) uint!tag(fn() uint!Exposed): 0
 generic_cb<T>(f fn(T) uint!Exposed) uint!tag(fn() uint!Exposed): 0
 callback<T>(f fn(T) uint!_Local) uint!rejected(fn() uint!_Local-_Skip): 0
 ''',
+        'isolated': '''type _Local = lone
+struct Task<T>: run fn(T) uint!_Local
+allow<T>(t Task<T>,x T) T!wrapped(fn() uint!_Local): x
+''',
+        'remote': '''import std/faults as errors
+fetch() uint!_details.Internal|errors.PublicErr-errors.Skipped: fail offline
+apply<T>(cb fn(T) T!_details.Internal,x T) T!errors.PublicErr: x
+''',
         'first': '''import std/generic
 struct Reader: data uint
 Reader.read() uint!left: fail left
@@ -113,6 +121,44 @@ call(reader *Reader) uint!right: generic.read_from(reader)?
         row, = json.loads(output(qq, sdk, root, 'find', '--json', f'service.{name}'))
         if row.get('err_payloads') != contract or '_Local' in row['sig']:
             raise AssertionError(row)
+
+    public = output(qq, sdk, root, 'std', module)
+    raw = output(qq, sdk, root, 'std', '--all', module)
+    for key in ('plain', 'read_as', 'Reader.load', 'Exposed', 'keep', 'probe', 'direct', 'forward'):
+        if examples[key] not in public:
+            raise AssertionError((key, public))
+    if '_Local' in public or 'detail.' in public or 'plain() uint!_Local-_Skip' not in raw:
+        raise AssertionError((public, raw))
+    data, = json.loads(output(qq, sdk, root, 'std', '--json', module))['modules']
+    fns = {f['name']: f for f in data['fns']}
+    params = {'plain_cb': 'fn() uint!lost', 'generic_cb': 'fn(T) uint!Exposed',
+              'callback': 'fn(T) uint!lost|retry'}
+    for name, ty in params.items():
+        fn = fns[name]
+        if fn['params'][0]['ty'] != ty or fn['err_payloads'] != payloads[name]:
+            raise AssertionError(fn)
+    if data['structs'][0]['fields'][0]['ty'] != 'fn(T) uint!lost':
+        raise AssertionError(data)
+
+    # A sibling can supply a hidden alias without a written import.
+    text = output(qq, sdk, root, 'std', 'remote')
+    raw = output(qq, sdk, root, 'std', '--all', 'remote')
+    remote, = json.loads(output(qq, sdk, root, 'std', '--json', 'remote'))['modules']
+    fetch, apply = remote['fns']
+    tags = ['missing', 'offline', 'range', 'retry']
+    cb = 'fn(T) T!offline|retry'
+    if (fetch['errs'] != tags or 'fetch() uint!' + '|'.join(tags) not in text
+            or apply['params'][0]['ty'] != cb or f'cb {cb}' not in text
+            or '_details.' in text or '_details.Internal' not in raw):
+        raise AssertionError((text, raw, remote))
+    for modules in (('isolated',), ('isolated', module), (module, 'isolated')):
+        text = output(qq, sdk, root, 'std', *modules)
+        js = json.loads(output(qq, sdk, root, 'std', '--json', *modules))
+        local = next(m for m in js['modules'] if m['name'] == 'isolated')
+        if ('run fn(T) uint!lone' not in text or 'T!wrapped(fn() uint!lone)' not in text
+                or local['structs'][0]['fields'][0]['ty'] != 'fn(T) uint!lone'
+                or local['fns'][0]['err_payloads'] != {'wrapped': 'fn() uint!lone'}):
+            raise AssertionError((text, local))
 
     expected = {
         'std/generic.explicit': ['missing, range'],

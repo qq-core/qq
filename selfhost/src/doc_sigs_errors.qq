@@ -8,6 +8,13 @@ pkg type_aliases(fd FnDecl,al ?const *find.ErrAliases) ?const *find.ErrAliases:
   if ea=al: if !ea.keep_public: return none
  al
 
+// Queries without imported error names use a table scoped to this module.
+pkg locals_for_view(ctx const *Ctx,m Mod,linked ?const *find.ErrAliases,errors bool,show_all bool=false) find.ErrAliases uses alloc:
+ if linked!=none||!errors&&(show_all||!local_hidden(ctx,m)): return find.empty_err_aliases()
+ a=find.resolve_err_aliases(ctx,m)
+ a.keep_public=!show_all
+ a
+
 pkg may_import(ctx const *Ctx,m Mod,tag str) bool:
  if str.contains(tag,"."): return true
  for ii..m.imp_n:
