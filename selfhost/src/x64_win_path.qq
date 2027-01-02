@@ -132,26 +132,26 @@ pkg emit_rename(a *Asm,imps *Vec<str>,cstr_pos,wide_pos,free_pos uint) uint uses
 // Strip extended drive and UNC prefixes on UTF-16 boundaries before encoding.
 // Keep RSI at the allocation base. R8 and R9 describe the normalized suffix including NUL.
 pkg dos_name(a *Asm):
- a.mov_rr(R8,RSI);a.mov_rr(R9,RDI)
- a.cmp_i(R9,7);short=a.jcc_rel32(CC_B)
- a.load(RAX,RSI,0,8);a.mov_ri64(RDX,0x005c003f005c005c)
- a.cmp(RAX,RDX);plain=a.jcc_rel32(CC_NE)
+ // Select the suffix once. The scan stays relative to the original buffer and length.
+ a.xor32(RDX,RDX)
+ a.cmp_i(RDI,7);short=a.jcc_rel32(CC_B)
+ a.load(RAX,RSI,0,8);a.mov_ri64(RCX,0x005c003f005c005c)
+ a.cmp(RAX,RCX);plain=a.jcc_rel32(CC_NE)
  a.load(RAX,RSI,10,4);a.cmp_i(RAX,0x005c003a);other=a.jcc_rel32(CC_NE)
- a.add_i(R8,8);a.sub_i(R9,4);drive=a.jmp_rel32()
- a.patch_here(other);a.cmp_i(R9,8);small=a.jcc_rel32(CC_B)
- a.load(RAX,RSI,8,8);a.mov_ri64(RDX,0x005c0043004e0055)
- a.cmp(RAX,RDX);volume=a.jcc_rel32(CC_NE)
- a.add_i(R8,12);a.sub_i(R9,6)
- a.mov_ri64(RAX,92);a.store(R8,0,RAX,2)
+ a.mov_ri64(RDX,4);drive=a.jmp_rel32()
+ a.patch_here(other);a.cmp_i(RDI,8);small=a.jcc_rel32(CC_B)
+ a.load(RAX,RSI,8,8);a.mov_ri64(RCX,0x005c0043004e0055)
+ a.cmp(RAX,RCX);volume=a.jcc_rel32(CC_NE)
+ a.mov_ri64(RDX,6);a.store_idx_i(RSI,RDX,1,0,47,2)
  a.patch_here(short);a.patch_here(plain)
- a.patch_here(drive);a.patch_here(small)
- a.patch_here(volume)
- a.xor32(RDX,RDX);loop=a.pos()
- a.load_idx(RAX,R8,RDX,1,0,2);a.cmp_i(RAX,92);keep=a.jcc_rel32(CC_NE)
- a.store_idx_i(R8,RDX,1,0,47,2)
+ a.patch_here(drive);a.patch_here(small);a.patch_here(volume)
+ a.mov_rr(R9,RDX)
+ loop=a.pos()
+ a.load_idx(RAX,RSI,RDX,1,0,2);a.cmp_i(RAX,92);keep=a.jcc_rel32(CC_NE)
+ a.store_idx_i(RSI,RDX,1,0,47,2)
  a.patch_here(keep);a.add_i(RDX,1)
- a.cmp(RDX,R9);a.jcc_pos(CC_B,loop)
- a.add_i(R9,1)
+ a.cmp(RDX,RDI);a.jcc_pos(CC_B,loop)
+ a.lea_idx(R8,RSI,R9,1,0);a.sub(RDX,R9);a.lea(R9,RDX,1)
 
 // Bind short ASCII paths before opening. A later current directory lookup could describe
 // another file. Leave ambiguous directories and multibyte names for the file ID check.
