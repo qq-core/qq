@@ -109,12 +109,13 @@ impl Checker<'_> {
     }
 
     pub(super) fn check_cast(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, to: TyId, span: Span) -> TyId {
-        let iface = self.types.is_iface(to);
+        let target = self.types.unwrap_opts(to);
+        let iface = self.types.is_iface(target);
         let none = self.types.is_opt(to) && matches!(arena.get_expr(inner).0, Expr::None);
         let from = self.check_expr(arena, ctx, inner, (iface || to == self.types.str_ || none).then_some(to));
         if iface { self.check_compat_expr(arena, ctx, inner, from, to, span); }
         else {
-            if ctx.report && self.packed_arr_exprs.contains(&inner) && self.types.is_slice_like(self.types.unwrap_opts(to)) {
+            if ctx.report && self.packed_arr_exprs.contains(&inner) && self.types.is_slice_like(target) {
                 self.diags.error("E116", span, "cannot slice unaligned packed struct field");
             }
             self.check_cast_operand(arena, ctx, inner, (from, to));

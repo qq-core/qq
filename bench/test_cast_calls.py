@@ -16,6 +16,11 @@ size<T>(x byte[3]) uint: T(x).len
 shadow<T>(T fn(uint) uint) uint: T(4)
 noop() {}
 struct Item: value uint
+iface Meter: read() uint
+Item.read() uint: value
+measure(x ?Meter) uint:
+ if m=x: return m.read()
+ 0
 missing<T>() ?T: none as ?T
 item_default(v ?Item=none as ?Item) bool: v==none
 through_inference() uint: later() as uint
@@ -37,6 +42,8 @@ main() int:
  assert((none as ?bool)==none && (none as ?void)==none)
  assert((none as ?Item)==none && missing<Item>()==none)
  assert(item_default() && !item_default(Item{7}))
+ item=Item{7}
+ assert(measure((&item) as ?Meter)==7 && measure(none as ?Meter)==0)
  ptr=none as ?*uint
  assert(ptr==none)
  empty ?uint=none
@@ -143,6 +150,13 @@ def main():
         root = Path(temp)
         source = root / "cast.qq"
         source.write_text(SOURCE, encoding="utf-8")
+        iface = root / "interface.qq"
+        iface.write_text("""iface Meter: read() uint
+struct Empty: n uint
+main() uses mem:
+ e=Empty{7}
+ _=(&e) as ?Meter
+""", encoding="utf-8")
         bad = root / "arity.qq"
         bad.write_text('main(): _=str("a","b")\n', encoding="utf-8")
         bad_void = root / "void_arity.qq"
@@ -167,6 +181,7 @@ f(x byte[3]) str: convert<str>(x)
                 expect_equal(result.returncode, 0, (exe, source, target, result.stdout, result.stderr))
             for mode in ((), ("--safety-cfg-cutover",)):
                 check_diagnostics(exe, source, mode, [])
+                check_diagnostics(exe, iface, mode, ["E116"])
                 check_diagnostics(exe, view, mode, ["E122"])
                 check_diagnostics(exe, bound, mode, ["E105"])
                 check_diagnostics(exe, empty, mode, ["E111"])
