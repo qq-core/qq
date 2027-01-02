@@ -290,7 +290,12 @@ Map<K,V>._find<R>(key K) R:
   g=(g+1)&gmask
 Map<K,V>._set_slow(key K,val V) uses alloc:
  r=trust {table.insert<Map<K,V>,K,V>(self,key)};slot=trust { &slots[r>>1].val}
- if V.has_close&&(r & 1)==0 {slot.drop_live()};trust {store(slot.as_ptr(),val)}
+ // The low bit marks a fresh slot. Drop any previous owner before the write.
+ if V.has_close&&(r&1)==0: slot.drop_live()
+ // On RV64, typed copies can cost more for wide values or values with low alignment.
+ trust:
+  if V.has_close&&V.size!=0&&V.size<=4*V.align { *slot.as_ptr()=val;return}
+  store(slot.as_ptr(),val)
 Map<K,V>._get_str_slow(kp const *byte,kl uint) ?V uses mem:
  if K.kind=="str"&&!V.has_close:
   h=if keyed: sip13_raw(seed,k1,kp,kl)
