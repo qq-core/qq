@@ -12,6 +12,39 @@ _strict_c(sm *tys.Sema,expected uint) str uses alloc mem:
  assert(text.len!=0&&count==expected)
  text
 
+test "fallible optional calls use the declared wrapper and copy only on success":
+ src=r"read(n int) ?int!bad:
+ if n<0: fail bad
+ if n==0: return none
+ n
+main() int!bad: (read(42)?)??0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="optional.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _optional(&sm)
+
+_optional(sm *tys.Sema) uses alloc mem:
+ use live=reach.compute(sm,sm.main_fn,false)
+ read=mirv2_bridge_fixture.named(sm,&live,"read")
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts)
+ for fid in [read,sm.main_fn]:
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(sm,fid,&table,&layouts)
+  ret=sm.fns[read].ret
+  // Reject a mismatched header at the definition and the call site.
+  if fid!=read: sm.fns[read].ret=tys.T_I64
+  wrap=if fid==read: tys.T_I64 else: sm.fns[fid].ret
+  use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+  assert(!mirv2_c11.emit(&g,&body,&table,fid,sm.ctx.files.len,&layouts,wrap))
+  assert(g.out.len==0&&g.eb.len==0)
+  sm.fns[read].ret=ret
+ text=_strict_c(sm,2)
+ assert(str.contains(text,"if(qqmr.e==0U){\nqqms_"))
+ assert(str.contains(text,"=qqmr.v;"))
+
 test "MirV2 C11 preserves nominal identity through nested field borrows":
  src=r"enum State: pending,done
 struct Pair: left,right uint

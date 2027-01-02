@@ -87,7 +87,7 @@ _type(g *CGen,layouts const *Storage,ty uint) uses alloc mem:
   w(g,"qqmt_")
   wu(g,ty)
 
-_slot(g *CGen,id uint) uses alloc mem:
+pkg slot(g *CGen,id uint) uses alloc mem:
  w(g,"qqms_")
  wu(g,id)
 
@@ -149,7 +149,7 @@ pkg declare(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool
  for id,ty in m.slots:
   _type(g,layouts,ty)
   wb(g,' ')
-  _slot(g,id)
+  slot(g,id)
   w(g,";\n")
 
 // MIR counts self in slot zero. C numbers only the explicit parameters.
@@ -162,7 +162,7 @@ pkg formal(g *CGen,ordinal uint) uses alloc mem:
 
 pkg write(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
- if v.op==ir.PLACE_ROOT: _slot(g,m.places[v.x].root)
+ if v.op==ir.PLACE_ROOT: slot(g,m.places[v.x].root)
  else:
   w(g,"(*")
   if v.op==ir.PLACE_ARG: formal(g,m.places[v.x].root)

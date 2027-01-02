@@ -5,7 +5,7 @@ import cgen.*
 import mir2/ir
 import mir2/types
 import mir2/verify
-import mir2/storage: Storage
+import mir2/storage: Storage,AGGREGATE_BASE
 import mir2/verify_order: Orders
 import std/vec
 import mir2/signatures
@@ -15,7 +15,7 @@ import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,c
 pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
  layouts ?const *Storage=none,fallible_type ?uint=none,orders ?const *Orders=none) bool uses alloc mem:
  if g.debug&&!_debug_frame(g,fid): return false
- if !_return_abi(m,fallible_type): return false
+ if !_return_abi(m,fallible_type,layouts): return false
  if verify.check_body(m,table,fid,layouts,orders)!=none: return false
  if !_abi(g,table,fid,layouts):
   local_types=layouts else: return false
@@ -48,11 +48,14 @@ _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files 
  true
 
 // The result wrapper name uses the checked source type.
-_return_abi(m const *ir.Mir,fallible_type ?uint) bool:
- if ty=fallible_type: return m.fallible&&_return_type_matches(m.result,ty)
+_return_abi(m const *ir.Mir,fallible_type ?uint,layouts ?const *Storage) bool:
+ if ty=fallible_type: return m.fallible&&_return_type_matches(m.result,ty,layouts)
  !m.fallible
 
-_return_type_matches(result,ty uint) bool:
+_return_type_matches(result,ty uint,layouts ?const *Storage=none) bool:
+ if result>=AGGREGATE_BASE:
+  storage=layouts else: return false
+  return storage.layout_source(result)==ty
  if result==types.VOID: return ty==tys.T_VOID
  mirv2_bridge_expr.scalar(ty)==result
 
@@ -76,7 +79,7 @@ _abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *S
  source=(sm as uint)!=0&&(sm.ctx as uint)!=0
  if source&&!declared: return false
  aggregate=sig.result!=types.VOID&&!types.numeric_or_bool_type(sig.result)
- if aggregate&&(!source||sig.fallible): return false
+ if aggregate&&!source: return false
  start=ast.NO
  params=sig.params
  if declared:
@@ -95,7 +98,7 @@ _abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *S
   if aggregate:
    storage=layouts else: return false
    if storage.layout_source(sig.result)!=f.ret: return false
-   if !mirv2_bridge_calls.aggregate_result(sm,f.ret,sig.result,false,storage): return false
+   if !mirv2_bridge_calls.aggregate_result(sm,f.ret,sig.result,sig.fallible,storage): return false
   elif source&&!_return_type_matches(sig.result,f.ret): return false
   if f.par_n==params.count&&f.par_s<=sm.fparams.len&&f.par_n<=sm.fparams.len-f.par_s: start=f.par_s
  for i in params.first..params.first+params.count:
@@ -122,7 +125,7 @@ _invoke_abi(g const *CGen,table const *signatures.Signatures,callee uint,layouts
  sm const *tys.Sema=g.sm
  if !_function(sm,callee)||!_abi(g,table,callee,layouts): return false
  f=&sm.fns[callee]
- f.fallible&&_return_type_matches(table.entries[callee].result,f.ret)
+ f.fallible&&_return_type_matches(table.entries[callee].result,f.ret,layouts)
 
 // The call includes self but the callee's explicit parameter list does not.
 _parameter(g const *CGen,callee,i uint) uint:
@@ -155,7 +158,7 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   if !_location(t.loc,files): return false
   if t.kind==ir.INVOKE:
    call=m.calls[t.value]
-   if t.result_slot!=none||!_invoke_abi(g,table,call.callee,layouts)||!_range_types(g,m,call): return false
+   if !_invoke_abi(g,table,call.callee,layouts)||!_range_types(g,m,call): return false
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.OPT_BRANCH,ir.SWITCH): return false
  true
 
@@ -329,9 +332,10 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call,indirect bool=false) uses alloc 
   else: name(g,operand)
  wb(g,')')
 
-_edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none) uses alloc mem:
+_edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none,output ?uint=none) uses alloc mem:
  dst=m.blocks[e.target].first
- bound=(field!=0) as uint
+ // An aggregate result occupies its own slot, never a block parameter.
+ bound=(field!=0&&output==none) as uint
  args=m.args[e.first..e.first+e.count]
  w(g,"{\n")
  // On a self-edge, save sources that an earlier parameter assignment could overwrite.
@@ -344,7 +348,10 @@ _edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none) uses all
   wb(g,'=')
   name(g,src)
   w(g,";\n")
- if field!=0:
+ if slot=output:
+  mirv2_c11_place.slot(g,slot)
+  w(g,"=qqmr.v;\n")
+ elif field!=0:
   name(g,dst)
   wb(g,'=')
   if id=option: name(g,id) else: w(g,"qqmr")
@@ -409,7 +416,7 @@ _invoke(g *CGen,m const *ir.Mir,t ir.Term) uses alloc mem:
  w(g," qqmr=")
  _call_expr(g,m,call)
  w(g,";\nif(qqmr.e==0U)")
- _edge(g,m,t.yes,if ret==tys.T_VOID: 0 else: 'v')
+ _edge(g,m,t.yes,if ret==tys.T_VOID: 0 else: 'v',output=t.result_slot)
  w(g,"else")
  _edge(g,m,t.no,'e')
 
