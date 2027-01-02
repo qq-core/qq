@@ -93,11 +93,12 @@ H2Req.close() uses alloc {hdr_buf.close();hdrs.close()}
 /// Encodes pseudo-headers in request order, then regular headers.
 /// The fallback is the config order, or `masp` when neither supplies one.
 encode_req_headers(cfg *H2Config,r *H2Req) str.Buf uses alloc:
- out=str.buf_with_cap(_header_cap(r));_emit_headers(&out,cfg,r);out
-_header_cap(r *H2Req) uint:
- if r.hdr_buf.len>4096||r.authority.len>1024||r.path.len>4096: 256
- else: 32+r.authority.len+r.path.len+r.hdr_buf.len+r.hdrs.len*4
-_emit_headers(out *str.Buf,cfg *H2Config,r *H2Req) uses alloc:
+ auth=if r.authority.len==0&&r.hdrs.len>0: checked_authority(r)??"" else: r.authority
+ out=str.buf_with_cap(_header_cap(r,auth));_emit_headers(&out,cfg,r,auth);out
+_header_cap(r const *H2Req,auth str) uint:
+ if r.hdr_buf.len>4096||auth.len>1024||r.path.len>4096: 256
+ else: 32+auth.len+r.path.len+r.hdr_buf.len+r.hdrs.len*4
+_emit_headers(out *str.Buf,cfg *H2Config,r const *H2Req,auth str) uses alloc:
  po=if r.pseudo_order[0]!=0: r.pseudo_order[..] as str
  elif cfg.pseudo_order[0]!=0: cfg.pseudo_order[..] as str
  else: "masp"
@@ -114,7 +115,7 @@ _emit_headers(out *str.Buf,cfg *H2Config,r *H2Req) uses alloc:
    if r.path=="/": out.push_byte(0x84)
    elif r.path=="/index.html": out.push_byte(0x85)
    else: hpack.enc_lit_noidx(out,4,"",r.path)
-  elif c=='a'&&r.authority.len>0: hpack.enc_lit_noidx(out,1,"",r.authority)
+  elif c=='a'&&auth.len>0: hpack.enc_lit_noidx(out,1,"",auth)
  ord=if r.header_order.len>0: r.header_order else: cfg.header_order
  if ord.len==0:
   ps=r.hdr_buf.as_str()
@@ -205,7 +206,8 @@ connect_h2c_timeout(host str,port uint,cfg *H2Config,timeout_ms int) H2Conn!net|
  H2Conn{=c next_sid=1 peer_max_frame=16384 local_max_frame=lmf as word peer_conn_win=65535 peer_init_win=65535
   local_max_hdr_list=lmhl as word local_conn_win=(65535+wu) as word local_init_win=liw as word
   _local_table=hdr_tbl as word _local_table_floor=hdr_tbl_floor as word _peer_table=4096 dt=dt}
-_valid_req(r *H2Req) bool: h2_hdr.valid_req(r.method,r.authority,r.scheme,r.path,r.body,r.hdr_buf.as_str(),&r.hdrs)
+pkg checked_authority(r const *H2Req) ?str:
+ h2_hdr.checked_authority(r.method,r.authority,r.scheme,r.path,r.body,r.hdr_buf.as_str(),&r.hdrs)
 /// Validates decoded HTTP/2 request fields under RFC 9113 §§8.3.1 and 8.5.
 /// Checks pseudo-header order, uniqueness, authority, path, and regular headers.
 validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool: h2_hdr.validate_req_headers(pool,hdrs)
@@ -220,10 +222,11 @@ H2Conn.send(cfg *H2Config,r *H2Req,max_body uint) H2Resp!net|badh2|limit uses al
 /// Timeouts end reuse. A reset returns `badh2` except `NO_ERROR` after a complete non-tunnel response.
 H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!net|badh2|limit uses alloc io net:
  dl=net.deadline_after(timeout_ms)?
- if dead||(next_sid as uint)>_MAX_WIN||!_valid_req(r): fail badh2
+ if dead||(next_sid as uint)>_MAX_WIN: fail badh2
+ let auth=checked_authority(r) else: fail badh2
  sid=next_sid
  // Leave space for the frame header so the common case needs only one buffer.
- pay=str.buf_with_cap(_header_cap(r)+17);pay.push("\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+ pay=str.buf_with_cap(_header_cap(r,auth)+17);pay.push("\x00\x00\x00\x00\x00\x00\x00\x00\x00")
  fl byte=FL_END_HEADERS|(if r.body.len==0: FL_END_STREAM else: 0)
  if hp=cfg.hdr_prio:
   dep=(hp.dep as uint)&_MAX_WIN;dep!=(sid as uint) else badh2
@@ -247,7 +250,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;fail badh2}
   else: break
  aux<_MAX_AUX_FRAMES else limit
- if _peer_has_hdr_limit&&h2_hdr.req_list_size(r.method,r.authority,r.scheme,r.path,&r.hdrs)>_peer_max_hdr_list:
+ if _peer_has_hdr_limit&&h2_hdr.req_list_size(r.method,auth,r.scheme,r.path,&r.hdrs)>_peer_max_hdr_list:
   peer_conn_win=conn_win as word
   if restore: c.set_nonblock(false) !net {io_failed=true}
   dead=io_failed
@@ -257,7 +260,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   fl&=~FL_PRIORITY
   pay.truncate(9)
  if _resize {hpack.enc_int(&pay,5,0x20,_peer_table as uint);_resize=false}
- _emit_headers(&pay,cfg,r)
+ _emit_headers(&pay,cfg,r,auth)
  mfu=peer_max_frame as uint;plen=pay.len-9
  next_sid=(sid as uint+2) as word
  if plen<=mfu:

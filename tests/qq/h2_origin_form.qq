@@ -1,14 +1,16 @@
+import h2_peer
 import std/h2
 import std/hpack
+import std/net
 import std/str
 import std/vec
 
-_decode_fields(path,host str,pool *str.Buf,fields *vec.Vec<hpack.Hdr>)!badhpack uses alloc:
+_decode_fields(path,host str,pool *str.Buf,fields *vec.Vec<hpack.Hdr>,authority ?str="origin.test")!badhpack uses alloc:
  block=str.buf_new()
  hpack.enc_indexed(&block,2)
  hpack.enc_indexed(&block,7)
  hpack.enc_lit_noidx(&block,4,"",path)
- hpack.enc_lit_noidx(&block,1,"","origin.test")
+ if a=authority: hpack.enc_lit_noidx(&block,1,"",a)
  hpack.enc_lit_noidx(&block,38,"",host)
  hpack.decode_block(block.as_str(),5,pool,fields)?
 
@@ -24,3 +26,39 @@ test "HTTP/2 still checks Host against authority for an empty path segment":
  pool=str.buf_new();fields=vec.new<hpack.Hdr>()
  _decode_fields("//catalog.test/items?sort=name","other.test",&pool,&fields)?
  assert(!h2.validate_req_headers(pool.as_str(),&fields))
+
+test "HTTP/2 accepts one valid Host only when authority is absent or agrees":
+ pool=str.buf_new();fields=vec.new<hpack.Hdr>()
+ _decode_fields("/","[::1]:8443",&pool,&fields,none)?
+ assert(h2.validate_req_headers(pool.as_str(),&fields))
+ host=fields[3];fields.push(host)
+ assert(!h2.validate_req_headers(pool.as_str(),&fields))
+ pool.clear();fields.clear()
+ _decode_fields("/","[::1]:8443",&pool,&fields,"")?
+ assert(!h2.validate_req_headers(pool.as_str(),&fields))
+ pool.clear();fields.clear()
+ _decode_fields("/","one.test:65536",&pool,&fields,none)?
+ assert(!h2.validate_req_headers(pool.as_str(),&fields))
+
+test "HTTP/2 counts and emits the authority supplied by Host":
+ cfg=h2.default_config();dl=net.deadline_after(3000)?
+ // GET / needs 173 bytes for its four pseudo-headers and 44 for host.
+ cli,srv=h2_peer.after_first(&cfg,"\x00\x06\x00\x00\x00\xd9",dl)?
+ req=h2.request("GET","","http","/x");req.header("HoSt","one.test")
+ req.set_pseudo_order("psam")?
+ limited=false
+ _=cli.send_timeout(&cfg,&req,0,500) !limit {limited=true;h2.H2Resp{}} !_: h2.H2Resp{}
+ assert(limited&&!cli.dead&&cli.next_sid==3)
+ req.path="/"
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88",dl)?
+ resp=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ frame=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(resp.status==200&&frame.ftype==h2.FT_HEADERS&&frame.sid==3)
+ encoded=h2.encode_req_headers(&cfg,&req)
+ assert(frame.payload==encoded.as_str()&&req.authority==""&&req.hdrs.len==1)
+ pool=str.buf_new();fields=vec.new<hpack.Hdr>()
+ hpack.decode_block(frame.payload.as_str(),5,&pool,&fields)?
+ ps=pool.as_str()
+ assert(fields.len==5&&h2.validate_req_headers(ps,&fields))
+ assert(hpack.hdr_name(ps,fields[2])==":authority"&&hpack.hdr_val(ps,fields[2])=="one.test")
+ assert(hpack.hdr_name(ps,fields[4])=="host"&&hpack.hdr_val(ps,fields[4])=="one.test")

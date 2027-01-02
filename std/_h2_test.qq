@@ -7,7 +7,7 @@ import std/str
 import std/vec
 
 _valid_req(r *h2.H2Req) bool:
- h2_hdr.valid_req(r.method,r.authority,r.scheme,r.path,r.body,r.hdr_buf.as_str(),&r.hdrs)
+ h2.checked_authority(r)!=none
 
 _h2_reject(ft,fl byte,sid word,pay str,pre_hdr bool) bool uses alloc io net:
  cfg=h2.default_config();r=h2.request("GET","e","http","/")
