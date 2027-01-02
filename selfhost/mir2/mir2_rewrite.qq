@@ -267,7 +267,7 @@ Mark.visit(m const *Mir,g const *Flow,n const *Numbers,terms const []Term,blocks
      need(n,p.x)
      if p.op!=MUL&&(p.op!=SHR||m.code[p.y].op!=LIT): need(n,p.y)
      continue
-    if v.op==BIT_AND||(v.op in SHL,SHR)&&!(v.ty in I64,U64):
+    if (v.op in BIT_AND,SHR)||v.op==SHL&&!(v.ty in I64,U64):
      if mir2_gvn.empty_field(m,n.name[..],id):
       // Calls and checked divisions are already separate roots.
       zero(m,id)

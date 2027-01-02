@@ -1,0 +1,87 @@
+import ir.*
+import types.*
+import signatures
+import mir2_opt_test: check,run
+
+// Signed division by a power of two rounds towards zero. The low bits
+// of the sign fill adjust both the dividend and the remainder.
+_adjusted(mask uint,rem,swap bool) Mir uses alloc:
+ m=Mir{result=I64}
+ b=m.start([I64])
+ k=m.add(Inst{op=LIT ty=I64 x=mask})
+ x=m.add(Inst{op=BIT_AND ty=I64 x=if swap: k else: 0 y=if swap: 0 else: k})
+ top=m.add(Inst{op=LIT ty=I64 x=63})
+ sign=m.add(Inst{op=SHR ty=I64 =x y=top})
+ low=m.add(Inst{op=LIT ty=I64 x=127})
+ bias=m.add(Inst{op=BIT_AND ty=I64 x=if swap: low else: sign y=if swap: sign else: low})
+ sum=m.add(Inst{op=ADD ty=I64 =x y=bias})
+ value=if rem:
+  bits=m.add(Inst{op=BIT_AND ty=I64 x=sum y=low})
+  m.add(Inst{op=SUB ty=I64 x=bits y=bias})
+ else:
+  count=m.add(Inst{op=LIT ty=I64 x=7})
+  m.add(Inst{op=SHR ty=I64 x=sum y=count})
+ m.finish(b,Term{kind=RET =value})
+ m
+
+test "only a mask that clears the sign can discard both rounding adjustments":
+ use table=signatures.new(1)
+ table.define(0,[I64],I64)
+ for mask in [65535,0x8000_0000_0000_ffff]:
+  for rem in [false,true]:
+   for swap in [false,true]:
+    use m=_adjusted(mask,rem,swap)
+    use before=_adjusted(mask,rem,swap)
+    check(&m,&table)
+    changes=0
+    for v in m.code:
+     if v.op in ADD,SUB: changes++
+    assert(changes==(if mask==65535: 0 elif rem: 2 else: 1))
+    for x in [0,127,128,65535,1<<63,~0]:
+     assert(run(&m,[x])==run(&before,[x]))
+
+test "a discarded field keeps both calls and the intervening divisor site":
+ use table=signatures.new(2)
+ table.define(0,[I64,I64],I64)
+ table.define(1,[I64],I64)
+ use m=Mir{result=I64}
+ b=m.start([I64,I64])
+ a=m.call(1,I64,[0],SourceLoc{line=3 col=2})
+ div=m.add(Inst{op=DIV ty=I64 x=a y=1 loc=SourceLoc{line=4 col=2}})
+ _=m.call(1,I64,[1],SourceLoc{line=5 col=2})
+ mask=m.add(Inst{op=LIT ty=I64 x=255})
+ field=m.add(Inst{op=BIT_AND ty=I64 x=div y=mask})
+ count=m.add(Inst{op=LIT ty=U8 x=72})
+ value=m.add(Inst{op=SHR ty=I64 x=field y=count})
+ m.finish(b,Term{kind=RET =value})
+ good=run(&m,[255,1])
+ bad=run(&m,[255,0])
+ check(&m,&table)
+ assert(m.code[m.blocks[0].term.value].op==LIT&&bad.line==4)
+ assert(run(&m,[255,1])==good&&run(&m,[255,0])==bad)
+
+test "the sign of a narrow field and the low six count bits survive a join":
+ for ty in [I8,U8]:
+  use table=signatures.new(1)
+  table.define(0,[ty,BOOL],ty)
+  for mask in [127,128]:
+   for other in [64,71,72]:
+    use m=Mir{result=ty}
+    b=m.start([ty,BOOL])
+    k=m.add(Inst{op=LIT =ty x=mask})
+    x=m.add(Inst{op=BIT_AND =ty y=k})
+    a=m.add(Inst{op=LIT ty=U8 x=72})
+    c=m.add(Inst{op=LIT ty=U8 x=other})
+    yes=m.edge(1,[x,a])
+    no=m.edge(1,[x,c])
+    m.finish(b,Term{kind=BRANCH value=1 =yes =no})
+    p=m.code.len
+    join=m.start([ty,U8])
+    value=m.add(Inst{op=SHR =ty x=p y=p+1})
+    m.finish(join,Term{kind=RET =value})
+    first=run(&m,[255,1])
+    second=run(&m,[255,0])
+    check(&m,&table)
+    for v in m.code:
+     if other==72&&(ty==U8||mask==127): assert(v.op!=SHR)
+    assert(run(&m,[255,1])==first&&run(&m,[255,0])==second)

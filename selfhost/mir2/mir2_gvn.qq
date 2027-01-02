@@ -103,12 +103,32 @@ _same_shift(m const *Mir,name const []uint,x,y uint) bool:
 pkg cancel(m const *Mir,n const *Numbers,x,y uint) bool:
  n.local[x]==n.local[y]||_same_shift(m,n.name[..],x,y)
 
+// A right shift can discard every possible one bit. A signed input
+// must also have a clear sign bit, even for counts beyond its width.
+_shifted_out(m const *Mir,name const []uint,v const *Inst) bool:
+ count=&m.code[name[v.y]]
+ if count.op!=LIT: return false
+ full=(~(0 as uint))>>(64-width(v.ty))
+ bits=full
+ if mask=_ones(m,name,v.x,full): bits=mask
+ bits>>(count.x&63)==0&&(!signed(v.ty)||bits<=full>>1)
+
 // A canonical operand may have been computed in another block. Return
 // only its number. The local table still decides whether it can be used.
-_zero(m const *Mir,v Inst,name const []uint) bool:
- v.op==LIT&&v.x==0||(v.op in BIT_XOR,SUB)&&(name[v.x]==name[v.y]||_same_shift(m,name,v.x,v.y))
+_zero(m const *Mir,v const *Inst,name const []uint) bool:
+ match v.op:
+  LIT: v.x==0
+  BIT_XOR,SUB: name[v.x]==name[v.y]||_same_shift(m,name,v.x,v.y)
+  SHR: _shifted_out(m,name,v)
+  BIT_AND:
+   // The mask keeps its own number even when its local input is zero.
+   for arg in [v.x,v.y]:
+    part=&m.code[name[arg]]
+    if part.op==SHR&&_shifted_out(m,name,part): return true
+   false
+  _: false
 
-_other(v Inst,name const []uint,key uint) ?uint:
+_other(v const *Inst,name const []uint,key uint) ?uint:
  if name[v.x]==key: return name[v.y]
  if name[v.y]==key: return name[v.x]
  none
@@ -118,8 +138,8 @@ _other(v Inst,name const []uint,key uint) ?uint:
 _residual(m const *Mir,name const []uint,v Inst) ?uint:
  x=name[v.x]
  y=name[v.y]
- a=m.code[x]
- b=m.code[y]
+ a=&m.code[x]
+ b=&m.code[y]
  if v.op==MUL:
   // Prefer the literal when the other factor also computes zero.
   if a.op==LIT&&a.x==0: return x
@@ -207,6 +227,7 @@ _ones(m const *Mir,name const []uint,id,full uint) ?uint:
 // A value number can supply this bound without a local copy.
 pkg empty_field(m const *Mir,name const []uint,id uint) bool:
  v=&m.code[id]
+ if v.op==SHR: return _shifted_out(m,name,v)
  full=(~(0 as uint))>>(64-width(v.ty))
  if v.op!=BIT_AND:
   // A narrow shift can discard every bit. Fold it once for all users.
@@ -259,8 +280,8 @@ _bits(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
   // A local mask can expose a zero even when the global names differ.
   a=n.local[v.x]
   b=n.local[v.y]
-  if _zero(m,m.code[a],n.local[..]): return if v.op==BIT_AND: a else: b
-  if _zero(m,m.code[b],n.local[..]): return if v.op==BIT_AND: b else: a
+  if _zero(m,&m.code[a],n.local[..]): return if v.op==BIT_AND: a else: b
+  if _zero(m,&m.code[b],n.local[..]): return if v.op==BIT_AND: b else: a
   x=n.name[v.x]
   y=n.name[v.y]
   if subset(m,n.name[..],x,y): return n.local[if v.op==BIT_AND: v.x else: v.y]
