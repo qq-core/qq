@@ -270,15 +270,17 @@ jobs:
       - name: Run direct WinSQLite3 calls and callbacks via Prism
         run: python -B bench/test_win_sqlite_provider.py --windows-host --qq ci-bins/win-x64/selfhost/qq.exe
 
-  linux-x64:
-    name: Linux x64 (8/8 DDC + Cross + Repro + .so + ASan + TSan)
-    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }}
+  linux-x64-bootstrap:
+    name: Linux x64 (8/8 DDC)
+    runs-on: &linux-x64-runner ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
-      - name: Checkout
+      - &linux-checkout
+        name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Ensure Linux build tools and emulators are installed
+      - &linux-tools
+        name: Ensure Linux build tools and emulators are installed
         run: |
           has_llvm_objdump() {
             for tool in llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18 llvm-objdump-17; do
@@ -294,20 +296,28 @@ jobs:
           command -v ld.lld >/dev/null 2>&1 || need+=(lld)
           has_llvm_objdump >/dev/null || need+=(llvm)
           command -v cc >/dev/null 2>&1 || need+=(gcc)
+          command -v file >/dev/null 2>&1 || need+=(file)
           command -v ar >/dev/null 2>&1 || need+=(binutils)
           command -v strace >/dev/null 2>&1 || need+=(strace)
           command -v pkg-config >/dev/null 2>&1 || need+=(pkg-config)
           pkg-config --exists sqlite3 2>/dev/null || need+=(libsqlite3-dev)
           command -v npm >/dev/null 2>&1 || need+=(npm)
           command -v node >/dev/null 2>&1 || need+=(nodejs)
-          if ! command -v qemu-aarch64 >/dev/null 2>&1 || ! command -v qemu-riscv64 >/dev/null 2>&1; then
-            need+=(qemu-user)
+          emulators=()
+          if [ -n "${QQ_EMULATORS:-}" ]; then
+            emulators+=(qemu-aarch64 qemu-riscv64)
+            if ! command -v qemu-aarch64 >/dev/null 2>&1 || ! command -v qemu-riscv64 >/dev/null 2>&1; then
+              need+=(qemu-user)
+            fi
+            python3 -c 'import unicorn' >/dev/null 2>&1 || need+=(python3-unicorn)
           fi
-          if ! command -v qemu-system-arm >/dev/null 2>&1 || ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
-            need+=(qemu-system-arm)
+          if [ "${QQ_EMULATORS:-}" = system ]; then
+            emulators+=(qemu-system-arm qemu-system-aarch64 qemu-system-riscv32)
+            if ! command -v qemu-system-arm >/dev/null 2>&1 || ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+              need+=(qemu-system-arm)
+            fi
+            command -v qemu-system-riscv32 >/dev/null 2>&1 || need+=(qemu-system-misc)
           fi
-          command -v qemu-system-riscv32 >/dev/null 2>&1 || need+=(qemu-system-misc)
-          python3 -c 'import unicorn' >/dev/null 2>&1 || need+=(python3-unicorn)
           if [ "${#need[@]}" -gt 0 ]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends "${need[@]}"
@@ -316,11 +326,13 @@ jobs:
           ld.lld --version
           "$(has_llvm_objdump)" --version | head -n 1
           node --version
-          for emulator in qemu-aarch64 qemu-riscv64 qemu-system-arm qemu-system-aarch64 qemu-system-riscv32; do
+          for emulator in "${emulators[@]}"; do
             version=$("$emulator" --version)
             printf '%s\n' "${version%%$'\n'*}"
           done
-          python3 -c 'import unicorn'
+          if [ -n "${QQ_EMULATORS:-}" ]; then
+            python3 -c 'import unicorn'
+          fi
 
       - name: Setup Rust stable + clippy
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -339,6 +351,38 @@ jobs:
       - name: Full 8/8 Linux x64 DDC self-host bootstrap
         run: ./selfhost/bootstrap.sh --install
 
+      - name: Upload verified Linux compilers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-x64-compilers
+          path: |
+            bin/qq
+            bin/qq-x64
+            target/release/qq
+            target/release/qqc
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  linux-x64:
+    name: Linux x64 (Cross)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    steps:
+      - *linux-checkout
+      - *linux-tools
+
+      - &linux-compilers
+        name: Download verified Linux compilers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-x64-compilers
+
+      - &linux-executables
+        name: Restore compiler execute permissions
+        run: chmod +x bin/qq bin/qq-x64 target/release/qq target/release/qqc
+
       - name: Cross-compile direct native CI binaries (win-x64, linux-x64, linux-a64)
         run: QQ_STD=std python3 bench/ci_cross.py --build --qq ./bin/qq --out ci-bins
 
@@ -356,13 +400,48 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  linux-x64-repro:
+    name: Linux x64 (Repro + .so + TSan)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
+
       - name: Repro, native shared/static libraries, and TSan (parallel)
         run: python3 -B bench/ci_linux_repro.py
+
+  linux-x64-safety:
+    name: Linux x64 (Safety + ASan + UBSan + LSan)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    env:
+      QQ_EMULATORS: user
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
 
       - name: Full strict safety matrix and ASan, UBSan, and LSan suites
         run: |
           QQ_STD=std python3 -B bench/safety_matrix.py --both --strict
           QQ_STD=std python3 -B bench/torture_sanitizers.py --suite all --compiler both --strict-warnings --oracle-seeds 300
+
+  linux-x64-core:
+    name: Linux x64 (CBMC + Z3)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
 
       - name: Verify core storage operations with CBMC and Z3
         timeout-minutes: 6
@@ -387,21 +466,60 @@ jobs:
           z3 --version
           QQ_STD=std python3 -B -u bench/check_core_slots.py --qq ./bin/qq --qqc ./target/release/qqc
 
-      - name: Check the qq skill token budget
-        run: |
-          npm ci --prefix bench/agent_cost --include=dev --ignore-scripts --no-audit --no-fund
-          python3 bench/agent_cost/skill_budget.py
+  linux-x64-regressions:
+    name: Linux x64 (Regressions)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    env:
+      QQ_EMULATORS: system
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
 
       - name: Security, Soundness & SCFG Regression Gate
         env:
           QQ_REGRESSION_JOBS: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && '7' || '6' }}
         run: python3 bench/ci_regressions.py --jobs "$QQ_REGRESSION_JOBS"
 
+  linux-x64-differential:
+    name: Linux x64 (Differential + high-level)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    env:
+      QQ_EMULATORS: user
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
+
       - name: Differential self-host tests (qq d)
         run: python3 -B bench/ci_differential.py --target x86_64-linux
 
       - name: High-level cross-backend interaction gate
         run: QQ_STD=std python3 bench/torture_highlevel.py --qq ./bin/qq --qqc ./target/release/qqc -j 2
+
+  linux-x64-web:
+    name: Linux x64 (WASI + editors + web)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    env:
+      QQ_EMULATORS: user
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
+
+      - name: Check the qq skill token budget
+        run: |
+          npm ci --prefix bench/agent_cost --include=dev --ignore-scripts --no-audit --no-fund
+          python3 bench/agent_cost/skill_budget.py
 
       - name: Run standalone WASI Preview1 checks
         timeout-minutes: 2

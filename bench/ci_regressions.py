@@ -329,7 +329,9 @@ def main() -> int:
         passed = failures = 0
         with ThreadPoolExecutor(args.jobs) as pool:
             # Start the longest suites before short jobs fill the queue.
-            heavy_first = ("test_shared_mir", "fuzz_tier3_parsers", "safety_cfg_parity",
+            heavy_first = ("test_verify_programs", "test_scfg_cutover_imports", "test_thumbv7em_raw",
+                           *sorted(name for name in jobs if name.startswith("test_shared_mirv2_")),
+                           "test_shared_mir", "fuzz_tier3_parsers", "safety_cfg_parity",
                            "test_err_alias_sites", "diff_fuzz", "fuzz_soundness",
                            "test_x64_duplicate_bounds", "test_roots", "test_stdin_link",
                            "lsp_refs_workspace",
@@ -340,8 +342,9 @@ def main() -> int:
             priority = {name: i for i, name in enumerate(heavy_first)}
             if "check_core_slots" in jobs:
                 priority["check_core_slots"] = -1
-            priority.update({name: priority[v.script] for name, v in registry.variants.items()
-                             if v.script in priority})
+            for name, variant in registry.variants.items():
+                if variant.script in priority:
+                    priority.setdefault(name, priority[variant.script])
             missing = priority.keys() - jobs.keys() - {"verify_marks"}
             if missing:
                 raise ValueError(f"missing priority suites: {sorted(missing)}")
