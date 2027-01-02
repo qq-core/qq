@@ -158,7 +158,7 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  ex=sm.ctx.exprs[eid]
  ei=sm.einfo[eid]
  ty=scalar(ei.ty)
- if ty==types.VOID&&(ei.ty!=T_VOID||!allow_void): return none
+ if ty==types.VOID&&(!allow_void||(ei.ty!=T_VOID&&ex.kind!=EK_CATCH)): return none
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  loc=location(ex.file,ex.line,ex.col)
  if ei.rk==RK_NONE&&ty==types.BOOL:

@@ -129,8 +129,10 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.m.root(slot)
  if read&&ei.rk==RK_NONE&&ty>=AGGREGATE_BASE:
-  if ex.kind==EK_IF: return mirv2_bridge_logic.branches(b,ex.a,ei.ty,location(ex.file,ex.line,ex.col))
-  if ex.kind==EK_MATCH: return mirv2_bridge_match.value(b,eid,ty,location(ex.file,ex.line,ex.col))
+  loc=location(ex.file,ex.line,ex.col)
+  if ex.kind==EK_IF: return mirv2_bridge_logic.branches(b,ex.a,ei.ty,loc)
+  if ex.kind==EK_MATCH: return mirv2_bridge_match.value(b,eid,ty,loc)
+  if ex.kind==EK_CATCH&&ei.r4==0: return mirv2_bridge_error.recover(b,eid,loc)
  if ex.kind==EK_INDEX: return mirv2_bridge_array.place(b,eid,read)
  if ex.kind==EK_DEREF&&ty>=AGGREGATE_BASE:
   if !_plain(b,ex.a): return none
@@ -279,7 +281,8 @@ pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc me
  if ty<AGGREGATE_BASE: return none
  if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
  src=source(b,eid,source_ty) else: return none
- if b.m.code[src].op==ir.PLACE_ROOT&&((b.sm.ctx.exprs[eid].kind in EK_TRY,EK_IF,EK_MATCH)||b.sm.einfo[eid].rk==RK_CONST_ARR):
+ fresh=(b.sm.ctx.exprs[eid].kind in EK_TRY,EK_CATCH,EK_IF,EK_MATCH)||b.sm.einfo[eid].rk==RK_CONST_ARR
+ if b.m.code[src].op==ir.PLACE_ROOT&&fresh:
   return b.m.places[b.m.code[src].x].root
  copy_slot(b,src,ty,loc)
 

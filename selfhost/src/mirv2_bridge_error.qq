@@ -42,38 +42,38 @@ _invoke(b *Builder,eid,expected uint,loc ir.SourceLoc,handler uint) ?uint uses a
  use witness=Vec<uint>{}
  callee=mirv2_bridge_calls.arguments(b,eid,loc,&args,true,&witness) else return none
  result=b.declarations.entries[callee].result
- if result>=AGGREGATE_BASE&&handler!=NO: return none
  mirv2_bridge_logic.spill(b,loc)
+ // Reserve the slot after spills, but keep it out of the error edge.
+ output ?uint=none
+ if result>=AGGREGATE_BASE: output=b.m.slot(result)
  source=b.block
  error=b.begin([types.ERROR_TAG])
  use exits=Vec<Exit>{}
  arm_type=if handler!=NO&&sm.einfo[handler].r4!=0: T_VOID else: expected
  if handler==NO: b.ret(b.m.blocks[error].first,loc,ir.RET_ERROR)
- elif !_handlers(b,handler,arm_type,loc,&exits): return none
- // A fresh output slot is initialized only on the success edge.
- output ?uint=none
- if result>=AGGREGATE_BASE:
-  slot=b.m.slot(result)
-  b.initialize(slot)
-  output=slot
+ elif !_handlers(b,handler,arm_type,loc,&exits,output??NO): return none
+ // Every continuing value arm has copied its result before cleanup.
+ if slot=output:
+  if arm_type!=T_VOID: b.initialize(slot)
  success=if result==types.VOID||output!=none: b.begin() else: b.begin([result as byte])
  // A discarded scalar arrives on the success edge only. Handlers can
  // resume without producing a value, so join after that edge.
  join=success
- if arm_type==T_VOID&&result!=types.VOID&&exits.len!=0:
+ if arm_type==T_VOID&&result!=types.VOID&&output==none&&exits.len!=0:
   join=b.begin()
   b.jump(success,join,loc)
  for exit in exits:
-  if arm_type==T_VOID: b.jump(exit.block,join,loc)
+  if exit.value==NO: b.jump(exit.block,join,loc)
   else: b.jump(exit.block,join,loc,[exit.value])
  yes=b.m.edge(success,[])
  no=b.m.edge(error,[])
  term=b.m.invoke(callee,args[..],yes,no,loc,result_slot=output,borrow_order=witness[..])
  b.m.finish(source,term)
+ if arm_type==T_VOID: return NO
  if slot=output: return b.m.root(slot)
- if arm_type==T_VOID: NO else: b.m.blocks[success].first
+ b.m.blocks[success].first
 
-_handlers(b *Builder,handler,expected uint,loc ir.SourceLoc,exits *Vec<Exit>) bool uses alloc mem:
+_handlers(b *Builder,handler,expected uint,loc ir.SourceLoc,exits *Vec<Exit>,slot uint) bool uses alloc mem:
  ex=b.sm.ctx.exprs[handler]
  dispatch=b.block
  tag=b.m.blocks[dispatch].first
@@ -94,7 +94,7 @@ _handlers(b *Builder,handler,expected uint,loc ir.SourceLoc,exits *Vec<Exit>) bo
   value=NO
   if expected==T_VOID:
    if !b.sequence(arm.b_s,arm.b_n,false): return false
-  else: value=mirv2_bridge_match.arm_value(b,arm.b_s,arm.b_n,expected,loc) else: return false
+  else: value=mirv2_bridge_match.arm_value(b,arm.b_s,arm.b_n,expected,loc,slot) else: return false
   if b.block!=NO: exits.push(Exit{block=b.block =value})
   b.initialized.len=before
  if cases.len==0: return fallback==dispatch
