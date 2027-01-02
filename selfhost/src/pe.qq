@@ -23,7 +23,7 @@ _SCN_BSS=0xc0000080
 
 struct PeLayout:
  text_rva,ro_rva,data_rva,idata_rva,iat_rva,text_off,ro_off,data_off,idata_off uint
- bss_rva,tail_off uint
+ bss_rva,tail_off,iat_slots uint
 
 _u32(v uint) uint !overflow:
  v <=_U32_MAX else overflow
@@ -92,7 +92,7 @@ compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !
  if !has_data: data_rva=bss_rva
  PeLayout{
   text_rva=text_rva ro_rva=ro_rva data_rva=data_rva
-  idata_rva=idata_rva iat_rva=iat_rva
+  idata_rva=idata_rva iat_rva=iat_rva iat_slots=im.iat_sz/8
   text_off=text_off ro_off=ro_off data_off=data_off idata_off=idata_off
   bss_rva=bss_rva tail_off=prev_off
  }

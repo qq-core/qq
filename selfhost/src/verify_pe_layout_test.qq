@@ -193,3 +193,31 @@ test "PE import lookup begins at the first aligned boundary with zero padding":
   b[pad+i]=0
  use extra=_two_libraries(72)
  assert(!verify_pe_iat.check(extra.as_str(),_opt(&extra),240,6,&layout).ok)
+
+_check_imports(sm *tys.Sema) uses alloc mem:
+ use rpos=vec.new<uint>()
+ a=x64_asm.asm_new()
+ off=a.call_rip()
+ a.add_fix(x64_asm.FX_EXT,off,3)
+ use g=x64_gen.XGen{=sm =a is_win=true ro_map=map.str_new() optimizer=mod_cache_x64_opt.empty()}
+ use im=pe_iat.Plan{iat_off=80 iat_sz=40 tot=144}
+ lay=pe.compute_layout(g.a.pos(),0,0,0,&im) !_: {assert(false);return}
+ for kind in [x64_asm.FX_EXT,x64_asm.FX_IAT_BC,x64_asm.FX_IAT_WS]:
+  g.a.fixes[0].kind=kind
+  assert(!x64_gen.patch_windows(&g,&rpos,0,&lay))
+ g.a.fixes[0].kind=x64_asm.FX_IAT
+ assert(x64_gen.patch_windows(&g,&rpos,0,&lay))
+ assert(read_u32_le(g.a.code[..],off)==lay.iat_rva+3*8-lay.text_rva-6)
+ for index in [5,1<<61]:
+  g.a.fixes[0].a=index
+  assert(!x64_gen.patch_windows(&g,&rpos,0,&lay))
+ g.a.fixes[0].a=0
+ lay.iat_rva=0
+ assert(!x64_gen.patch_windows(&g,&rpos,0,&lay))
+ g.a.fixes[0].kind=x64_cfi.VAR
+ assert(x64_gen.patch_linux(&g,&rpos))
+
+test "PE calls need a resolved slot and Linux debug variables need no relocation":
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ _check_imports(&sm)
