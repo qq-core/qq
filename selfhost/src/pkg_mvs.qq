@@ -177,12 +177,8 @@ Plan.finish_probe(sp *Pool,err *str) bool uses io alloc mem state:
 
 // A compatible lock wins. An unconstrained latest request chooses the newest
 // stable release. Otherwise use the minimum satisfying the whole intersection.
-_matches(ver str,reqs const *Vec<str>) bool:
- for req in *reqs: if !pkg_semver.matches_valid(ver,req): return false
- true
-
 Selection.pin_matches(reqs const *Vec<str>) bool uses alloc:
- pin.len>0&&_matches(pin,reqs)
+ pin.len>0&&pkg_semver.matches_all(pin,reqs)
 
 Selection.best(reqs const *Vec<str>) uint uses alloc:
  // An exact release can have at most one index row. Check all remaining
@@ -191,13 +187,13 @@ Selection.best(reqs const *Vec<str>) uint uses alloc:
   if !pkg_lock.valid_semver(req): continue
   for i..vers.len:
    if !pkg_semver.same_release(vers[i].num,req): continue
-   return if reqs.len==1||_matches(vers[i].num,reqs): i else: ast.NO
+   return if reqs.len==1||pkg_semver.matches_all(vers[i].num,reqs): i else: ast.NO
   return ast.NO
  latest=reqs.len==1&&reqs[0]=="latest"
  best=ast.NO
  for i..vers.len:
   v=vers[i].num
-  if !_matches(v,reqs): continue
+  if !pkg_semver.matches_all(v,reqs): continue
   if best==ast.NO {best=i;continue}
   cmp=pkg_semver.cmp(v,vers[best].num)
   if (latest&&cmp>0)||(!latest&&cmp<0): best=i
@@ -327,10 +323,10 @@ MvsRounds.apply(plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Pre
  seen.push(saved)
  true
 
-Selection.accepts(bounds const *Vec<str>) bool uses alloc: _matches(version(),bounds)
+Selection.accepts(bounds const *Vec<str>) bool uses alloc: pkg_semver.matches_all(version(),bounds)
 
 Selection.has_index_alternative(bounds const *Vec<str>) bool uses alloc:
- for i..vers.len: if vers[i].num!=version()&&_matches(vers[i].num,bounds): return true
+ for i..vers.len: if vers[i].num!=version()&&pkg_semver.matches_all(vers[i].num,bounds): return true
  false
 
 MvsRounds.try_range(sp *Pool,plan *Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,

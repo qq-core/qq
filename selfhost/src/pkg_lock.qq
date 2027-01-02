@@ -23,35 +23,33 @@ struct IdxVer:
 
 IdxVer.close() uses alloc: deps.close()
 
-_semver_digits(s str) bool:
- if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
- i=0
- while i < s.len:
-  start=i
-  while i < s.len&&s[i]!='.':
-   if !('0' <=s[i] <='9'): return false
-   i++
-  if i - start > 1&&s[start]=='0': return false
-  if i < s.len: i++
- true
-
-_semver_ident(s str,no_zero bool) bool:
- if s.len==0: return false
- digits=true
- for b in s:
-  if '0' <=b <='9': continue
-  digits=false
-  if !('a' <=b <='z'||'A' <=b <='Z'||b=='-'): return false
- !(no_zero&&digits&&s.len > 1&&s[0]=='0')
+// Count canonical numeric components in a release core or wildcard prefix.
+pkg semver_parts(s str) uint:
+ if s.len==0||s[s.len-1]=='.': return 0
+ start=0
+ parts=1
+ for i,b in s:
+  if b=='.':
+   if i==start||parts==3: return 0
+   parts++
+   start=i+1
+  elif !('0'<=b<='9')||i>start&&s[start]=='0': return 0
+ parts
 
 _semver_ids(s str,no_zero bool) bool:
- if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
+ if s.len==0||s[s.len-1]=='.': return false
  i=0
- while i < s.len:
+ while i<s.len:
   start=i
-  while i < s.len&&s[i]!='.': i++
-  if !_semver_ident(s[start..i],no_zero): return false
-  if i < s.len: i++
+  digits=true
+  while i<s.len&&s[i]!='.':
+   b=s[i]
+   if !('0'<=b<='9'):
+    if !('a'<=b<='z'||'A'<=b<='Z'||b=='-'): return false
+    digits=false
+   i++
+  if i==start||no_zero&&digits&&i>start+1&&s[start]=='0': return false
+  i++
  true
 
 pkg valid_semver(s str) bool:
@@ -62,15 +60,7 @@ pkg valid_semver(s str) bool:
  if i=str.index_of_byte(s,'-'):
   if !_semver_ids(s[i+1..],true): return false
   s=s[..i]
- if s.len==0||s[0]=='.'||s[s.len - 1]=='.': return false
- count=0;i=0
- while i < s.len:
-  start=i
-  while i < s.len&&s[i]!='.': i++
-  if !_semver_digits(s[start..i]): return false
-  count++
-  if i < s.len: i++
- count==3
+ semver_parts(s)==3
 
 // Build metadata does not affect SemVer precedence.
 _index_version_key(s str) str:
