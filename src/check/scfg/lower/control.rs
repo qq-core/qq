@@ -1,7 +1,7 @@
 //! Branch values, lexical bindings and cleanup edges.
 use super::*;
 use crate::ast::{MatchArm, Pattern};
-use crate::check::safety_util::match_is_exhaustive;
+use crate::check::safety_util::{covers, match_is_exhaustive};
 use crate::check::patterns::{binding_layout, ignored};
 mod defer;
 
@@ -281,7 +281,13 @@ impl<'a> Walker<'a> {
     }
 
     pub(super) fn match_arms(&mut self, site: Result<ExprId, StmtId>, scrut: ExprId, arms: &'a [MatchArm], output: Option<Tail>) {
-        let exhaustive = match_is_exhaustive(&self.c.types, self.c.ty_of(scrut), arms);
+        // A numeric cast can skip all named variants in a statement match.
+        let types = &self.c.types;
+        let ty = self.c.ty_of(scrut);
+        let needs_wild = output.is_none() && types.enum_id_of(ty)
+            .is_some_and(|(id, _)| !types.enums[id.0 as usize].is_tagged);
+        let exhaustive = if needs_wild { arms.iter().any(|arm| covers(&arm.pat, None)) }
+            else { match_is_exhaustive(types, ty, arms) };
         let dispatch = if exhaustive { Dispatch::Exhaustive } else { Dispatch::Partial };
         let arms = arms.iter().map(|a| (a.body.as_slice(), ArmBinding::Match(&a.pat, a.span)));
         self.arms(site, scrut, arms, dispatch, output);

@@ -23,6 +23,7 @@ pub const SC_ADDRESS_RESULT_REQUIRES_OWNER: u32 = 1;
 // SC_ASSIGN stores a borrowed view. Its aux field carries the destination type.
 pub const SC_VIEW_STORE: u8 = 1;
 pub const SC_COPY_ADDRESS: u8 = 2;
+pub const SC_COPY_RESULT: u8 = 3;
 // SC_COPY flags describe consumption at the typed projection, before any surrounding cleanup.
 pub const SC_TAKE_PLACE: u8 = 1;
 pub const SC_TAKE_FIELD: u8 = 2;
@@ -254,6 +255,8 @@ pub struct ScfgOp {
     pub target: u32,
     pub target2: u32,
     pub flags: u8,
+    pub in_contract: bool,
+    pub in_postcondition: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -278,6 +281,8 @@ pub struct ScfgBinding {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Scfg {
     pub inherited: Vec<ScfgBinding>,
+    // Owners visible on entry to a function predicate, excluding its temporaries and result.
+    pub contract_inputs: Vec<(u64, crate::types::TyId)>,
     pub fn_id: u32,
     pub global_id: u32,
     pub is_global: bool,

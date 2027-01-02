@@ -4,6 +4,7 @@ import tys.*
 import scfg_ir.*
 import scfg_state.*
 import scfg_alias
+import scfg_assign
 import scfg_storage
 import scfg_sum_util.*
 import safety_util
@@ -12,7 +13,7 @@ import std/vec
 
 // A structural cleanup visits inline owners. An explicit close method can
 // inspect any field, including a borrowed pointer.
-_drops_field(sm *Sema,ty,path uint) bool uses alloc mem:
+_drops_field(sm *Sema,ty,path uint,store uint=NO) bool uses alloc mem:
  if ty>=sm.tys.len||!is_owns_ty(sm,ty): return false
  if (path & (1<<52))!=0: return true
  tag=key_field_tag(path)
@@ -22,10 +23,12 @@ _drops_field(sm *Sema,ty,path uint) bool uses alloc mem:
  for n in start..fields.len:
   t=sm.tys[ty]
   if t.kind!=K_STRUCT: return is_owns_ty(sm,ty)
-  if drop_plan.explicit_close(sm,ty): return true
+  if store==NO&&drop_plan.explicit_close(sm,ty): return true
   s=sm.structs[t.a]
   if fields[n]>=s.f_n: return true
   ty=sm.sfields[s.f_s+fields[n]].ty
+ // A pointer loaded from a field can depend on the whole record without replacing it.
+ if store!=NO&&ty!=store&&(sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=store): return false
  is_owns_ty(sm,ty)
 
 pkg binding(cfg const *Scfg,key uint,fallback ScfgSpan) ScfgSpan:
@@ -107,7 +110,9 @@ pkg parameters(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,o
   scfg_alias.emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,root,op.span,op.span,e.span)
 
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
- if (st.closed.len==0&&st.partial_closed.len==0)||(op.kind==SC_DROP&&op.subkind!=0): return
+ result=op.kind==SC_COPY&&op.subkind==SC_COPY_RESULT
+ if st.closed.len==0&&st.partial_closed.len==0&&(!result||st.moved.len==0): return
+ if op.kind==SC_DROP&&op.subkind!=0: return
  moving=op.kind==SC_MOVE
  src=if moving: place_key(cfg,op.src) else: NO
  dst=place_key(cfg,op.place)
@@ -117,6 +122,15 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
   if !(key_root_kind(key) in SC_ROOT_LOCAL,SC_ROOT_PARAM): continue
   if st.is_vacant(key): continue
   if key==dst&&moving&&op.target==0&&op.subkind!=1: continue
+  if result:
+   for e in st.moved:
+    if e.place==key||key_field_tag(e.place)==0||key_root_only(e.place)!=root: continue
+    path=copy_dep_place(e.place,0,key)
+    if path==NO||!_drops_field(sm,op.target,path): continue
+    for d in *out:
+     if d.kind==SC_DIAG_MOVED&&key_root_only(d.place)==root&&d.invalidation==e.span: return
+    scfg_alias.emit_diag(out,SC_DIAG_MOVED,cfg.fn_id,key,op.span,ScfgSpan{},e.span)
+    return
   at=ScfgSpan{}
   found=false
   for e in st.closed:
@@ -124,14 +138,81 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
    path=copy_dep_place(e.place,0,key)
    if path==NO: continue
    ty=_partial_ty(sm,cfg,op,key,key==src)
-   if !_drops_field(sm,ty,path)||!_confirmed(cfg,e.span): continue
+   if !_drops_field(sm,ty,path)||(!result&&!_confirmed(cfg,e.span)): continue
    at=e.span
    found=true
    break
   // Managed slots already check indexed storage in the drop transfer.
   if !found&&(moving||op.flags==0): found=scfg_storage.storage_closed_target(st,key,&at)
   if !found||_reported(out,root,at,op): continue
-  kind=if key==src: SC_DIAG_CLOSED else: SC_DIAG_DBL_CLOSE
+  kind=if result||key==src: SC_DIAG_CLOSED else: SC_DIAG_DBL_CLOSE
   origin=binding(cfg,root,op.span)
-  site=if key==src: _move_site(cfg,op,key) elif key==root: origin else: op.span
+  site=if result: op.span elif key==src: _move_site(cfg,op,key) elif key==root: origin else: op.span
   scfg_alias.emit_diag(out,kind as byte,cfg.fn_id,key,site,origin,at)
+
+pkg contract_input(sm *Sema,cfg const *Scfg,key uint,sp ScfgSpan,out *Vec<ScfgDiag>,store uint=NO) uses alloc mem:
+ root=key_root_only(key)
+ for input in cfg.contract_inputs:
+  if root!=input.root: continue
+  if (key!=root||store!=NO)&&!_drops_field(sm,input.ty,key,store): return
+  kind=if key_root_kind(root)==SC_ROOT_PARAM: SC_DIAG_CONTRACT_PARAM else: SC_DIAG_CONTRACT_LOCAL
+  scfg_alias.emit_diag(out,kind as byte,cfg.fn_id,root,sp,ScfgSpan{},ScfgSpan{})
+  break
+
+pkg contract_move(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
+ if cfg.contract_inputs.len==0: return
+ if op.kind==SC_SWAP:
+  _contract_store(sm,cfg,st,op.src,op.span,out)
+  _contract_store(sm,cfg,st,op.place,op.span,out)
+  return
+ contract_input(sm,cfg,place_key(cfg,op.src),op.span,out)
+ // A requirement can replace an input before the body takes ownership.
+ if op.in_postcondition: _contract_store(sm,cfg,st,op.dst,op.span,out)
+
+// The last pointer load selects the storage. Inline fields and array elements still belong to it.
+_contract_selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,
+ keys *Vec<uint>,store *uint) uint uses alloc:
+ p=cfg.places[dst]
+ i=p.projection_n
+ while i!=0:
+  i--
+  pr=cfg.projections[p.projection_s+i]
+  eid=pr.origin_expr
+  if eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return NO
+  ex=sm.ctx.exprs[eid]
+  if pr.kind==SC_PROJ_DEREF&&ex.kind==EK_DEREF: *store=sm.einfo[eid].ty
+  elif pr.kind==SC_PROJ_FIELD:
+   if ex.kind!=EK_FIELD: continue
+   if ex.a>=sm.einfo.len: return NO
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: continue
+   *store=sm.tys[ty].a
+  elif pr.kind==SC_PROJ_INDEX&&ex.kind==EK_INDEX:
+   if ex.a>=sm.einfo.len: return NO
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len: return NO
+   if sm.tys[ty].kind==K_ARRAY:
+    p.projection_n=i
+    continue
+   if sm.tys[ty].kind!=K_SLICE: return NO
+   *store=sm.tys[ty].a
+  else: return NO
+  p.projection_n=i
+  break
+ definite=false
+ scfg_assign.select_path(sm,cfg,deps,dst,p,keys,&definite,true,*store!=NO,false)
+
+_contract_store(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint,span ScfgSpan,out *Vec<ScfgDiag>) uses alloc mem:
+ if pid>=cfg.places.len: return
+ p=cfg.places[pid]
+ if p.projection_n==0:
+  contract_input(sm,cfg,place_key(cfg,pid),span,out)
+  return
+ use refs=vec.new<scfg_storage.StorageHit>()
+ scfg_storage.storage_references(sm,cfg,st,pid,&refs)
+ for r in refs: contract_input(sm,cfg,r.owner,span,out)
+ use keys=vec.new<uint>()
+ store=NO
+ first=_contract_selection(sm,cfg,&st.deps,pid,&keys,&store)
+ if first==NO: return
+ for i in first..keys.len: contract_input(sm,cfg,keys[i],span,out,store)

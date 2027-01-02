@@ -65,17 +65,6 @@ pkg operand(w *LowerWalk,eid uint,take bool,returning bool=false) uint uses allo
   if dst!=NO: return dst
  val
 
-// Keep earlier operands pending through call and aggregate evaluation.
-// An owning return transfers the completed cast on this path.
-_transfer_return_cast(w *LowerWalk,eid,inner,src,dst,target uint):
- if inner>=w.sm.einfo.len||target>=w.sm.tys.len: return
- from=w.sm.einfo[inner].ty
- if !is_owns_ty(w.sm,from)||!(from in target,w.sm.unwrap_opt(target)): return
- n=w.temp_drops.len
- if n==0: return
- d=&w.temp_drops[n-1]
- if d.place==src {d.expr=eid;d.place=dst}
-
 _expr(w *LowerWalk, eid uint, take bool=false, returning bool=false, callback bool=false) uint uses alloc mem io:
  _value(w,eid,take,returning,callback).place
 
@@ -173,7 +162,7 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
    to=if eid<w.sm.einfo.len: w.sm.einfo[eid].ty else: NO
    view=view_target(w.sm,ex.b,to)
    a=operand(w,ex.b,take&&!view,returning);place=if view: bind_temp(w,ex.b,a) else: NO
-   if take&&returning&&!view: _transfer_return_cast(w,eid,ex.b,a,dst,to)
+   if take&&returning&&!view: scfg_lower_exit.transfer_return_cast(w,eid,ex.b,a,dst,to)
    expr_op(w,if view: SC_BORROW else: SC_ASSIGN,0,eid,dst,a,place,0,0,0,if view: 1 else: 0)
   EK_ADDROF:
    a=_value(w,ex.a,address=true).place
@@ -243,11 +232,13 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
 
 _cleanup(w *LowerWalk,dm,lm,origin,file,line,col uint,skip_p uint=NO,pop bool=true) uses alloc mem io:
  // Close each group of later locals before its defer. Only this edge leaves the crossed trust regions.
+ exit_post=w.in_postcondition&&w.in_contract&&!pop&&dm==0&&lm==0
  use saved_defers=vec.new<DeferEntry>()
  if !pop:
   for j in dm..w.defers.len: saved_defers.push(w.defers[j])
  i=w.defers.len;end=w.locals.len
  while i>dm:
+  if exit_post&&i==w.contract_defer: end=scfg_lower_exit.resume_body(w,end,origin,file,line,col,skip_p)
   i--; d=w.defers[i]; w.defers.truncate(i)
   drop_locals(w,d.locals,end,origin,file,line,col,skip_p);end=d.locals
   if d.stmt==NO {record_op(w,SC_TRUST,SC_TRUST_EXIT,origin,file,line,col,0,NO,NO,NO,0,0,0,0);continue}
@@ -256,9 +247,11 @@ _cleanup(w *LowerWalk,dm,lm,origin,file,line,col uint,skip_p uint=NO,pop bool=tr
   scfg_defer.check_writes(w,d.start,body)
   if w.defers.len>i: w.defers.truncate(i)
   if w.locals.len>saved_l: w.locals.truncate(saved_l)
+ if exit_post&&w.contract_defer==0: end=scfg_lower_exit.resume_body(w,end,origin,file,line,col,skip_p)
  if !pop:
   for j..saved_defers.len { d=saved_defers[j]; d.start=w.cfg.ops.len; w.defers.push(d) }
  drop_locals(w,lm,end,origin,file,line,col,skip_p,pop)
+ if exit_post: scfg_lower_exit.resume_clause(w)
 
 _return(w *LowerWalk, sid, eid, mode uint) uses alloc mem io:
  st=w.sm.ctx.stmts[sid];v,skip=scfg_lower_exit.result(w,eid,mode==0)
@@ -313,10 +306,11 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
  if operand_exited(w): return
  input=match_input(w,base,scr.place,owned&&n>0);source=input.source
  truth=if ty==T_BOOL: scr.truth else: none
+ covered=if dst==NO: scfg_lower_exit.match_coverage(w,ty,s,n) else: safety_util.match_is_exhaustive(w.sm,ty,s,n)
  join=new_block(w);probe_blk=w.block;can_probe=true
  for i..n:
   ar=w.sm.ctx.arms[s+i]; body=new_block(w)
-  nxt=if i+1<n: new_block(w) elif safety_util.match_is_exhaustive(w.sm,ty,s,n): body else: join
+  nxt=if i+1<n: new_block(w) elif covered: body else: join
   w.block=probe_blk
   yes=body;no=nxt;skipped=if can_probe: NO else: w.temp_drops.len
   if hit=match_arm_truth(w.sm,ar,truth):
@@ -332,9 +326,7 @@ _match(w *LowerWalk, scrut,s,n,dst,eid,sid uint, take bool, returning bool=false
    if sid==NO: expr_goto(w,join,eid)
    else { st=w.sm.ctx.stmts[sid]; goto_blk(w,join,NO,st.file,st.line,st.col) }
   probe_blk=nxt
- // With no arms, a partial match has no branch to the join. Continue after the input.
- if n==0&&!safety_util.match_is_exhaustive(w.sm,ty,s,n): return
- w.block=join
+ if n!=0: w.block=join
 
 pkg predicates(w *LowerWalk,s,n uint) uses alloc mem io:
  for i..n: _=_optional_value(w,w.sm.ctx.ids[s+i],false)
@@ -479,6 +471,7 @@ lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none,offsets bool=true) Scfg uses
  w=new_walk(sm,&cfg,f.ret,ScfgSpan{file=f.file line=f.line col=f.col},&lines,drop_plan.is_helper(sm,fid));w.defer_sum=sum
  for pi..f.par_n { pt=sm.fparams[f.par_s+pi].ty; if check_send_decl(sm, pt): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,pt,0,0,0) }
  if check_send_decl(sm, f.ret): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,f.ret,0,0,0)
+ if sm.drops.cutover&&f.req_n!=0: scfg_lower_exit.clauses(&w,f.req_s,f.req_n,NO)
  ret_v=NO;skip=NO
  for i..f.body_n:
   if cfg.blocks[w.block].closed: break

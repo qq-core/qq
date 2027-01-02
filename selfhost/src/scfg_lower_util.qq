@@ -14,6 +14,8 @@ pkg struct LowerWalk:
  lines const *sigs.LineIdx
  source ScfgSpan
  ret_ty uint
+ in_postcondition,in_contract,from_requirement bool
+ contract_defer,contract_local uint
  block,depth,next_temp uint
  defers Vec<DeferEntry>
  loops Vec<LoopEntry>
@@ -127,7 +129,8 @@ pkg record_op(w *LowerWalk,kind byte,sub,origin,file,line,col,end uint,
  orig=if w.in_helper: NO else: origin
  if kind==SC_EXIT&&sub==SC_BRANCH: w.cfg.blocks[w.block].in_expression=w.depth!=0
  w.cfg.record(ScfgOp{=kind subkind=sub block=w.block origin_expr=orig span=mk_span(w,file,line,col,end)
-  =dst =src =place =aux =target =target2 =flags})
+  =dst =src =place =aux =target =target2 =flags
+  in_contract=w.in_contract in_postcondition=w.in_postcondition})
 
 pkg expr_op(w *LowerWalk,kind byte,sub,eid,dst,src,place,aux,target,target2 uint,flags byte) uses alloc:
  ex=w.sm.ctx.exprs[eid];record_op(w,kind,sub,eid,ex.file,ex.line,ex.col,ex.end,dst,src,place,aux,target,target2,flags)

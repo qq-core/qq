@@ -168,6 +168,20 @@ pkg anchor_external(sm *Sema, st *ScfgState, dst, src uint, op ScfgOp) uses allo
  if k==K_PTR: _=st.add_dep(dst, src, 0, op.span, 1, 1)
  elif k==K_SLICE: _=st.add_dep(dst, src, 0, op.span, 0, 0)
 
+// Only repeated reads of the same pending result share the predicate's diagnostic.
+pkg result_read(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ n=out.len
+ check_read(sm,cfg,st,op.src,op.span,emit,out)
+ if n==0||out.len!=n+1: return
+ d=out[n]
+ if !(d.kind in SC_DIAG_CLOSED,SC_DIAG_MOVED): return
+ for i..n:
+  a=out[i]
+  if a.kind!=d.kind||a.place!=d.place||a.invalidation!=d.invalidation: continue
+  for r in cfg.ops:
+   if r.kind==SC_COPY&&r.subkind==SC_COPY_RESULT&&r.src==op.src&&r.span==a.primary:
+    out.truncate(n)
+    return
 pkg check_descendant_read(cfg const *Scfg, st const *ScfgState, key uint, sp ScfgSpan, emit bool, out *Vec<ScfgDiag>) uses alloc:
  if !emit || st.trust_depth>0 || key==NO: return
  use sdeps=vec.new<ScfgDep>()
@@ -194,7 +208,7 @@ pkg transfer_return(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, e
  if cfg.fn_id<sm.fns.len:
   rt=sm.fns[cfg.fn_id].ret
   if rt==T_VOID || (!_is_view_ty(sm, rt) && !_is_owning_ty(sm, rt)): return
- check_read(sm, cfg, st, op.src, op.span, emit, out)
+ result_read(sm,cfg,st,op,emit,out)
  sk=place_key(cfg, op.src)
  check_descendant_read(cfg, st, sk, op.span, emit, out)
  use sdeps=vec.new<ScfgDep>()

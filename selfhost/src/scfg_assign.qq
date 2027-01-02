@@ -276,7 +276,12 @@ pkg replace_owner(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:
 // A load consumes the current pointer slots. Only the last set of keys is writable.
 pkg selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,keys *Vec<uint>,
  definite *bool,closing bool=false,indirect bool=false,scalar bool=false) uint uses alloc:
- p=cfg.places[dst];first=0;*definite=true
+ select_path(sm,cfg,deps,dst,cfg.places[dst],keys,definite,closing,indirect,scalar)
+
+pkg select_path(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,p ScfgPlace,keys *Vec<uint>,
+ definite *bool,closing,indirect,scalar bool) uint uses alloc:
+ first=0
+ *definite=true
  keys.push(root_key(cfg,dst))
  for i..p.projection_n+(if indirect: 1 else: 0):
   pr=if i==p.projection_n: ScfgProjection{kind=SC_PROJ_DEREF origin_expr=NO} else: cfg.projections[p.projection_s+i]

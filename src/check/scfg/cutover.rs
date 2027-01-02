@@ -311,7 +311,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
         }
         let sig = &c.fns[fid.0 as usize];
         let declared = !sig.is_mono && bodies.remove(&(sig.module, sig.span.file, sig.span.start));
-        if body.is_empty() {
+        if body.is_empty() && Walker::contract_clauses(c, *fid).is_none() {
             if declared { rep.file_coverage[sig.span.file.0 as usize].bodies_empty += 1; }
             continue;
         }

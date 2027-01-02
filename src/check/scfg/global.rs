@@ -5,6 +5,7 @@ impl<'a> Walker<'a> {
     pub(super) fn new(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: Option<&'a FnSig>,
             source_span: Span, ret: TyId, cfg: Scfg) -> Self {
         Self {
+            contract_scope: None, in_contract: false,
             c, sm, facts, sig, source_span, ret, cfg, block: 0, depth: 0, defer_sum: None,
             next_temp: c.program.arena.exprs.len() as u32,
             borrowed_payloads: Vec::new(), defers: Vec::new(), loops: Vec::new(), locals: Vec::new(), bindings: Vec::new(),

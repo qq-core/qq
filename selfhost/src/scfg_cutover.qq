@@ -354,7 +354,7 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
   if f.erased_helper || drop_plan.is_helper(sm, fid): continue
   file=f.file
   declared=_consume_body(&bodies,sm.ctx,&sm.fns[fid])
-  if f.body_n==0:
+  if f.body_n==0&&f.req_n==0&&f.ens_n==0:
    if declared: rep.file_coverage[file].bodies_empty++
    continue
   rep.fns_eligible++

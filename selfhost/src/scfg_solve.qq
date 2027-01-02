@@ -87,6 +87,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   if op.kind==SC_BORROW&&op.subkind==3&&op.aux==0: inputs.collect(sm,cfg,st,returned,oi)
   if op.kind==SC_EXIT&&op.subkind==SC_RETURN: scfg_partial.parameters(sm,cfg,st,sum,op,out)
  st.current_op=oi+1
+ if emit&&op.in_contract&&(op.kind in SC_MOVE,SC_SWAP):
+  scfg_partial.contract_move(sm,cfg,st,op,out)
  if emit&&(op.kind in SC_COPY,SC_CLOSE)&&(op.flags in SC_CONST_PAYLOAD,SC_ENUM_PAYLOAD):
   kind=if op.flags==SC_CONST_PAYLOAD: SC_DIAG_CONST_PAYLOAD else: SC_DIAG_ENUM_PAYLOAD
   emit_diag(out,kind as byte,cfg.fn_id,place_key(cfg,op.src),op.span,op.span,op.span)
@@ -168,10 +170,12 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     st.clear_deps_of(dk)
    elif op.src!=NO: st.copy_deps(dk,sk)
   SC_COPY:
+   if emit&&op.subkind==SC_COPY_RESULT: scfg_partial.check(sm,cfg,st,op,out)
    if op.subkind==SC_COPY_ADDRESS:
     if emit&&st.trust_depth==0: check_loans(cfg,st,place_key(cfg,op.src),op.span,out)
     return
-   if op.src!=NO: check_read(sm,cfg,st,op.src,op.span,emit,out)
+   if op.subkind==SC_COPY_RESULT: result_read(sm,cfg,st,op,emit,out)
+   elif op.src!=NO: check_read(sm,cfg,st,op.src,op.span,emit,out)
    if op.place!=NO&&op.place!=op.src: check_read(sm,cfg,st,op.place,op.span,emit,out)
    if emit&&st.trust_depth==0&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_INDEX:
     iex=sm.ctx.exprs[op.origin_expr]
@@ -182,6 +186,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if op.flags==SC_RETURN_FIELD:
     // Transfer the field and any whole-value loans without borrowing the moved parameter.
     root=root_key(cfg,op.place)
+    if emit&&op.in_contract: scfg_partial.contract_input(sm,cfg,root,op.span,out)
     st.copy_deps(dk,place_key(cfg,op.place))
     n=st.deps.len
     for i..n {d=st.deps[i];if d.place==root: _=st.add_dep(dk,d.target,d.gen,d.origin,d.kind,d.flags,
@@ -286,6 +291,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if sum.field_writes.copies.rows.len!=0: install_field_copies(sm,cfg,st,sum,op)
    if sum.return_globals.len!=0: scfg_return_globals.install(sm,cfg,st,sum,op)
   SC_CLOSE:
+   if emit&&op.in_contract: scfg_partial.contract_input(sm,cfg,place_key(cfg,op.place),op.span,out)
    mask=scfg_drop_mut.explicit(sm,cfg,st,sum,op)
    scfg_close_effects.transfer_close(sm,cfg,st,mask,op,emit,out)
   SC_DROP:
@@ -347,6 +353,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if op.subkind==SC_RETURN: transfer_return(sm,cfg,st,op,emit,out)
    elif op.subkind==SC_BRANCH&&op.src!=NO: check_read(sm,cfg,st,op.src,op.span,emit,out)
   _: _=0
+ if emit&&op.in_contract&&(op.kind in SC_CALL,SC_CLOSE,SC_DROP):
+  for e in st.closed: if e.span==op.span: scfg_partial.contract_input(sm,cfg,e.place,op.span,out)
 
 _is_synth_helper(sm *Sema,fid uint) bool:
  fid<sm.fns.len&&(sm.fns[fid].erased_helper||(sm.drops.h_fids.len>0&&sm.drops.h_map.has(fid)))

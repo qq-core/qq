@@ -235,10 +235,18 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
         }
     }
 }
+const DIAG_CONTRACT_PARAM: u8 = 64;
+const DIAG_CONTRACT_LOCAL: u8 = 65;
+
+use drop_mut::contract_input;
+
 #[allow(clippy::too_many_arguments)]
 fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &mut capture::Returned,
             op: ScfgOp, op_index: u32, facts: &Facts, emit_it: bool, out: &mut Vec<Diag>) {
     st.current_op = op_index.checked_add(1).unwrap_or(0);
+    if emit_it && op.in_contract && matches!(op.kind, SC_MOVE | SC_SWAP) {
+        drop_mut::contract_move(c, cfg, st, facts, op, out);
+    }
     if emit_it && matches!(op.kind, SC_COPY | SC_CLOSE) && matches!(op.flags, SC_CONST_PAYLOAD | SC_ENUM_PAYLOAD) {
         let kind = if op.flags == SC_CONST_PAYLOAD { DIAG_CONST_PAYLOAD } else { DIAG_ENUM_PAYLOAD };
         emit(out, diag(kind, cfg, place_key(cfg, op.src), op.span, op.span, op.span));
@@ -328,7 +336,12 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if emit_it && st.trust == 0 { check_loans(cfg, st, place_key(cfg, op.src), op.span, out); }
         }
         SC_COPY => {
-            check_selected(cfg, st, op.src, op.span, emit_it, out, Some(c));
+            if op.subkind == SC_COPY_RESULT {
+                if emit_it { drop_mut::partial(c, cfg, st, facts, op, out); }
+                drop_mut::result_read(cfg, st, op, emit_it, out);
+            } else {
+                check_selected(cfg, st, op.src, op.span, emit_it, out, Some(c));
+            }
             if op.place != SC_NO && op.place != op.src { check_read(cfg, st, op.place, op.span, emit_it, out); }
             if emit_it && st.trust == 0 && op.origin_expr != SC_NO && let Expr::Index { base, idx, .. } = c.program.arena.get_expr(ExprId(op.origin_expr)).0
                 && alias::index_alias(c, cfg, st, sum, op.src, *base, *idx) { emit(out, diag(DIAG_ALIAS_MUT, cfg, place_key(cfg, op.src), op.span, op.span, op.span)); }
@@ -337,6 +350,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                 // Transfer the field and any whole-value loans without borrowing the moved parameter.
                 let dst = place_key(cfg, op.dst);
                 let root = root_key(cfg, op.place);
+                if emit_it && op.in_contract { contract_input(c, facts, cfg, root, op.span, out); }
                 st.copy_deps(dst, place_key(cfg, op.place));
                 for i in 0..st.deps.len() {
                     let d = st.deps[i];
@@ -434,6 +448,9 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if !sum.return_globals.is_empty() { return_globals::install(c, cfg, st, sum, op); }
         }
         SC_CLOSE => {
+            if emit_it && op.in_contract {
+                contract_input(c, facts, cfg, place_key(cfg, op.place), op.span, out);
+            }
             let mask = drop_mut::explicit(c, cfg, st, sum, op);
             projection::close(c, cfg, st, facts, mask, op, emit_it, out);
         }
@@ -470,7 +487,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             } else {
                 let ret = c.fns.get(cfg.fn_id as usize).map_or(c.types.error, |f| f.ret);
                 if is_view_ty(c, ret) || facts.owns(ret) {
-                    check_read(cfg, st, op.src, op.span, emit_it, out);
+                    drop_mut::result_read(cfg, st, op, emit_it, out);
                     let sk = place_key(cfg, op.src);
                     check_descendant_read(cfg, st, sk, op.span, emit_it, out);
                     if emit_it && st.trust == 0 {
@@ -490,5 +507,11 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
         SC_EXIT if op.subkind == SC_BRANCH => check_read(cfg, st, op.src, op.span, emit_it, out),
         SC_CHECK_CLOSURE_RETURN if emit_it => capture::check_return(cfg, st, op, out),
         _ => {}
+    }
+    // Resolve the owner before checking a close through an alias or helper.
+    if emit_it && op.in_contract && matches!(op.kind, SC_CALL | SC_CLOSE | SC_DROP) {
+        for e in &st.closed {
+            if e.span == op.span { contract_input(c, facts, cfg, e.key, op.span, out); }
+        }
     }
 }

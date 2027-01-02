@@ -1,9 +1,28 @@
 /// Return values and postconditions on successful exits.
 import ast.*
+import return_flow
+import std/vec
 import tys.*
 import scfg_ir.*
 import scfg_lower_util.*
 import scfg_sum_util.*
+
+// A statement match can fall through on an unnamed value of a fieldless enum.
+pkg match_coverage(w *LowerWalk,ty,s,n uint) bool uses alloc:
+ ty<w.sm.tys.len&&return_flow.exhaustive(w.sm,ty,s,n)
+
+// Keep earlier operands pending through call and aggregate evaluation.
+// An owning return transfers the completed cast on this path.
+pkg transfer_return_cast(w *LowerWalk,eid,inner,src,dst,target uint):
+ if inner>=w.sm.einfo.len||target>=w.sm.tys.len: return
+ from=w.sm.einfo[inner].ty
+ if !is_owns_ty(w.sm,from)||!(from in target,w.sm.unwrap_opt(target)): return
+ n=w.temp_drops.len
+ if n==0: return
+ d=&w.temp_drops[n-1]
+ if d.place==src:
+  d.expr=eid
+  d.place=dst
 
 pkg result(w *LowerWalk,eid uint,success bool) (uint,uint) uses alloc mem io:
  if eid==NO: return (NO,NO)
@@ -16,29 +35,88 @@ pkg result(w *LowerWalk,eid uint,success bool) (uint,uint) uses alloc mem io:
  skip=if eid<w.sm.ctx.exprs.len&&w.sm.ctx.exprs[eid].kind==EK_IDENT: lower_place(w,eid) else: NO
  (v,skip)
 
-// The result is visible to predicates before function defers and local cleanup.
-_success(w *LowerWalk,v uint) uint uses alloc mem io:
- if !w.sm.drops.cutover||w.cfg.fn_id>=w.sm.fns.len||w.sm.fns[w.cfg.fn_id].ens_n==0||operand_exited(w): return v
+_input(w *LowerWalk,root,ty uint) uses alloc:
+ if root==NO||!is_owns_ty(w.sm,ty): return
+ for item in w.cfg.contract_inputs: if item.root==root: return
+ w.cfg.contract_inputs.push(ContractInput{=root =ty})
+
+// Process each clause separately so the next one cannot revive a consumed result.
+pkg clauses(w *LowerWalk,s,n,value uint) uses alloc mem io:
  f=w.sm.fns[w.cfg.fn_id]
+ for i..f.par_n:
+  ty=w.sm.fparams[f.par_s+i].ty
+  _input(w,local_root_key(w.sm,w.cfg.fn_id,i),ty)
+ // A requirement can return early. Its temporaries still belong to that clause.
+ if w.in_postcondition&&!w.in_contract:
+  for i..w.locals.len:
+   item=w.locals[i]
+   if item.place!=value: _input(w,root_key(w.cfg,item.place),item.ty)
+ prior=w.in_contract
+ w.in_contract=true
+ owner=value!=NO&&is_owns_ty(w.sm,w.ret_ty)
+ for i..n:
+  if operand_exited(w): break
+  id=w.sm.ctx.ids[s+i]
+  scfg_lower.predicates(w,s+i,1)
+  if operand_exited(w): break
+  e=w.sm.ctx.exprs[id]
+  flush_temp_drops(w,e.file,e.line,e.col)
+  if owner: record_op(w,SC_COPY,SC_COPY_RESULT,NO,e.file,e.line,e.col,0,NO,value,value,0,w.ret_ty,0,0)
+ w.in_contract=prior
+
+// On a failed predicate, clean up clause locals and the tentative result
+// before re-entering the function's surrounding trust regions for its defers.
+pkg resume_body(w *LowerWalk,end,origin,file,line,col,skip uint) uint uses alloc:
+ mark=w.contract_local
+ drop_locals(w,mark,end,origin,file,line,col,skip)
+ w.in_contract=w.from_requirement
+ w.in_postcondition=false
+ for j..w.contract_defer:
+  if w.defers[j].stmt==NO: record_op(w,SC_TRUST,SC_TRUST_ENTER,origin,file,line,col,0,NO,NO,NO,0,0,0,0)
+ mark
+
+pkg resume_clause(w *LowerWalk):
+ w.in_contract=true
+ w.in_postcondition=true
+
+// The result is visible to predicates before function defers and local cleanup.
+_success(w *LowerWalk,v uint,implicit bool=false) uint uses alloc mem io:
+ if !w.sm.drops.cutover||w.cfg.fn_id>=w.sm.fns.len||w.sm.fns[w.cfg.fn_id].ens_n==0||operand_exited(w): return v
+ if w.in_postcondition||w.cfg.blocks[w.block].first_live==NO: return v
+ f=w.sm.fns[w.cfg.fn_id]
+ if implicit&&return_flow.function_result_exits(w.sm,f.body_s,f.body_n): return v
+ mark=w.locals.len
  if f.ret_lid!=NO:
   dst=mk_root(w,SC_ROOT_LOCAL,f.ret_lid,0)
   record_op(w,if v==NO: SC_ASSIGN else: SC_COPY,0,NO,f.file,f.line,f.col,0,dst,v,NO,0,0,0,0)
   v=dst
+  if is_owns_ty(w.sm,f.ret): w.locals.push(LocalEntry{place=dst ty=f.ret stmt=NO})
  // A return may cross trusted blocks. The predicate is declared outside
  // them, while pending defers still run under their own lexical scopes.
  depth=0
  for d in w.defers: if d.stmt==NO: depth++
  for _..depth: record_op(w,SC_TRUST,SC_TRUST_EXIT,NO,f.file,f.line,f.col,0,NO,NO,NO,0,0,0,0)
- base=w.temp_base;w.temp_base=w.temp_drops.len
- scfg_lower.predicates(w,f.ens_s,f.ens_n)
- flush_temp_drops(w,f.file,f.line,f.col,NO)
+ // This edge has already finished pending operands. Keep them for the continuing edge.
+ base=w.temp_base
+ use saved=vec.from<TempDrop>(w.temp_drops[..])
+ w.temp_drops.clear()
+ w.temp_base=0
+ w.contract_defer=w.defers.len
+ w.contract_local=mark
+ w.from_requirement=w.in_contract
+ w.in_postcondition=true
+ clauses(w,f.ens_s,f.ens_n,v)
+ w.in_postcondition=false
+ w.temp_drops.clear()
+ w.temp_drops.extend_slice(saved[..])
  w.temp_base=base
+ w.locals.truncate(mark)
  for _..depth: record_op(w,SC_TRUST,SC_TRUST_ENTER,NO,f.file,f.line,f.col,0,NO,NO,NO,0,0,0,0)
  v
 
 pkg finish(w *LowerWalk,v,file,line,col uint,success,exiting bool) uint uses alloc mem io:
  flush_temp_drops(w,file,line,col,v,exiting)
- if success: _success(w,v) else: v
+ if success: _success(w,v,!exiting) else: v
 
 // Propagation keeps pending drops for the continuing path. An empty
 // optional returns normally, except in a test where it signals failure.

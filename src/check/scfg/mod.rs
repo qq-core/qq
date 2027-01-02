@@ -130,7 +130,17 @@ struct LoopMark { brk: u32, cont: u32, mark: Mark, cont_locals: usize, temp_mark
 struct Local { place: u32, ty: TyId, stmt: StmtId, managed: bool }
 struct Defer<'a> { stmt: StmtId, start: usize, locals: usize, body: &'a [StmtId], bindings: Vec<(&'a str, u32)> }
 
+#[derive(Clone, Copy)]
+struct ContractScope<'a> {
+    ensures: &'a [ExprId],
+    bindings: usize,
+    result: u32,
+    active: Option<(Mark, bool)>,
+}
+
 struct Walker<'a> {
+    contract_scope: Option<ContractScope<'a>>,
+    in_contract: bool,
     c: &'a Checked,
     sm: &'a SourceMap,
     facts: &'a Facts,
@@ -165,6 +175,8 @@ impl<'a> Walker<'a> {
         if self.operand_exited() { return; }
         if self.cfg.ops.len() >= SC_MAX_OPS { self.cfg.failed = true; return; }
         let (line, col) = self.sm.get(span.file).line_byte_col(span.start);
+        op.in_contract = self.in_contract;
+        op.in_postcondition = self.in_contract && self.contract_scope.is_some_and(|s| s.active.is_some());
         op.block = self.block;
         op.origin_expr = origin.map_or(SC_NO, |id| id.0);
         op.span = ScfgSpan::from_span(span, line, col);

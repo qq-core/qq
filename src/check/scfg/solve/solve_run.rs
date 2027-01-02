@@ -421,6 +421,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         DIAG_ALIAS_MUT | DIAG_RESERVED_CALL => "E132",
         DIAG_NON_SEND | DIAG_CELL_VIEW => "E134",
         projection::address::DIAG_TEMP_OWNER_ADDRESS => "E123",
+        DIAG_CONTRACT_PARAM | DIAG_CONTRACT_LOCAL => "E123",
         _ => "E122",
     }
 }
@@ -437,6 +438,8 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         DIAG_DEFER_WRITE => "cannot reassign a pointer needed by a deferred close",
         captured_close::DIAG_AMBIGUOUS_CLOSE => "ambiguous cleanup target, close each owner in its own branch",
         drop_mut::DIAG_REPLACE => "cannot drop the old value automatically (mutate in place or assign directly to the owner)",
+        DIAG_CONTRACT_PARAM => "a contract cannot move or close an owning parameter",
+        DIAG_CONTRACT_LOCAL => "a postcondition cannot move or close an owning local",
         DIAG_CONDITIONAL_CLOSE => "helper may leave an owner only conditionally closed",
         DIAG_MANAGED_CLOSE => "cannot manually close a 'use' variable",
         projection::address::DIAG_OPTIONAL_PLACE => crate::check::drop_projection::OPTIONAL_PLACE,

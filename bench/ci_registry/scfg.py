@@ -16,6 +16,7 @@ def suites(c):
         ("test_scfg_closure_inputs", c.pair),
         ("test_scfg_closure_owners", c.pair),
         ("test_scfg_const", c.pair),
+        ("test_scfg_contract_owners", c.sh),
         ("test_scfg_cutover_checks", ["--qq", c.qqc, "--selfhost", c.qq]),
         ("test_scfg_cutover_functions", c.pair),
         ("test_scfg_cutover_globals", c.pair),

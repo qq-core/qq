@@ -5,6 +5,7 @@ use crate::ast::{CatchArm, FPart, GuardAction, Pattern, UnOp};
 use crate::check::stmt::IfParts;
 mod call;
 mod control;
+mod contracts;
 mod binding;
 mod local_read;
 mod loops;
@@ -165,8 +166,7 @@ impl<'a> Walker<'a> {
                 let join = self.cfg.new_block();
                 self.expr_op(id, jump(yes, no).data(SC_NO, a, SC_NO).flag(matches!(e, Expr::Try(_))));
                 if matches!(e, Expr::Try(_)) {
-                    self.failed_operand(no, id, a);
-                    self.expr_op(id, op(SC_EXIT).sub(SC_RETURN).targets(SC_NO, 0).flag(true));
+                    self.propagate(no, id, a);
                 }
                 self.block = yes;
                 self.branch_value(Tail { take: false, ..out }, inner, a);
@@ -341,10 +341,16 @@ impl<'a> Walker<'a> {
                 v = dst;
             } else if matches!(self.expr(e), Expr::Ident(_)) { skip = self.place(e); }
         }
+        self.finish_value(sid, v, skip, failed);
+    }
+
+    fn finish_value(&mut self, sid: Option<StmtId>, mut v: u32, skip: u32, failed: bool) {
         let span = sid.map_or(self.source_span, |s| self.stmt_ref(s).1);
         self.pending_drops(span, v, 0);
         self.temp_drops.truncate(self.temp_base);
-        self.cleanup(Mark::default(), None, span, skip, sid.is_some());
+        if !failed { v = self.success(v, sid.is_none()); }
+        if self.operand_exited() { return; }
+        self.exit_cleanup(None, span, skip, sid.is_some());
         let ret = op(SC_EXIT).sub(SC_RETURN).data(SC_NO, v, SC_NO).flag(failed);
         if let Some(id) = sid { self.stmt_op(id, ret); }
         else if !self.closed() { self.point(None, span, ret.aux(SC_NO)); }
@@ -437,20 +443,29 @@ impl<'a> Walker<'a> {
         for ty in self.params().iter().map(|p| p.1).chain([self.ret]) {
             if self.facts.send(ty) { self.point(None, self.source_span, op(SC_CHECK_SEND).sub(2).aux(ty.0)); }
         }
-        if self.ret != self.c.types.void && let Some((&last, head)) = body.split_last()
-            && let Stmt::Expr(e) = *self.stmt_ref(last).0 {
-            self.sequence(head);
+        if self.cfg.cutover { self.requirements(); }
+        let tail = if self.ret == self.c.types.void { None } else { body.split_last() };
+        if let Some((&last, head)) = tail && let Stmt::Expr(e) = *self.stmt_ref(last).0 {
+            self.body_prefix(head);
             if !self.closed() { self.finish(None, Some(e), false); }
-        } else if self.ret != self.c.types.void && body.last().is_some_and(|&s|
-            matches!(self.stmt_ref(s).0, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Trust { .. })) {
+        } else if let Some((&last, head)) = tail
+            && matches!(self.stmt_ref(last).0, Stmt::If { .. } | Stmt::Match { .. } | Stmt::Trust { .. }) {
             let dst = self.temp();
-            self.tail(body, Some(Tail { dst, origin: None, take: self.facts.moves(self.ret), returning: true }));
-            if !self.closed() {
-                self.flush(self.source_span, dst);
-                self.point(None, self.source_span, op(SC_EXIT).sub(SC_RETURN).data(SC_NO, dst, SC_NO).aux(SC_NO));
+            let out = Some(Tail { dst, origin: None, take: self.facts.moves(self.ret), returning: true });
+            if self.contract_scope.is_some() {
+                self.body_prefix(head);
+                if !self.closed() { self.stmt(last, out); }
+                if !self.closed() { self.finish_value(None, dst, SC_NO, false); }
+            } else {
+                self.tail(body, out);
+                if !self.closed() {
+                    self.flush(self.source_span, dst);
+                    let ret = op(SC_EXIT).sub(SC_RETURN).data(SC_NO, dst, SC_NO).aux(SC_NO);
+                    self.point(None, self.source_span, ret);
+                }
             }
         } else {
-            self.stmts(body);
+            if self.contract_scope.is_some() { self.body_prefix(body); } else { self.stmts(body); }
             if !self.closed() { self.finish(None, None, false); }
         }
     }

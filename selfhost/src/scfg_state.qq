@@ -14,7 +14,7 @@ diag_code(kind byte) str:
   SC_DIAG_CLEANUP_MUT,SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_SELF_BORROW,SC_DIAG_SELF_ALIAS: "E130"
   SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL: "E132"
   SC_DIAG_NON_SEND,SC_DIAG_CELL_VIEW: "E134"
-  SC_DIAG_TEMP_OWNER_ADDRESS,SC_DIAG_OPTIONAL_PLACE: "E123"
+  SC_DIAG_TEMP_OWNER_ADDRESS,SC_DIAG_OPTIONAL_PLACE,SC_DIAG_CONTRACT_PARAM,SC_DIAG_CONTRACT_LOCAL: "E123"
   _: "E122"
 diag_msg(kind byte) str:
  match kind:
@@ -22,6 +22,8 @@ diag_msg(kind byte) str:
   SC_DIAG_AMBIGUOUS_CLOSE: "ambiguous cleanup target, close each owner in its own branch"
   SC_DIAG_REPLACE: "cannot drop the old value automatically (mutate in place or assign directly to the owner)"
   SC_DIAG_CONDITIONAL_CLOSE: "helper may leave an owner only conditionally closed"
+  SC_DIAG_CONTRACT_PARAM: "a contract cannot move or close an owning parameter"
+  SC_DIAG_CONTRACT_LOCAL: "a postcondition cannot move or close an owning local"
   SC_DIAG_MANAGED_CLOSE: "cannot manually close a 'use' variable"
   SC_DIAG_MANAGED_MOVE: "cannot move a value from a 'use' binding (bind without 'use' to transfer ownership)"
   SC_DIAG_CLEANUP_MUT: "cleanup invalidated by owner mutation"
