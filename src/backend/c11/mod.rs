@@ -22,11 +22,8 @@ use crate::types::{FnId, Intrinsic};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
-// Stage 0 and Selfhost share the C bodies, including the runtime guards.
-fn embedded_runtime(source: &str) -> &str {
-    let (_, raw) = source.split_once("r\"").expect("C11 preamble");
-    raw.trim_end().strip_suffix("\")").expect("C11 terminator")
-}
+mod embedded;
+use embedded::embedded_runtime;
 
 #[derive(Default)]
 pub(crate) struct Used {
@@ -371,7 +368,7 @@ fn emit_preamble(
     } else {
         trap_code
     };
-    let core = [
+    rt::emit_table!(s, [
         (u.fallible, "typedef struct { uint64_t v; uint32_t e; } qq_res;\n"),
         (u.vol_mem, "#define QQ_VMEM(T, S) static inline uint64_t qq_vld##S(const void *p) { uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) return *(const volatile T*)p; T x; memcpy(&x, p, sizeof(T)); return (uint64_t)x; } static inline void qq_vst##S(void *p, uint64_t val) { T x=(T)val; uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) *(volatile T*)p=x; else memcpy(p, &x, sizeof(T)); }\nQQ_VMEM(uint8_t, 1) QQ_VMEM(uint16_t, 2) QQ_VMEM(uint32_t, 4) QQ_VMEM(uint64_t, 8)\n"),
         (u.mmio, embedded_runtime(include_str!("../../../selfhost/src/cgen_mmio_rt.qq"))),
@@ -381,10 +378,7 @@ fn emit_preamble(
         (u.shrs, "static inline uint64_t qq_shrs(uint64_t a, uint64_t b) { uint32_t k=(uint32_t)(b & 63); int64_t sa=(int64_t)a; return (uint64_t)(sa >= 0 ? (sa >> k) : ~((~sa) >> k)); }\n"),
         (u.floats, "static inline float qq_as_f32(uint64_t u) { uint32_t x=(uint32_t)u; float f; memcpy(&f, &x, 4); return f; }\nstatic inline uint64_t qq_u32f(float f) { uint32_t x; memcpy(&x, &f, 4); return (uint64_t)x; }\nstatic inline double qq_as_f64(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }\nstatic inline uint64_t qq_u64f(double d) { uint64_t x; memcpy(&x, &d, 8); return x; }\n"),
         (u.f2i, "static inline uint64_t qq_as_f64_i64(double d) { if (d != d) return 0; if (d >= 0x1p63) return (uint64_t)INT64_MAX; if (d <= -0x1p63) return (uint64_t)INT64_MIN; return (uint64_t)(int64_t)d; }\nstatic inline uint64_t qq_as_f64_u64(double d) { if (d != d || d <= 0.0) return 0; if (d >= 0x1p64) return UINT64_MAX; return (uint64_t)d; }\n"),
-    ];
-    for (cond, code) in core {
-        if cond { s.push_str(code); }
-    }
+    ]);
     file_pos::emit_reopen(s, u);
     rt::emit_rt_helpers(s, u, report_mode, driver == Driver::Library, layout);
 

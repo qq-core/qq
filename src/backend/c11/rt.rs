@@ -84,17 +84,20 @@ pub(super) const REPORT_STDIO: &str = "#ifdef _WIN32
 
 pub(super) use super::rt_proc::emit_entry_error;
 
-fn emit_table(s: &mut String, table: &[(bool, &str)]) {
-    for &(cond, code) in table {
-        if cond { s.push_str(code); }
-    }
+// Expand each condition before evaluating its body. Most programs need only a
+// few runtime helpers and never need to lex the other embedded sources.
+macro_rules! emit_table {
+    ($dst:ident, [$(($cond:expr, $code:expr)),* $(,)?]) => {
+        $(if $cond { $dst.push_str($code); })*
+    };
 }
+pub(super) use emit_table;
 
 // Local kind inference and loop lowering select these calls while emitting the body.
 // Keep their definitions in the common header when the C is split into multiple units.
 pub(super) fn address_helpers(u: &Used) -> String {
     let mut helpers = String::new();
-    emit_table(&mut helpers, &[
+    emit_table!(helpers, [
         (u.ptr_add, "static inline uint8_t *qq_ptr_add(uint8_t *p, uint64_t o) { return p ? p + (int64_t)o : (uint8_t*)(uintptr_t)o; }\n"),
         (u.ptr_sub, "static inline uint8_t *qq_ptr_sub(uint8_t *p, uint64_t o) { return p ? p - (int64_t)o : (uint8_t*)(uintptr_t)(0ULL - o); }\n"),
         // Type 2 gives the minimum remaining extent and zero for unknown sizes.
@@ -126,7 +129,7 @@ pub(super) fn emit_rt_helpers(
     } else {
         "QQ_COLD static _Noreturn void qq_exit(uint64_t c) { exit((int)(c & 255)); }\n"
     };
-    emit_table(s, &[
+    emit_table!(s, [
         (u.has(Alloc), "static inline QQ_MALLOC uint8_t *qq_alloc(uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *p = malloc((size_t)(n ? n : 1)); if (QQ_UNLIKELY(!p)) qq_trap(0x12); return (uint8_t*)p; }\n"),
         (u.has(Realloc), "static inline uint8_t *qq_realloc(uint8_t *p, uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *q = realloc(p, (size_t)(n ? n : 1)); if (QQ_UNLIKELY(!q)) qq_trap(0x12); return (uint8_t*)q; }\n"),
         (u.need_cstr(), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_cstr.qq"))),
@@ -219,7 +222,7 @@ static uint64_t qq_fs_at(uint64_t f,uint64_t op,uint64_t pp,uint64_t n,uint64_t 
         (u.has(GetPid), "static uint64_t qq_getpid(void) { return (uint64_t)(int64_t)getpid(); }\n"),
     ]);
     if u.need_args() { layout.emit_args(s); }
-    emit_table(s, &[
+    emit_table!(s, [
         (u.has(ArgPtr), "static inline uint64_t qq_arg_ptr(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)(uintptr_t)qq_argv[i] : 0; }\n"),
         (u.has(ArgLen), "static inline uint64_t qq_arg_len(uint64_t i) { return i < (uint64_t)qq_argc ? (uint64_t)strlen(qq_argv[i]) : 0; }\n"),
         (u.launches_child(), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_launch.qq"))),
@@ -277,7 +280,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
              #else\n\
              #define QQ_AT_FAST(p,op)\n\
              #endif\n");
-        emit_table(s, &[
+        emit_table!(s, [
             (update || u.has(AtomicLoad), "static inline uint64_t qq_at_take(uint64_t p){uint64_t v;qq_at_enter();memcpy(&v,(const void*)(uintptr_t)p,8);return v;}\n"),
             (update || u.has(AtomicStore), "static inline void qq_at_put(uint64_t p,uint64_t v){memcpy((void*)(uintptr_t)p,&v,8);qq_at_leave();}\n"),
             (u.has(AtomicLoad), "static inline uint64_t qq_at_ld(uint64_t p){QQ_AT_FAST(p,return __atomic_load_n((const uint64_t*)(uintptr_t)p,__ATOMIC_SEQ_CST))uint64_t v=qq_at_take(p);qq_at_leave();return v;}\n"),
@@ -296,7 +299,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         if join { s.push_str("#define QQ_THREAD_JOIN 1\n"); }
         s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_thread.qq")));
     }
-    emit_table(s, &[
+    emit_table!(s, [
         (u.has(SleepNs), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_sleep.qq"))),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),
         (mu, "#define QQ_MUTEX 1\n"),
