@@ -21,6 +21,22 @@ pkg stable_parameter(cfg const *Scfg,root uint) bool:
   if o.kind==SC_SWAP&&(place_key(cfg,o.src)==root||place_key(cfg,o.place)==root): return false
  true
 
+// A local field assignment replaces the slot and leaves its old backing intact.
+// A view into the record itself still needs the owner check.
+pkg record_update(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,dst,src uint) bool:
+ root=key_root_only(dst)
+ if (key_root_kind(root)!=SC_ROOT_LOCAL||op.subkind!=AO_SET||st.saturated||saturated_path(dst)||
+  st.is_addressed(root)||!scfg_ops.local_store(sm,cfg,&st.deps,op.dst)): return false
+ id=cfg.projections[cfg.places[op.dst].projection_s].origin_expr
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD||sm.einfo[id].rk!=RK_FIELD: return false
+ base=sm.ctx.exprs[id].a;ty=sm.einfo[id].ty
+ if (sm.tys[sm.einfo[base].ty].kind!=K_STRUCT||ty>=sm.tys.len||!(sm.tys[ty].kind in K_PTR,K_SLICE)||
+  op.origin_expr>=sm.einfo.len||sm.einfo[op.origin_expr].ty!=ty): return false
+ for d in st.deps:
+  if d.place!=src||!dep_physical(d): continue
+  if key_root_only(d.target)==root||saturated_path(d.target): return false
+ true
+
 // A slice assignment can change the bounds without changing the backing.
 // Keep only the saved descriptor live. Slot addresses and other loans still expire.
 pkg slice_window(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,dst,src uint) uint:

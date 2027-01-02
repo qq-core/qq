@@ -118,7 +118,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    dst_own=(p_dst.projection_n>0&&cfg.projections[p_dst.projection_s].kind==SC_PROJ_FIELD&&
     (op.flags==SC_VIEW_STORE||_is_view_expr(sm,op.origin_expr)))
    window=if dst_own: slice_window(sm,cfg,st,op,dk,sk) else: NO
-   check_self_borrow(sm,cfg,st,dk,sk,dst_own&&window==NO,op.span,emit,out)
+   if emit&&dst_own&&window==NO&&!record_update(sm,cfg,st,op,dk,sk):
+    check_self_borrow(sm,cfg,st,dk,sk,true,op.span,true,out)
    if (dk==NO||(op.target2!=0&&st.trust_depth==0&&p_dst.projection_n==0&&
     op.origin_expr<sm.einfo.len&&sm.is_ptr(sm.einfo[op.origin_expr].ty))): return
    if key_root_kind(drk)!=SC_ROOT_TEMP||p_dst.projection_n>0:

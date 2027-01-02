@@ -64,6 +64,25 @@ f() *[]uint:
  o.v=next
  p.len
 """, [], 1),
+    ("direct-self-pointer", """struct Page: x *Page
+read(first *Page) bool:
+ p:=Page{x=first}
+ p.x=&p
+ p.x.x==first
+""", [("E130", (6, 2), (6, 2), (6, 6))], 1),
+    ("direct-pointer-slot", """struct Box: x *uint
+read(a [2]uint) uint:
+ p:=Box{x=&a[0]}
+ p.x=&a[1]
+ *p.x
+""", [], 1),
+    ("direct-slice-slot", """struct Box: x []uint
+read(a [3]uint) uint:
+ p:=Box{x=a[:]}
+ p.x=a[1:]
+ p.x=p.x[1:]
+ p.x[0]
+""", [], 1),
     ("backing-view-after-slot-rebind", """read(o *Outer,next *Vec<uint>) uint uses alloc mem:
  p=o.v
  o.v=next
