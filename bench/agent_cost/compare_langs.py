@@ -124,10 +124,21 @@ def timed_runs(commands, order, warmup):
     return samples, outputs
 
 
+def root_env(child):
+    # Keep relative PATH entries pointing at the same tools when the command runs from ROOT.
+    if "PATH" in child:
+        cwd = os.getcwd()
+        paths = [os.path.join(cwd, part) for part in os.get_exec_path(child)]
+        if any(os.pathsep in path for path in paths):
+            raise ValueError("cannot preserve relative PATH entries from this working directory")
+        child["PATH"] = os.pathsep.join(paths)
+    return child
+
+
 def timed_builds(builds, order, env):
     samples = {key: [] for key in builds}
     earlier = []
-    environments = {"qq": env, "go": go_build_env()}
+    environments = {"qq": env, "go": root_env(go_build_env())}
     reference_env = compiler_env()
     for number, keys in enumerate(order, 1):
         for key in keys:
@@ -152,7 +163,7 @@ def timed_builds(builds, order, env):
 
 
 def tool_version(cmd, lines=1, **options):
-    if not shutil.which(cmd[0]) and not Path(cmd[0]).is_file():
+    if not shutil.which(cmd[0]):
         return None
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **options)
     txt = (r.stdout or r.stderr).strip().splitlines()
@@ -204,7 +215,7 @@ def stripped_size(strip_tool, exe, args, stdout):
 
 def source_revision():
     try:
-        rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True)
+        rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return None
     return rev.stdout.strip()
@@ -268,7 +279,7 @@ def default_rounds(count):
 
 
 def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
-    env = compiler_env(dict(os.environ, QQ_STD=str(ROOT / "std")))
+    env = root_env(compiler_env(dict(os.environ, QQ_STD=str(ROOT / "std"))))
     tasks = sorted(p.name for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "prog.qq").is_file())
     if set(tasks) != CASES.keys():
         raise ValueError(f"task directories and expected results differ for {sorted(set(tasks) ^ CASES.keys())}")
@@ -399,7 +410,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
         "reference_builds": {key: list(prefix) for key, _, prefix in refs},
         "clang": tool_version(["clang", "--version"], env=compiler_env()),
         "rustc": tool_version(["rustc", "--version"]),
-        "go": tool_version(["go", "version"], cwd=ROOT, env=go_build_env()),
+        "go": tool_version(["go", "version"], cwd=ROOT, env=root_env(go_build_env())),
         "python3": tool_version([*python, "--version"]),
         "tokenizer": "js-tiktoken (o200k_base, cl100k_base)" if toks else "unavailable",
         "compile_runs": compile_runs,

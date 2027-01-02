@@ -145,18 +145,24 @@ class ReportTests(unittest.TestCase):
     def test_go_build_and_runtime_defaults(self):
         parent = dict(GOTOOLCHAIN="local", GOCACHE="cache", GOFLAGS="-ldflags=-s", GOWORK="work",
                       GOARCH="386", GODEBUG="inittrace=1", GOGC="off", GOMAXPROCS="1", GOMEMLIMIT="32MiB")
+        root = Path.cwd().anchor
+        caller = os.path.join(root, "caller")
+        parent["PATH"] = os.pathsep.join(["tools", root, ""])
         launches = []
-        with patch.dict(os.environ, parent, clear=True):
+        with patch.dict(os.environ, parent, clear=True), patch("os.getcwd", return_value=caller):
             result, _ = self.run_with_tools(["go"], compile_runs=2, warmup=1, launches=launches)
             self.assertEqual(dict(os.environ), parent)
         unset = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
         pins = dict(GOFLAGS="", GOENV="off", GOWORK="off", GOOS="", GOARCH="",
                     GOAMD64="", GOARM64="", GOEXPERIMENT="")
         runtime = {k: v for k, v in parent.items() if k not in unset}
+        search = os.pathsep.join([os.path.join(caller, "tools"), root, caller + os.sep])
         for cmd, kwargs in launches:
             if cmd[0] == "go":
-                self.assertEqual(kwargs.get("env"), dict(runtime, **pins))
+                self.assertEqual(kwargs.get("env"), dict(runtime, PATH=search, **pins))
                 self.assertEqual(kwargs.get("cwd"), compare.ROOT)
+            elif cmd[0] == "qq":
+                self.assertEqual(kwargs["env"]["PATH"], search)
             elif not kwargs.get("text") and "-o" not in cmd:
                 self.assertEqual(kwargs.get("env"), runtime)
         self.assertEqual(result["meta"]["go_runtime_unset"], unset)
@@ -250,6 +256,22 @@ class ReportTests(unittest.TestCase):
         for raw in ('{"ok":true}', '{"root_extern":1,' + json.dumps(safe)[1:]):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 check(safety=raw)
+
+    def test_relative_path_cannot_add_search_directories(self):
+        with patch("os.getcwd", return_value="caller" + os.pathsep + "extra"):
+            with self.assertRaisesRegex(ValueError, "relative PATH"):
+                compare.root_env({"PATH": "tools"})
+
+    def test_tool_version_ignores_local_files_outside_path(self):
+        cwd = Path.cwd()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH="bin"):
+            try:
+                os.chdir(tmp)
+                Path("bin").mkdir()
+                Path("rustc").touch()
+                self.assertIsNone(compare.tool_version(["rustc", "--version"]))
+            finally:
+                os.chdir(cwd)
 
     def test_default_release_build(self):
         builds = []
