@@ -2,7 +2,7 @@
 import ast.*;import tys.*
 import scfg_sum_path: SumWalk,SumMask,mark_effect
 import scfg_slots: SLOT_INVOKE,SLOT_GLOBAL
-import scfg_sum_util: ScfgFnSum
+import scfg_sum_util: ScfgFnSum,push_signature
 
 struct Watch: lid,sole_read,local_expr uint,scalar_fields,exclusive,cleanup,managed bool,depth byte
 
@@ -304,9 +304,7 @@ pkg global_vector_move(sm *Sema,fid,pi,ty uint) bool:
   if ce.kind!=EK_FIELD||ei.rk!=RK_METHOD||ei.r1>=sm.fns.len||ce.a>=sm.einfo.len: continue
   if sm.ctx.exprs[ce.a].kind!=EK_IDENT||sm.einfo[ce.a].rk!=RK_GLOBAL: continue
   bt=sm.einfo[ce.a].ty
-  if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.vec_buf_elem(bt)!=ty: continue
-  sid=sm.tys[bt].a;push=sm.fns[ei.r1]
-  if push.name!="push"||push.recv!=sid||push.module!=sm.structs[sid].module||push.par_n!=1||sm.fparams[push.par_s].ty!=ty: continue
+  if !push_signature(sm,&sm.fns[ei.r1],bt,ty)||sm.vec_buf_elem(bt)!=ty: continue
   watch=Watch{lid=pi sole_read=st.a local_expr=NO scalar_fields=true}
   return !_block(sm,f.body_s,f.body_n,&watch)
  false

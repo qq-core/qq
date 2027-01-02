@@ -138,6 +138,10 @@ pkg record_field_writes(w *SumWalk,m SumMask,expr uint,store bool,call,slot uint
 
 SC_VEC_FROM=1;SC_VEC_FILLED=2;SC_VEC_SLICE=3;SC_VEC_ITEM=4;SC_VEC_CLEAR=5;SC_VEC_EXTEND=6;SC_VEC_FRESH=7;SC_VEC_PUSH=8
 
+pkg push_signature(sm const *Sema,f const *FnInfo,ty,arg uint) bool:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||f.recv>=sm.structs.len||sm.tys[ty].a!=f.recv: return false
+ f.module==sm.structs[f.recv].module&&f.name=="push"&&f.par_n==1&&f.par_s<sm.fparams.len&&sm.fparams[f.par_s].ty==arg
+
 pkg vec_op(sm *Sema, fid uint) uint:
  if fid>=sm.fns.len || safety_util.std_short_name(sm.ctx, sm.fns[fid].module)!="vec": return 0
  f=sm.fns[fid]; name=f.name

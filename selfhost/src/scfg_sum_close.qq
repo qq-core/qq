@@ -327,23 +327,20 @@ _exposes_receiver(sm const *Sema, target uint, arg ScfgInvokeArg) bool:
  cb=&sm.tys[ty]
  arg.callback_arg!=0 && arg.callback_arg<=cb.b && is_view_ty(sm,sm.tids[cb.a+arg.callback_arg-1])
 
-// A scalar Vec push can replace all three descriptor fields and their backing.
-// The pointer to the descriptor itself still identifies the same object.
+// Replacing the backing and scalar fields preserves the descriptor address.
 _receiver_writes(w *SumWalk,eid,fid,fields uint) uint:
  sm=w.sm
  if fid>=sm.fns.len||!is_param0_ident(w,eid): return 0
  ty=sm.einfo[eid].ty
- if !sm.is_ptr(ty): return 0
- inner=sm.tys[ty].a
- if inner>=sm.tys.len||sm.tys[inner].kind!=K_STRUCT: return 0
- sid=sm.tys[inner].a
- method=&sm.fns[fid]
- if sid>=sm.structs.len||method.recv!=sid: return 0
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].a>=sm.tys.len: return 0
+ sid=sm.struct_of(ty)
+ if sid>=sm.structs.len||sm.fns[fid].recv!=sid: return 0
  record=sm.structs[sid]
- if method.name=="push"&&method.module==record.module&&record.f_n==3&&method.par_n==1:
-  arg=sm.fparams[method.par_s].ty
-  elem=inline_vector_element(sm,inner)
-  if is_scalar_ty(sm,elem)&&arg==elem: return 7
+ elem=inline_vector_element(sm,sm.tys[ty].a)
+ if is_scalar_ty(sm,elem)&&push_signature(sm,&sm.fns[fid],sm.tys[ty].a,elem):
+  if record.f_n>31: return 0
+  for i in 1..record.f_n: if !is_scalar_ty(sm,sm.sfields[record.f_s+i].ty): return 0
+  return (1<<record.f_n)-1
  if fields==0||fields>>31!=0: return 0
  bits=fields
  while bits!=0:
