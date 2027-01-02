@@ -65,7 +65,19 @@ def image_bytes(trace):
     return total
 
 
-def exercise_admission(qq, root, entry, settings, cold):
+def exercise_bootstrap(qqc, root, entry, settings, tracer, trace, available):
+    command = [qqc, "check", entry.name]
+    if tracer:
+        command = [tracer, "-qq", "-e", "trace=stat,statx,newfstatat", "-o", trace, *command]
+    result = subprocess.run(command, cwd=root, env=settings, capture_output=True, timeout=30)
+    require((result.returncode, result.stdout, result.stderr) == (0, b"", b""), result)
+    if tracer:
+        # The bootstrap check uses file metadata to identify the compiler.
+        probed = '"/proc/self/exe"' in trace.read_text()
+        require(probed == available, f"unexpected bootstrap image lookup with {settings['QQ_CACHE_DIR']}")
+
+
+def exercise_admission(qq, root, entry, settings, cold, qqc):
     public = root / "public"
     public.mkdir()
     public.chmod(0o755)
@@ -102,14 +114,16 @@ def exercise_admission(qq, root, entry, settings, cold):
                 total = image_bytes(trace)
                 expected = qq.stat().st_size if cache == valid else 0
                 require(total == expected, f"{args[0]} read {total} compiler bytes with {cache}")
-    require(any(valid.rglob("*.ok")) and any(valid.rglob("*.graph")), "private cache missing")
+        if cache is not None and qqc:
+            exercise_bootstrap(qqc, root, entry, options, tracer, trace, cache == valid)
+    require(any((valid / "v2/qq").glob("*.ok")) and any(valid.rglob("*.graph")), "private cache missing")
     require(public.stat().st_mode & 0o777 == 0o755 and not any(public.iterdir()), "public cache modified")
     require((nested / "v2").is_symlink() and not any(target.iterdir()), "linked cache modified")
     for path in (fallback, root / "relative", root / "missing", root / ".cache"):
         require(not path.exists(), f"unexpected cache path created at {path}")
 
 
-def exercise(qq, root):
+def exercise(qq, root, qqc):
     entry = root / "main.qq"
     core = root / "core.qq"
     out = root / "app"
@@ -141,7 +155,7 @@ def exercise(qq, root):
         return rows
 
     cold = build(1, QQ_CACHE_DIR=str(explicit), XDG_CACHE_HOME=str(xdg))
-    exercise_admission(qq, root, entry, settings, cold)
+    exercise_admission(qq, root, entry, settings, cold, qqc)
     expected = records(explicit, pin=True)
     require(len(expected) == 3 and sum(path.suffix == ".graph" for path in expected) == 1 and not xdg.exists(),
             "expected QQ_CACHE_DIR to hold the checked graph and both module records")
@@ -180,9 +194,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_build_xdg_") as directory:
         root = Path(directory).resolve()
         exercise_check(args.qq.resolve(), root / "check")
-        if args.qqc:
-            exercise_check(args.qqc.resolve(), root / "bootstrap-check")
-        exercise(args.qq.resolve(), root)
+        qqc = args.qqc.resolve() if args.qqc else None
+        if qqc:
+            exercise_check(qqc, root / "bootstrap-check")
+        exercise(args.qq.resolve(), root, qqc)
     print("PASS XDG cache selection for checks and direct builds")
 
 

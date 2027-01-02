@@ -5,7 +5,7 @@ def suites(c):
         ("test_mod_cache_reexports", c.sh),
         ("test_mod_cache_audit", c.sh),
         ("test_mod_cache_build", c.sh),
-        ("test_mod_cache_build_xdg", c.sh),
+        ("test_mod_cache_build_xdg", c.both),
         ("test_mod_cache_reach", c.sh),
         ("test_mod_cache_build_elf", c.sh),
         ("test_mod_cache_c11_check", c.sh),

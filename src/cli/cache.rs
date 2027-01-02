@@ -31,12 +31,6 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(h: Hasher) -> Option<Self> {
-        let key = h.finish_hex();
-        let name = format!("{}.ok", &key[..3]);
-        Some(Entry { dir: root()?, name, key })
-    }
-
     pub(super) fn clean(&self) -> bool {
         self.read(64).is_some_and(|data| data == self.key.as_bytes())
     }
@@ -84,6 +78,7 @@ fn image(h: &mut Hasher) -> Option<()> {
 // checker will see, including ordered modules and import targets, without reopening sources.
 pub(super) fn check_key(input: &Inputs, roots: &[PathBuf], opts: CheckOpts) -> Option<Entry> {
     if !input.diags.items.is_empty() { return None; }
+    let dir = root()?;
     let mut h = Hasher::new();
     h.update_lp(b"qqc-check-v5");
     image(&mut h)?;
@@ -112,5 +107,7 @@ pub(super) fn check_key(input: &Inputs, roots: &[PathBuf], opts: CheckOpts) -> O
         h.update_u64(alias.target as u64);
         h.update_lp(alias.name.as_bytes());
     }
-    Entry::new(h)
+    let key = h.finish_hex();
+    let name = format!("{}.ok", &key[..3]);
+    Some(Entry { dir, name, key })
 }
