@@ -14,6 +14,37 @@ pkg grow_storage(vm *Vm, end uint, literals bool = false) uses alloc mem:
  vm.hp = end
  vm.init_bm.grow_zeros(((end - MEM_BASE) + 7) >> 3)
 
+// A literal index avoids borrowing the AST across writes to the VM.
+_ro_text<T>(ctx const *Ctx,src T) str:
+ if T.type_id==uint.type_id: ctx.strs[src]
+ else: src
+
+pkg intern_string<T>(vm *Vm,src T) uint uses alloc mem:
+ s=_ro_text(vm.sm.ctx,src)
+ n=s.len
+ if n==0:
+  if vm.borrows!=0: vm.last_prov=0
+  return 0
+ p=0
+ if off=vm.ro_map.get(s): p=off
+ else:
+  if n>=MEM_SIZE {trap(vm,TRAP_OOM);return 0}
+  if n+1>vm.ro_end-vm.ro_hp {trap(vm,TRAP_LIMIT);return 0}
+  p=vm.ro_hp
+  vm.ro_hp+=n+1
+  if vm.flow!=FL_NONE: return 0
+  dp=mem_r(vm,p,n+1)
+  if vm.flow!=FL_NONE: return 0
+  text=_ro_text(vm.sm.ctx,src)
+  memcpy(dp,text.ptr,n)
+  dp[n]=0
+  mark_init(vm,p,n+1,true)
+  vm.ro_map.set(_ro_text(vm.sm.ctx,src),p)
+ if vm.borrows!=0:
+  pv=interp_borrows.ro_intern(vm,p,n+1)
+  vm.last_prov=pv
+ p
+
 _find_chunk_le(vm *Vm, addr uint) uint:
  n = vm.chunks.len
  if n == 0 || addr < vm.chunks[0].off: return NO

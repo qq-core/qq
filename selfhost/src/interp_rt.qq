@@ -1,7 +1,6 @@
 /// Pure-`.qq` reference interpreter runtime: flat sandboxed memory, allocator, fds, and builtins.
 
 import ast.*; import tys.*; import interp_float
-import interp_ro
 MEM_BASE = 0x10000000; MEM_SIZE = 16777216; STACK_LIM = 0x10001000; STACK_TOP = 0x10200000
 GLOB_BASE = 0x10200000; MEM_END = 0x11000000; STEP_LIMIT = 200000000; MAX_DEPTH = 2048
 MAX_OUT = 4194304; MAX_SLEEP_NS = 10000000000; RO_PAD = 524288; BT_MAX = 64
@@ -200,8 +199,8 @@ vm_bump(vm *Vm, sz, al uint) uint uses alloc mem:
  interp_mem.grow_storage(vm, base + sz)
  base
 
-intern_ro(vm *Vm,s str) uint uses alloc mem: interp_ro.intern(vm,s)
-pkg intern_ro_literal(vm *Vm,text uint) uint uses alloc mem: interp_ro.intern(vm,text)
+intern_ro(vm *Vm,s str) uint uses alloc mem: interp_mem.intern_string(vm,s)
+pkg intern_ro_literal(vm *Vm,text uint) uint uses alloc mem: interp_mem.intern_string(vm,text)
 
 // Only indirect calls and worker entry points need the set of address-taken functions.
 pkg Vm.index_fn_values() uses alloc:
