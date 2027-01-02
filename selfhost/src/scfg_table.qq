@@ -44,13 +44,19 @@ pkg byte_backing(ty uint) bool: ty in T_U8,T_U32
 
 // A string may borrow another field's byte storage. Other descriptors
 // may refer to arbitrary storage, including a sibling field.
-struct StorageScan:
- types uint[128]
- len uint
+struct StorageScan: types uint[128],len uint
 
-_storage_type(sm *Sema,ty uint) uint:
+_storage_type(sm *Sema,ty uint,fields uint=NO) uint:
  scan=StorageScan{}
- _storage(sm,ty,&scan)
+ if fields==NO||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return _storage(sm,ty,&scan)
+ si=sm.structs[sm.tys[ty].a]
+ bits=0
+ while fields!=0:
+  i=ctz(fields)
+  if i>=si.f_n: return EXTERNAL
+  bits|=_storage(sm,sm.sfields[si.f_s+i].ty,&scan)
+  fields&=fields-1
+ bits
 
 // Inspect members directly, even when the record itself is a container.
 // A view or borrowed text can refer into a sibling's storage.
@@ -84,12 +90,12 @@ _storage(sm *Sema,ty uint,scan *StorageScan) uint:
  if t.kind==K_STRUCT&&t.a<sm.structs.len:
   if scfg_map_keys.string_table(sm,t.a): return OWNED|STRINGS
   si=sm.structs[t.a]
-  if safety_util.is_map_mod(sm.ctx,si.module):
-   if si.name=="U64Map": return OWNED
-   if si.is_mono&&si.orig_name=="Map"&&si.orig_n==2:
-    k=sm.tids[si.orig_s];v=sm.tids[si.orig_s+1]
-    if is_scalar_ty(sm,k)&&is_scalar_ty(sm,v):
-     return if byte_backing(k)||byte_backing(v): OWNED|BYTE_DATA else: OWNED
+  plain=si.name=="U64Map"
+  if (plain||si.is_mono&&si.orig_n==2&&si.orig_name=="Map")&&safety_util.is_map_mod(sm.ctx,si.module):
+   if plain: return OWNED
+   k=sm.tids[si.orig_s];v=sm.tids[si.orig_s+1]
+   if is_scalar_ty(sm,k)&&is_scalar_ty(sm,v):
+    return if byte_backing(k)||byte_backing(v): OWNED|BYTE_DATA else: OWNED
   for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,scan)
   return bits
  if t.kind==K_ENUM&&t.a<sm.enums.len:
@@ -191,17 +197,7 @@ _address(sm *Sema,expr,fields uint) Address:
    if id!=leaf: return Address{EXTERNAL,NO}
    return Address{_storage_type(sm,sm.einfo[leaf].ty),leaf}
   id=base
- ty=sm.einfo[leaf].ty
- if fields!=NO&&ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT:
-  record=sm.structs[sm.tys[ty].a];bits=0
-  scan=StorageScan{}
-  while fields!=0:
-   i=ctz(fields)
-   if i>=record.f_n: return Address{EXTERNAL,NO}
-   bits|=_storage(sm,sm.sfields[record.f_s+i].ty,&scan)
-   fields&=fields-1
-  return Address{bits,NO}
- Address{_storage_type(sm,ty),NO}
+ Address{_storage_type(sm,sm.einfo[leaf].ty,fields),NO}
 
 // Only explicit projections supply a field path here.
 _projected(sm *Sema,id uint) bool:
