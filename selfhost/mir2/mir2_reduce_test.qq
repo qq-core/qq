@@ -314,6 +314,7 @@ test "an assignment from a fixed column needs only the entry guard":
  use g=mir2_flow.analyze(&m)
  use out=Mir{}
  assert(mir2_reduce.shorten(&m,&g,&out))
+ assert(out.blocks.len==m.blocks.len&&out.blocks.cap==out.blocks.len)
  assert(verify.check(&out)==none&&out.blocks[2].term.kind==JUMP)
  assert(run(&out,[0,23,7,55,0]).value==181)
  assert(run(&out,[~0,23,7,55,0]).value==69)

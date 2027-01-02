@@ -9,6 +9,7 @@ import mir2_thread: Layout
 import mir2_triangle
 import mir2_rewrite: Writer,writer
 import std/vec
+import std/mem
 
 pkg enum Phase: initial,pruned,pending,shifted
 
@@ -335,7 +336,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer,skip_empty bool) Term us
  body=&m.blocks[latch_id]
  edge=head.term.no
  // Reuse the original mask expressions. Pruning removes unused updates.
- if once: _copy(m,out,w,*body)
+ if once: _copy(m,out,w,body)
  ty=m.code[count].ty
  // On a strict comparison the last step reaches the endpoint exactly.
  // For != the modular difference also covers a wrapped trip.
@@ -399,7 +400,7 @@ Loop.exit(m const *Mir,g const *Flow,out *Mir,w *Writer,skip_empty bool) Term us
   return Term{kind=RET value=w.args[0] loc=last.term.loc}
  Term{kind=JUMP yes=out.edge(edge.target,w.args[..]) loc=body.term.loc}
 
-_copy(m const *Mir,out *Mir,w *Writer,b Block) uses alloc:
+_copy(m const *Mir,out *Mir,w *Writer,b const *Block) uses alloc:
  for id in b.first+b.params..b.end:
   value=w.emit(m,out,m.code[id])
   w.ids[id]=value
@@ -456,32 +457,35 @@ pkg Reductions.emit(m const *Mir,g const *Flow,out *Mir,partial bool=false) bool
    b=&m.blocks[loop.latch_id]
    kept-=b.end-b.first-b.params
  if plans.len==0: return false
- out.blocks.reserve(m.blocks.len)
+ use storage=vec.with_cap<Block>(m.blocks.len)
+ mem.swap(&out.blocks,&storage)
  out.code.reserve(kept)
  use w=writer(m,out)
  for k in 0..m.blocks.len:
   i=if layout.order.len!=0: layout.order[k] else: k
-  b=m.blocks[i]
-  block=out.start([])
-  for id in b.first..b.first+b.params: w.ids[id]=out.add(m.code[id])
-  out.blocks[block].params=b.params
-  if plans[i]!=~0&&loops[plans[i]].latch_id==i:
-   term=loops[plans[i]].exit(m,g,out,&w,skip_empty)
-   out.finish(block,layout.map(i,term))
+  b=&m.blocks[i]
+  first=out.code.len
+  out.code.extend_slice(m.code[b.first..b.first+b.params])
+  for j in 0..b.params: w.ids[b.first+j]=first+j
+  out.blocks.push(Block{=first end=out.code.len params=b.params})
+  plan=plans[i]
+  if plan!=~0&&loops[plan].latch_id==i:
+   term=loops[plan].exit(m,g,out,&w,skip_empty)
+   out.finish(k,layout.map(i,term))
    continue
   _copy(m,out,&w,b)
   t=b.term
-  if plans[i]!=~0&&loops[plans[i]].lift==0:
+  if plan!=~0&&loops[plan].lift==0:
    t=Term{kind=JUMP yes=t.yes loc=t.loc}
-  elif plans[i]!=~0:
+  elif plan!=~0:
    // Translate the original entry test through the outside jump.
    // All of its inputs are still in the predecessor's numbering.
-   head=m.blocks[loops[plans[i]].header]
+   head=&m.blocks[loops[plan].header]
    for j in 0..head.params: w.ids[head.first+j]=w.ids[m.args[t.yes.first+j]]
    _copy(m,out,&w,head)
    t=head.term
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
   if t.kind in JUMP,BRANCH: t.yes=w.transfer(m,out,t.yes,t.yes.target)
   if t.kind==BRANCH: t.no=w.transfer(m,out,t.no,t.no.target)
-  out.finish(block,layout.map(i,t))
+  out.finish(k,layout.map(i,t))
  true
