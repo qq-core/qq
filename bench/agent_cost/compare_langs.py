@@ -16,14 +16,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ == "bench.agent_cost":
     from ..measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
-                           go_build_env, go_runtime_env, round_orders)
+                           cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders)
     from ..verify_receipts import unique_fields
     from .compare_report import render_markdown
 else:
     if not __package__:
         sys.path.insert(0, str(ROOT / "bench"))
     from measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
-                         go_build_env, go_runtime_env, round_orders)
+                         cpu_affinity, cpu_model, go_build_env, go_runtime_env, round_orders)
     from verify_receipts import unique_fields
     from agent_cost.compare_report import render_markdown
 
@@ -242,18 +242,6 @@ def qq_sources(qq_bin, path, source, env):
     return {"qq_code": code, "qq_tests": tests, "qq_pretty": formatted}
 
 
-def cpu_model():
-    try:
-        with Path("/proc/cpuinfo").open(encoding="utf-8") as info:
-            for line in info:
-                key, _, value = line.partition(":")
-                if key.strip() == "model name":
-                    return value.strip()
-    except OSError:
-        pass
-    return None
-
-
 def check_qq_task(qq_bin, src_path, env):
     def report(command):
         result = subprocess.run([str(qq_bin), command, "--json", str(src_path)],
@@ -406,7 +394,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     meta = {
         "platform": f"{platform.system()} {platform.machine()}",
         "cpu_model": cpu_model(),
-        "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
+        "cpu_affinity": cpu_affinity(),
         "qq": tool_version([str(qq_bin), "--version"]),
         "suite_source_revision": source_revision(),
         "programs_sha256": programs.hexdigest(),

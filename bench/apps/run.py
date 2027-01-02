@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
-from measure import (GO_RUNTIME_UNSET, PYTHON_FLAGS, ROOT, RUN_A64, go_build_env, go_runtime_env,
-                     require_tools, round_orders, run)
+from measure import (GO_RUNTIME_UNSET, PYTHON_FLAGS, ROOT, RUN_A64, cpu_affinity, cpu_model, go_build_env,
+                     go_runtime_env, require_tools, round_orders, run)
 from apps import fixtures
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
@@ -180,25 +180,17 @@ def benchmark(names, runs=12, rss=False):
                 "Go": run(["go", "version"], env=go_env).stdout.split()[2],
                 "Python": platform.python_version()}
     system = "macOS" if sys.platform == "darwin" else platform.system()
-    cpu = platform.processor() or platform.machine()
-    if RUN_A64:
-        cpu = run(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip()
-    elif Path("/proc/cpuinfo").is_file():
-        for line in Path("/proc/cpuinfo").read_text().splitlines():
-            key, _, value = line.partition(":")
-            if key.strip() == "model name":
-                cpu = value.strip()
-                break
     orders = list(round_orders(LANGS, runs, warmup=1))
     report = {"platform": system + " " + platform.machine(), "versions": versions,
-              "compiler_sha256": compiler_hash, "cpu": cpu,
+              "compiler_sha256": compiler_hash,
+              "cpu": cpu_model() or platform.processor() or platform.machine(),
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
               "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES.copy(),
               "go_runtime_unset": GO_RUNTIME_UNSET, "python_flags": PYTHON_FLAGS,
               "build_argv": {}, "tasks": {}}
-    if hasattr(os, "sched_getaffinity"):
-        report["cpu_affinity"] = sorted(os.sched_getaffinity(0))
+    if (cpus := cpu_affinity()) is not None:
+        report["cpu_affinity"] = cpus
     if rss:
         require_tools("time")
         if sys.platform != "linux" or "gnu time" not in run(["time", "--version"]).stdout.lower():

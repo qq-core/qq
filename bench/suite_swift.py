@@ -4,10 +4,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .measure import bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from .measure import bench_kernel, fmt_rss, host, peak_rss, require_tools, run
     from .suite import bench_builds, check_product, product_size
 else:
-    from measure import bench_kernel, fmt_rss, peak_rss, require_tools, run
+    from measure import bench_kernel, fmt_rss, host, peak_rss, require_tools, run
     from suite import bench_builds, check_product, product_size
 
 MIX = """\
@@ -94,7 +94,7 @@ def time_build(tmp, name, source, expected):
 def main():
     require_tools("swiftc")
     ver = run(["swiftc", "--version"]).stdout.splitlines()[0]
-    print(f"# Swift Baseline ({ver})\n")
+    print(f"# Swift Baseline ({ver})\n- Host: {host()}\n")
     with tempfile.TemporaryDirectory(prefix="qq_swift_") as directory:
         tmp = Path(directory)
         hello, hm, hmn = time_build(tmp, "hello", 'print("hello")\n', "hello")

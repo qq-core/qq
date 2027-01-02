@@ -57,16 +57,48 @@ def go_build_env():
     return compiler_env(child)
 
 
+def cpu_model():
+    try:
+        if sys.platform == "darwin":
+            return subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True,
+                                           stderr=subprocess.DEVNULL).strip() or None
+        if sys.platform == "linux":
+            with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as info:
+                for line in info:
+                    key, _, value = line.partition(":")
+                    if key.strip() == "model name" and value.strip():
+                        return value.strip()
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return None
+
+
+def cpu_affinity():
+    try:
+        return sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return None
+
+
 def host():
-    cpu = platform.machine()
+    """Report the process affinity alongside the machine's logical CPU count.
+
+    >>> from unittest.mock import patch
+    >>> with patch("os.sched_getaffinity", return_value={12, 3}, create=True):
+    ...     "CPU affinity 3,12" in host()
+    True
+    """
     system = f"{platform.system()} {platform.release()}"
     if sys.platform == "darwin":
         system = f"macOS {platform.mac_ver()[0]}"
-        try:
-            cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True, stderr=subprocess.DEVNULL).strip()
-        except (OSError, subprocess.CalledProcessError):
-            pass
-    return f"{cpu} ({system}, {os.cpu_count()} logical CPUs)"
+    details = [system]
+    if model := cpu_model():
+        details.append(model)
+    if count := os.cpu_count():
+        details.append(f"{count} logical CPUs")
+    if cpus := cpu_affinity():
+        details.append("CPU affinity " + ",".join(map(str, cpus)))
+    return f"{platform.machine()} ({', '.join(details)})"
 
 
 def require_tools(*names):
