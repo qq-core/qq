@@ -260,8 +260,8 @@ def check_compiler_imports(binaries, sdk):
             "retaining", "rows", "split", "split_pairs",
         ),
         "view": (
-            "array", "bin_rows", "call_rows", "fn_result", "layout", "length", "member",
-            "sites", "specialize", "type_scope",
+            "array", "bin_rows", "fn_result", "layout", "length", "member",
+            "names", "sites", "specialize",
         ),
         "x64": (
             "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_call", "ext_norm",

@@ -89,7 +89,7 @@ _byte_element(use v *View,ty uint,indexed bool=false) bool:
  if ty>=tree.tys.len: return false
  elem=tree.tys[ty]
  if elem.kind!=TE_NAMED||!(elem.s in "byte","u8")||view_names.type_parameter(v,elem.s): return false
- !indexed||!view_type_scope.parameter_in(tree,&idx,elem.s)
+ !indexed||!view_names.parameter_in(tree,&idx,elem.s)
 
 // A generic parameter may denote a different scalar or record. Bind the
 // result while the callee still resolves in its original scope.
@@ -131,7 +131,7 @@ _byte_type(use v *View,ty uint,sliced,indexed bool) bool:
  t=tree.tys[ty]
  if t.kind==TE_NAMED:
   if t.s!="bytes"||view_names.type_parameter(v,t.s): return false
-  return !indexed||!view_type_scope.parameter_in(tree,&idx,t.s)
+  return !indexed||!view_names.parameter_in(tree,&idx,t.s)
  (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a,indexed)
 
 // Python indexes from the end when given a negative index.
@@ -141,7 +141,7 @@ _nonnegative_index(use v *View,id uint,alias bool) bool:
  if alias||e.kind!=EK_IDENT: return false
  b=v.binding(e.s) else return false
  if _integer_type(v,b.ty,true)!=_UNSIGNED_INT: return false
- !view_type_scope.parameter_in(tree,&idx,tree.tys[b.ty].s)
+ !view_names.parameter_in(tree,&idx,tree.tys[b.ty].s)
 
 // Walk projections back to their declared type before deciding how to format a slot.
 _slot_kind(use v *View,id uint,check_bool bool=false) byte:

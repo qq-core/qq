@@ -104,7 +104,7 @@ _go_arm(use v *View,id uint,name,binder str="") bool:
  b=v.binding(e.s) else return false
  if b.has_initial||b.ty>=tys.len: return false
  t=tys[b.ty]
- t.kind==TE_NAMED&&t.s==name&&!view_type_scope.parameter_at(v,t.s)
+ t.kind==TE_NAMED&&t.s==name&&!view_names.parameter_at(v,t.s)
 
 _go_record(use v *View,y,n Expr,expected uint,binder str) uint:
  with tree

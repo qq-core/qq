@@ -184,7 +184,7 @@ pkg resolve_base(use v *View,id uint,start uint=NO,count uint=0) uint:
  t=tys[ty]
  if t.kind==TE_PTR: t=tys[t.a]
  if t.kind==TE_NAMED:
-  if !view_type_scope.parameter_at(v,t.s): return _field(v,t.s,t)
+  if !view_names.parameter_at(v,t.s): return _field(v,t.s,t)
  elif t.kind==TE_GENERIC&&t.s.len==0: return _field(v,t.s2,t)
  NO-1
 
@@ -225,7 +225,7 @@ pkg write(use v *View,e Expr) uses alloc:
 
 pkg string_type(use v *View,ty uint) bool:
  with tree
- if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||view_type_scope.parameter_at(v,tys[ty].s): return false
+ if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||view_names.parameter_at(v,tys[ty].s): return false
  for d in decls: if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
  for item in imp_items: if item.name=="str": return false
  true
@@ -292,9 +292,9 @@ _type(use v *View,ty uint,sliced bool=false) uint:
  if t.kind in TE_ARRAY,TE_SLICE: return _COUNT
  if facts.offline&&lengths.len>0&&t.kind==TE_NAMED&&view_names.type_parameter(v,t.s)&&_field_call(v,t.s): return NO
  if string_type(v,ty): return _BYTES
- if t.kind==TE_NAMED&&t.s=="bytes"&&!view_type_scope.parameter_at(v,t.s): return _COUNT
+ if t.kind==TE_NAMED&&t.s=="bytes"&&!view_names.parameter_at(v,t.s): return _COUNT
  // The native lookup accepts only the canonical SDK module after excluding named and wildcard imports.
- if t.kind==TE_NAMED&&t.s=="Buf"&&!view_type_scope.parameter_at(v,t.s)&&view_vec.bare_namespace(tree,t.s):
+ if t.kind==TE_NAMED&&t.s=="Buf"&&!view_names.parameter_at(v,t.s)&&view_vec.bare_namespace(tree,t.s):
   return _sdk("str","Buf",sliced=sliced)
  if view_vec.prelude_vec_type_element(v,ty)!=NO: return VECTOR|_COUNT
  mod,owner=view_try.sdk_type(v,ty)
@@ -453,7 +453,7 @@ pkg remember(use v *View,e Expr) uses alloc:
  t=tys[id]
  if !(t.kind in TE_GENERIC,TE_NAMED,TE_QUAL): return
  name=if t.kind!=TE_GENERIC||t.s.len>0: t.s else: t.s2
- if t.kind==TE_NAMED&&pool.is_scalar_name(name)||view_type_scope.parameter_at(v,name): return
+ if t.kind==TE_NAMED&&pool.is_scalar_name(name)||view_names.parameter_at(v,name): return
  if key=site(tree,e): declared_lengths.push(Written{key id NO})
 
 _imported_field(use v *View,e Expr) bool uses alloc:

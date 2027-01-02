@@ -47,7 +47,7 @@ pkg start(use v *View,e Expr,wrapped,owns_rows bool) uint uses alloc:
  // An enclosing binary must own the full split before a child can claim rows.
  calls=owns_rows&&last>e.line&&!inline_branch
  if !_operands(tree,idx.offs.as_slice(),e.a,e.b,e.c,calls): return 0
- if !view_call_rows.continuation(v,last): return 0
+ if !view_layout.continuation(v,last): return 0
  first=e.line>seen
  parens=!wrapped&&(lang==PY||first)
  if parens: v.put("(")

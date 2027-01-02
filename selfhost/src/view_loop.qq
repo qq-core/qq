@@ -42,7 +42,7 @@ _typed(use v *View,ty uint) uint:
  name=if t.kind==TE_NAMED: t.s else: t.s2
  ns=if t.kind==TE_NAMED: "" else: t.s
  if ns.len==0:
-  if t.kind==TE_NAMED&&view_type_scope.parameter_at(v,name): return _INDEXED
+  if t.kind==TE_NAMED&&view_names.parameter_at(v,name): return _INDEXED
   for f in fndecls if f.recv==name&&f.par_n==0&&!f.fallible&&f.ret<tys.len:
    if f.name=="iter"||f.name=="next"&&tys[f.ret].kind==TE_OPT: return ITERATOR
  mod=view_names.std_module(v,ns,name)

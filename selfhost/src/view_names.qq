@@ -96,6 +96,18 @@ pkg signature_parameter(ctx const *Ctx,fn_id uint,name str) bool:
  for i..f.rtp_n: if strs[f.rtp_s+i]==name: return true
  false
 
+// An inferred type can belong to a different declaration with its own parameters.
+pkg parameter_at(use v const *View,name str) bool: parameter_in(tree,&idx,name)
+
+pkg parameter_in(ctx const *Ctx,idx const *sigs.LineIdx,name str) bool:
+ with ctx
+ pos=suggest.name_start(ctx,Expr{s=name}) else return true
+ for d in decls:
+  if pos>=d.end_at||d.line==0||d.line>idx.offs.len||pos<idx.offs[d.line-1]+d.col-1: continue
+  if d.kind in DK_STRUCT,DK_ENUM: return has_name(strs[d.a..d.a+d.b],name)
+  return d.kind==DK_FN&&signature_parameter(ctx,d.a,name)
+ false
+
 // A use parameter or with block changes the implicit fields, never the method receiver.
 pkg explicit_self(use v const *View,name str) bool:
  name=="self"&&current_fn<tree.fndecls.len&&tree.fndecls[current_fn].recv.len>0&&!v.known(name)
@@ -124,7 +136,7 @@ variant(use v *View,name str,ty uint=NO) uses alloc:
  with tree
  while ty<tys.len&&tys[ty].kind in TE_PTR,TE_OPT: ty=tys[ty].a
  if ty==NO:
-  v.put(variant_ns);v.put(".");v.put(name,true);return
+  out.push(variant_ns);out.push_byte('.');v.put(name,true);return
  if ty>=tys.len {raw=true;return}
  t=tys[ty]
  // A guard can hide the type from a wildcard import unless it has a generated alias.
@@ -153,7 +165,7 @@ declaration(use v *View,call Expr,base_type ?uint=none) uint:
   if ty<tys.len&&tys[ty].kind==TE_PTR: ty=tys[ty].a
   if ty<tys.len&&tys[ty].kind==TE_NAMED:
    recv=tys[ty].s
-   if view_type_scope.parameter_at(v,recv): return NO
+   if parameter_at(v,recv): return NO
   elif ty<tys.len&&tys[ty].kind==TE_GENERIC&&tys[ty].s.len==0: recv=tys[ty].s2
   if recv.len==0: return NO
  else: return NO
@@ -319,7 +331,7 @@ _buf_append(use v *View,callee Expr) bool:
  t=tys[b.ty]
  if t.kind==TE_PTR: t=tys[t.a]
  if t.kind==TE_NAMED&&t.s=="Buf":
-  return view_vec.bare_namespace(tree,"Buf","std/str")&&!view_type_scope.parameter_at(v,t.s)
+  return view_vec.bare_namespace(tree,"Buf","std/str")&&!parameter_at(v,t.s)
  mod,owner=view_try.sdk_type(v,b.ty)
  mod=="str"&&owner=="Buf"
 
@@ -345,7 +357,7 @@ pkg go_callback_result(use v *View,lambda,call Expr,scalar *str) ?uint:
  result=if di!=NO: go_result_type(fndecls[di].ret) else: go_call_result(v,call)
  names.truncate(mark)
  if rt=result:
-  if rt<tys.len&&tys[rt].kind==TE_NAMED&&view_type_scope.parameter_at(v,tys[rt].s):
+  if rt<tys.len&&tys[rt].kind==TE_NAMED&&parameter_at(v,tys[rt].s):
    if !type_parameter(v,tys[rt].s): result=none
  if result!=none||facts.offline||exprs[call.a].kind!=EK_FIELD: return result
  ty=v.scalar_at(call.end) else return none

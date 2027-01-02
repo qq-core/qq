@@ -34,7 +34,7 @@ _origin(use v const *View,ns,name str,as_type bool=false,slot ?*uint=none,earlie
  if !implicit&&(path.len==0||sdk&&!str.starts_with(path,"std/")): return ""
  if view_names.hides_module(v,symbol,true,ns.len==0,as_type,earlier): return ""
  if as_type:
-  if view_type_scope.parameter_at(v,symbol): return ""
+  if view_names.parameter_at(v,symbol): return ""
  elif view_names.type_parameter(v,symbol): return ""
  if out=slot: *out=index
  if implicit: ns elif sdk: path[4..] else: path

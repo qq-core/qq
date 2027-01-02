@@ -157,6 +157,7 @@ pkg push(use v *View,e Expr) bool uses alloc:
  if view_scope.implicit(v): return false
  elem=_element(v,callee.a)
  if elem==NO||lang==GO&&(!v.available("append")||view_names.type_parameter(v,"append")): return false
+ a=cargs[e.d]
  // A valid push cannot mutate the same vector through its argument.
  v.expr(callee.a)
  v.put(if lang==PY: "." else: " = ")
@@ -164,9 +165,9 @@ pkg push(use v *View,e Expr) bool uses alloc:
  if lang==GO:
   // The extra read has no separate source token.
   mark=sites.len;v.expr(callee.a);sites.truncate(mark)
- a=cargs[e.d];split=view_call_rows.start(v,e,1)
- if split: view_call_rows.argument(v,a,lang==GO)
+ split=view_layout.start_call(v,e,1)
+ if split: view_layout.argument(v,a,lang==GO)
  elif lang==GO: v.comma()
  v.expr(a.val,0,lang==GO,elem)
- view_call_rows.finish(v,e,split)
+ view_layout.finish_call(v,e,split)
  true

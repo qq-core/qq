@@ -69,7 +69,7 @@ pkg callback(name str,ty uint,c Callback,borrowed bool) Binding:
 
 // A parameter can hide a local record even inside a loop over its fields.
 _parameter(use v const *View,t uint) bool:
- t<tree.tys.len&&tree.tys[t].kind==TE_NAMED&&view_type_scope.parameter_in(tree,&idx,tree.tys[t].s)
+ t<tree.tys.len&&tree.tys[t].kind==TE_NAMED&&view_names.parameter_in(tree,&idx,tree.tys[t].s)
 
 pkg record_field(ctx const *Ctx,owner,name str) uint:
  if f=view_names.declared_field(ctx,view_names.record_decl(ctx,owner),name): f.ty else: NO

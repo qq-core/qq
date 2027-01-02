@@ -324,13 +324,12 @@ View.size(t TyExpr) uses alloc:
  elif t.s2=="len" {put("len(");put(t.s);put(")")}
  else {put(t.s);if t.s2.len>0 {put(".");put(t.s2,true)}}
 View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
- with tree
  if lang==JS&&js_closers.len>0&&wrapper.len==0:
   if view_js_cleanup.call(self,e): return
  if wrapper.len>0 {helper(wrapper);hint(view_layout.ARGS)}
+ with tree
  callee=exprs[e.a]
- method_di=NO
- free_method=false
+ method_di=NO;free_method=false
  base_ty=NO
  if lang==GO&&wrapper.len==0:
   if callee.kind==EK_FIELD: base_ty=view_names.expr_type(self,callee.a)
@@ -344,15 +343,16 @@ View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
  else: expr(e.a,11,expected=owner,called=true)
  if e.c>0&&!free_method {_type_args(e.b,e.c)}
  if wrapper.len==0&&!free_method {put("(");hint(view_layout.ARGS)}
- n=tree.explicit_args(&e);split=view_call_rows.start(self,e,n)
+ n=tree.explicit_args(&e);split=view_layout.start_call(self,e,n)
  for i..n:
+  with tree
   a=cargs[e.d+i];separator=wrapper.len>0||free_method||i>0
-  if split: view_call_rows.argument(self,a,separator)
+  if split: view_layout.argument(self,a,separator)
   elif separator: comma()
-  if a.has_name: view_call_rows.name(self,a,split)
+  if a.has_name: view_layout.argument_name(self,a,split)
   view_params.argument(self,e,i,tight)
- if method_di!=NO&&n<fndecls[method_di].par_n: view_params.go_literal_defaults(self,e,method_di,n)
- view_call_rows.finish(self,e,split)
+ if method_di!=NO&&n<tree.fndecls[method_di].par_n: view_params.go_literal_defaults(self,e,method_di,n)
+ view_layout.finish_call(self,e,split)
 View.value_arms(b IfData,stable bool=false) bool: view_lit.value_arms(self,b,stable)
 View.inline_if(b IfData,expected uint=NO) uses alloc: view_lit.inline_if(self,b,expected)
 

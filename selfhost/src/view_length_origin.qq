@@ -68,7 +68,7 @@ pkg unambiguous(use v *View,e Expr) bool:
   if !(field.kind in EK_FIELD,EK_INDEX): return true
   owner=view_names.expr_type(v,field.a)
   if owner<tys.len&&tys[owner].kind==TE_PTR: owner=tys[owner].a
-  if owner<tys.len&&tys[owner].kind==TE_NAMED&&view_type_scope.parameter_at(v,tys[owner].s): return false
+  if owner<tys.len&&tys[owner].kind==TE_NAMED&&view_names.parameter_at(v,tys[owner].s): return false
   field=exprs[field.a]
  false
 
@@ -199,7 +199,7 @@ pkg indexed_field(use v *View,e Expr,alias bool) uint:
   ty=view_vec.prelude_vec_type_element(v,container)
   if ty==NO: return NO
   if !facts.offline: sdk_lengths|=view_length.VECTOR
- if ty>=tys.len||tys[ty].kind!=TE_NAMED||view_type_scope.parameter_at(v,tys[ty].s): return NO
+ if ty>=tys.len||tys[ty].kind!=TE_NAMED||view_names.parameter_at(v,tys[ty].s): return NO
  view_member.field_type(v,ty,e.s)
 
 // Resolve each call in its own scope. A binding from the condition is visible

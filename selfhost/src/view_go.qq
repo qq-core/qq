@@ -295,7 +295,7 @@ _inline_number(use v *View,ty uint) uint:
  with tree
  if ty>=tys.len: return NO
  t=tys[ty]
- if t.kind!=TE_NAMED||!(t.s in "uint","int","byte")||view_type_scope.parameter_at(v,t.s): return NO
+ if t.kind!=TE_NAMED||!(t.s in "uint","int","byte")||view_names.parameter_at(v,t.s): return NO
  scalar_by_name(t.s)
 
 _inline_peer(use v *View,id uint) uint:

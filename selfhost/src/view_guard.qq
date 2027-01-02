@@ -212,7 +212,7 @@ _type(use v *View,ty uint) Guard:
  if t.kind in TE_PTR,TE_FNPTR: return Guard{=ty kind=_NONNIL}
  if t.kind!=TE_NAMED: return Guard{}
  k=scalar_by_name(t.s)
- if k<T_BOOL||k>T_I64||view_type_scope.parameter_at(v,t.s): return Guard{}
+ if k<T_BOOL||k>T_I64||view_names.parameter_at(v,t.s): return Guard{}
  Guard{=ty kind=if k==T_BOOL: _BOOL else: _NONZERO}
 
 // A checked preview resolves the project's imports. Only offline previews need this table.
@@ -358,7 +358,7 @@ _plain_payload(ctx const *Ctx,rows const *sigs.LineIdx,id uint,budget *uint) boo
  if t.kind==TE_TUPLE:
   for i..t.b: if !_plain_payload(ctx,rows,ids[t.a+i],budget): return false
   return true
- if t.kind!=TE_NAMED||view_type_scope.parameter_in(ctx,rows,t.s): return false
+ if t.kind!=TE_NAMED||view_names.parameter_in(ctx,rows,t.s): return false
  if pool.is_scalar_name(t.s): return true
  for f in fndecls: if f.recv==t.s&&f.name=="close": return false
  for d in decls:
@@ -481,7 +481,7 @@ _same_guard_type(use v *View,a,b uint) bool:
  if a==b: return true
  x=tys[a];y=tys[b]
  if x.kind!=TE_NAMED||y.kind!=TE_NAMED||x.s!=y.s: return false
- !view_type_scope.parameter_at(v,x.s)&&!view_type_scope.parameter_at(v,y.s)
+ !view_names.parameter_at(v,x.s)&&!view_names.parameter_at(v,y.s)
 
 // A write in a nested branch must also agree with the type on paths that skip it.
 pkg reassign_local(use v *View,slot,id uint):

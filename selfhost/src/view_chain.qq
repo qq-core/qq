@@ -97,22 +97,21 @@ render(use v *View,e Expr) uses alloc:
 
 // Keep later candidates lazy if evaluating them can call a function or trap.
 pkg membership(use v *View,id,outer uint,negative bool=false) uses alloc:
- with tree
- e=exprs[id];lazy=false
+ e=tree.exprs[id];lazy=false
  for i..e.c:
-  item=ids[e.b+i]
+  item=tree.ids[e.b+i]
   if !go_simple(tree,item) {raw=true;return}
-  if !simple(v,item)||exprs[item].kind==EK_INDEX: lazy=true
+  if !simple(v,item)||tree.exprs[item].kind==EK_INDEX: lazy=true
  if lang==PY&&outer>=3: v.put("(")
  if lang==PY&&!lazy {v.expr(e.a,4);v.put(if negative: " not in (" else: " in (")}
  else:
   if negative: v.put("not ")
   v.helper(if lazy: v.style("one_of_lazy","oneOfLazy","oneOfLazy") else: "oneOf");v.hint(view_layout.ARGS);v.expr(e.a)
- split=e.c>0&&view_call_rows.continuation(v,exprs[ids[e.b+e.c-1]].line)
+ split=e.c>0&&view_layout.continuation(v,tree.exprs[tree.ids[e.b+e.c-1]].line)
  for i..e.c:
-  item=ids[e.b+i];row=exprs[item].line
+  item=tree.ids[e.b+i];row=tree.exprs[item].line
   comma=i>0||lang!=PY||lazy
-  if split&&row>seen: view_call_rows.separate(v,row,comma)
+  if split&&row>seen: view_layout.separate(v,row,comma)
   elif comma: v.comma()
   if lazy: v.put(v.style("lambda: ","() => ","func() auto { return "))
   v.expr(item)

@@ -40,7 +40,7 @@ _scalar(use v *View,id,budget uint) uint:
   b=v.binding(e.s) else return 0
   if b.has_initial||b.ty>=tys.len: return 0
   t=tys[b.ty]
-  if t.kind!=TE_NAMED||!(t.s in "uint","bool")||view_type_scope.parameter_at(v,t.s): return 0
+  if t.kind!=TE_NAMED||!(t.s in "uint","bool")||view_names.parameter_at(v,t.s): return 0
   return if t.s=="uint": _UINT else: _BOOL
  if e.kind!=EK_BINARY||!(e.a in BO_ADD,BO_SUB): return 0
  left=_scalar(v,e.b,budget-1);right=_scalar(v,e.c,budget-1)

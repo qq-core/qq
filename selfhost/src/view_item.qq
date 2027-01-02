@@ -111,7 +111,7 @@ _item(use v *View,source,source_ty,site uint) (uint,byte):
  if shape>>2!=0:
   ty=(shape>>2)-1
   t=tree.tys[ty]
-  if t.kind==TE_NAMED&&view_type_scope.parameter_at(v,t.s): return (NO,0)
+  if t.kind==TE_NAMED&&view_names.parameter_at(v,t.s): return (NO,0)
   return (ty,kind)
  // The checked item matches the single argument of the written cursor.
  if source_ty<tree.tys.len&&tree.tys[source_ty].kind==TE_PTR: source_ty=tree.tys[source_ty].a

@@ -210,7 +210,7 @@ _let_payload(use v *View,id uint,name str,sdk byte) ?uint:
    if !(t.kind in TE_QUAL,TE_NAMED): return none
    if !view_guard.plain_payload(v,payload): return view_guard.checked_option(v,name)
   ty=payload
- if ty==NO||view_type_scope.parameter_at(v,tys[ty].s)||view_names.type_parameter(v,tys[ty].s): return none
+ if ty==NO||view_names.parameter_at(v,tys[ty].s)||view_names.type_parameter(v,tys[ty].s): return none
  ty
 
 // Evaluate the optional before the new name enters scope.
