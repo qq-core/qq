@@ -19,13 +19,14 @@ impl Cleanup {
             if let Some(r) = f.recv { table.methods.insert((false, r.0), f.id); }
             if let Some(r) = f.recv_enum { table.methods.insert((true, r.0), f.id); }
         }
-        if c.drops.implicit.owners.is_empty() { return table; }
+        let plans = &c.drops.implicit;
+        if plans.owners.is_empty() && plans.discard_calls.is_empty() { return table; }
         table.active.resize(c.fns.len(), false);
-        for owner in &c.drops.implicit.owners {
-            let Some(method) = owner.method else { continue };
-            table.active[owner.caller.0 as usize] = true;
+        let owners = plans.owners.iter().filter_map(|o| Some((o.caller, o.method?)));
+        for (caller, method) in owners.chain(plans.discard_calls.iter().copied()) {
+            table.active[caller.0 as usize] = true;
             if c.globals.is_empty() { continue; }
-            let row = table.calls.entry(owner.caller.0).or_default();
+            let row = table.calls.entry(caller.0).or_default();
             if !row.contains(&method) { row.push(method); }
         }
         table
@@ -406,6 +407,10 @@ pub(super) fn partial(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: Sc
 }
 
 pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, facts: &Facts, op: ScfgOp, mut out: Option<&mut Vec<Diag>>) {
+    if op.kind == SC_DROP && op.subkind == SC_DROP_ERROR {
+        writes(st, sum.fns[op.aux as usize].glob_mut);
+        return;
+    }
     if st.trust == 0 && let Some(out) = out.as_deref_mut() { partial(c, cfg, st, facts, op, out); }
     if op.kind == SC_MOVE && op.target != 0 && op.target != SC_NO && facts.owns(TyId(op.target)) {
         indirect_store(c, cfg, st, op, out.as_deref_mut());

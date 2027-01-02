@@ -36,6 +36,8 @@ pub const SC_TAKE_GLOBAL: u8 = 8;
 pub const SC_TAKE_CAPTURE: u8 = 10;
 pub const SC_TAKE_MANAGED: u8 = 11;
 
+/// A discarded error payload has a resolved cleanup method in aux and no local place.
+pub const SC_DROP_ERROR: u8 = 3;
 pub const SC_RETURN: u8 = 1;
 pub const SC_BRANCH: u8 = 2;
 pub const SC_PROPAGATE: u8 = 1;

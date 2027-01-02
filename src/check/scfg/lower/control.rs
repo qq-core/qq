@@ -422,11 +422,13 @@ impl<'a> Walker<'a> {
             let before = self.bindings.len();
             let p = if shadow { self.bind(name) } else { self.local(name) };
             let fresh = self.bindings.len() != before;
-            if fresh && let Some(ft) = fields.and_then(|fs| fs.get(i)).map(|f| f.ty) && self.facts.owns(ft) {
-                self.locals.push(Local { place: p, ty: ft, stmt: id, managed: false });
-            }
             let src = self.project(base, SC_PROJ_FIELD, i as u32, value);
-            self.stmt_op(id, op(SC_MOVE).sub(1).data(p, src, p).aux(i as u32));
+            let mut store = op(SC_MOVE).sub(1).data(p, src, p).aux(i as u32);
+            if let Some(ft) = fields.and_then(|fs| fs.get(i)).map(|f| f.ty) && self.facts.owns(ft) {
+                if fresh { self.locals.push(Local { place: p, ty: ft, stmt: id, managed: false }); }
+                else { store.target = ft.0; }
+            }
+            self.stmt_op(id, store);
         }
         if owning && self.cfg.places.get(base as usize).is_some_and(|p| p.root_kind != SC_ROOT_TEMP) {
             self.stmt_op(id, op(SC_MOVE).sub(1).data(SC_NO, base, SC_NO).aux(SC_NO));

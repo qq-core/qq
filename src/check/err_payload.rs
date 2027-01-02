@@ -314,9 +314,7 @@ impl Checker<'_> {
                 && let Some(fid) = self.lookup_close_fn(arena, ty, span, ctx.report)
             {
                 if ctx.report {
-                    let methods = self.drops.implicit.discarded.entry(id).or_default();
-                    let call = (arm.map(|(ai, _)| ai), fid);
-                    if !methods.contains(&call) { methods.push(call); }
+                    self.drops.implicit.record_discard(id, arm.map(|(ai, _)| ai), fid, ctx.fn_id);
                 }
                 self.apply_close(ctx, fid, span, false);
             }

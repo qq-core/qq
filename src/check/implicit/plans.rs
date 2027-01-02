@@ -1,6 +1,15 @@
 use super::*;
 
 impl Plans {
+    pub(in crate::check) fn record_discard(
+        &mut self, id: ExprId, arm: Option<usize>, method: FnId, caller: Option<FnId>,
+    ) {
+        let methods = self.discarded.entry(id).or_default();
+        if methods.contains(&(arm, method)) { return; }
+        methods.push((arm, method));
+        if let Some(fid) = caller { self.discard_calls.push((fid, method)); }
+    }
+
     // Discarded failures close at the call or catch, without a local binding.
     pub(in crate::check) fn discards(&self, id: ExprId) -> &[(Option<usize>, FnId)] {
         self.discarded.get(&id).map_or(&[], Vec::as_slice)

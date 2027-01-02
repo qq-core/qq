@@ -5,8 +5,10 @@ from pathlib import Path
 import tempfile
 
 if __package__:
+    from .scfg_test_args import matching_results, parse_compilers
     from .test_scfg_drop_effects import Case, ROOT, compare
 else:
+    from scfg_test_args import matching_results, parse_compilers
     from test_scfg_drop_effects import Case, ROOT, compare
 
 
@@ -42,7 +44,12 @@ load() uint!bad(A)|late(B)|end: fail bad(A{1})
         yield Case("catch_" + name, "temporal", "check", expected, code)
 
     # A helper can close a discarded owner without ever declaring a local of its type.
-    for name, action in (("ignored", "_=read()"), ("handler", "_=read() catch _: 0")):
+    for name, action in (
+        ("ignored", "_=read()"),
+        ("handler", "_=read() catch _: 0"),
+        ("deferred", "defer { _=read() catch _: 0 }"),
+        ("deferred_ignored", "defer { _=read() }"),
+    ):
         helper = "read() uint!bad(A): fail bad(A{1})\nclean() uses state: " + action + "\n"
         for target, expected in (("first", "err:E130"), ("second", "pass")):
             code = prefix + helper + f"run() uses state:\n p=&{target}\n clean()\n _=*p\n"
@@ -50,17 +57,17 @@ load() uint!bad(A)|late(B)|end: fail bad(A{1})
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--qq", required=True, type=Path)
-    compiler = parser.parse_args().qq.resolve()
+    binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
     cases = list(catch_discard_cases())
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
         for case in cases:
             source = Path(folder) / (case.name + ".qq")
             source.write_text(case.code, encoding="utf-8")
-            compare(compiler, case, source)
-    print(f"SCFG discarded payloads passed for {len(cases)} Selfhost cases")
+            reports = [compare(compiler, case, source) for compiler in binaries]
+            if not matching_results(reports):
+                raise AssertionError((case.name, reports))
+    print(f"SCFG discarded payloads passed for {len(cases)} {mode} cases")
 
 
 if __name__ == "__main__":

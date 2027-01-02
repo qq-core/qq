@@ -133,6 +133,8 @@ pub(crate) struct Plans {
     pub fields: FxMap<usize, Vec<(usize, usize)>>,
     pub writes: FxMap<Binding, (usize, u8)>,
     pub mutations: FxMap<StmtId, usize>,
+    // A discarded payload has no local owner to carry its cleanup into the caller summary.
+    pub(super) discard_calls: Vec<(FnId, FnId)>,
 }
 
 #[derive(Default)]
@@ -434,6 +436,7 @@ impl Checker<'_> {
                 catch_types: std::mem::take(&mut plans.catch_types),
                 discarded: std::mem::take(&mut plans.discarded),
                 temps: global_temps,
+                discard_calls: std::mem::take(&mut plans.discard_calls),
                 ..Plans::default()
             };
             let warn_leaks = std::mem::take(&mut self.warn_leaks); // The first pass reported each projection.

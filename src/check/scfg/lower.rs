@@ -38,6 +38,9 @@ impl<'a> Walker<'a> {
         let dst = self.temp();
         let take = take || (matches!(read, Read::Callback) && self.computed_receiver(id));
         let val = self.eval(id, e, dst, take, returning, read);
+        if matches!(e, Expr::Call { .. } | Expr::Catch { .. }) && !self.closed() {
+            self.discard_errors(id, None);
+        }
         if matches!(e, Expr::StructLit { .. } | Expr::ArrayLit(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. }
             | Expr::Catch { .. } | Expr::Try(_) | Expr::Coalesce { .. }) {
             self.add_temp_drop(id, val.place);
@@ -275,7 +278,15 @@ impl<'a> Walker<'a> {
         self.arms(Ok(id), inner, arms, control::Dispatch::Catch(value), Some(out));
     }
 
+    // The checked plan distinguishes each handler from the discarded remainder.
+    fn discard_errors(&mut self, id: ExprId, arm: Option<usize>) {
+        for &(at, method) in self.c.drops.implicit.discards(id) {
+            if at == arm { self.expr_op(id, op(SC_DROP).sub(SC_DROP_ERROR).aux(method.0)); }
+        }
+    }
+
     fn bind_catch_arm(&mut self, id: ExprId, ai: usize, arm: &'a CatchArm) {
+        self.discard_errors(id, Some(ai));
         let Some(name) = arm.bind.as_deref() else { return };
         let place = self.bind(name);
         let span = self.span(id);
