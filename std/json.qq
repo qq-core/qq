@@ -158,11 +158,13 @@ pkg null_at(src str,pos *uint) bool:
 
 Parser._at_end() bool: pos==src.len||_ws(src,pos)==src.len
 
-/// Reads a whole unsigned integer, allowing only JSON whitespace around it.
+/// Reads one whole unsigned integer with optional JSON whitespace (space, tab, CR, LF).
+/// Rejects signs, leading zeros, fractions (`1.0`), exponents (`1e2`), trailing data, and overflow.
 exact_u64(s str) ?uint:
  p=parser(s);v=p.parse_u64()?
  if p._at_end(): v else: none
-/// Reads a whole signed integer, allowing only JSON whitespace around it.
+/// Reads one whole signed integer with optional JSON whitespace (space, tab, CR, LF).
+/// Accepts `-0`. Rejects `+`, leading zeros, fractions (`1.0`), exponents (`1e2`), trailing data, and overflow.
 exact_i64(s str) ?int:
  p=parser(s);v=p.parse_i64()?
  if p._at_end(): v else: none

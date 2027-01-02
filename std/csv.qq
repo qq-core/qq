@@ -197,8 +197,12 @@ Reader._parse_row<L>(cells *vec.Vec<_Cell>,pool *str.Buf,cols L)!badquote|limit 
    pos=i+1
    if src[i]!=d: break
 
-/// Reads the next RFC 4180 record into `out`. Unescaped fields borrow `src`.
-/// When you iterate over rows, finish using the previous row before reusing `out`.
+/// Reads the next RFC 4180 record into `out`. Nonempty fields without doubled quotes borrow `src`.
+/// Finish using the previous row before reusing `out`.
+/// A blank LF or CRLF row has one empty field. A trailing delimiter adds an empty field.
+/// Empty input and a final LF or CRLF add no extra row. Quoted fields may contain line breaks and bare CR.
+/// Bare CR outside quotes and quotes in unquoted fields fail `badquote`.
+/// After a closing quote, only a delimiter, LF, CRLF, or EOF is valid.
 /// Returns `false` at EOF. Fails `badquote` on malformed quotes or invalid delimiter.
 Reader.next_row(out *Row) bool!badquote uses alloc:
  out.cells.clear();out.scratch.clear();out.src=src
