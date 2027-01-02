@@ -174,9 +174,11 @@ swap(z *par.Locked<Token>) uses sync: _=z.swap(Token{})
                ' s=par.shared(1); _=s.take_last()\n t=par.shared(2); t.close()\n'
                ' u=par.shared_lock(3); _=u.take_last()\n v=par.shared_lock(4); v.close()\n'
                ' o=par.oneshot<uint>(); o.send(5); _=o.recv(); o.close()\n q=par.oneshot<uint>(); _=q.try_recv(); q.close()\n')
-    sites = {r["fn"] for r in d["reachable_trust_sites"]}
+    sites = {r["fn"]: r["trust_blocks"] for r in d["reachable_trust_sites"]}
     assert d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d
-    assert {"par.Shared.take_last", "par.SharedLock.take_last"} <= sites, sites
+    shared = {f: n for f, n in sites.items() if f.startswith(("par.Shared.", "par.SharedLock."))}
+    if shared != {"par.Shared.take_last": 2, "par.SharedLock._take": 1, "par.SharedLock._release": 1}:
+        raise AssertionError(shared)
     assert "mem.Uninit.take" not in sites, sites
     # Both canvas alpha APIs share one host call without exposing memory effects to the caller.
     d = report("import std/web\ninit(e web.El,premul bool) bool uses io:\n"

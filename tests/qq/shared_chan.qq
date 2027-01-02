@@ -89,6 +89,24 @@ test "only the last shared handle transfers its value":
  payload=h.take_last() else trap()
  if _n=payload: assert(false)
 
+struct _Wrapper: item _Item
+
+test "closing shared locks drops nested and empty owners only on the last reference":
+ _drops.store(0)
+ if true:
+  full=par.shared_lock(_Wrapper{_Item{3,16,7}})
+  last=full.clone()
+  empty=par.shared_lock(_Empty{})
+  peer=empty.clone()
+  full.close()
+  peer.close()
+  assert(_drops.load()==0&&last.strong_count()==1&&empty.strong_count()==1)
+  empty.close()
+  assert(_drops.load()==1)
+  last.close()
+  assert(_drops.load()==17)
+ assert(_drops.load()==17)
+
 test "OneShot delivers an empty optional once and closes rejected and unread owners":
  assert(_Empty.size==0)
  for wait in [false,true]:

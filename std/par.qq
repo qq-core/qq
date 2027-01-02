@@ -179,15 +179,31 @@ SharedLock<T>.wake_all() uses sync:
  p.mu.acquire();p.cv.wake_all_if_live();p.mu.release()
 /// Read the current number of handles, or zero if this handle is closed.
 SharedLock<T>.strong_count() uint uses sync: if (p as uint)==0: 0 else: p.rc.load()
+// The final handle alone owns both primitives. wait_while creates the condition on demand.
+_close_pair(mu *sync.Mutex,cv *sync.Cond) uses alloc sync:
+ if cv.h!=0: cv.close()
+ mu.close()
+// Only the final handle keeps its pointer for _take. Other handles release no payload.
+SharedLock<T>._release() bool uses sync:
+ if (p as uint)==0: return false
+ if p.rc.dec()==1: return true
+ trust {p=0 as *ArcLockBox<T>}
+ false
+SharedLock<T>._take() T uses alloc sync:
+ bp=p
+ _close_pair(&bp.mu,&bp.cv)
+ trust:
+  p=0 as *ArcLockBox<T>
+  v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live()
+  free(bp)
+  v
 /// Release this handle and take the value if it was the last reference, else none.
 SharedLock<T>.take_last() ?T uses alloc sync:
- if (p as uint)==0: return none
- bp=p;trust {p=0 as *ArcLockBox<T> }
- if bp.rc.sub(1)!=1: return none
- bp.cv.close();bp.mu.close()
- trust {v=(bp as *ArcLockBox<mem.Uninit<T>>).val.take_live();free(bp);v}
+ if _release(): return _take()
+ none
 /// Release this handle. The last handle frees the mutex and drops the value.
-SharedLock<T>.close() uses alloc sync {if _last=take_last() {}}
+SharedLock<T>.close() uses alloc sync:
+ if _release(): _value=_take()
 
 // Only the lock state needs interior mutability. Shared checks the payload for Sync.
 struct _RwBox<T>: _gate cell.SyncCell<sync.RwLock>,_val T
