@@ -18,11 +18,11 @@ pkg emit_doc_above(src str, li const *LineIdx, comments *doc_comments.Index, ln,
  if st == ln: return false
  doc_fence.emit_range(src, li, st, ln, sb)
 
-fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true) bool uses alloc mem:
+fmt_fn_decl(sm *tys.Sema,mi uint,dl Decl,sb *Buf,only_pub bool=true,al ?const *find.ErrAliases=none) bool uses alloc mem:
  fd=sm.ctx.fndecls[dl.a]
  if !pub_fn(sm.ctx,sm.ctx.mods[mi],fd,only_pub): return false
  fid=lookup_fn_id(sm,mi,fd)
- if fid==NO { fmt_ast_fn_to(sm.ctx,fd,sb,true); return true }
+ if fid==NO {fmt_ast_fn_to(sm.ctx,fd,sb,true,al);return true}
  f=sm.fns[fid]
  if f.is_test||f.is_priv||f.is_mono: return false
  declaration_tags(sm,fd,&f)
@@ -90,7 +90,7 @@ pkg ast_errors(ctx const *Ctx,s,n,r,k uint,sb *Buf,al ?const *find.ErrAliases=no
   if i>0: sb.push_byte('|')
   sb.push(ctx.strs[s+i])
   t=err_syntax.ty(ctx,s+i)
-  if t!=NO { sb.push_byte('('); fmt_te_to(ctx,t,sb); sb.push_byte(')') }
+  if t!=NO {sb.push_byte('(');fmt_te_to(ctx,t,sb,al);sb.push_byte(')')}
  for i..k { sb.push_byte('-'); sb.push(ctx.strs[r+i]) }
 
 pkg fmt_signature(ctx const *Ctx, fd FnDecl, sb *Buf, keep_uint bool, inferred, errors str,al ?const *find.ErrAliases=none) uses alloc:

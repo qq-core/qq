@@ -40,7 +40,7 @@ _compare(a,b _Root) int:
  if a.sdk!=b.sdk: return if a.sdk: 1 else: -1
  str.cmp(a.key,b.key)
 
-pkg selected(sm const *tys.Sema,roots const *map.StrMap,page *Page) int uses alloc mem io:
+pkg selected(sm const *tys.Sema,roots const *map.StrMap,page *Page,aliases ?const *find.ErrAliases) int uses alloc mem io:
  use sp=pool_new()
  use ids=map.str_new()
  use ordered=vec.new<_Root>()
@@ -59,7 +59,7 @@ pkg selected(sm const *tys.Sema,roots const *map.StrMap,page *Page) int uses all
  use modules=vec.with_cap<uint>(ordered.len)
  for item in ordered: modules.push(item.id)
  use result=find.Results{limit=NO}
- find.rank_modules(sm,modules[..],page.query,&sp,&result)
+ find.rank_modules(sm,modules[..],page.query,&sp,&result,aliases)
  _render(page,result.hits[..],_Scope{sm.ctx,&locals,&ids})
 
 pkg sdk(sp *Pool,page *Page) int uses io alloc mem:

@@ -1,11 +1,11 @@
 /// Member visibility and signatures shared by exact and module documentation.
 import ast.*; import pool.*; import sigs.*
 
-pkg field_to(ctx const *Ctx,dl Decl,fl Field,out *Buf) uses alloc:
+pkg field_to(ctx const *Ctx,dl Decl,fl Field,out *Buf,al ?const *find.ErrAliases=none) uses alloc:
  out.push(dl.name)
  push_targs(ctx,dl.a,dl.b,out)
  out.push_byte('.');out.push(fl.name)
- ast_field_type(ctx,fl.ty,out)
+ ast_field_type(ctx,fl.ty,out,al=al)
 
 pkg variant_to(ctx const *Ctx,v Variant,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push(v.name)

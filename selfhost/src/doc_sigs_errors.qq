@@ -1,6 +1,13 @@
 /// Link the error aliases needed by syntax-only signatures.
 import ast.*; import pool.*; import sigs.*
 
+// Generic signatures keep their written types unless a public view needs
+// to resolve a private alias inside a callback or an error payload.
+pkg type_aliases(fd FnDecl,al ?const *find.ErrAliases) ?const *find.ErrAliases:
+ if fd.tp_n+fd.rtp_n>0:
+  if ea=al: if !ea.keep_public: return none
+ al
+
 pkg may_import(ctx const *Ctx,m Mod,tag str) bool:
  if str.contains(tag,"."): return true
  for ii..m.imp_n:
@@ -55,7 +62,12 @@ _link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses al
  for i in s..s+n:
   if typed && err_syntax.ty(sm.ctx,i)!=NO: continue
   id=imports.lookup_err_alias(sm,mi,sm.ctx.strs[i])
-  if id<ea.decls.len: ea.slots.set(i,id)
+  if id>=ea.decls.len: continue
+  ea.slots.set(i,id)
+  d=sm.ctx.decls[ea.decls[id]]
+  if d.file>=sm.ctx.mods.len: continue
+  qual=if pair=str.split_once(sm.ctx.strs[i],"."): pair.0 else: ""
+  if doc_values.private_name(sm,mi,d.file,d.name,qual): ea.hidden.set(i,1)
 
 _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
  use sm=tys.sema_new(ctx)
@@ -82,6 +94,36 @@ pkg link(sm *tys.Sema,roots uint,registered ?const *Vec<bool> =none) find.ErrAli
  ea.mod_starts.push(ea.decls.len)
  resolve(sm,roots,&ea)
  ea
+
+// Documentation keeps an accessible contract as written. Link private aliases
+// by declaration so a tag with the same spelling in another module stays a tag.
+pkg local_hidden(ctx const *Ctx,m Mod) bool:
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind==DK_ERRALIAS&&(!doc.pub_decl(d)||doc_values.hidden_module(m.name)): return true
+ false
+
+pkg has_hidden(ctx const *Ctx) bool:
+ for m in ctx.mods: if local_hidden(ctx,m): return true
+ for imp in ctx.imports: if doc_values.hidden_module(imp.path): return true
+ false
+
+pkg checked(sm *tys.Sema) find.ErrAliases uses alloc mem:
+ if sm.ealiases.len==0||!has_hidden(sm.ctx): return find.empty_err_aliases()
+ // Checked modules already have unique declarations and registered IDs.
+ use dup=Vec<bool>{}
+ ea=link(sm,sm.ctx.mods.len,&dup)
+ ea.keep_public=true
+ ea
+
+_hidden(ctx const *Ctx,ea const *find.ErrAliases,s,n uint) bool:
+ for i in s..s+n:
+  if err_syntax.ty(ctx,i)!=NO: continue
+  id=ea.at(i,ctx.strs[i]) else continue
+  d=ctx.decls[ea.decls[id]]
+  if !doc.pub_decl(d)||ea.hidden.has(i): return true
+  if ea.mod_starts.len==0&&d.file<ctx.mods.len&&doc_values.hidden_module(ctx.mods[d.file].name): return true
+ false
 
 pkg resolve(sm const *tys.Sema,roots uint,ea *find.ErrAliases) uses alloc mem:
  ctx=sm.ctx
@@ -123,7 +165,7 @@ format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses 
 
 // A syntax query can see incomplete or recursive aliases. Fall back to the
 // written contract on a repeated path or when the type budget runs out.
-pkg struct Cursor: aliases ?const *find.ErrAliases,left uint,path Vec<uint>,names ?const *api_check_types.Names
+pkg struct Cursor: aliases ?const *find.ErrAliases,left uint,path Vec<uint>,names ?const *api_check_types.Names,expand bool
 
 pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
  if n==0 || c.left==0: return false
@@ -131,6 +173,7 @@ pkg resolved(ctx const *Ctx,c *Cursor,s,n,r,k uint,sb *Buf) bool uses alloc:
  al=c.aliases
  if scope=c.names: al=&scope.aliases
  aliases=al else return false
+ if !c.expand&&aliases.keep_public&&!_hidden(ctx,aliases,s,n)&&!_hidden(ctx,aliases,r,k): return false
  use slots=find.error_slots(ctx,aliases,s,n,r,k)
  if slots.len>c.left: return false
  for slot in slots: if slot==NO: return false

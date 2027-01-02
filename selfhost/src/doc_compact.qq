@@ -42,16 +42,16 @@ _field_writes_require_mem(sm *Sema,mi,decl uint) bool uses alloc mem:
  guarded,_=doc_record.generic_notes(sm,mi,record)
  guarded
 
-_signature(sm *Sema,e doc_exports.Entry,line *Buf) bool uses alloc mem:
+_signature(sm *Sema,e doc_exports.Entry,line *Buf,aliases ?const *find.ErrAliases) bool uses alloc mem:
  ctx=sm.ctx
  dl=ctx.decls[e.decl]
- if dl.kind==DK_FN: return doc.fmt_fn_decl(sm,e.owner,dl,line,true)
+ if dl.kind==DK_FN: return doc.fmt_fn_decl(sm,e.owner,dl,line,al=aliases)
  if dl.kind==DK_STRUCT:
   if dl.is_opaque:
    _type_heading(ctx,dl,line)
    return true
-  _=sigs.fmt_ast_struct(ctx,dl,true,true,line)
- elif !doc.fmt_ast_decl_to(ctx,dl,true,line): return false
+  _=sigs.fmt_ast_struct(ctx,dl,true,true,line,aliases)
+ elif !doc.fmt_ast_decl_to(ctx,dl,true,line,aliases): return false
  is_struct=dl.kind==DK_STRUCT
  doc_send_sync.append(sm,e.owner,dl,line)
  if is_struct&&_field_writes_require_mem(sm,e.owner,e.decl): line.push(" [field writes require mem]")
@@ -72,14 +72,14 @@ _type_heading(ctx const *Ctx,dl Decl,line *Buf) uses alloc:
 
 // Spend the remaining space on complete type declarations without dropping callable signatures.
 _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
- body,line *Buf,summary *_Summary) uses alloc mem:
+ body,line *Buf,summary *_Summary,aliases ?const *find.ErrAliases) uses alloc mem:
  if types.len==0: return
  use expanded=Buf{}
  total=summary.bytes
  cursor=0
  for row in types:
   line.clear()
-  _=_signature(sm,entries[row.index],line)
+  _=_signature(sm,entries[row.index],line,aliases)
   size=total-(row.end-row.start)+line.len+3
   if size>DATA_BYTES:
    summary.abbreviated=true
@@ -97,14 +97,14 @@ _expand_types(sm *Sema,entries const []doc_exports.Entry,types const []_TypeRow,
   body.push(expanded.as_str())
 
 _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,lookup _Lookup,
- facts ?const *validate_facts.ValidationFacts,page ?*doc_budget.Page,prefix uint) uses io alloc mem:
+ facts ?const *validate_facts.ValidationFacts,page ?*doc_budget.Page,prefix uint,aliases ?const *find.ErrAliases) uses io alloc mem:
  use line=Buf{}
  use types=vec.new<_TypeRow>()
  explained=false
  summary=_Summary{}
  phases=if show_all: 3 else: 5
  for phase..phases:
-  if phase==1: _expand_types(sm,entries,types[..],body,&line,&summary)
+  if phase==1: _expand_types(sm,entries,types[..],body,&line,&summary,aliases)
   for i..entries.len:
    e=entries[i]
    if _signature_phase(sm.ctx,e,!show_all)!=phase: continue
@@ -112,7 +112,7 @@ _signatures(sm *Sema,entries const []doc_exports.Entry,show_all bool,body *Buf,l
    dl=sm.ctx.decls[e.decl]
    heading=!show_all&&(dl.kind in DK_STRUCT,DK_ENUM)
    if heading: _type_heading(sm.ctx,dl,&line)
-   elif !_signature(sm,e,&line): continue
+   elif !_signature(sm,e,&line,aliases): continue
    if dl.kind==DK_FN:
     if known=facts:
      if doc_receiver.push_compact(sm,e.owner,dl.a,&known.constants,&line,explained): explained=true
@@ -164,7 +164,7 @@ pkg label(ctx const *Ctx,m Mod,out *Buf) uses alloc:
   else {out.push("std/");out.push(m.name)}
  else: out.push(m.name)
 
-pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
+pkg card(sm *Sema,mi uint,show_all bool,out *Buf,aliases ?const *find.ErrAliases,
  facts ?const *validate_facts.ValidationFacts=none,expanded ?*bool=none,page ?*doc_budget.Page=none) uses io alloc mem:
  m=sm.ctx.mods[mi]
  start=out.len
@@ -182,7 +182,7 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,
   return
  use body=Buf{}
  lookup=_Lookup{if m.is_std: out.as_str()[label_start..label_end] else: "",expanded}
- _signatures(sm,entries[..],show_all,&body,lookup,facts,page,out.len)
+ _signatures(sm,entries[..],show_all,&body,lookup,facts,page,out.len,aliases)
  if body.len==0&&page!=none: out.truncate(start)
  else: out.push(body.as_str())
 
@@ -217,12 +217,13 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses
  }
  if ctx.errs>0: return 1
  doc_values.prepare(&sm)
- if searching: if p=page: return doc_query.selected(&sm,&roots,p)
+ use aliases=doc_sigs_errors.checked(&sm)
+ if searching: if p=page: return doc_query.selected(&sm,&roots,p,aliases.linked())
  use out=Buf{};expanded=false
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
   if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path):
-   card(&sm,mi,show_all,&out,if show_all: &facts else: none,&expanded,page)
+   card(&sm,mi,show_all,&out,aliases.linked(),if show_all: &facts else: none,&expanded,page)
    if p=page: if p.stop: break
  if p=page: return p.emit(&out)
  io.print(out.as_str())

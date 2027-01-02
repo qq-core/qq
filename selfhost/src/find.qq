@@ -8,10 +8,12 @@ const LIMIT=20
 // Keep one qualified spelling. A zero function-name length marks a non-callable declaration.
 struct Row: line,mod_n,fn_leaf_n uint,full,sig,docs,errs str,prefixes uint
 struct Index: files Vec<File>,rows Vec<Row>,wp Pool
-pkg struct ErrAliases: names map.StrMap,slots map.U64Map,decls,starts,lens,tags,mod_starts Vec<uint>
+pkg struct ErrAliases: names map.StrMap,slots,hidden map.U64Map,decls,starts,lens,tags,mod_starts Vec<uint>,keep_public bool
 
 ErrAliases.close() uses alloc:
- names.close();slots.close();decls.close();starts.close();lens.close();tags.close();mod_starts.close()
+ names.close();slots.close();hidden.close()
+ decls.close();starts.close();lens.close()
+ tags.close();mod_starts.close()
 
 pkg ErrAliases.linked() ?const *ErrAliases:
  if mod_starts.len>0: self else: none
@@ -46,7 +48,7 @@ _resolve_err_set(ctx const *Ctx,ea ?const *ErrAliases,ea_s,ea_n,es_s,es_n uint,o
  out.truncate(w)
 
 pkg empty_err_aliases() ErrAliases:
- ErrAliases{names=map.str_new() slots=map.u64_new() decls=vec.new<uint>()
+ ErrAliases{names=map.str_new() slots=map.u64_new() hidden=map.u64_new() decls=vec.new<uint>()
   starts=vec.new<uint>() lens=vec.new<uint>() tags=vec.new<uint>() mod_starts=vec.new<uint>()}
 
 pkg resolve_err_aliases(ctx const *Ctx,m Mod) ErrAliases uses alloc:
@@ -115,14 +117,14 @@ pkg error_slots(ctx const *Ctx,ea const *ErrAliases,s,n,r,k uint) Vec<uint> uses
  slots
 
 _member(ctx const *Ctx,slot uint,sb *Buf,opened *bool,ea ?const *ErrAliases,
- names ?const *api_check_types.Names=none) uses alloc:
+ names ?const *api_check_types.Names=none,expand bool=false) uses alloc:
  if slot==NO: return
  t=err_syntax.ty(ctx,slot)
  if t==NO: return
  if !(*opened) {sb.push(",\"err_payloads\":{");*opened=true} else: sb.push_byte(',')
  push_jstr(sb,ctx.strs[slot]);sb.push_byte(':')
  use tmp=Buf{}
- fmt_te_to(ctx,t,&tmp,ea,names)
+ fmt_te_to(ctx,t,&tmp,ea,names,expand)
  push_jstr(sb,tmp.as_str())
 
 pkg push_aliases_json(ctx const *Ctx,ea const *ErrAliases,mi uint,opts SigsOpts,sb *Buf) uses alloc:
@@ -156,11 +158,12 @@ pkg push_ast_errs_json(ctx const *Ctx,ea ?const *ErrAliases,fd FnDecl,sb *Buf,
   }
   elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
   if ctx.err_tys.len>0:
+   // Concrete JSON payloads always expand aliases, even when the signature keeps a public name.
    opened=false
    for tg in ev:
     slot=_slot(ctx,ea,fd.ea_s,fd.ea_n,tg)
     if names!=none: _member(ctx,slot,sb,&opened,none,names)
-    else: _member(ctx,slot,sb,&opened,if fd.tp_n+fd.rtp_n>0: none else: ea)
+    else: _member(ctx,slot,sb,&opened,doc_sigs_errors.type_aliases(fd,ea),expand=fd.tp_n+fd.rtp_n==0)
    if opened: sb.push_byte('}')
  elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
 
@@ -311,7 +314,8 @@ _alias(ctx const *Ctx,m Mod) str:
  else: m.name
  if name==m.name: "" else: name
 
-pkg rank_modules(sm const *tys.Sema,ids const []uint,query str,sp *Pool,result *Results) uses io alloc mem:
+pkg rank_modules(sm const *tys.Sema,ids const []uint,query str,sp *Pool,result *Results,
+ linked ?const *ErrAliases=none) uses io alloc mem:
  use terms=vec.new<Term>()
  words(query,&terms)
  ctx=sm.ctx
@@ -324,14 +328,14 @@ pkg rank_modules(sm const *tys.Sema,ids const []uint,query str,sp *Pool,result *
   m=ctx.mods[mi]
   if sdk&&!is_std_mod(m): continue
   build_lines_into(ctx.files[m.file].src,&li)
-  find_rows.collect(&idx,ctx,mi,&li,comments.at(m.file),result,&terms,sp,alias=_alias(ctx,m))
+  find_rows.collect(&idx,ctx,mi,&li,comments.at(m.file),result,&terms,sp,alias=_alias(ctx,m),linked=linked)
  if result.limit==1&&result.total>0: return
  // The documentation pass already rejected ambiguous exports.
  use bad=reexport.empty_index()
  for mi in ids:
   m=ctx.mods[mi]
   if sdk&&!is_std_mod(m)||!find_reexports.present(ctx,m): continue
-  find_reexports.emit(&idx,ctx,&sm.exports,&bad,mi,result,&terms,sp,&li,&comments,_alias(ctx,m))
+  find_reexports.emit(&idx,ctx,&sm.exports,&bad,mi,result,&terms,sp,&li,&comments,_alias(ctx,m),linked)
 
 pkg matches(sm const *tys.Sema,mi uint,query str) bool uses io alloc mem:
  use sp=pool_new()

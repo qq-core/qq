@@ -11,9 +11,11 @@ pkg struct Projection:
 // link imported aliases only if this module still has a hit after ranking.
 pkg direct(idx *find.Index,ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
  result *find.Results,terms const *Vec<Term>,sp *Pool,sdir str,watch ?*find_reexports.Watch) uses alloc mem io:
- use refs=doc_values.signature_refs(ctx,result.keep||result.as_json)
- if result.keep||watch!=none||!refs.only_errors():
+ hidden=doc_sigs_errors.has_hidden(ctx)
+ use refs=doc_values.signature_refs(ctx,hidden||result.keep||result.as_json)
+ if hidden||result.keep||watch!=none||!refs.only_errors():
   use aliases=find_reexports.resolve_values(ctx,sdir,watch,&refs)
+  aliases.keep_public=true
   collect(idx,ctx,mid,li,comments,result,terms,sp,linked=aliases.linked())
   return
  collect(idx,ctx,mid,li,comments,result,terms,sp,pending=true)
@@ -41,8 +43,10 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
  if !result.keep:
   for term in *terms:
    if term.call {calls_only=true;break}
- use locals=if need_errs&&linked==none: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+ use locals=if linked==none&&(need_errs||doc_sigs_errors.local_hidden(ctx,m)): find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+ locals.keep_public=true
  aliases=linked ??&locals
+ display ?const *find.ErrAliases=if aliases.decls.len>0: aliases else: none
  for i..m.decl_n:
   dl=ctx.decls[m.decl_s+i];name=dl.name;recv="";fn_leaf_n=0
   if dl.kind==DK_FN:
@@ -62,23 +66,23 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
   sig.clear();errs.clear()
   if dl.kind==DK_FN:
    f=ctx.fndecls[dl.a]
-   doc.fmt_ast_fn_to(ctx,f,&sig)
-   if result.keep: find.push_ast_errs_json(ctx,aliases,f,&errs)
-  elif !doc.fmt_ast_decl_to(ctx,dl,true,&sig): continue
+   doc.fmt_ast_fn_to(ctx,f,&sig,al=display)
+   if result.keep: find.push_ast_errs_json(ctx,display,f,&errs)
+  elif !doc.fmt_ast_decl_to(ctx,dl,true,&sig,display): continue
   docs.clear();_=doc.emit_doc_above(src,li,comments,dl.line,dl.col,&docs)
   at=idx.add(find.Row{line mod.len fn_leaf_n full sig.as_str() docs.as_str() errs.as_str()},result,terms,sp,alias)
   if at!=NO&&result.as_json&&dl.kind==DK_FN:
    f=ctx.fndecls[dl.a]
    if pending&&f.ea_n>0: result.hits[at].pending=dl.a+1
    else:
-    find.push_ast_errs_json(ctx,aliases,f,&errs)
+    find.push_ast_errs_json(ctx,display,f,&errs)
     result.hits[at].errs=sp.dup(errs.as_str())
   if dl.kind!=DK_STRUCT: continue
   for j..dl.d:
    fl=ctx.fields[dl.c+j]
    if !fl.is_public(): continue
    qualified.truncate(mod.len+1+name.len);qualified.push_byte('.');qualified.push(fl.name)
-   sig.clear();doc_members.field_to(ctx,dl,fl,&sig)
+   sig.clear();doc_members.field_to(ctx,dl,fl,&sig,display)
    docs.clear();_=doc.emit_doc_above(src,li,comments,fl.line,fl.col,&docs)
    field_line=if projection!=none: line else: fl.line
    _=idx.add(find.Row{field_line mod.len 0 qualified.as_str() sig.as_str() docs.as_str() ""},result,terms,sp,alias)

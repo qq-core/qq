@@ -224,7 +224,8 @@ pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Result
    if w=watch: w._bind(dir,imp.path,target)
    if target.len>0: ctx.imports[i].target=_enqueue(&todo,&ids,paths.dup(target))
   mid++
- use aliases=values(&ctx,sdir,watch,result.keep||result.as_json)
+ use aliases=values(&ctx,sdir,watch,result.keep||result.as_json||doc_sigs_errors.has_hidden(&ctx))
+ aliases.keep_public=true
  use sm=tys.sema_new(&ctx)
  imports.reg_imports(&sm)
  use bad=_conflicts(&ctx,&sm.exports)

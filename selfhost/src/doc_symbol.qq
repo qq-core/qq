@@ -318,6 +318,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
  use instances=doc_receiver_types.Batch{}
  if scoped&&base.valid: doc_receiver_types.prepare(sp,&sm,&base,scope,modules[..],queries[..],&instances,&facts)
+ use contracts=doc_sigs_errors.checked(&sm);aliases=contracts.linked()
  for i,arg in args:
   q=queries[i]
   if q.root==NO:
@@ -330,8 +331,8 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    if shown.has(mi): continue
    shown.set(mi,1)
    page.clear()
-   if compact: doc_compact.card(&sm,mi,false,&page)
-   else: doc_pages.requested_module(&sm,mi,&comments,&page)
+   if compact: doc_compact.card(&sm,mi,false,&page,aliases)
+   else: doc_pages.requested_module(&sm,mi,&comments,&page,aliases)
    io.println(page.as_str())
    continue
   if mi<sm.ctx.mods.len&&!pkg_route.locked_module(sm.ctx,mi):
@@ -341,11 +342,11 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    if !sm.ctx.mods[mi].is_std: mi=NO
   hit=_select(&sm,q,arg,mi) else {status=2;continue}
   if heading: io.println(arg)
-  if hit.member==NO: _render(&sm,mi,hit.decl,scope,instances.at(i),&facts,&comments,sp,arg)
-  else: _render_member(sm.ctx,hit,&comments)
+  if hit.member==NO: _render(&sm,mi,hit.decl,scope,instances.at(i),&facts,&comments,sp,arg,aliases)
+  else: _render_member(sm.ctx,hit,&comments,aliases)
  status
 
-_signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
+_signature(sm *tys.Sema,mi,id uint,sb *Buf,aliases ?const *find.ErrAliases) uses alloc mem:
  fd=sm.ctx.fndecls[id];inferred=""
  tag=audit.trust_tag(sm.ctx,fd,sm)
  if fd.ret==NO:
@@ -355,10 +356,11 @@ _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
    if !f.is_mono&&f.decl as uint==id+1&&tys.T_VOID<f.ret<sm.tys.len:
     closure=false
     inferred=ty_text.format(sm,f.ret,none,&closure,qualified=true)
- doc.fmt_signature(sm.ctx,sm.ctx.fndecls[id],sb,true,inferred,"")
+ doc.fmt_signature(sm.ctx,sm.ctx.fndecls[id],sb,true,inferred,"",aliases)
  sigs.push_trust_tag(tag,sb)
 
-_push_methods(sm *tys.Sema,mi uint,target doc_receiver_types.Target,recv str,out *Buf,facts const *validate_facts.ValidationFacts) uses alloc mem:
+_push_methods(sm *tys.Sema,mi uint,target doc_receiver_types.Target,recv str,out *Buf,
+ facts const *validate_facts.ValidationFacts,aliases ?const *find.ErrAliases) uses alloc mem:
  explained=false
  start=sm.ctx.mods[mi].decl_s;opened=false;use msig=Buf{}
  for di in start..start+sm.ctx.mods[mi].decl_n:
@@ -367,7 +369,7 @@ _push_methods(sm *tys.Sema,mi uint,target doc_receiver_types.Target,recv str,out
   fd=sm.ctx.fndecls[dl.a]
   if fd.recv!=recv||!doc.pub_fn(sm.ctx,sm.ctx.mods[mi],fd): continue
   msig.clear()
-  _signature(sm,mi,dl.a,&msig)
+  _signature(sm,mi,dl.a,&msig,aliases)
   if doc_receiver.push_compact(sm,mi,dl.a,&facts.constants,&msig,explained,target): explained=true
   if !opened {out.push("Methods:\n");opened=true}
   out.push("  ");out.push(msig.as_str());out.push_byte('\n')
@@ -416,7 +418,7 @@ _push_docs(ctx const *Ctx,file,line,col uint,out *Buf,comments *doc_comments.Cac
  if doc.emit_doc_above(src,&li,comments.at(file),line,col,&notes):
   out.push("Documentation: ");out.push(notes.as_str())
 
-_render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io alloc mem:
+_render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache,aliases ?const *find.ErrAliases) uses io alloc mem:
  dl=ctx.decls[hit.decl];out=Buf{}
  out.push(f"Signature: {dl.name}")
  sigs.push_targs(ctx,dl.a,if dl.kind==DK_IFACE: 0 else: dl.b,&out)
@@ -424,17 +426,17 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
  if dl.kind==DK_STRUCT:
   fl=ctx.fields[hit.member]
   out.push(fl.name)
-  sigs.ast_field_type(ctx,fl.ty,&out)
+  sigs.ast_field_type(ctx,fl.ty,&out,al=aliases)
   out.push_byte('\n')
   _push_docs(ctx,dl.file,fl.line,fl.col,&out,comments)
  elif dl.kind==DK_ENUM:
   v=ctx.variants[hit.member]
-  doc_members.variant_to(ctx,v,&out)
+  doc_members.variant_to(ctx,v,&out,aliases)
   out.push_byte('\n')
   _push_docs(ctx,dl.file,v.line,v.col,&out,comments)
  else:
   im=ctx.imethods[hit.member]
-  doc_members.iface_method_to(ctx,im,true,&out)
+  doc_members.iface_method_to(ctx,im,true,&out,aliases)
   out.push_byte('\n')
   declared=0
   for i..im.eff_n: declared|=tys.eff_bit(ctx.strs[im.eff_s+i])
@@ -445,14 +447,14 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
  io.println(out.as_str())
 
 _render(sm *tys.Sema,mi,di,scope uint,target doc_receiver_types.Target,facts const *validate_facts.ValidationFacts,
- comments *doc_comments.Cache,sp *Pool,selector str) uses io alloc mem:
+ comments *doc_comments.Cache,sp *Pool,selector str,aliases ?const *find.ErrAliases) uses io alloc mem:
  dl=sm.ctx.decls[di]
  if dl.file!=sm.ctx.mods[mi].file:
   recv=if dl.kind==DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
   mi=_symbol_owner(sm,mi,recv,dl.name)
  sig=Buf{};out=Buf{};effects=Buf{};errs=Buf{};generic=false
  if dl.kind==DK_FN:
-  _signature(sm,mi,dl.a,&sig)
+  _signature(sm,mi,dl.a,&sig,aliases)
   fd=sm.ctx.fndecls[dl.a]
   generic=(fd.rtp_n>0||fd.tp_n>0||target.rid!=NO)&&str.contains(selector,"<")
   // The signature can be generic while a checked instance has effects from its type arguments.
@@ -460,9 +462,9 @@ _render(sm *tys.Sema,mi,di,scope uint,target doc_receiver_types.Target,facts con
   for i..fd.eff_n: declared|=tys.eff_bit(sm.ctx.strs[fd.eff_s+i])
   sigs.push_eff(&effects,declared,' ')
   errs=_error_triggers(sm,mi,fd)
- elif dl.kind==DK_STRUCT: _=sigs.fmt_ast_struct(sm.ctx,dl,true,true,&sig)
- elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_doc_decl(sm,mi,dl,&sig)
- else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig)
+ elif dl.kind==DK_STRUCT: _=sigs.fmt_ast_struct(sm.ctx,dl,true,true,&sig,aliases)
+ elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_doc_decl(sm,mi,dl,&sig,aliases)
+ else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig,aliases)
  out.push(f"Signature: {sig.as_str()}\n")
  doc_send_sync.append_symbol(sm,mi,scope,di,selector,&out,target.rid)
  dl=sm.ctx.decls[di]
@@ -474,7 +476,7 @@ _render(sm *tys.Sema,mi,di,scope uint,target doc_receiver_types.Target,facts con
  _push_docs(sm.ctx,dl.file,dl.line,dl.col,&out,comments)
  if dl.kind in DK_STRUCT,DK_ENUM:
   recv=sp.dup(sm.ctx.decls[di].name)
-  _push_methods(sm,mi,target,recv,&out,facts)
+  _push_methods(sm,mi,target,recv,&out,facts,aliases)
  io.println(out.as_str())
 
 /// Share one checked snapshot for exact symbols and any requested pages.

@@ -235,9 +235,9 @@ _fmt_callable_errors(ctx const *Ctx,source word,sep,no_str str,sb *Buf,view ?*do
  for i..ec.sub_n {sb.push_byte('-');sb.push(ctx.strs[ec.sub_s+i])}
 
 fmt_te_to(ctx const *Ctx,tid uint,sb *Buf,al ?const *find.ErrAliases=none,
- names ?const *api_check_types.Names=none) uses alloc:
+ names ?const *api_check_types.Names=none,expand bool=false) uses alloc:
  if names!=none||ctx.has_callable_type&&al!=none:
-  use c=doc_sigs_errors.Cursor{aliases=al left=mono.MAX_MONO_TYPE_NODES =names}
+  use c=doc_sigs_errors.Cursor{aliases=al left=mono.MAX_MONO_TYPE_NODES =names =expand}
   return fmt_te_ex(ctx,tid,", ","void",sb,&c)
  fmt_te_ex(ctx,tid,", ","void",sb)
 
@@ -248,8 +248,8 @@ pkg push_cval(sm *Sema,ci ConstInfo,sb *Buf) uses alloc:
  elif sm.is_signed(ci.ty): sb.push_i64(ci.val as int)
  else: sb.push_u64(ci.val)
 
-pkg fmt_doc_decl(sm *Sema,mi uint,dl Decl,sb *Buf) bool uses alloc mem:
- _fmt_decl_ex(sm,mi,dl,SigsOpts{layout=true only_pub=true},false,sb)
+pkg fmt_doc_decl(sm *Sema,mi uint,dl Decl,sb *Buf,aliases ?const *find.ErrAliases) bool uses alloc mem:
+ _fmt_decl_ex(sm,mi,dl,SigsOpts{layout=true only_pub=true},false,sb,aliases)
 
 // A bare effect name after a callback's `uses` extends its effect list.
 _bare_effect(sb *Buf,name str) bool:
@@ -296,13 +296,13 @@ _fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO,
   if p.has_def {sb.push(" = ");doc_expr.write(sm.ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
-pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
+pkg field_type(sm *Sema,id,ty uint,aliases ?const *find.ErrAliases=none) str uses alloc mem:
  if !qualified(sm.ctx,id): return sm.fmt_ty(ty)
  b=str.buf_new()
- fmt_te_to(sm.ctx,id,&b)
+ fmt_te_to(sm.ctx,id,&b,aliases)
  sm.ctx.sp.take(&b)
 
-_fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf) bool uses alloc mem:
+_fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf,aliases ?const *find.ErrAliases=none) bool uses alloc mem:
  layout=opts.layout;only_pub=opts.only_pub
  k=dl.kind
  if k==DK_CONST:
@@ -347,7 +347,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf) bool
     if !first: sb.push(", ")
     if !grouped_field: _field_prefix(d,sb)
     first=false;sb.push(f.name)
-    if layout {sb.push_byte('@');sb.push_u64(f.off);sb.push_byte(' ');sb.push(field_type(sm,d.ty,f.ty))}
+    if layout {sb.push_byte('@');sb.push_u64(f.off);sb.push_byte(' ');sb.push(field_type(sm,d.ty,f.ty,aliases))}
     else:
      ni=_next_field(sm.ctx,dl,i,only_pub)
      grouped=ni<si.f_n&&same_field_scope(sm.ctx.fields[dl.c+ni],d)&&sm.sfields[si.f_s+ni].ty==f.ty
@@ -355,11 +355,11 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,opts SigsOpts,keep_uint bool,sb *Buf) bool
       next=sm.ctx.fields[dl.c+ni].ty
       if d.ty!=next&&(qualified(sm.ctx,d.ty)||qualified(sm.ctx,next)): grouped=same_type(sm.ctx,d.ty,next)
      grouped_field=grouped&&!keep
-     if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty),colon)
+     if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty,aliases),colon)
    sb.push_byte('}');return true
  elif k==DK_STRUCT&&dl.b > 0:
-  return fmt_ast_struct(sm.ctx,dl,only_pub,layout,sb)
- elif k==DK_ENUM&&dl.b>0: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb)
+  return fmt_ast_struct(sm.ctx,dl,only_pub,layout,sb,aliases)
+ elif k==DK_ENUM&&dl.b>0: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb,aliases)
  elif k==DK_ENUM&&dl.b==0:
   if eid=sm.enum_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    if dl.zero_line!=0: sb.push("@zero_valid ")

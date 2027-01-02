@@ -18,6 +18,12 @@ _public_import(sm const *Sema,mi,owner uint,name str) bool uses mem:
    for j in imp.item_s..imp.item_s+imp.item_n: if sm.ctx.imp_items[j].name==name: return true
  false
 
+pkg private_name(sm const *Sema,mi,owner uint,name,qual str) bool uses alloc mem:
+ if pool.is_priv(name)||sm.ctx.mods[owner].pkg_item(sm.ctx,name): return true
+ if qual.len==0: return hidden_module(sm.ctx.mods[owner].name)&&!_public_import(sm,mi,owner,name)
+ scope=sm.lookup_mod(mi,qual)
+ scope<sm.ctx.mods.len&&hidden_module(sm.ctx.mods[scope].name)
+
 _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo uses alloc mem:
  name=if member.len>0: member else: base
  owner=mi
@@ -26,11 +32,7 @@ _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo us
  elif !imports.has_sym(sm,mi,name,imports.PK_ASSIGN):
   owner=imports.imported(sm,mi,name,imports.PK_ASSIGN)
  if owner>=sm.ctx.mods.len||imports.hidden(sm.ctx,mi,owner,name): return none
- m=sm.ctx.mods[owner]
- if !pool.is_priv(name)&&!m.pkg_item(sm.ctx,name):
-  if member.len==0&&_public_import(sm,mi,owner,name): return none
-  scope=if member.len>0: sm.lookup_mod(mi,base) else: owner
-  if scope>=sm.ctx.mods.len||!hidden_module(sm.ctx.mods[scope].name): return none
+ if !private_name(sm,mi,owner,name,if member.len>0: base else: ""): return none
  use key=pool.LookupKey{}
  k=key.make(owner,name)
  if length:
