@@ -14,7 +14,36 @@ else:
     from scfg_test_args import parse_compilers
 
 
+def forwarding():
+    # Both parameters have the same type. Only one is the original reader.
+    pair = """leaf(read,other Fn(const **uint) bool uses io net,p const **uint) bool uses ..read ..other: {body}
+step(p const **uint,x,y Fn(const **uint) bool uses io net) bool uses ..x ..y: leaf(other=y,p=p,read=x)
+check(supplied Fn(const **uint) bool uses io net) bool uses ..supplied:
+ value uint=1
+ ptr=&value
+ return step(y=supplied,x=|_|true,p=&ptr)
+"""
+    for name, body, line in [
+        ("named_reader", "read(p)&&read(p)", None),
+        ("named_sibling", "other(p)", 6),
+        ("named_both", "read(p)&&other(p)", 6),
+    ]:
+        yield name, pair.format(body=body), line
+
+    method = """struct Gate: on bool
+leaf(read Fn(const **uint) bool,p const **uint) bool: read(p)
+Gate.accept(p const **uint,read Fn(const **uint) bool) bool: on&&leaf(read,p)
+check(flag bool) bool:
+ value uint=1
+ ptr=&value
+ return Gate{flag}.accept(&ptr,|_|true)
+"""
+    yield "forward_method", method, None
+    yield "forward_capture", method.replace("|_|true", "|_|flag"), 7
+
+
 def cases():
+    yield from forwarding()
     yield "method", """import std/vec
 test "filter":
  items=vec.new<*uint>()
@@ -40,6 +69,10 @@ apply(f Fn(const **uint) bool,p const **uint,g Fn(const **uint) bool) bool:
         ("deferred", " defer: _=g(p)\n return f(p)"),
     ):
         yield name, prefix + body + "\n", None if name == "repeated" else 4
+    yield "spare_move", prefix + " temp=g\n return f(p)\n", None
+    yield "spare_call", prefix + " temp=g\n return f(p)&&temp(p)\n", 4
+    yield "selected_move", prefix + " temp=f\n return f(p)\n", 4
+    yield "aggregate_call", prefix + " choices=[g]\n return f(p)&&choices[0](p)\n", 4
 
     yield "callable_elements", """import std/vec
 test "retain":

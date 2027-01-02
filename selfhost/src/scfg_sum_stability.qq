@@ -1,6 +1,8 @@
 /// A definite close requires the original parameter binding.
 import ast.*;import tys.*
-import scfg_sum_path: SumWalk
+import scfg_sum_path: SumWalk,SumMask,mark_effect
+import scfg_slots: SLOT_INVOKE,SLOT_GLOBAL
+import scfg_sum_util: ScfgFnSum
 
 struct Watch: lid,sole_read,local_expr uint,scalar_fields,exclusive,cleanup,managed bool,depth byte
 
@@ -41,16 +43,35 @@ _helper(sm const *Sema,id uint,w const *Watch) bool:
  ce=sm.einfo[ex.a]
  if ce.rk==RK_BUILTIN: return ce.r1!=BI_DROP_VAL||ce.r2==NO
  if ce.rk==RK_ENUM_VAL: return true
- if w.depth>=(if w.cleanup: 4 else: 2)||!(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sm.fns.len: return false
+ if w.depth>=4||w.depth>=2&&!w.cleanup&&!sm.drops.cutover||!(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sm.fns.len: return false
  f=sm.fns[ce.r1]
  if f.cap_n!=0||f.body_n==0||f.par_n!=sm.ctx.explicit_args(&ex): return false
  child=Watch{lid=NO sole_read=NO local_expr=NO exclusive=true cleanup=w.cleanup depth=(w.depth+1) as byte}
+ literal=NO
+ closures=0
  for i..f.par_n:
-  param=sm.fparams[f.par_s+i]
-  if param.ty>=sm.tys.len||sm.tys[param.ty].kind!=K_CLOSURE: continue
   arg=sm.call_arg(id,i)
-  if child.lid!=NO||arg>=sm.einfo.len||sm.ctx.exprs[arg].kind!=EK_LAMBDA||sm.einfo[arg].ty!=param.ty: return false
-  child.lid=i
+  ty=sm.fparams[f.par_s+i].ty
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_CLOSURE:
+   if _expr(sm,arg,w): return false
+   continue
+  if arg>=sm.einfo.len||sm.einfo[arg].ty!=ty: return false
+  closures++
+  if sm.ctx.exprs[arg].kind==EK_LAMBDA:
+   if _expr(sm,arg,w): return false
+   literal=i
+  else:
+   if !sm.drops.cutover: return false
+   source=local_ident(sm,arg)
+   if source==NO||w.lid==NO: return false
+   if source==w.lid:
+    if child.lid!=NO: return false
+    child.lid=i
+ // Extra levels only follow a forwarded parameter, never an unrelated helper.
+ if w.depth>=2&&!w.cleanup&&child.lid==NO: return false
+ if child.lid==NO&&closures!=0:
+  if closures!=1||literal==NO: return false
+  child.lid=literal
  _exclusive(sm,ce.r1,child)
 
 _expr(sm const *Sema,id uint,w const *Watch) bool:
@@ -61,12 +82,12 @@ _expr(sm const *Sema,id uint,w const *Watch) bool:
   if id>=sm.einfo.len: return true
   info=sm.einfo[id]
   if info.rk in RK_GLOBAL,RK_CAPTURE,RK_IFACE_CALL,RK_EXTERN: return true
-  // Without a watched parameter, a callable can flow as data. Calls still
-  // require a resolved helper below, even through a local or a field.
-  if (w.lid!=NO||k==EK_LAMBDA)&&info.ty<sm.tys.len&&(sm.tys[info.ty].kind in K_CLOSURE,K_FNPTR):
-   if w.depth!=0||k!=EK_LAMBDA||info.rk!=RK_CLOSURE||info.r4!=0||info.r1>=sm.fns.len: return true
+  // A copy of the selected binding would lose its identity. Other callable
+  // values can move as data. Invoking them still requires a resolved helper.
+  if k==EK_LAMBDA&&info.ty<sm.tys.len&&(sm.tys[info.ty].kind in K_CLOSURE,K_FNPTR):
+   if w.depth!=0||info.rk!=RK_CLOSURE||info.r4!=0||info.r1>=sm.fns.len: return true
    return !_exclusive(sm,info.r1,Watch{lid=NO sole_read=NO local_expr=NO exclusive=true depth=2})
- if k<=EK_DOTIDENT: return w.sole_read!=NO&&_targets(sm,id,w)
+ if k<=EK_DOTIDENT: return (w.sole_read!=NO||w.exclusive&&w.lid!=NO)&&_targets(sm,id,w)
  if k==EK_ADDROF: return _targets(sm,ex.a,w)||_expr(sm,ex.a,w)
  if k in EK_UNARY,EK_CAST: return _expr(sm,ex.b,w)
  if k in EK_DEREF,EK_FIELD,EK_TRY,EK_GENERIC_REF: return _expr(sm,ex.a,w)
@@ -77,6 +98,7 @@ _expr(sm const *Sema,id uint,w const *Watch) bool:
   if !w.exclusive||w.lid==NO||!_targets(sm,ex.a,w):
    if w.exclusive&&!_helper(sm,id,w): return true
    if _expr(sm,ex.a,w): return true
+   if w.exclusive&&(sm.einfo[ex.a].rk in RK_FN,RK_METHOD): return false
   for i..sm.ctx.explicit_args(&ex):
    if _expr(sm,sm.ctx.cargs[ex.d+i].val,w): return true
   return false
@@ -167,6 +189,33 @@ pkg stable_at(sm *Sema,fid,slot,sole_read uint) bool:
  ty=sm.fparams[f.par_s+slot-1].ty
  // Loading a pointer through this slot can select different owners at different calls.
  sm.is_ptr(ty)&&!sm.is_ptr(sm.tys[ty].a)&&_binding_at(sm,fid,slot,sole_read)
+
+// Check the same explicit call and parameter type when recording and consuming the summary.
+pkg callback_type(sm const *Sema,id,fid,slot uint) uint:
+ if fid>=sm.fns.len: return NO
+ ex=sm.ctx.exprs[id]
+ ce=sm.einfo[ex.a]
+ f=sm.fns[fid]
+ if !(ce.rk in RK_FN,RK_METHOD)||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||slot>=f.par_n: return NO
+ ty=sm.fparams[f.par_s+slot].ty
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_CLOSURE: ty else: NO
+
+// Follow one origin through a parameter permutation. The caller checks the binding.
+_forwarded(sm const *Sema,id,fid uint,cs const *ScfgFnSum) uint:
+ if cs.glob_all||cs.wide!=0||(cs.invoke_p & (1<<cs.global_callback))==0: return NO
+ slot=(cs.global_callback as uint)-1
+ ty=callback_type(sm,id,fid,slot)
+ if ty==NO: return NO
+ arg=sm.call_arg(id,slot)
+ if arg<sm.einfo.len&&sm.einfo[arg].ty==ty: arg else: NO
+
+// Attribute the receiver and explicit inputs to the same callback.
+pkg callback_effects(w *SumWalk,id,fid uint,cs const *ScfgFnSum,recv const *SumMask,indirect bool) uint uses alloc:
+ if (cs.invoke_p & 1)!=0: mark_effect(w,*recv,SLOT_INVOKE)
+ if cs.glob_p==0: return NO
+ via=if indirect||cs.global_callback==0||!w.sm.drops.cutover: NO else: _forwarded(w.sm,id,fid,cs)
+ if (cs.glob_p & 1)!=0: mark_effect(w,*recv,SLOT_GLOBAL,via)
+ via
 
 // Only the original callback binding can stand for the caller's argument.
 _callback(w *SumWalk,expr uint) byte uses alloc:

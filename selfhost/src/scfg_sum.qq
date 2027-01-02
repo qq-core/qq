@@ -6,6 +6,7 @@ import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; impor
 import scfg_sum_match;import scfg_scalar_projection
 import scfg_sum_cleanup;import scfg_indirect
 import validate_const
+import scfg_sum_stability
 import scfg_sum_storage: memcpy_copies_views,detach_buffer
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
@@ -252,9 +253,8 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   if (rm&2)!=0:
    if ce.kind==EK_FIELD: mark_param0_mut(w, ce.a)
    else: w.cur.mut_p0_fmask|=1<<63
- if (cs.invoke_p & 1)!=0: mark_effect(w,recv,SLOT_INVOKE)
- if (cs.glob_p & 1)!=0: mark_effect(w, recv, SLOT_GLOBAL)
- out=scfg_nested.invoke(w,invoked.lambdas)
+ passed=if (cs.glob_p|(cs.invoke_p & 1))==0: NO else: scfg_sum_stability.callback_effects(w,eid,efid,&cs,&recv,indirect)
+ out=if invoked.lambdas.end==0: SumMask{} else: scfg_nested.invoke(w,invoked.lambdas)
  if efid<w.sum.return_globals.len: scfg_return_globals.inherit(w,efid,&out)
  if (cs.ret_b & 1)!=0:
   ret0=param0_receiver(w,recv,recv_base,cs.ret_self_fmask,cs.ret_self_anchor)
@@ -269,7 +269,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   out=sum_join(w, out, ret0)
  if (cs.ret_a & 1)!=0 { origin=arena_mask(w,recv); out=sum_join(w,out,origin) }
  out.interior=w.const_validation&&(out.b&1)!=0&&sync_pointer(sm,efid)
- is_fp_call=efid==NO && cei0.rk!=RK_IFACE_CALL && cei0.ty!=NO && cei0.ty<sm.tys.len && (sm.tys[cei0.ty].kind in K_FNPTR,K_CLOSURE)
+ is_fp_call=indirect&&efid==NO&&cei0.rk!=RK_IFACE_CALL
  has_es=(efid!=NO && efid<w.sum.store_n.len && w.sum.store_n[efid]>0) || (cei0.rk==RK_IFACE_CALL && cei0.r1<sm.ifaces.len) || is_fp_call || inherited_n>0 || invoked.lambdas.end>0
  use act_sl=vec.new<uint>(); use act_m=vec.new<SumMask>(); use act_g=vec.new<uint>(); use act_e=vec.new<uint>()
  for i..ex.ival:
@@ -301,7 +301,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
    if (au&1)!=0: mark_self_mut(w, av)
    if (au&2)!=0: mark_param0_mut(w, av)
   if efid<w.sum.close_paths.len: forward_closes(w,efid,slot,av,m)
-  if effect.glob_p: mark_effect(w,m,SLOT_GLOBAL,if indirect: ce_id else: NO)
+  if effect.glob_p: mark_effect(w,m,SLOT_GLOBAL,if indirect: ce_id else: passed)
   if effect.ret_b:
    ret1=m
    if pi==0 && m.globals.end!=0: ret1.globals=scfg_return_globals.returned_fields(w,m.globals,sm.einfo[av].ty,cs.ret_p0_fmask)

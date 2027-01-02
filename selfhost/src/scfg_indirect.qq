@@ -451,14 +451,12 @@ _forwarded_reader(sm *Sema,eid,fid uint) bool:
 
 // A reader of the same type elsewhere supplies no evidence for this call.
 _actual_reader(sm *Sema,eid,fid,slot,caller uint) bool:
- f=sm.fns[fid]
- ex=sm.ctx.exprs[eid]
- ce=sm.einfo[ex.a]
- if !(ce.rk in RK_FN,RK_METHOD)||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||slot>=f.par_n: return false
- ty=sm.fparams[f.par_s+slot].ty
- if ty>=sm.tys.len: return false
+ ty=scfg_sum_stability.callback_type(sm,eid,fid,slot)
+ if ty==NO: return false
  t=sm.tys[ty]
- if t.kind!=K_CLOSURE||t.flag||t.b>=63||clos_eff(t)!=0||!is_scalar_ty(sm,clos_ret(t)): return false
+ if t.flag||t.b>=63||!is_scalar_ty(sm,clos_ret(t)): return false
+ eff=clos_eff(t)
+ if eff!=0&&(!sm.drops.cutover||(eff & (EFF_MEM|EFF_STATE))!=0): return false
  target=_literal_target(sm,eid,slot,ty)
  if target==NO||scfg_sum_stability.has_cleanup(sm,target)||!_projection_reader(sm,target): return false
  for i..t.b:
