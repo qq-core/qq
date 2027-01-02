@@ -103,26 +103,26 @@ decode(raw str,out *str.Buf) ?str uses alloc:
 
 Report.json_line(p const *Policy,src str,scratch *str.Buf) bool uses alloc:
  it=json.obj_iter(src)
- raw_service=""
- raw_status=""
- raw_latency=""
- raw_size=""
+ raw_service ?uint=none
+ raw_status ?uint=none
+ raw_latency ?uint=none
+ raw_size ?uint=none
  raw_region=""
  raw_note=""
+ raw="";text="";number ?uint=none
  count=0
- while it.next() as member:
-  raw,text=member
+ while it.next_with_u64_into(&raw,&text,&number):
   k=raw
   count++
   // Match a raw name first. Decode at most once, even for a literal backslash.
   decoded=false
   while true:
    match k:
-    "service": raw_service=text
+    "service": raw_service=number
     "region": raw_region=text
-    "status": raw_status=text
-    "latency_ms": raw_latency=text
-    "bytes": raw_size=text
+    "status": raw_status=number
+    "latency_ms": raw_latency=number
+    "bytes": raw_size=number
     "note": raw_note=text
     _:
      if decoded: return false
@@ -132,12 +132,12 @@ Report.json_line(p const *Policy,src str,scratch *str.Buf) bool uses alloc:
      decoded=true
      continue
    break
- // A duplicate in six members leaves a required value empty. Neither parser accepts an empty token.
+ // A duplicate in six members leaves a required field unset.
  if !it.ok()||count!=6: return false
- service=str.parse_u64_strict(raw_service) !_: return false
- status=str.parse_u64_strict(raw_status) !_: return false
- latency=str.parse_u64_strict(raw_latency) !_: return false
- size=str.parse_u64_strict(raw_size) !_: return false
+ service=raw_service else return false
+ status=raw_status else return false
+ latency=raw_latency else return false
+ size=raw_size else return false
  region=decode(raw_region,scratch) else return false
  if region.len==0||region.len > 32: return false
  local=region==p.region

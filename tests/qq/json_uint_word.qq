@@ -7,16 +7,38 @@ strict_uint(s str) ?uint:
 
 check(src str) uses panic:
  raw=json.obj_iter(src);typed=json.obj_iter(src)
- spans=json.obj_iter(src)
+ spans=json.obj_iter(src);out_iter=json.obj_iter(src)
+ key="";value="";parsed ?uint=none
  while raw.next() as item:
   ks,ke,vs,ve,num=typed.next_span_with_u64() else trap()
   span=spans.next_span() else trap()
+  assert(out_iter.next_with_u64_into(&key,&value,&parsed))
+  assert(key==item.0&&value==item.1&&parsed==num)
   assert(span.0==ks&&span.1==ke&&span.2==vs&&span.3==ve)
   assert(src[ks..ke]==item.0&&src[vs..ve]==item.1)
   expect=strict_uint(item.1)
   assert(num==expect)
  assert(typed.next_span_with_u64()==none&&raw.ok()==typed.ok())
  assert(spans.next_span()==none&&spans.ok()==raw.ok())
+ key="hold";value="hold";parsed=777
+ assert(!out_iter.next_with_u64_into(&key,&value,&parsed))
+ assert(key=="hold"&&value=="hold"&&parsed==777&&out_iter.ok()==raw.ok())
+
+test "JSON unsigned out-parameter iteration keeps borrowed views and cursor state":
+ src="{\"a\":1,\"b\":\"x\",\"c\":2}"
+ it=json.obj_iter(src)
+ key="";value="";parsed ?uint=none
+ assert(it.next_with_u64_into(&key,&value,&parsed))
+ first_key=key;first_value=value
+ assert(parsed==1)
+ next=it.next() else trap()
+ assert(first_key=="a"&&first_value=="1"&&next.0=="b"&&next.1=="\"x\"")
+ second_key="";second_value=""
+ assert(it.next_with_u64_into(&second_key,&second_value,&parsed))
+ assert(second_key=="c"&&second_value=="2"&&parsed==2)
+ done_key="hold";done_value="hold"
+ assert(!it.next_with_u64_into(&done_key,&done_value,&parsed)&&it.ok())
+ assert(done_key=="hold"&&done_value=="hold"&&parsed==2)
 
 test "JSON unsigned member word scan keeps tails, separators, and overflow":
  for digits in ["0","1","90","819","4058","23456","988765","7654321","12345678","123456789","9223372036854775808",
@@ -135,3 +157,12 @@ test "JSON compact keys retain exact spans across word boundaries":
   "{\"0123456789abcdef\n\":7}","{\"0123456789abcdef\\\":7}"]:
   it=json.obj_iter(bad)
   assert(it.next_span_with_u64()==none&&!it.ok())
+
+test "unescape_str restores the prefix on a split UTF-8 tail after an escape":
+ out=str.buf_from("day ")
+ raw="weather\\t雪"
+ bad=false
+ json.unescape_str(raw[..raw.len-1],&out) !badjson: bad=true
+ assert(bad&&out.as_str()=="day ")
+ json.unescape_str(raw,&out) !badjson: assert(false)
+ assert(out.as_str()=="day weather\t雪")

@@ -1,11 +1,13 @@
 /// Strict RFC 8259 streaming/cursor JSON parser, validator, zero-copy object/array
 /// helpers (`obj_get`, `obj_get_str`, `obj_iter`, `obj_each`, `arr_iter`, `arr_get`, `arr_len`),
 /// encoder helpers, and `pretty`.
-import std/_bit_repr: bitcast
 import std/str_int as dec;import std/str_scan as scan
 import std/_unicode_codec as unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
-import std/_json_scan: MAX_DEPTH,WS_BITS,is_ws,skip_at,skip_frac_exp,skip_str_tail,scan_inner
+import std/_json_scan: MAX_DEPTH,WS_BITS,is_ws,skip_at,skip_frac_exp,skip_str_tail,scan_inner,raw_utf8_end
 import std/_json_scan: escape,esc_len,unescape_inner
+pub import std/_json_scan: unescape_str
+pub import std/json_builder: push_escaped,push_str,push_f64,push_kv_str,push_kv_u64,push_kv_i64,push_kv_bool
+pub import std/json_builder: push_kv_f64
 const _U64_MAX_DIV10=1844674407370955161
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 
@@ -73,17 +75,11 @@ pkg raw_str_at(src str,pos *uint) ?str:
   if c=='"' { *pos=p+1;return src[start..p]}
   if c<0x20||c=='\\': return none
   if c>=0x80:
-   end=_raw_utf8_end(src,p)
+   end=raw_utf8_end(src,p)
    if end==0: return none
    *pos=end+1;return src[start..end]
   p++
  none
-// The prefix is ASCII. Validate only the suffix from the first high byte.
-// Return the closing quote offset, or zero on failure.
-_raw_utf8_end(src str,p uint) uint:
- end=scan_inner(src,p+1,true)
- if end>=src.len||src[end]!='"'||!str.is_utf8(src[p..end]): return 0
- end
 /// Strictly parses a JSON string and appends its unescaped UTF-8 bytes to `out` (restores both on failure).
 Parser.parse_str(out *str.Buf) bool uses alloc: str_at(src,&pos,out)
 pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
@@ -92,11 +88,6 @@ pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
  end=unescape_inner(src,p+1,true,out)
  if end==0: return false
  *pos=end;true
-/// Unescapes the unquoted interior of a JSON string (such as an `ObjIter.next()` key) into `out`.
-/// Restores `out` on `badjson`.
-unescape_str(raw_inner str,out *str.Buf)!badjson uses alloc:
- if unescape_inner(raw_inner,0,false,out)==0: fail badjson
-
 // Commit only on success and return the integer bits for either signedness.
 pkg integer_at(s str,pos *uint,signed bool) ?uint:
  p=*pos;n=s.len
@@ -441,19 +432,22 @@ ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
  if _done: return none
  number=_next_span<?uint>()
  if !_err: (_ks,_ke,_vs,_ve,number) else: none
+/// Advances and writes raw key/value views and an optional unsigned integer.
+/// Returns false without writing outputs at end or on malformed JSON. Check `.ok()` after exhaustion.
+ObjIter.next_with_u64_into(key *str,val *str,num *?uint) bool:
+ if _done: return false
+ number=_next_span<?uint>()
+ if _err: return false
+ *key=_src[_ks.._ke]
+ *val=_src[_vs.._ve]
+ *num=number
+ true
 /// Calls `visit` with each raw key (without quotes) and raw JSON value in an object. Only `visit` can allocate.
 /// Returns `false` on a parse error. If `visit` returns `false`, `obj_each` returns `true` without checking the rest.
 obj_each(json str,visit Fn(str,str) bool uses alloc io net sync) bool uses ..visit:
  it=obj_iter(json)
  while it.next() as kv: if !visit(kv.0,kv.1): return true
  it.ok()
-/// Appends escaped UTF-8 text without quotes. Escapes quotes and backslashes,
-/// uses `\b`, `\t`, `\n`, `\f`, `\r` and writes other control bytes below 0x20 as lowercase `\u00xx`.
-/// Use `push_str` for a complete JSON string.
-push_escaped(b *str.Buf,s str) uses alloc: jx.push_str_esc(b,s,0,b.len,close_quote=false)
-/// Appends `s` as an RFC 8259 JSON string, including quotes. Pass valid UTF-8.
-push_str(b *str.Buf,s str) uses alloc: jx.push_str(b,s)
-
 /// Zero-alloc pull iterator over raw JSON element slices of a top-level JSON array.
 struct ArrIter: _src str,_pos uint,_done,_err bool
 ArrIter._fail() ?str {_done=true;_err=true;none}
@@ -491,18 +485,6 @@ arr_get(json str,idx uint) ?str:
  value=it.next()?
  while !it._done: _=it.next()?
  value
-/// Appends the nearest shortest decimal (ties to even), preserving `-0` and returning `false` on NaN/Inf.
-push_f64(b *str.Buf,v f64) bool uses alloc: jx.write_f64(b,v)
-_push_kv_key(b *str.Buf,first bool,k str) uses alloc {if !first {b.push_byte(',')};push_str(b,k);b.push_byte(':')}
-/// Appends a JSON object member with a string, integer, or boolean value, inserting a comma unless `first` is true.
-push_kv_str(b *str.Buf,first bool,k,v str) uses alloc: jx.push_kv_str(b,first,k,v)
-push_kv_u64(b *str.Buf,first bool,k str,v uint) uses alloc {_push_kv_key(b,first,k);b.push_u64(v)}
-push_kv_i64(b *str.Buf,first bool,k str,v int) uses alloc {_push_kv_key(b,first,k);b.push_i64(v)}
-push_kv_bool(b *str.Buf,first bool,k str,v bool) uses alloc {_push_kv_key(b,first,k);b.push_bool(v)}
-/// Appends a finite float object member, inserting a comma unless `first` is true (`false` on NaN/Inf).
-push_kv_f64(b *str.Buf,first bool,k str,v f64) bool uses alloc:
- if ((bitcast<f64,uint>(v)>>52)&2047)==2047: return false
- _push_kv_key(b,first,k);push_f64(b,v)
 /// Creates a typed JSON object or array writer. Call `finish` to borrow the completed JSON.
 object(cap uint=128) jb.Obj uses alloc: jb.new(cap)
 array(cap uint=128) jb.Arr uses alloc: jb.array(cap)
@@ -513,12 +495,3 @@ const DEFAULT_PRETTY_MAX_BYTES uint=jx.DEFAULT_PRETTY_MAX_BYTES
 pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc:
  if !validate(json) {fail badjson}
  jx.pretty_valid_bounded(json,indent,max_bytes)?
-
-test "unescape_str restores the prefix on a split UTF-8 tail after an escape":
- out=str.buf_from("day ")
- raw="weather\\t雪"
- bad=false
- unescape_str(raw[..raw.len-1],&out) !badjson: bad=true
- assert(bad&&out.as_str()=="day ")
- unescape_str(raw,&out) !badjson: assert(false)
- assert(out.as_str()=="day weather\t雪")

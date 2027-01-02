@@ -50,6 +50,18 @@ pkg scan_inner(src str,p uint,wide bool) uint:
   p++
  p
 
+// The prefix is ASCII. Validate only the suffix from the first high byte.
+// Return the closing quote offset, or zero on failure.
+pkg raw_utf8_end(src str,p uint) uint:
+ end=scan_inner(src,p+1,true)
+ if end>=src.len||src[end]!='"'||!str.is_utf8(src[p..end]): return 0
+ end
+
+/// Unescapes the unquoted interior of a JSON string (such as an `ObjIter.next()` key) into `out`.
+/// Restores `out` on `badjson`.
+unescape_str(raw_inner str,out *str.Buf)!badjson uses alloc:
+ if unescape_inner(raw_inner,0,false,out)==0: fail badjson
+
 pkg unescape_inner(src str,p0 uint,quoted bool,out *str.Buf) uint uses alloc:
  out_saved=out.len
  p=p0;n=src.len
