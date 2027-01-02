@@ -1,7 +1,35 @@
 /// Clean up the decoded instruction stream and index local definitions.
 import ast: NO
 import wasm_enc.*
-import wasm_peep: WInsn,sleb_len,is_ctrl,DEL,is_pure_push,expr_depth,compact_insns,pass_peep,uleb_len,encode_insns
+import wasm_peep.*
+
+// The function pass and both signature passes visit one body at a time.
+pkg struct Work:
+ ins,tmp Vec<WInsn>
+ bt,rcnt,ldef,keys,cnts,hloc,lmap Vec<uint>
+ lvt,flg Vec<byte>
+
+// Decode only the current body. Initial cleanup also discards dead arms.
+pkg Work.decode(raw str,np uint,ptypes const *Vec<byte>,pts uint,initial bool=false) bool uses alloc mem:
+ pos=0;ng=r_uleb(raw.ptr,&pos,raw.len)
+ lvt.clear()
+ for k..np: lvt.push(if pts+k<ptypes.len: ptypes[pts+k] else: I64 as byte)
+ for _..ng:
+  count=r_uleb(raw.ptr,&pos,raw.len)
+  if pos>=raw.len: return false
+  vt=raw[pos];pos++
+  if !(vt in I32,I64,F32,F64): return false
+  for _..count: lvt.push(vt)
+ decode_body(raw.ptr,pos,raw.len,&ins,&bt,initial)
+
+// After rewriting the signature, tmp holds the new body. The decoded
+// instructions are now scratch. Only parameter narrowing hoists addresses.
+pkg Work.repack(out *Buf,np uint,params bool) uses alloc mem:
+ if pass_peep(&tmp,&ins): _=pass_peep(&tmp,&ins)
+ if propagate(&tmp,np,lvt.len,&rcnt,&ldef,&lmap): _=pass_peep(&tmp,&ins)
+ if pass_spec_locals(&tmp,np,&lvt,&flg): _=pass_peep(&tmp,&ins)
+ if params&&mirv2_wasm_address.hoist(&tmp,np,&lvt,&rcnt,&ldef,&keys,&cnts,&hloc,&lmap,&ins): _=pass_peep(&tmp,&ins)
+ encode(out,&tmp,&bt,np,&lvt,&rcnt,&lmap,&keys)
 
 pkg bulk_end(sub,pos uint) uint: if sub==10: pos+2 elif sub==11: pos+1 elif sub<=7: pos else: 0
 pkg single_index(op uint) bool: LGET<=op<=GSET||BR<=op<=BR_IF||op==CALL

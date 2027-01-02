@@ -1,6 +1,7 @@
 /// Whole-module WASM32 optimizer: dead-function pruning, iterative direct-call `i64->i32`
 /// parameter narrowing, immutable global constant pool, and top-K call-frequency ordering.
 import wasm_enc.*; import wasm_peep.*
+import mirv2_wasm_local: Work
 
 struct ModIR:
  n_imp, n_globs, pinned_types uint
@@ -85,21 +86,14 @@ _op_arity(op, a uint, m *ModIR, pop, push *uint) bool:
   return true
  false
 
-_decode_with_lvt(m *ModIR, f uint, ins *Vec<WInsn>, bt *Vec<uint>, lvt *Vec<byte>) bool uses alloc mem:
- bp = m.bbuf.ptr as const *byte; s = m.bs[f]; e = m.be[f]; pos = s; ng = r_uleb(bp, &pos, e)
- tid = m.fn_tid[f]; np = m.type_np[tid]; pts = m.type_ps[tid]
- lvt.clear(); for k..np: lvt.push(m.ptypes[pts + k])
- for _g..ng:
-  c = r_uleb(bp, &pos, e); if pos >= e: return false
-  vt = trust { bp[pos] }; pos++
-  if vt != (I32 as byte) && vt != (I64 as byte) && vt != (F32 as byte) && vt != (F64 as byte): return false
-  for _k..c: lvt.push(vt)
- decode_body(bp, pos, e, ins, bt)
+_decode_with_lvt(m *ModIR,f uint,work *Work) bool uses alloc mem:
+ tid=m.fn_tid[f]
+ work.decode(m.bbuf.as_str()[m.bs[f]..m.be[f]],m.type_np[tid],&m.ptypes,m.type_ps[tid])
 
 struct CallFrame: base uint,result bool
 
 _track_calls(ins const *Vec<WInsn>,m *ModIR,elig const *Vec<uint>,delta *Vec<int>,rnd uint,wrap_after *Vec<byte>,do_wrap bool,
- vstk *Vec<uint>,frames *Vec<CallFrame>) bool uses alloc mem:
+ vstk *Vec<uint>,frames *Vec<CallFrame>) bool uses alloc:
  ni=m.n_imp
  vstk.clear();frames.clear()
  unreach=false
@@ -145,44 +139,64 @@ _track_calls(ins const *Vec<WInsn>,m *ModIR,elig const *Vec<uint>,delta *Vec<int
   if push == 1: vstk.push(i)
  true
 
-/// Iteratively narrows `I64 -> I32` parameters on unpinned direct-call functions when net module size shrinks.
-narrow_i64_params(m *ModIR) bool uses alloc mem:
- cur_n = m.fn_tid.len; ni = m.n_imp
- if cur_n < 4: return false
- use pinned = vec.zeros<byte>(cur_n)
- for i..m.exp_fns.len { fi = m.remap[m.exp_fns[i]]; if fi >= ni && fi - ni < cur_n: pinned[fi - ni] = 1 }
- for i..m.elem_fns.len { fi = m.remap[m.elem_fns[i]]; if fi >= ni && fi - ni < cur_n: pinned[fi - ni] = 1 }
- use elig = vec.with_cap<uint>(cur_n); use delta = vec.with_cap<int>(cur_n * 32)
- use ins = vec.with_cap<WInsn>(256); use tmp = vec.with_cap<WInsn>(256); use bt = vec.with_cap<uint>(32)
- use lvt=vec.with_cap<byte>(64);use wrap_a=vec.with_cap<byte>(256)
- use wcnt = vec.with_cap<uint>(64); use defi = vec.with_cap<uint>(64); use frd = vec.with_cap<uint>(64); use ord = vec.with_cap<uint>(64)
- use keys = vec.with_cap<uint>(64); use cnts = vec.with_cap<uint>(64); use hloc = vec.with_cap<uint>(64); use flg = vec.with_cap<byte>(64)
- use nrts=vec.with_cap<byte>(4);use calls=vec.with_cap<uint>(64)
+// Exports and table entries keep their signatures. Neither pass changes
+// function numbering, so both can use the same set of pinned indices.
+pkg narrow_calls(m *ModIR,work *Work) uses alloc mem:
+ cur_n=m.fn_tid.len
+ if cur_n<4: return
+ use pinned=vec.zeros<byte>(cur_n)
+ for i in m.exp_fns:
+  fi=m.remap[i]
+  if fi>=m.n_imp&&fi-m.n_imp<cur_n: pinned[fi-m.n_imp]=1
+ for i in m.elem_fns:
+  fi=m.remap[i]
+  if fi>=m.n_imp&&fi-m.n_imp<cur_n: pinned[fi-m.n_imp]=1
+ use elig=vec.with_cap<uint>(cur_n);use delta=vec.with_cap<int>(cur_n*32)
+ // The local order vector is idle between bodies. Call scans consume it
+ // before either rewriting pass can repack a body.
+ _params(m,work,pinned[..],&elig,&delta)
+ _results(m,work,pinned[..],&elig,&delta)
+
+// A caller we cannot rewrite must keep all of its callees on their current signatures.
+_keep_callees(m *ModIR,f uint,elig,calls *Vec<uint>) uses alloc mem:
+ calls.clear();_=_scan_body_calls(m.bbuf.ptr as const *byte,m.bs[f],m.be[f],calls)
+ for c in calls[..] {if c>=m.n_imp&&c-m.n_imp<elig.len: elig[c-m.n_imp]=0}
+
+_needs_rewrite(m *ModIR,f uint,elig const *Vec<uint>,calls *Vec<uint>) bool uses alloc mem:
+ if elig[f]!=0: return true
+ calls.clear();_=_scan_body_calls(m.bbuf.ptr as const *byte,m.bs[f],m.be[f],calls)
+ for c in calls[..] {if c>=m.n_imp&&c-m.n_imp<elig.len&&elig[c-m.n_imp]!=0: return true}
+ false
+
+// Narrow wrapped parameters until no caller benefits.
+_params(m *ModIR,work *Work,pinned const []byte,elig *Vec<uint>,delta *Vec<int>) uses alloc mem:
+ cur_n=m.fn_tid.len
+ use nrts=vec.with_cap<byte>(4)
  use producers=vec.with_cap<uint>(32);use frames=vec.with_cap<CallFrame>(16)
- any_all = false
  for rnd..6:
-  elig.reset_zeros(cur_n);delta.reset_zeros(cur_n*32)
+  elig.reset_zeros(cur_n);delta.reset_zeros(cur_n*32);any=false
   for f..cur_n:
    if pinned[f] != 0: continue
    tid = m.fn_tid[f]; np = m.type_np[tid]; if np == 0: continue
    pts = m.type_ps[tid]; cand = 0
    lim = if np < 32: np else: 32
    for p..lim { if m.ptypes[pts + p] == (I64 as byte): cand |= 1 << p }
-   if cand == 0 || !_decode_with_lvt(m, f, &ins, &bt, &lvt): continue
+   if cand==0||!_decode_with_lvt(m,f,work): continue
    used=0
-   for i,w in ins[..]:
+   for i,w in work.ins[..]:
     a=w.a
     if a>=lim||((cand>>a)&1)==0: continue
     if w.op in LSET,LTEE: cand&=~(1<<a)
     elif w.op==LGET:
-     if i+1>=ins.len||ins[i+1].op!=I32_WRAP {cand&=~(1<<a);continue}
+     if i+1>=work.ins.len||work.ins[i+1].op!=I32_WRAP {cand&=~(1<<a);continue}
      used|=1<<a
-     delta[f*32+a]+=if i+2<ins.len&&(ins[i+2].op in LSET,LTEE): 4 else: 1
-   elig[f] = cand & used
+     delta[f*32+a]+=if i+2<work.ins.len&&(work.ins[i+2].op in LSET,LTEE): 4 else: 1
+   elig[f]=cand&used
+   if elig[f]!=0: any=true
+  if !any: break
   for f..cur_n:
-   if !_decode_with_lvt(m,f,&ins,&bt,&lvt)||!_track_calls(&ins,m,&elig,&delta,rnd,&wrap_a,false,&producers,&frames):
-    calls.clear(); _= _scan_body_calls(m.bbuf.ptr as const *byte, m.bs[f], m.be[f], &calls)
-    for k..calls.len { c = calls[k]; if c >= ni && c - ni < cur_n: elig[c - ni] = 0 }
+   if !_decode_with_lvt(m,f,work)||!_track_calls(&work.ins,m,elig,delta,rnd,&work.flg,false,&producers,&frames):
+    _keep_callees(m,f,elig,&work.keys)
   cnt = 0
   for f..cur_n:
    mask=elig[f]
@@ -192,63 +206,49 @@ narrow_i64_params(m *ModIR) bool uses alloc mem:
     if delta[f*32+p]<=0: elig[f]&=~(1<<p)
    if elig[f]!=0: cnt++
   if cnt == 0: break
-  any_all = true
   use nbuf=str.buf_with_cap(m.bbuf.len+64)
   for f..cur_n:
-   em = elig[f]; need = em != 0
-   if !need:
-    calls.clear(); _= _scan_body_calls(m.bbuf.ptr as const *byte, m.bs[f], m.be[f], &calls)
-    for k..calls.len { c = calls[k]; if c >= ni && c - ni < cur_n && elig[c - ni] != 0 { need = true; break } }
+   em=elig[f]
    s0 = nbuf.len
-   if !need: buf_copy(&nbuf, m.bbuf.ptr as const *byte, m.bs[f], m.be[f])
+   if !_needs_rewrite(m,f,elig,&work.keys): nbuf.push(m.bbuf.as_str()[m.bs[f]..m.be[f]])
    else:
-    _= _decode_with_lvt(m, f, &ins, &bt, &lvt)
-    wrap_a.reset_zeros(ins.len)
-    _=_track_calls(&ins,m,&elig,&delta,rnd,&wrap_a,true,&producers,&frames)
-    tmp.clear()
-    for i,w in ins[..]:
-     if em!=0&&w.op==I32_WRAP&&i!=0&&ins[i-1].op==LGET:
-      a=ins[i-1].a
-      if a<32&&((em>>a)&1)!=0 {lvt[a]=I32 as byte;continue}
-     tmp.push(w)
-     if wrap_a[i]!=0: tmp.push(WInsn{op=I32_WRAP as byte})
-    ins.clear(); ins.extend_slice(tmp[..])
+    _=_decode_with_lvt(m,f,work)
+    work.flg.reset_zeros(work.ins.len)
+    _=_track_calls(&work.ins,m,elig,delta,rnd,&work.flg,true,&producers,&frames)
+    work.tmp.clear()
+    for i..work.ins.len:
+     w=work.ins[i]
+     if em!=0&&w.op==I32_WRAP&&i!=0&&work.ins[i-1].op==LGET:
+      a=work.ins[i-1].a
+      if a<32&&((em>>a)&1)!=0 {work.lvt[a]=I32 as byte;continue}
+     work.tmp.push(w)
+     if work.flg[i]!=0: work.tmp.push(WInsn{op=I32_WRAP as byte})
     // Later callers only need the original arity, which narrowing preserves.
     tid=m.fn_tid[f];np=m.type_np[tid]
     if em!=0:
      rs=m.type_rs[tid];nrts.clear()
      nrts.extend_slice(m.rtypes[rs..rs+m.type_nr[tid]])
-     ntid=intern_type(m,lvt[..np],nrts[..]);m.fn_tid[f]=ntid
-    if pass_peep(&ins,&tmp): _=pass_peep(&ins,&tmp)
-    if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
-    if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
-    if mirv2_wasm_address.hoist(&ins,np,&lvt,&wcnt,&defi,&keys,&cnts,&hloc,&ord,&tmp): _=pass_peep(&ins,&tmp)
-    mirv2_wasm_local.encode(&nbuf,&ins,&bt,np,&lvt,&wcnt,&defi,&ord)
+     ntid=intern_type(m,work.lvt[..np],nrts[..]);m.fn_tid[f]=ntid
+    work.repack(&nbuf,np,params=true)
    m.bs[f]=s0;m.be[f]=nbuf.len
   m.bbuf.clear();m.bbuf.push(nbuf.as_str());m.changed=true
- any_all
 
- /// Narrows `I64 -> I32` return values on unpinned direct-call functions whose returns are guaranteed `u32`.
-narrow_i64_rets(m *ModIR) bool uses alloc mem:
- cur_n = m.fn_tid.len; ni = m.n_imp
- if cur_n < 4: return false
- use pinned = vec.zeros<byte>(cur_n)
- for i..m.exp_fns.len { fi = m.remap[m.exp_fns[i]]; if fi >= ni && fi - ni < cur_n: pinned[fi - ni] = 1 }
- for i..m.elem_fns.len { fi = m.remap[m.elem_fns[i]]; if fi >= ni && fi - ni < cur_n: pinned[fi - ni] = 1 }
- use elig = vec.zeros<byte>(cur_n); use delta = vec.zeros<int>(cur_n)
- use ins = vec.with_cap<WInsn>(256); use tmp = vec.with_cap<WInsn>(256); use bt = vec.with_cap<uint>(32)
- use lvt=vec.with_cap<byte>(64);use flg=vec.with_cap<byte>(64)
- use wcnt = vec.with_cap<uint>(64); use defi = vec.with_cap<uint>(64); use frd = vec.with_cap<uint>(64); use ord = vec.with_cap<uint>(64)
+_return_delta(op uint) int:
+ if op in I64_ZEXT32,I64_LD8_U,I64_LD32_U: 1 elif op==I64_CONST: 0 else: -1
+
+// Narrow only results whose high bits are known to be zero.
+_results(m *ModIR,work *Work,pinned const []byte,elig *Vec<uint>,delta *Vec<int>) uses alloc mem:
+ cur_n=m.fn_tid.len;ni=m.n_imp
+ elig.reset_zeros(cur_n);delta.reset_zeros(cur_n);any=false
  use v_u32 = vec.with_cap<byte>(32); use bbase = vec.with_cap<uint>(16); use bres = vec.with_cap<byte>(16); use bu32 = vec.with_cap<byte>(16); use ubase = vec.with_cap<byte>(16)
- use calls=vec.with_cap<uint>(64)
  for f..cur_n:
   if pinned[f] != 0: continue
   tid = m.fn_tid[f]
   if m.type_nr[tid] != 1 || m.rtypes[m.type_rs[tid]] != (I64 as byte): continue
-  if !_decode_with_lvt(m, f, &ins, &bt, &lvt): continue
+  if !_decode_with_lvt(m,f,work): continue
   v_u32.clear();bbase.clear();bres.clear();bu32.clear();ubase.clear()
   unreach=false;ok=true;df=0 as int
-  for i,w in ins[..]:
+  for i,w in work.ins[..]:
    op=w.op as uint;a=w.a
    if op == 0x01: continue
    if op == BLOCK || op == LOOP || op == IF:
@@ -262,7 +262,7 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
     if bbase.len == 0:
      if !unreach:
       if v_u32.len != 1 || v_u32[0] == 0 { ok = false }
-      elif i > 0 {po=ins[i-1].op as uint;if po==I64_ZEXT32||po==I64_LD8_U||po==I64_LD32_U {df+=1} elif po!=I64_CONST {df-=1}}
+      elif i>0: df+=_return_delta(work.ins[i-1].op as uint)
      break
     tb = bbase[bbase.len - 1]; tr = bres[bres.len - 1]; tu = bu32[bu32.len - 1]; pu = ubase[ubase.len - 1] != 0
     if !unreach && tr != 0 { if v_u32.len == 0 { ok = false; break }; tu &= v_u32[v_u32.len - 1] }
@@ -272,7 +272,7 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
    if unreach: continue
    if op == RET:
     if v_u32.len == 0 || v_u32[v_u32.len - 1] == 0 { ok = false; break }
-    if i > 0 {po=ins[i-1].op as uint;if po==I64_ZEXT32||po==I64_LD8_U||po==I64_LD32_U {df+=1} elif po!=I64_CONST {df-=1}}
+    if i>0: df+=_return_delta(work.ins[i-1].op as uint)
     unreach = true; continue
    if op == UNREACHABLE { unreach = true; continue }
    if op == BR { if a >= bres.len || bres[bres.len - 1 - a] != 0 { ok = false; break }; unreach = true; continue }
@@ -280,7 +280,7 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
    if op == BR_TABLE:
     if v_u32.len == 0 { ok = false; break }
     v_u32.len--
-    for k..(w.b+1) {td=bt[a+k];if td>=bres.len||bres[bres.len - 1 - td]!=0 {ok=false;break}}
+    for k..(w.b+1) {td=work.bt[a+k];if td>=bres.len||bres[bres.len - 1 - td]!=0 {ok=false;break}}
     if !ok: break
     unreach = true; continue
    pop = 0; push = 0
@@ -292,52 +292,46 @@ narrow_i64_rets(m *ModIR) bool uses alloc mem:
    elif op == SELECT { is_u = v_u32[v_u32.len - 3] & v_u32[v_u32.len - 2] }
    v_u32.len -= pop
    if push == 1: v_u32.push(is_u)
-  if ok { elig[f] = 1; delta[f] = df }
+  if ok {elig[f]=1;delta[f]=df;any=true}
+ if !any: return
  for f..cur_n:
-  if !_decode_with_lvt(m, f, &ins, &bt, &lvt):
-   calls.clear(); _= _scan_body_calls(m.bbuf.ptr as const *byte, m.bs[f], m.be[f], &calls)
-   for k..calls.len { c = calls[k]; if c >= ni && c - ni < cur_n: elig[c - ni] = 0 }
+  if !_decode_with_lvt(m,f,work):
+   _keep_callees(m,f,elig,&work.keys)
    continue
-  for i,w in ins[..]:
+  for i,w in work.ins[..]:
    c=w.a
    if w.op!=CALL||c<ni||c-ni>=cur_n||elig[c-ni]==0: continue
-   nxt=if i+1<ins.len: ins[i+1].op as uint else: 0
+   nxt=if i+1<work.ins.len: work.ins[i+1].op as uint else: 0
    if nxt in I32_WRAP,I64_EQZ: delta[c-ni]+=1
    elif nxt!=DROP: delta[c-ni]-=1
  cnt = 0
  for f..cur_n { if elig[f] != 0 && delta[f] > 0: cnt++ else: elig[f] = 0 }
- if cnt == 0: return false
+ if cnt==0: return
  use nbuf=str.buf_with_cap(m.bbuf.len+64)
  for f..cur_n:
-  need = elig[f] != 0
-  if !need:
-   calls.clear(); _= _scan_body_calls(m.bbuf.ptr as const *byte, m.bs[f], m.be[f], &calls)
-   for k..calls.len { c = calls[k]; if c >= ni && c - ni < cur_n && elig[c - ni] != 0 { need = true; break } }
   s0 = nbuf.len
-  if !need: buf_copy(&nbuf, m.bbuf.ptr as const *byte, m.bs[f], m.be[f])
+  if !_needs_rewrite(m,f,elig,&work.keys): nbuf.push(m.bbuf.as_str()[m.bs[f]..m.be[f]])
   else:
-   _= _decode_with_lvt(m, f, &ins, &bt, &lvt)
-   tmp.clear();ubase.clear();unreach=false
-   for w in ins[..]:
-    op=w.op as uint
-    if elig[f] != 0:
-     if op == BLOCK || op == LOOP || op == IF { ubase.push(if unreach: 1 else: 0) }
-     elif op == ELSE { if ubase.len > 0: unreach = ubase[ubase.len - 1] != 0 }
-     elif op == END { if ubase.len == 0 { if !unreach: tmp.push(WInsn{op=I32_WRAP as byte a=0 b=0}) } else { unreach = ubase[ubase.len - 1] != 0; ubase.len-- } }
-     elif op == RET { if !unreach: tmp.push(WInsn{op=I32_WRAP as byte a=0 b=0}); unreach = true }
-     elif op == BR || op == BR_TABLE || op == UNREACHABLE { unreach = true }
-    tmp.push(w)
-    if op == CALL && w.a >= ni && w.a - ni < cur_n && elig[w.a - ni] != 0: tmp.push(WInsn{op=I64_ZEXT32 as byte a=0 b=0})
-   ins.clear(); ins.extend_slice(tmp[..])
+   _=_decode_with_lvt(m,f,work)
+   work.tmp.clear();ubase.clear();unreach=false
+   for i..work.ins.len:
+    w=work.ins[i];op=w.op as uint
+    if elig[f]!=0:
+     if op in BLOCK,LOOP,IF: ubase.push(if unreach: 1 else: 0)
+     elif op==ELSE {if ubase.len!=0: unreach=ubase[ubase.len-1]!=0}
+     elif op==END&&ubase.len!=0 {unreach=ubase[ubase.len-1]!=0;ubase.len--}
+     elif op in RET,END:
+      if !unreach: work.tmp.push(WInsn{op=I32_WRAP as byte})
+      if op==RET: unreach=true
+     elif op in BR,BR_TABLE,UNREACHABLE: unreach=true
+    work.tmp.push(w)
+    if op==CALL&&w.a>=ni&&w.a-ni<cur_n&&elig[w.a-ni]!=0: work.tmp.push(WInsn{op=I64_ZEXT32 as byte})
    np=m.type_np[m.fn_tid[f]]
-   if elig[f]!=0 {ntid=intern_type(m,lvt[..np],[I32 as byte]);m.fn_tid[f]=ntid}
-   if pass_peep(&ins,&tmp): _=pass_peep(&ins,&tmp)
-   if mirv2_wasm_local.propagate(&ins,np,lvt.len,&wcnt,&defi,&frd): _=pass_peep(&ins,&tmp)
-   if pass_spec_locals(&ins,np,&lvt,&flg): _=pass_peep(&ins,&tmp)
-   mirv2_wasm_local.encode(&nbuf,&ins,&bt,np,&lvt,&wcnt,&defi,&ord)
+   if elig[f]!=0 {ntid=intern_type(m,work.lvt[..np],[I32 as byte]);m.fn_tid[f]=ntid}
+   work.repack(&nbuf,np,params=false)
   m.bs[f]=s0;m.be[f]=nbuf.len
  m.bbuf.clear(); m.bbuf.push(nbuf.as_str())
- m.changed=true;true
+ m.changed=true
 
 /// Moves frequently repeated cold (`loop_depth == 0`) multi-byte `i32`/`i64` constants into immutable globals.
 pass_global_consts(m *ModIR) bool uses alloc mem:
