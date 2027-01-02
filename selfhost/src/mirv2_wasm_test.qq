@@ -349,3 +349,28 @@ test "a typed select hides a caller that wraps an i64 result":
  _capture("\x7f\x01\x7e","\x05\x00\x20\x00\xad\x0b",
   "\x0f\x00\x42\x0c\x42\x2b\x41\x01\x1c\x01\x7e\xa7\x10\x00\xa7\x0b",
   "\x07\x00\x41\x2b\x10\x00\xa7\x0b",0x7f)
+
+test "WebAssembly compares optimized bodies by function before folding":
+ // The shorter first body shifts both following functions. The same local
+ // index has type i64 in the first function and i32 in the second.
+ prefix="\x00asm\x01\x00\x00\x00\x01\x0b\x02\x60\x01\x7e\x01\x7e\x60\x01\x7f\x01\x7f"
+ exports="\x03\x04\x03\x00\x01\x00\x07\x0d\x03\x01a\x00\x00\x01b\x00\x01\x01c\x00\x02"
+ use sec=str.buf_from("\x03\x06\x01\x01\x7e\x20\x00\x0b\x04\x00\x20\x00\x0b\x04\x00\x42\x01\x0b")
+ use base=mirv2_wasm_local.Base{}
+ use out=str.buf_from(prefix)
+ out.push(exports)
+ wasm_opt.opt_variant(&out,&sec,&base)
+ base.raw=sec.as_str()
+ // Drop an unused local, change just the last body, then fold it with the first.
+ for i,tail in ["\x42\x01","\x42\x02","\x20\x00"]:
+  use code=str.buf_from("\x03\x04\x00\x20\x00\x0b\x04\x00\x20\x00\x0b\x04\x00")
+  code.push(tail);code.push_byte(11)
+  use alt=str.buf_from(prefix)
+  alt.push(exports)
+  use full=alt.clone()
+  wasm_opt.opt_code_section(&full,&code)
+  wasm_opt.opt_variant(&alt,&code,&base)
+  assert(base.same==(i==0))
+  if base.same:
+   assert(alt.len==prefix.len+exports.len&&full.as_str()==out.as_str())
+  else: assert(alt.as_str()==full.as_str()&&alt.as_str()!=out.as_str())

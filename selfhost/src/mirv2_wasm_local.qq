@@ -9,6 +9,61 @@ pkg struct Work:
  bt,rcnt,ldef,keys,cnts,hloc,lmap Vec<uint>
  lvt,flg Vec<byte>
 
+// The ordinary section and its alternatives share the prefix. Before pruning
+// or reordering, the same function index still means the same signature.
+pkg struct Base:
+ raw str
+ code Buf
+ ends Vec<uint>
+ same bool
+
+pkg Base.close() uses alloc {code.close();ends.close()}
+
+Work._append(m *wasm_modopt.ModIR,raw str,tid uint) uses alloc mem:
+ np=if tid<m.type_np.len: m.type_np[tid] else: 0
+ pts=if tid<m.type_ps.len: m.type_ps[tid] else: 0
+ m.bs.push(m.bbuf.len)
+ wasm_opt.opt_local(self,raw,np,&m.ptypes,pts,&m.bbuf)
+ m.be.push(m.bbuf.len)
+
+_body(sec str,pos *uint) str uses mem:
+ n=r_uleb(sec.ptr,pos,sec.len)
+ at=*pos;*pos+=n
+ sec[at..*pos]
+
+pkg Work.bodies(m *wasm_modopt.ModIR,sec str,pos uint,base ?*Base) bool uses alloc mem:
+ if b=base:
+  if b.raw.len!=0&&b.ends.len==m.fn_tid.len:
+   prev=0
+   if r_uleb(b.raw.ptr,&prev,b.raw.len)==b.ends.len: return b._restore(self,m,sec,pos,prev)
+ for i in 0..m.fn_tid.len:
+  tid=m.fn_tid[i]
+  _append(m,_body(sec,&pos),tid)
+ if b=base:
+  if b.raw.len==0:
+   b.code.push(m.bbuf.as_str())
+   b.ends.extend_slice(m.be[..])
+ false
+
+// Equal local results leave identical input for every module pass.
+Base._restore(work *Work,m *wasm_modopt.ModIR,sec str,pos,prev uint) bool uses alloc mem:
+ same=true
+ start=0
+ for i in 0..ends.len:
+  body=_body(sec,&pos)
+  cached=code.as_str()[start..ends[i]]
+  start=ends[i]
+  if body==_body(raw,&prev):
+   m.bs.push(m.bbuf.len)
+   m.bbuf.push(cached)
+   m.be.push(m.bbuf.len)
+  else:
+   at=m.bbuf.len
+   tid=m.fn_tid[i]
+   work._append(m,body,tid)
+   if same&&cached!=m.bbuf.as_str()[at..]: same=false
+ same
+
 // Type compaction reorders descriptors. The parameter and result bytes are
 // append-only, so the saved offsets still identify the original signature.
 pkg struct SavedBody:

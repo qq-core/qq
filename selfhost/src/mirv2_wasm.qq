@@ -193,18 +193,28 @@ pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Bu
  c.copied=sec.len
  c.count++
 
-// Outlining and folding can change earlier sections. Compare optimized
-// modules and retain any existing loop or final packing decision.
+_select(c *Choice,out *Buf,prefix str,base *mirv2_wasm_local.Base,tie bool) bool uses alloc mem:
+ if c.count==0||c.copied>base.raw.len: return false
+ c.code.push(base.raw[c.copied..])
+ use alt=str.buf_with_cap(prefix.len+c.code.len)
+ alt.push(prefix)
+ wasm_opt.opt_variant(&alt,&c.code,base)
+ if base.same||alt.len>out.len: return false
+ if alt.len==out.len&&(!tie||alt.as_str()==out.as_str()): return false
+ out.close();*out=alt.take()
+ true
+
+// Compare complete modules since outlining can change earlier sections.
+// A second set of leaves must strictly improve on the first choice.
 pkg finish(c,prior *Choice,out,sec *Buf,mir ?*uint) uses alloc mem:
- if prior.count==0 {c.finish(out,sec,mir);return}
- if c.count==0||prior.loops.len!=0||prior.edit.span.width!=0 {prior.finish(out,sec,mir);return}
- use alt=str.buf_with_cap(out.len+c.code.len)
- alt.push(out.as_str())
+ if prior.loops.len!=0||prior.edit.span.width!=0 {prior.finish(out,sec,mir);return}
+ if mir==none||(c.count==0&&prior.count==0) {w.section(out,w.SEC_CODE,sec);return}
+ use base=mirv2_wasm_local.Base{}
+ use prefix=out.take()
+ out.push(prefix.as_str())
+ wasm_opt.opt_variant(out,sec,&base)
+ base.raw=sec.as_str()
  selected=0
- prior.finish(out,sec,&selected)
- c.code.push(sec.as_str()[c.copied..])
- wasm_opt.opt_code_section(&alt,&c.code)
- if alt.len<out.len:
-  out.close();*out=alt.take()
-  selected=c.count
+ if _select(prior,out,prefix.as_str(),&base,true): selected=prior.count
+ if _select(c,out,prefix.as_str(),&base,prior.count==0): selected=c.count
  if n=mir: (*n)+=selected

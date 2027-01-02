@@ -76,7 +76,7 @@ _pass_hoist_c(ins *Vec<WInsn>, np uint, lvt *Vec<byte>, keys, cnts, hloc, rcnt, 
    if v < -1048576 || v > (1048575) { hl = ast.NO; for j..keys.len { if kp[j] == ast.NO && keys[j] == a { hl = hloc[j]; break } }; if hl != ast.NO { tmp.push(WInsn{op=LGET as byte a=hl b=0}); i++; continue } }
   tmp.push(trust { ip[i] }); i++
  ins.clear(); ins.extend_slice(tmp[..]); true
-_run(w *mirv2_wasm_local.Work,raw str,np uint,ptypes const *Vec<byte>,pts uint,out *Buf) uses alloc mem:
+pkg opt_local(w *mirv2_wasm_local.Work,raw str,np uint,ptypes const *Vec<byte>,pts uint,out *Buf) uses alloc mem:
  if !w.decode(raw,np,ptypes,pts,initial=true) {out.push(raw);return}
  n=w.lvt.len
  mirv2_wasm_local.simplify(&w.ins,&w.tmp,np,n,&w.flg)
@@ -94,7 +94,7 @@ _run(w *mirv2_wasm_local.Work,raw str,np uint,ptypes const *Vec<byte>,pts uint,o
 
 opt_body(raw str,params const *Vec<byte>,out *Buf) uses alloc mem:
  work=mirv2_wasm_local.Work{}
- _run(&work,raw,params.len,params,0,out)
+ opt_local(&work,raw,params.len,params,0,out)
  drop_val(&work)
 
 _wfn_hash(p const *byte, s, e, tid uint) uint:
@@ -158,15 +158,15 @@ opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout=none) uses alloc mem
 opt_code_section_capture(out *Buf,code_sec *Buf,body *CodeBody) uses alloc mem:
  _opt_code_section(out,code_sec,none,body)
 
-_opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) uses alloc mem:
+pkg opt_variant(out *Buf,code const *Buf,base *mirv2_wasm_local.Base) uses alloc mem:
+ base.same=false
+ _opt_code_section(out,code,none,none,base)
+
+_opt_code_section(out *Buf,code_sec const *Buf,layout ?*CodeLayout,body ?*CodeBody,
+ base ?*mirv2_wasm_local.Base=none) uses alloc mem:
  if b=body {b.start=0;b.params.clear()}
  op = out.ptr as const *byte; olen = out.len; pos = 8
- m = ModIR{
-  imp_tids=vec.new<uint>() type_ps=vec.new<uint>() type_np=vec.new<uint>() type_rs=vec.new<uint>() type_nr=vec.new<uint>()
-  fn_tid=vec.new<uint>() bs=vec.new<uint>() be=vec.new<uint>() exp_fns=vec.new<uint>() elem_fns=vec.new<uint>()
-  remap=vec.new<uint>() new_g_val=vec.new<uint>() ptypes=vec.new<byte>() rtypes=vec.new<byte>() new_g_vt=vec.new<byte>() glob_vt=vec.new<byte>()
-  bbuf=str.buf_with_cap(code_sec.len)
- }
+ m=ModIR{bbuf=str.buf_with_cap(code_sec.len)}
  fs_e = 0
  while pos < olen:
   sid = trust { op[pos] as uint }; pos++
@@ -209,12 +209,7 @@ _opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) us
  if m.n_imp == ast.NO || nfn != m.fn_tid.len || fs_e == 0 { drop_val(&m); out.push_byte(SEC_CODE as byte); uleb(out, clen); out.push(code_sec.as_str()); return }
  for i..(m.n_imp + nfn): m.remap.push(i)
  work=mirv2_wasm_local.Work{ins=vec.with_cap<WInsn>(256) tmp=vec.with_cap<WInsn>(256)}
- for f..nfn:
-  blen=r_uleb(cp,&cpos,clen);s0=m.bbuf.len;tid=m.fn_tid[f]
-  np=if tid<m.type_np.len: m.type_np[tid] else: 0
-  pts=if tid<m.type_ps.len: m.type_ps[tid] else: 0
-  _run(&work,code_sec.as_str()[cpos..cpos+blen],np,&m.ptypes,pts,&m.bbuf)
-  m.bs.push(s0);m.be.push(m.bbuf.len);cpos+=blen
+ if work.bodies(&m,code_sec.as_str(),cpos,base) {drop_val(&work);drop_val(&m);return}
  use saved=mirv2_wasm_local.SavedBody{}
  if b=body: saved.watch(&m,b.fid)
  _= prune_dead_fns(&m)
