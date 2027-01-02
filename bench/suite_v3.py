@@ -9,12 +9,14 @@ import tempfile
 import time
 
 if __package__:
-    from .suite import check_kernel, check_product
+    from .suite import PROGS, check_kernel, check_product, write_sources
+    from .suite_go_kernels import GO_KERNELS
     from .suite_v3_kernels import EXTRA, PARALLEL
     from .measure import (ROOT, RUST_OPT, bench_kernel, fmt_rss, go_build_env, go_runtime_env,
                           host, peak_rss, require_tools, run)
 else:
-    from suite import check_kernel, check_product
+    from suite import PROGS, check_kernel, check_product, write_sources
+    from suite_go_kernels import GO_KERNELS
     from suite_v3_kernels import EXTRA, PARALLEL
     from measure import (ROOT, RUST_OPT, bench_kernel, fmt_rss, go_build_env, go_runtime_env,
                          host, peak_rss, require_tools, run)
@@ -69,15 +71,19 @@ def go_builds(gmod, runs):
 
 def main():
     ap = argparse.ArgumentParser(description="Extended qq benchmark vs Go, Rust, and Clang.")
-    ap.add_argument("--only", default="", help="Benchmarks to run, separated by commas (e.g. par_mix_dyn,div_mix)")
+    cases = {name: {**spec, **GO_KERNELS[name]} for name, spec in PROGS.items()}
+    cases.update(EXTRA)
+    names = ", ".join(cases)
+    ap.add_argument("--only", default="", help=f"Choose benchmarks by name, separated by commas ({names})")
     args = ap.parse_args()
-    all_names = (*PARALLEL, "div_mix", "iface_disp")
     only = [s.strip() for s in args.only.split(",") if s.strip()]
-    if any(name not in all_names for name in only):
-        ap.error(f"--only expects names from {', '.join(all_names)}")
+    if any(name not in cases for name in only):
+        ap.error(f"--only expects names from {names}")
     compiler = os.path.abspath(shutil.which(QQ) or QQ)
     require_tools(compiler, "clang", "rustc", "go")
     version = run([compiler, "--version"]).stdout.strip()
+    clang_v = run(["clang", "--version"]).stdout.splitlines()[0]
+    rustc_v = run(["rustc", "--version"]).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="qq_v3b_") as tmp:
         gmod = Path(tmp) / "gomod"
         gmod.mkdir()
@@ -86,7 +92,8 @@ def main():
         child = go_runtime_env()
         gover = run(["go", "version"], cwd=gmod, env=go_env).stdout.strip()
         print(f"# qq Extended Benchmark (vs Go, Rust, Clang)\n- Host: {host()}")
-        print(f"- `{version}` with `qq build --release` | `{gover}`\n")
+        print(f"- Compilers: `{version}` | `{clang_v}` | `{rustc_v}` | `{gover}`")
+        print("- The qq row uses `qq build --release`.\n")
         if not only:
             (gmod / "hello.go").write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("hello")}\n')
             functions = 625
@@ -103,7 +110,7 @@ def main():
             (gmod / "s5.go").write_text(source)
             compile_runs = 5
             small, large, grss, h_sz, hs_sz = go_builds(gmod, compile_runs)
-            print("## 1. Go Compile & Footprint\n")
+            print("## Go Compile & Footprint\n")
             print(f"We time each program separately after one warmup and report the median and minimum of "
                   f"{compile_runs} builds. Each sample uses a distinct filename and comment. "
                   "Go can reuse cached dependencies.\n")
@@ -112,41 +119,32 @@ def main():
             print(f"- `go build` {title} ({len(source.splitlines())} lines) peak RSS: **{fmt_rss(grss)}**")
             print(f"- `hello` binary: **{h_sz:,} B** (`-ldflags=-s -w`: **{hs_sz:,} B**)\n")
 
-            print("## 2. Go Single-Threaded Runtime Baselines (median / min ms)\n")
-            for k in ("go_mix_work", "go_fib_rec", "go_quicksort", "go_matmul"):
-                p = f"{gmod}/{k}.go"; b = f"{gmod}/{k}"
-                open(p, "w").write(EXTRA[k]["go"])
-                run(["go", "build", "-o", b, p], cwd=gmod, env=go_env)
-                times, chk = bench_kernel(k[3:], {"go": b}, env=child)
-                print(f"- `{k[3:]}`: **{times['go']} ms** (`{chk}`)")
-            print()
-
-        selected = only if only else all_names
+        selected = only or cases
         rounds = 12
-        print(f"## 3. Extended Benchmarks (2 warmups + {rounds} balanced rounds, median / min ms)\n")
+        print(f"## Runtime (2 warmups + {rounds} balanced rounds, median / min ms)\n")
+        print("Timings include startup, input generation, computation, checksums and exit.\n")
         workers = worker_count() if any(name in PARALLEL for name in selected) else None
         if workers:
-            print(f"- Requested workers per parallel program: {workers}")
+            print(f"- Requested workers per parallel program: {workers}. Clang adds `-pthread` for these programs.")
         for name in selected:
-            print(f"- `{name}`: {EXTRA[name]['desc']}")
+            print(f"- `{name}`: {cases[name]['desc']}")
         print()
         print(f"| Benchmark | `qq` | `clang -O3` | `{' '.join(RUST_OPT)}` | `go build` | Checksum |")
         print("|---|---:|---:|---:|---:|---:|")
+        languages = ("qq", "c", "rs", "go")
         for name in selected:
-            spec = EXTRA[name]
-            pq, pr, pc, pg = (f"{tmp}/{name}.{e}" for e in ("qq", "rs", "c", "go"))
-            open(pq, "w").write(spec["qq"]); open(pr, "w").write(spec["rs"])
-            open(pc, "w").write(spec["c"]); open(pg, "w").write(spec["go"])
-            bq, br, bc, bg = (f"{tmp}/{name}_{s}" for s in ("q", "r", "c", "g"))
-            check_kernel(compiler, pq)
-            run([compiler, "build", "--release", "-o", bq, pq])
-            run(["clang", "-O3", "-pthread", pc, "-o", bc])
-            run([*RUST_OPT, pr, "-o", br])
-            run(["go", "build", "-o", bg, pg], cwd=gmod, env=go_env)
-            binaries = {"qq": bq, "c": bc, "r": br, "g": bg}
-            args = (str(workers),) if name in PARALLEL else ()
-            res, chk = bench_kernel(name, binaries, runs=rounds, args=args, env=child)
-            print(f"| `{name}` | {res['qq']} | {res['c']} | {res['r']} | {res['g']} | `{chk}` |")
+            sources = write_sources(tmp, name, {ext: cases[name][ext] for ext in languages})
+            binaries = {ext: f"{tmp}/{name}_{ext}" for ext in languages}
+            parallel = name in PARALLEL
+            threads = ["-pthread"] if parallel else []
+            arguments = (str(workers),) if parallel else ()
+            check_kernel(compiler, sources["qq"][0])
+            run([compiler, "build", "--release", "-o", binaries["qq"], sources["qq"][0]])
+            run(["clang", "-O3", *threads, sources["c"][0], "-o", binaries["c"]])
+            run([*RUST_OPT, sources["rs"][0], "-o", binaries["rs"]])
+            run(["go", "build", "-o", binaries["go"], sources["go"][0]], cwd=gmod, env=go_env)
+            res, chk = bench_kernel(name, binaries, runs=rounds, args=arguments, env=child)
+            print(f"| `{name}` | {res['qq']} | {res['c']} | {res['rs']} | {res['go']} | `{chk}` |")
         print()
 
 

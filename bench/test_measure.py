@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Check benchmark outputs and peak memory measurements."""
 
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from measure import bench_kernel, gnu_time, peak_rss
-from suite import bench_builds, check_kernel
-from suite_v3 import go_builds
+from measure import CHECKSUMS, bench_kernel, gnu_time, peak_rss
+from suite import PROGS, bench_builds, check_kernel
+from suite_v3 import go_builds, main as run_extended
 
 
 def check_go_builds(root):
@@ -50,6 +52,38 @@ def check_go_builds(root):
         except RuntimeError:
             return
     raise RuntimeError("accepted an incorrect intermediate Go build")
+
+
+def check_shared_rounds():
+    names = list(PROGS)
+    built, seen = {}, []
+
+    def compile_program(cmd, **kwargs):
+        if "-o" in cmd:
+            source, = (Path(arg) for arg in cmd[1:] if Path(arg).suffix in (".qq", ".c", ".rs", ".go"))
+            built[cmd[cmd.index("-o") + 1]] = source
+        return SimpleNamespace(stdout="version")
+
+    def group(commands, runs, env):
+        # Inspect the actual compiler inputs for the executables entering each round.
+        name = names[len(seen)]
+        sources = {lang: built[exe].read_text() for lang, (exe,) in commands.items()}
+        if runs != 12 or not sources.pop("go", "") or sources != PROGS[name]:
+            raise RuntimeError(f"expected one four-language group using the core {name} sources")
+        seen.append(name)
+        return {key: (1, 1, SimpleNamespace(stdout=CHECKSUMS[name])) for key in commands}
+
+    with (
+        patch("sys.argv", ["suite_v3.py", "--only", ",".join(names)]),
+        patch("sys.stdout", StringIO()),
+        patch("suite_v3.require_tools"),
+        patch("suite_v3.check_kernel"),
+        patch("suite_v3.run", compile_program),
+        patch("measure.bench_group", group),
+    ):
+        run_extended()
+    if seen != names:
+        raise RuntimeError(f"missing runtime comparisons: {seen}")
 
 
 def check_kernel_reports():
@@ -100,6 +134,7 @@ if source.is_file():
 
 def main() -> None:
     check_kernel_reports()
+    check_shared_rounds()
     with tempfile.TemporaryDirectory(prefix="qq-measure-") as directory:
         root = Path(directory)
         bad = root / "bad.py"
