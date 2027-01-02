@@ -303,6 +303,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     if (view && d.kind != DIAG_CLEANUP_MUT) || matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED
         | DIAG_DBL_CLOSE | DIAG_CLOSED | DIAG_ALIAS_MUT | DIAG_RESERVED_CALL)
     {
+        events.close_moved = d.kind == DIAG_CLOSE_MOVED;
         events.cleanup = scheduled(cfg, d.primary);
         if matches!(d.kind, DIAG_MOVED | DIAG_CLOSE_MOVED) && events.cleanup.is_some() { suggest_take(c, cfg, d, row); }
     } else if d.kind == DIAG_MANAGED_CLOSE {

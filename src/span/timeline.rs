@@ -18,6 +18,7 @@ pub(crate) struct Timeline {
     pub iteration: bool,
     pub later_iteration: bool,
     pub closed_read: bool,
+    pub close_moved: bool,
 }
 
 impl super::DiagBag {
@@ -151,6 +152,9 @@ impl Timeline {
             }
             "E123" if cleanup.is_some() => Some("let the scheduled cleanup run. Use a smaller scope to close sooner or a new binding for a replacement"),
             "E123" if moved.is_some_and(|s| same_site(s, conflict)) => Some("borrow with '&' where a reference is accepted, or supply a fresh owner for each move"),
+            "E123" if self.close_moved && moved.is_some() => {
+                Some("remove this close. The new owner handles cleanup even on error")
+            }
             "E123" if moved.is_some() => Some("use the value before moving it, or borrow it instead"),
             "E123" if self.closed_read => {
                 Some("finish using this value before cleanup on every path, or use a fresh binding for its replacement")

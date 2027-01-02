@@ -282,6 +282,36 @@ main() uses alloc: assert(read()==2)
     run(binary, wd, name, status=0)
 
 
+def moved_close(binary, wd, name, cutover):
+    source = """import std/par
+import std/str
+struct Task: text str.Buf
+work(t Task) uses alloc: _=t.text.as_str()
+main() int uses alloc sync:
+ text=str.buf_from("job")
+ use group=par.scope()
+ group.go(work,Task{text=text}) !thread: {
+  text.close()
+  return 1
+ }
+ return 0
+"""
+    advice = "remove this close. The new owner handles cleanup even on error"
+    path = wd / name
+    for flags in ((), (cutover,)):
+        path.write_text(source)
+        row, = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]
+        sites = [(e["kind"], e["line"], e["col"]) for e in row["timeline"]]
+        if (row["code"], row.get("help"), sites) != (
+            "E123", advice, [("owner_created", 6, 2), ("move_site", 8, 26), ("conflict_op", 9, 3)]
+        ):
+            raise AssertionError((binary, flags, row))
+        if f"help: {advice}".encode() not in run(binary, wd, name, *flags).stderr.splitlines():
+            raise AssertionError((binary, flags, advice))
+        path.write_text(source.replace("  text.close()\n", ""))
+        run(binary, wd, name, *flags, status=0)
+
+
 def verify(binary, wd, name, cutover, rows, legacy):
     path = wd / name
     for flags, report in (((), legacy), ((cutover,), rows)):
@@ -295,6 +325,7 @@ def verify(binary, wd, name, cutover, rows, legacy):
     partial(binary, wd, name, cutover)
     paired_cleanup(binary, wd, name, cutover)
     closed_read(binary, wd, name)
+    moved_close(binary, wd, name, cutover)
     path.write_text(ALIASES)
     for flags in ((), (cutover,)):
         report = json.loads(run(binary, wd, name, "--json", *flags).stdout)["errors"]

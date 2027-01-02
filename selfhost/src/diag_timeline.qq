@@ -7,7 +7,7 @@ struct Trace:
  // The binding to check for a reassigned view or a conditional close.
  binding SourceLoc
  take uint
- conditional_close,partial_close,iteration,later_iteration,closed_read bool
+ conditional_close,partial_close,iteration,later_iteration,closed_read,close_moved bool
 
 pkg parameter(sm const *Sema,fid,slot uint) SourceLoc:
  if fid>=sm.fns.len: return SourceLoc{}
@@ -93,6 +93,7 @@ _advice(d const *Diag,t const *Trace,at SourceLoc) str:
   if t.cleanup.line!=0: return "let the scheduled cleanup run. Use a smaller scope to close sooner or a new binding for a replacement"
   if t.moved.line!=0:
    if t.moved==at: return "borrow with '&' where a reference is accepted, or supply a fresh owner for each move"
+   if t.close_moved: return "remove this close. The new owner handles cleanup even on error"
    return "use the value before moving it, or borrow it instead"
   if t.closed_read:
    return "finish using this value before cleanup on every path, or use a fresh binding for its replacement"
