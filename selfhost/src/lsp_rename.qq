@@ -45,6 +45,7 @@ role(ctx const *Ctx,loc lsp_def.Location,name str) str uses mem:
   if f.recv.len>0&&f.par_n==0&&(f.name=="next"||name=="next"): return "rename would change the iterator protocol"
   if f.recv.len>0:
    for im in ctx.imethods:
+    if im.par_n!=f.par_n: continue
     if im.name==f.name||im.name==name: return "rename would change a structural interface method"
  ""
 

@@ -411,6 +411,28 @@ def _check_rename_workspaces(qq, cache, expected_stderr=b""):
         reply = _rename(c, structural["model.qq"], "old", "renamed", uri=model)
         assert reply.get("error", {}).get("code") == -32803, reply
 
+    # A defaulted parameter still counts toward the interface signature.
+    for signature, allowed in (("old()", True), ("fresh(x,y uint)", True),
+                               ("old(x uint)", False), ("fresh(x uint)", False)):
+        files = {
+            "model.qq": "struct S:n uint\nS.old(x uint=1) uint:n+x\n",
+            "main.qq": f"import model\niface I:{signature} uint\nmain():_=model.S{{1}}.old()\n",
+        }
+        with _rename_workspace(qq, cache, files, expected_stderr=expected_stderr) as (root, c):
+            checked(root, "main.qq")
+            model, caller = ((root / name).as_uri() for name in ("model.qq", "main.qq"))
+            if errors := c.edit("Open", files["model.qq"], v=5, uri=model):
+                raise AssertionError(errors)
+            reply = _rename(c, files["model.qq"], "old", "fresh", uri=model)
+            if not allowed:
+                if reply.get("error", {}).get("code") != -32803:
+                    raise AssertionError((signature, reply))
+                continue
+            sources = {model: files["model.qq"], caller: files["main.qq"]}
+            changed = _apply_rename_plan(reply, sources, {model: 5, caller: None})
+            if changed != {uri: text.replace(".old", ".fresh") for uri, text in sources.items()}:
+                raise AssertionError((signature, changed))
+
     # Generic member/variant roots across peer modules.
     for kind, mention in (("field", False), ("field", True), ("pattern", False), ("value", False)):
         arg_a = "model.A{1}" if kind == "field" else "model.A.old"
