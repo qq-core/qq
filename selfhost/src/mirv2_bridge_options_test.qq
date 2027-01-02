@@ -176,3 +176,35 @@ main() int!missing: (pick(4)?)??1
     assert(i>edge.term.value)
     drops++
   assert(drops==1)
+
+test "conditional records initialize one slot on every continuing edge":
+ src=r"struct Pair: x int, y ?int
+main() int:
+ a=Pair{x=20 y=22}
+ p=if n=a.y:
+  Pair{x=n y=a.x}
+ elif a.x==0: return 7
+ else: a
+ p.x+(p.y??0)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="branches.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use layouts=storage.Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table,&layouts)
+ split=body.blocks[0].term
+ assert(split.kind==ir.OPT_BRANCH)
+ more=body.blocks[split.no.target].term
+ assert(more.kind==ir.BRANCH&&body.blocks[more.yes.target].term.kind==ir.RET)
+ yes=body.blocks[split.yes.target]
+ no=body.blocks[more.no.target]
+ assert(yes.term.kind==ir.JUMP&&no.term.kind==ir.JUMP&&yes.term.yes.target==no.term.yes.target)
+ join=body.blocks[yes.term.yes.target]
+ assert(join.params==0&&join.init.count==2)
+ slot=body.init_slots[join.init.first+1]
+ for end in [yes.end,no.end]:
+  copy=body.code[end-1]
+  assert(copy.op==ir.COPY&&body.places[body.code[copy.x].x].root==slot)
+ body.code[no.end-1].x=body.code[no.end-1].y
+ assert(verify.check_body(&body,&funcs.table,sm.main_fn,&layouts)!=none)

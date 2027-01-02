@@ -3,6 +3,7 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
+import mir2/storage
 import mirv2_bridge: Builder,Held
 
 pkg hold(b *Builder,value uint) uses alloc:
@@ -99,18 +100,23 @@ pkg arms(ctx const *Ctx,id uint) ?Arms:
 
 struct Exit: block,value uint
 
+Exit.connect(b *Builder,join uint,loc ir.SourceLoc) uses alloc:
+ if block==NO: return
+ if value==NO: b.jump(block,join,loc)
+ else: b.jump(block,join,loc,[value])
+
 // Leave the builder on the false edge. Only that path evaluates the next condition.
-_split(b *Builder,cond_id,lid,source uint,body,last ir.Span,loc ir.SourceLoc) ?Exit uses alloc mem:
+_split(b *Builder,cond_id,lid,source,slot uint,body,last ir.Span,loc ir.SourceLoc) ?Exit uses alloc mem:
  split=mirv2_bridge_option.condition(b,cond_id,lid!=NO,loc) else: return none
  if lid==NO: spill(b,loc)
  before=b.initialized.len
  yes=mirv2_bridge_option.bind(b,split,lid,loc,body) else: return none
- value=mirv2_bridge_match.arm_value(b,body.first,body.count,source,loc) else: return none
- end=b.block
+ value=mirv2_bridge_match.arm_value(b,body.first,body.count,source,loc,slot) else: return none
+ end=Exit{b.block,value}
  b.initialized.len=before
  no=mirv2_bridge_order.arm(b,split.guard,last,positive=false)
  mirv2_bridge_option.finish(b,split,yes,no,loc)
- Exit{end,value}
+ end
 
 // Only the present edge continues after a binding with an early exit.
 _guarded(b *Builder,cond,first,count uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
@@ -140,12 +146,20 @@ pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint) ?uint uses allo
 // A return or trap ends its own path without supplying a join argument.
 pkg branches(b *Builder,id,source uint,loc ir.SourceLoc) ?uint uses alloc mem:
  ty=mirv2_bridge_expr.scalar(source)
- if ty==types.VOID: return none
+ // Block parameters carry scalars. Every continuing aggregate arm writes
+ // the same fresh slot, after saving any enclosing expression operands.
+ slot=NO
+ if ty==types.VOID:
+  tag=mirv2_bridge_record.storage_type(b,source) else: return none
+  if tag<storage.AGGREGATE_BASE: return none
+  spill(b,loc)
+  slot=b.m.slot(tag)
+ live=b.initialized.len
  d=b.sm.ctx.ifs[id]
  yes=ir.Span{first=d.th_s count=d.th_n}
  no=ir.Span{first=d.eb_s count=d.eb_n}
  lid=if d.has_bind: b.sm.if_var[id] else: NO
- first=_split(b,d.cond,lid,source,yes,if d.el_n==0: no else: ir.Span{},loc) else: return none
+ first=_split(b,d.cond,lid,source,slot,yes,if d.el_n==0: no else: ir.Span{},loc) else: return none
  before=b.initialized.len
  use more=Vec<Exit>{}
  for i in d.el_s..d.el_s+d.el_n:
@@ -153,14 +167,15 @@ pkg branches(b *Builder,id,source uint,loc ir.SourceLoc) ?uint uses alloc mem:
   body=ir.Span{first=el.b_s count=el.b_n}
   binding=if el.has_bind: b.sm.elif_var[i] else: NO
   last=if i+1==d.el_s+d.el_n: no else: ir.Span{}
-  arm=_split(b,el.cond,binding,source,body,last,loc) else: return none
+  arm=_split(b,el.cond,binding,source,slot,body,last,loc) else: return none
   if arm.block!=NO: more.push(arm)
- right=mirv2_bridge_match.arm_value(b,no.first,no.count,source,loc) else: return none
- end=b.block
- b.initialized.len=before
- if first.block==NO&&more.len==0&&end==NO: return none
- join=b.begin([ty])
- if first.block!=NO: b.jump(first.block,join,loc,[first.value])
- for a in more: b.jump(a.block,join,loc,[a.value])
- if end!=NO: b.jump(end,join,loc,[right])
- b.m.blocks[join].first
+ right=mirv2_bridge_match.arm_value(b,no.first,no.count,source,loc,slot) else: return none
+ last=Exit{b.block,right}
+ if first.block==NO&&more.len==0&&last.block==NO: return none
+ b.initialized.len=if slot==NO: before else: live
+ if slot!=NO: b.initialize(slot)
+ join=if slot==NO: b.begin([ty]) else: b.begin()
+ first.connect(b,join,loc)
+ for a in more: a.connect(b,join,loc)
+ last.connect(b,join,loc)
+ if slot==NO: b.m.blocks[join].first else: b.m.root(slot)

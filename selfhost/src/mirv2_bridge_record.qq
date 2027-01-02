@@ -128,6 +128,8 @@ pkg place(b *Builder,eid uint,read bool=false) ?uint uses alloc mem:
   slot=b.slots[ei.r1]
   if slot==NO||b.m.slots[slot]!=ty: return none
   return b.m.root(slot)
+ if read&&ex.kind==EK_IF&&ei.rk==RK_NONE&&ty>=AGGREGATE_BASE:
+  return mirv2_bridge_logic.branches(b,ex.a,ei.ty,location(ex.file,ex.line,ex.col))
  if ex.kind==EK_INDEX: return mirv2_bridge_array.place(b,eid,read)
  if ex.kind==EK_DEREF&&ty>=AGGREGATE_BASE:
   if !_plain(b,ex.a): return none
@@ -276,7 +278,7 @@ pkg snapshot(b *Builder,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc me
  if ty<AGGREGATE_BASE: return none
  if eid==NO||b.sm.ctx.exprs[eid].kind in EK_STRUCT,EK_ARRAY: return _literal(b,eid,source_ty,ty,loc)
  src=source(b,eid,source_ty) else: return none
- if b.m.code[src].op==ir.PLACE_ROOT&&(b.sm.ctx.exprs[eid].kind==EK_TRY||b.sm.einfo[eid].rk==RK_CONST_ARR):
+ if b.m.code[src].op==ir.PLACE_ROOT&&((b.sm.ctx.exprs[eid].kind in EK_TRY,EK_IF)||b.sm.einfo[eid].rk==RK_CONST_ARR):
   return b.m.places[b.m.code[src].x].root
  copy_slot(b,src,ty,loc)
 

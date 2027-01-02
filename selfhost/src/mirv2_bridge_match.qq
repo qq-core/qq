@@ -83,7 +83,7 @@ _tests(b *Builder,value uint,patterns const []Pattern,tests *Vec<Test>,loc ir.So
   condition=_contains(b,p,key,loc)
   tests.push(Test{block=b.block subject=key =condition})
 
-pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc,slot uint=NO) ?uint uses alloc mem:
  if count==0: return none
  depth=b.pending.len
  defer b.leave(depth)
@@ -97,16 +97,23 @@ pkg arm_value(b *Builder,first,count,ty uint,loc ir.SourceLoc) ?uint uses alloc 
   if wanted!=types.VOID:
    at=mirv2_bridge_expr.location(st.file,st.line,st.col)
    return _lower(b,st.a,st.b,st.c,false,wanted,at,ty)
+ value=NO
  if st.kind==ast.SK_IF&&!safety_util.block_exits(b.sm,first+count-1,1):
   at=mirv2_bridge_expr.location(st.file,st.line,st.col)
-  return mirv2_bridge_logic.branches(b,st.a,ty,at)
- if st.kind!=SK_EXPR:
+  value=mirv2_bridge_logic.branches(b,st.a,ty,at) else: return none
+ elif st.kind!=SK_EXPR:
   if !b.statement(sid,false)||b.block!=NO: return none
   return NO
- if handled=mirv2_bridge_logic.trap_stmt(b,st.a):
+ elif handled=mirv2_bridge_logic.trap_stmt(b,st.a):
   if !handled||b.block!=NO: return none
   return NO
- mirv2_bridge_calls.coerce(b,st.a,ty,loc)
+ elif slot==NO: return mirv2_bridge_calls.coerce(b,st.a,ty,loc)
+ else: value=mirv2_bridge_record.source(b,st.a,ty) else: return none
+ if slot==NO: return value
+ // Copy before leaving the arm. Cleanup may change the original place.
+ dst=b.m.root(slot)
+ _=b.m.add(ir.Inst{op=ir.COPY x=dst y=value =loc})
+ NO
 
 // A match with no selected arm leaves its scalar result zero-initialized.
 // A statement simply continues, while a function tail returns the zero.
