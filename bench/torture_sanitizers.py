@@ -19,7 +19,7 @@ Suites covered:
   1. stdlib   — All adversarial stdlib torture cases imported from `bench/torture_stdlib.py`
   2. examples — Runnable examples, the mix kernel and inline tests in examples/ and tests/qq/
   3. tests    — All `std/*.qq` inline `test "..."` harnesses
-  4. oracle   — Stratified sample of accepted `bench/safety_oracle.py` programs across Waves 1-4
+  4. oracle   — Stratified accepted programs plus default-seed leak checks on Linux
 
 Usage:
   QQ_STD=std python3 bench/torture_sanitizers.py [--qq ./bin/qq] [--qqc ./target/release/qqc] \
@@ -343,6 +343,10 @@ def _save_repro(
         dst = out_dir / "repro.qq"
         shutil.copy2(src_qq, dst)
         qq_dst = str(dst)
+        if suite == "oracle":
+            for module in src_qq.parent.glob("*.qq"):
+                if module != src_qq and not module.is_symlink():
+                    shutil.copy2(module, out_dir / module.name)
     if src_c is not None and src_c.is_file():
         dst = out_dir / "repro.c"
         shutil.copy2(src_c, dst)
@@ -353,6 +357,20 @@ def _save_repro(
 
 def _create_clang_wrapper(bin_dir: Path, strict_warnings: bool, opt: str = "0") -> Path:
     bin_dir.mkdir(parents=True, exist_ok=True)
+    # The native driver may compile and link in separate steps. Only a running
+    # driver can confirm that the tests used the instrumented executable.
+    stamp = bin_dir / "driver.o"
+    subprocess.run([CLANG_BIN, *_clang_san_flags(opt), "-Werror", "-x", "c", "-c", "-", "-o", str(stamp)],
+                   check=True, text=True, input="""
+#include <stdio.h>
+#include <stdlib.h>
+__attribute__((constructor)) static void record_start(void) {
+    const char *path = getenv("QQ_SAN_STARTED");
+    if (!path) return;
+    FILE *f = fopen(path, "a");
+    if (f) fclose(f);
+}
+""")
     wrapper = bin_dir / "clang"
     script = f"""#!/usr/bin/env python3
 import os, sys
@@ -366,22 +384,13 @@ for a in raw:
     if strict and a.startswith("-Wno-"):
         continue
     filtered.append(a)
-san = [
-    "-O{opt}",
-    "-gline-tables-only",
-    "-fno-omit-frame-pointer",
-    "-fno-strict-aliasing",
-    "-ffp-contract=off",
-    "-fsanitize=address,undefined",
-    "-fno-sanitize-recover=all",
-]
+san = {[f for f in _clang_san_flags(opt) if f != "-std=c11"]!r}
 if strict:
     san.append("-Werror")
-# The native test driver can compile several objects before linking them.
-cmd = [real_clang] + san + filtered
 if "-c" not in filtered:
-    cmd.extend(["-lm", "-lpthread"])
-os.execv(real_clang, cmd)
+    san.append({str(stamp)!r})
+    filtered.extend(["-lm", "-lpthread"])
+os.execv(real_clang, [real_clang] + san + filtered)
 """
     wrapper.write_text(script, encoding="utf-8")
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -559,11 +568,12 @@ def _run_inline_tests_file(
 ) -> RunResult:
     t0 = time.monotonic()
     env = _base_env(extra_path=str(wrapper_dir))
-    # Both selfhost and stage0 must pass `-t native` so inline tests actually compile
-    # through our sanitized clang wrapper (stage0 defaults to `interp` otherwise).
     cmd = [str(compiler_bin), "test", "-t", "native", rel_path]
-
-    rc, out, err, to = _run_cmd(cmd, timeout_s=timeout_s, cwd=str(ROOT), env=env)
+    with tempfile.TemporaryDirectory(dir=wrapper_dir) as td:
+        stamp = Path(td) / "started"
+        env["QQ_SAN_STARTED"] = str(stamp)
+        rc, out, err, to = _run_cmd(cmd, timeout_s=timeout_s, cwd=str(ROOT), env=env)
+        started = stamp.is_file()
     elapsed = time.monotonic() - t0
     m = TEST_SUMMARY_RE.search(out)
     subtests, passed, failed = map(int, m.groups()) if m else (0, 0, 0)
@@ -603,9 +613,11 @@ def _run_inline_tests_file(
         )
 
     expected = len(_TEST_START_RE.findall((ROOT / rel_path).read_text(encoding="utf-8")))
-    if rc != 0 or not subtests or subtests != expected or passed != subtests or failed:
+    if rc != 0 or not started or not subtests or subtests != expected or passed != subtests or failed:
         blob = f"{err}\n{out}"
-        st = "CLANG_ERR" if ("clang failed" in blob or "[compile error]" in blob or ": error:" in blob) else "WRONG_OUT"
+        missing = rc == 0 and not started
+        compile_error = missing or "clang failed" in blob or "[compile error]" in blob or ": error:" in blob
+        st = "CLANG_ERR" if compile_error else "WRONG_OUT"
         log = f"CMD: {' '.join(cmd)}\nRC: {rc}\nSTDOUT:\n{out}\nSTDERR:\n{err}\n"
         rqq, _ = _save_repro(keep_dir, suite, rel_path, compiler_name, ROOT / rel_path, None, log)
         return RunResult(
@@ -616,7 +628,8 @@ def _run_inline_tests_file(
             elapsed_s=elapsed,
             warnings=nwarn,
             subtests=subtests,
-            detail=(f"rc={rc}: {_first_meaningful_line(err, out)}" if rc else
+            detail=("sanitized test driver did not run" if missing else
+                    f"rc={rc}: {_first_meaningful_line(err, out)}" if rc else
                     f"expected {expected} passing tests, got {m[0].strip() if m else 'no summary'}"),
             full_log=log,
             repro_qq=rqq,
@@ -1164,6 +1177,20 @@ def run_suite_std_tests(
     return _run_weighted_tasks(tasks, jobs, verbose)
 
 
+def _oracle_name(case: safety_oracle.GeneratedCase) -> str:
+    return f"{case.category}/{case.template}#s{case.seed}"
+
+
+def _oracle_source(probe_dir: Path, case: safety_oracle.GeneratedCase) -> Path:
+    cdir = probe_dir / f"s{case.seed}_{case.category}"
+    cdir.mkdir(parents=True, exist_ok=True)
+    for fname, content in case.extra_files.items():
+        (cdir / fname).write_text(content, encoding="utf-8")
+    src_qq = cdir / "main.qq"
+    src_qq.write_text(case.code, encoding="utf-8")
+    return src_qq
+
+
 def _collect_accepted_oracle_cases(
     target_count: int,
     selfhost_bin: Path,
@@ -1178,7 +1205,6 @@ def _collect_accepted_oracle_cases(
     collected: List[Tuple[safety_oracle.GeneratedCase, Path]] = []
     seen_templates: Dict[str, int] = {}
     probe_dir = workdir / "oracle_cases"
-    probe_dir.mkdir(parents=True, exist_ok=True)
 
     max_rounds = max(30, (target_count // len(exec_cats) + 1) * 10)
 
@@ -1188,21 +1214,18 @@ def _collect_accepted_oracle_cases(
             if case.expect_accept is False or "main(" not in case.code:
                 continue
             tkey = f"{case.category}/{case.template}"
-            if not _matches_filter(f"{tkey}#s{case.seed}", filters):
+            if not _matches_filter(_oracle_name(case), filters):
                 continue
             if seen_templates.get(tkey, 0) >= 2 and rnd < max_rounds // 2:
                 continue
             yield case
 
     def check(case: safety_oracle.GeneratedCase) -> Optional[Path]:
-        cdir = probe_dir / f"s{case.seed}_{case.category}"
-        cdir.mkdir(parents=True, exist_ok=True)
-        for fname, content in case.extra_files.items():
-            (cdir / fname).write_text(content, encoding="utf-8")
-        src_qq = cdir / "main.qq"
-        src_qq.write_text(case.code, encoding="utf-8")
+        src_qq = _oracle_source(probe_dir, case)
         for compiler in (selfhost_bin, stage0_bin):
-            rc, _, _, timed_out = _run_cmd([str(compiler), "check", str(src_qq)], timeout_s=15.0, cwd=str(cdir), env=env)
+            rc, _, _, timed_out = _run_cmd(
+                [str(compiler), "check", str(src_qq)], timeout_s=15.0, cwd=str(src_qq.parent), env=env
+            )
             if timed_out or rc != 0:
                 return None
         return src_qq
@@ -1240,6 +1263,21 @@ def _build_oracle_tasks(
     jobs: int = 1,
 ) -> List[Tuple[float, Callable[[], List[RunResult]]]]:
     cases = _collect_accepted_oracle_cases(oracle_seeds, selfhost_bin, stage0_bin, workdir, filters, jobs)
+    if not filters and len(cases) != oracle_seeds:
+        raise ValueError(f"accepted {len(cases)} of {oracle_seeds} requested oracle cases")
+    selected = [(_oracle_name(case), case, path) for case, path in cases]
+    if sys.platform == "linux":
+        # Specifying a category changes the generator slot. Replay the default leak cases
+        # separately so the same seed cannot overwrite a different stratified program.
+        sampled = {case.seed: case for case, _ in cases}
+        for seed in range(oracle_seeds):
+            case = safety_oracle.generate_case(seed)
+            if not case.check_leaks or sampled.get(seed) == case:
+                continue
+            name = _oracle_name(case) + "[default]"
+            if _matches_filter(name, filters):
+                selected.append((name, case, _oracle_source(workdir / "oracle_leaks", case)))
+        print(f"Oracle selection: {len(cases)} stratified, {len(selected) - len(cases)} extra leak cases", flush=True)
     tasks: List[Tuple[float, Callable[[], List[RunResult]]]] = []
 
     def _make_checker(c: safety_oracle.GeneratedCase, comp: str):
@@ -1252,8 +1290,7 @@ def _build_oracle_tasks(
             return "WRONG_OUT", f"{finding.kind}: {finding.summary}"
         return _check
 
-    for case, src_qq in cases:
-        case_name = f"{case.category}/{case.template}#s{case.seed}"
+    for case_name, case, src_qq in selected:
         w = float(len(case.code))
         for cname, cbin in compilers:
             chk_fn = _make_checker(case, cname)
@@ -1314,7 +1351,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         choices=("both", "selfhost", "stage0"),
         help="Which C11 emitter(s) to test (default: both)",
     )
-    ap.add_argument("--oracle-seeds", type=int, default=60, help="Number of accepted safety_oracle cases to sanitize (default: 60)")
+    ap.add_argument(
+        "--oracle-seeds", type=int, default=60, metavar="N",
+        help="N stratified accepted cases plus Linux leak checks for default seeds 0 through N-1 (default: 60)",
+    )
     ap.add_argument("--strict-warnings", action="store_true", help="Pass -Werror and reject any clang warnings")
     ap.add_argument(
         "--filter",
@@ -1389,7 +1429,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     with tempfile.TemporaryDirectory(prefix="qq_san_gate_") as td:
         workdir = Path(td)
         wrapper_dir = workdir / "san_bin"
-        _create_clang_wrapper(wrapper_dir, args.strict_warnings)
+        if "tests" in suites or "examples" in suites:
+            _create_clang_wrapper(wrapper_dir, args.strict_warnings)
 
         tasks: List[Tuple[float, Callable[[], List[RunResult]]]] = []
         if "stdlib" in suites:
@@ -1412,18 +1453,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             ))
         if "tests" in suites:
             print("\n[Suite 3/4: tests — All std/*.qq Inline Test Harnesses]", flush=True)
-            tasks.extend(_build_std_tests_tasks(compilers, wrapper_dir, args.timeout, keep_dir, filters))
+            std_tests = _build_std_tests_tasks(compilers, wrapper_dir, args.timeout, keep_dir, filters)
+            if not filters and not std_tests:
+                print("error: no inline std tests discovered", file=sys.stderr)
+                return 2
+            tasks.extend(std_tests)
         if "oracle" in suites:
             print(f"\n[Suite 4/4: oracle — {args.oracle_seeds} Accepted safety_oracle.py Cases (Waves 1-4)]", flush=True)
-            oracle = _build_oracle_tasks(
-                compilers, selfhost_bin, stage0_bin, args.oracle_seeds, workdir,
-                args.timeout, args.strict_warnings, keep_dir, filters, args.jobs,
-            )
-            if not filters and len(oracle) != args.oracle_seeds * len(compilers):
-                accepted = len(oracle) // len(compilers)
-                print(f"error: accepted {accepted} of {args.oracle_seeds} requested oracle cases", file=sys.stderr)
+            try:
+                tasks.extend(_build_oracle_tasks(
+                    compilers, selfhost_bin, stage0_bin, args.oracle_seeds, workdir,
+                    args.timeout, args.strict_warnings, keep_dir, filters, args.jobs,
+                ))
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
                 return 2
-            tasks.extend(oracle)
         if not tasks:
             print("error: no sanitizer cases selected", file=sys.stderr)
             return 2
