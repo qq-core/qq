@@ -344,6 +344,12 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial", alpn="
     import ssl
     expected_sni = [None if host in (IP, IP6) else host.removesuffix(".")]
     context = server_context(Path(leaf), negotiate=expected != "missing")
+    alerts = [] if hasattr(context, "_msg_callback") else None
+    if expected == "missing" and alerts is not None:
+        def trace(peer, direction, version, content, kind, data):
+            if direction == "read" and content == 21:
+                alerts.append(data)
+        context._msg_callback = trace
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
     names = []
@@ -353,6 +359,11 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial", alpn="
         listener.listen(1)
         listener.settimeout(8)
         port = str(listener.getsockname()[1])
+        if expected == "missing" and mode == "dial":
+            for path in (ca, "absent.pem"):
+                subprocess.run([binary, host, port, path, "oversized", mode, "x" * 256], check=True, timeout=8)
+            if select.select([listener], [], [], 0)[0]:
+                raise AssertionError("oversized ALPN triggered a TCP connection")
         child = subprocess.Popen([binary, host, port, ca, expected, mode, alpn])
         try:
             raw, _ = listener.accept()
@@ -360,8 +371,13 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial", alpn="
                 raw.settimeout(8)
                 try:
                     peer = context.wrap_socket(raw, server_side=True)
-                except (ssl.SSLError, ConnectionError):
-                    if expected not in ("reject", "missing"):
+                except (ssl.SSLError, ConnectionError) as exc:
+                    if expected == "missing":
+                        fatal = alerts == [bytes((2, 40))] if alerts is not None else (
+                            getattr(exc, "reason", "") or "").endswith("ALERT_HANDSHAKE_FAILURE")
+                        if not fatal:
+                            raise AssertionError("expected fatal handshake_failure") from exc
+                    elif expected != "reject":
                         raise
                 else:
                     with peer:

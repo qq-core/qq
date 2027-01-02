@@ -39,12 +39,20 @@ pkg emit_sni(out *str.Buf,name str) bool uses alloc:
  out.push(name)
  true
 
+// RFC 7301 §3.1 uses an opaque, one-byte length-prefixed name.
+pkg const MAX_ALPN_LEN=255
+
+// A server selects exactly one nonempty protocol.
+pkg selected_alpn(data str) ?str:
+ if data.len<4||read_u16_be(data,0)!=data.len-2||data[2] as uint!=data.len-3: return none
+ data[3..]
+
 // When any name spans records, the copied list contains the whole offer.
 // Protocols added after parsing follow the original list.
 pkg emit_alpn(out *str.Buf,prefix str,added const []str) bool uses alloc:
  total=prefix.len
  for name in added:
-  if name.len==0||name.len>255: return false
+  if name.len==0||name.len>MAX_ALPN_LEN: return false
   total+=name.len+1
  if total==0: return true
  if total>65533: return false

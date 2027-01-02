@@ -14,12 +14,20 @@ connect(host str,port uint,connected bool,alpn str) tls_net.TlsStream!net|eof|ba
 
 main() int uses io alloc net:
  host=os.argv(1);port=str.parse_u64(os.argv(2))?
- reject=os.argv(4)=="reject"
+ expected=os.argv(4)
  connected=os.argv(5)=="connected"
  alpn=os.argv(6)
- missing=os.argv(4)=="missing"
- stream=connect(host,port,connected,alpn) !badcert {if reject: return 0;return 2} !badtls {if missing: return 0;return 8}
- if reject||missing: return 3
+ stream=connect(host,port,connected,alpn) !badcert {
+  if expected=="reject": return 0
+  return 2
+ } !badtls {
+  if expected=="missing": return 0
+  return 8
+ } !badlen {
+  if expected=="oversized": return 0
+  return 9
+ }
+ if !(expected in "accept","optional"): return 3
  if stream.conn.nonblock!=connected: return 7
  if alpn.len!=0: return 0
  hdr="Authorization: Example local\r\nContent-Type: text/plain"
