@@ -340,10 +340,10 @@ def one_exchange(peer, verb, route, authority, keep=False, large=False, reader=N
                      + str(len(answer)).encode() + b"\r\n\r\n" + answer)
 
 
-def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
+def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial", alpn=""):
     import ssl
     expected_sni = [None if host in (IP, IP6) else host.removesuffix(".")]
-    context = server_context(Path(leaf), negotiate=True)
+    context = server_context(Path(leaf), negotiate=expected != "missing")
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
     names = []
@@ -353,7 +353,7 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
         listener.listen(1)
         listener.settimeout(8)
         port = str(listener.getsockname()[1])
-        child = subprocess.Popen([binary, host, port, ca, expected, mode])
+        child = subprocess.Popen([binary, host, port, ca, expected, mode, alpn])
         try:
             raw, _ = listener.accept()
             with raw:
@@ -361,28 +361,29 @@ def serve(binary, suite, leaf, ca, host, expected, group="", mode="dial"):
                 try:
                     peer = context.wrap_socket(raw, server_side=True)
                 except (ssl.SSLError, ConnectionError):
-                    if expected != "reject":
+                    if expected not in ("reject", "missing"):
                         raise
                 else:
                     with peer:
-                        if peer.selected_alpn_protocol() is not None:
-                            raise AssertionError("generic WebPKI connection negotiated HTTP")
-                        if expected == "reject" or peer.cipher()[0] != suite:
+                        if peer.selected_alpn_protocol() != (alpn or None):
+                            raise AssertionError("ALPN selection differs from the requested protocol")
+                        if expected in ("reject", "missing") or peer.cipher()[0] != suite:
                             raise AssertionError(f"unexpected TLS handshake with {peer.cipher()[0]}")
                         if expected == "optional" and peer.getpeercert(binary_form=True) is not None:
                             raise AssertionError("the client should send an empty certificate list")
-                        name = f"[{host}]" if host == IP6 else host
-                        authority = f"{name}:{port}".encode()
-                        with peer.makefile("rb") as src:
-                            one_exchange(peer, b"POST", b"/upload", authority, large=mode == "connected", reader=src)
-                            one_exchange(peer, b"GET", b"/status", authority, reader=src)
+                        if not alpn:
+                            name = f"[{host}]" if host == IP6 else host
+                            authority = f"{name}:{port}".encode()
+                            with peer.makefile("rb") as src:
+                                one_exchange(peer, b"POST", b"/upload", authority, large=mode == "connected", reader=src)
+                                one_exchange(peer, b"GET", b"/status", authority, reader=src)
             if child.wait(timeout=8) or names != expected_sni * (2 if group == "P-256" else 1):
                 raise AssertionError(f"unexpected SNI {names!r} or client status {child.returncode}")
         finally:
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    print(suite if mode == "dial" else f"{mode} {suite}", leaf, ca, host, expected, "ok")
+    print(suite if mode == "dial" else f"{mode} {suite}", leaf, ca, host, expected, *([alpn] if alpn else []), "ok")
 
 
 def build_fixture(name, source, qq, target, std, cwd):
@@ -444,6 +445,9 @@ def main():
             (CHACHA, "sha512", "rsa.pem", IP, "accept"),
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "X25519"),
             (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "P-256"),
+            (AES128, "ec-leaf", "p256.pem", "localhost", "accept", "X25519", "h2"),
+            (AES256, "ec-leaf", "p256.pem", "localhost", "accept", "P-256", "h2"),
+            (AES128, "ec-leaf", "p256.pem", "localhost", "missing", "P-256", "h2"),
             # Both sockets use IPv4 loopback. Only the EC leaf covers the IPv6 identity.
             (AES256, "ec-leaf", "p256.pem", IP6, "accept", "P-256"),
             (AES128, "rsa-leaf", "rsa.pem", IP6, "reject"),
@@ -469,7 +473,7 @@ def main():
             modes = ("dial", "connected") if group or host == "other.example.test" else ("dial",)
             for mode in modes:
                 subprocess.run([sys.executable, "-I", "-B", "-S", Path(__file__).resolve(), "--serve",
-                                binary, suite, leaf, ca, host, result, group[0] if group else "", mode], cwd=tmp, timeout=25, check=True,
+                                binary, suite, leaf, ca, host, result, group[0] if group else "", mode, *group[1:]], cwd=tmp, timeout=25, check=True,
                                env={"PATH": os.environ.get("PATH", os.defpath), "OPENSSL_CONF": str(conf)})
 
 

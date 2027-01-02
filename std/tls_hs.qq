@@ -142,10 +142,10 @@ _selected_alpn(data str) ?str:
  if data.len<4||read_u16_be(data,0)!=data.len-2||data[2] as uint!=data.len-3: return none
  data[3..]
 
-// Only the native HTTPS callers offer HTTP/1.1. A server may omit ALPN.
-pkg client_ee_ok(msg str,sent_sni bool,http11 bool=false) bool:
+// Native HTTPS allows omission. An explicit protocol requires a selection.
+pkg client_ee_ok(msg str,sent_sni bool,alpn str="",optional bool=false) bool:
  if !_ee_frame_ok(msg): return false
- pos=6
+ selected=false;pos=6
  while pos<msg.len:
   id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
   if id==_EXT_SNI:
@@ -153,12 +153,12 @@ pkg client_ee_ok(msg str,sent_sni bool,http11 bool=false) bool:
   elif id==_EXT_GROUPS:
    if n<4||n%2!=0||read_u16_be(msg,pos)!=n-2: return false
   elif id==_EXT_ALPN:
-   if !http11: return false
    protocol=_selected_alpn(msg[pos..pos+n]) else return false
-   if protocol!=HTTP11: return false
+   if protocol!=alpn: return false
+   selected=true
   else: return false
   pos+=n
- true
+ selected||optional||alpn.len==0
 
 /// Validates RFC 8446 §4.3.1 `EncryptedExtensions` framing, rejecting duplicate extension IDs
 /// and any ALPN protocol not present in `offered_alpn` (when empty, ALPN extension is rejected).

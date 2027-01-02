@@ -149,11 +149,11 @@ TlsStream.shutdown_timeout(timeout_ms int)!net uses io alloc net:
  shutdown_deadline(dl)
 
 _client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,
- webpki bool=false,http11 bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
+ webpki bool=false,alpn str="") ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  if group!=tls13.GROUP_X25519_MLKEM768&&group!=tls13.GROUP_X25519: fail badtls
  hs=ClientHandshake{=group sid_len=32 tr=tls13.transcript_new() leaf_spki=str.buf_new()}
  rnd byte[32];rand.fill_random(rnd[..])?;rand.fill_random(hs.sid[..])?
- cfg=_tls_client.client_hello_config(sni,group,webpki,http11)
+ cfg=_tls_client.client_hello_config(sni,group,webpki,alpn)
  hs._sent_sni=cfg.sni.len!=0
  ks_buf byte[1216];ks_len=0
  if group==tls13.GROUP_X25519_MLKEM768 {x25519.hybrid_keygen(ks_buf[..],hs.dk[..])?;ks_len=x25519.HYBRID_EK_BYTES}
@@ -356,46 +356,46 @@ _webpki_bundle(bundle_path str) (str.Buf,bool)!badcert uses io alloc:
  bundle=_tls_trust.system_bundle() else fail badcert
  (bundle,false)
 
-_webpki_handshake(conn net.TcpStream,host,bundle str,system_store,http11 bool,
- deadline_ns uint) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
- hs=_client_start_deadline(&conn,host,tls13.GROUP_X25519,deadline_ns,true,http11)?
+_webpki_handshake(conn net.TcpStream,host,bundle str,system_store bool,deadline_ns uint,
+ alpn str,optional_alpn bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ hs=_client_start_deadline(&conn,host,tls13.GROUP_X25519,deadline_ns,true,alpn)?
  now_ms=time.unix_ms() !badtime {crypto.ct_zero_slice(hs.dk[..]);fail badcert}
  pem=_tls_client.pem_roots(host,bundle,(now_ms/1000) as int)
- auth=_tls_client.ServerFlight<_tls_client.SystemRoots>{webpki=true =http11 roots=_tls_client.system_roots(pem,system_store)}
+ auth=_tls_client.ServerFlight<_tls_client.SystemRoots>{webpki=true =alpn =optional_alpn roots=_tls_client.system_roots(pem,system_store)}
  _client_finish_deadline(conn,&hs,auth,deadline_ns,true)?
 
 /// Takes ownership of a connected TCP stream and authenticates `host` with TLS 1.3.
 /// Supply a PEM file or OpenSSL hash directory, or leave `bundle_path` empty for system trust.
-/// The handshake and any retry share one deadline. Local trust lookups can take longer.
-/// On success the stream keeps its original blocking mode. On failure the socket closes.
+/// Set `required_alpn` to offer one protocol (1–255 bytes) and require an exact match.
+/// One deadline covers retries. Local trust lookups can take longer. Success keeps the blocking mode and failure closes the socket.
 client_webpki(conn net.TcpStream,host str,bundle_path str="",
- timeout_ms int=DEFAULT_HANDSHAKE_TIMEOUT_MS) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ timeout_ms int=DEFAULT_HANDSHAKE_TIMEOUT_MS,required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dl=net.deadline_after(timeout_ms)?
  bundle,system_store=_webpki_bundle(bundle_path)?
  net.deadline_remaining(dl)>0 else net
- _webpki_handshake(conn,host,bundle.as_str(),system_store,false,dl)?
+ _webpki_handshake(conn,host,bundle.as_str(),system_store,dl,required_alpn)?
 
-/// Connects with WebPKI authentication under one absolute network deadline. macOS SecTrust may outlast it if the OS
-/// policy service stalls.
+/// One network deadline covers dialing and authentication. macOS SecTrust may outlast it.
 pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
- connect_ip str="",http11 bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ connect_ip str="",http11 bool=false,required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ if http11&&required_alpn.len!=0: fail badlen
  if connect_ip.len>0&&!_tls_x509.is_ip_host(connect_ip): fail net
  bundle,system_store=_webpki_bundle(bundle_path)?
  rm=net.deadline_remaining(deadline_ns);rm>0 else fail net
  conn=net.connect_timeout(if connect_ip.len>0: connect_ip else: host,port,rm)?
- _webpki_handshake(conn,host,bundle.as_str(),system_store,http11,deadline_ns)?
+ _webpki_handshake(conn,host,bundle.as_str(),system_store,deadline_ns,if http11: tls_hs.HTTP11 else: required_alpn,http11)?
 
-/// Connects with TLS 1.3 WebPKI validation using system trust, a PEM CA bundle or an OpenSSL hash directory.
+/// Connects like `client_webpki`, requiring the exact ALPN selection when `required_alpn` is nonempty.
 /// Use `connect_ip` for a pre-resolved address. SNI and certificate checks always use `host`.
 dial_webpki(host str,port uint,bundle_path str="",
- connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
- dial_webpki_deadline(host,port,bundle_path,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?,connect_ip)?
+ connect_ip str="",required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ dial_webpki_deadline(host,port,bundle_path,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?,connect_ip,false,required_alpn)?
 
-/// Connects with TLS 1.3 WebPKI validation and a caller-selected total deadline.
+/// Connects like `dial_webpki`, including its ALPN requirement, with a caller-selected total deadline.
 /// The optional numeric `connect_ip` changes only the TCP destination.
 dial_webpki_timeout(host str,port uint,bundle_path str,timeout_ms int,
- connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
- dial_webpki_deadline(host,port,bundle_path,net.deadline_after(timeout_ms)?,connect_ip)?
+ connect_ip str="",required_alpn str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+ dial_webpki_deadline(host,port,bundle_path,net.deadline_after(timeout_ms)?,connect_ip,false,required_alpn)?
 /// Connects with a 32-byte Ed25519 pin within the default 10-second connect-and-handshake deadline.
 dial_group(host str,port uint,server_pk,sni str,
  group half) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:

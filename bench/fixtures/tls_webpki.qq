@@ -4,21 +4,24 @@ import std/os
 import std/str
 import std/tls_net
 
-connect(host str,port uint,connected bool) tls_net.TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+connect(host str,port uint,connected bool,alpn str) tls_net.TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  if connected:
   conn=net.connect_timeout("127.0.0.1",port,5000)?
   conn.set_nonblock(true)?
-  return tls_net.client_webpki(conn,host,os.argv(3),5000)?
+  return tls_net.client_webpki(conn,host,os.argv(3),5000,alpn)?
  ip=if host=="localhost"||host=="127.0.0.1": "" else: "127.0.0.1"
- tls_net.dial_webpki_timeout(host,port,os.argv(3),5000,ip)?
+ tls_net.dial_webpki_timeout(host,port,os.argv(3),5000,ip,alpn)?
 
 main() int uses io alloc net:
  host=os.argv(1);port=str.parse_u64(os.argv(2))?
  reject=os.argv(4)=="reject"
  connected=os.argv(5)=="connected"
- stream=connect(host,port,connected) !badcert {if reject: return 0;return 2}
- if reject: return 3
+ alpn=os.argv(6)
+ missing=os.argv(4)=="missing"
+ stream=connect(host,port,connected,alpn) !badcert {if reject: return 0;return 2} !badtls {if missing: return 0;return 8}
+ if reject||missing: return 3
  if stream.conn.nonblock!=connected: return 7
+ if alpn.len!=0: return 0
  hdr="Authorization: Example local\r\nContent-Type: text/plain"
  // Go one byte past the split upload threshold. The pattern shifts at each record boundary.
  use upload=str.buf_new()
