@@ -158,6 +158,11 @@ exchange(a,b Stage) Stage:
     require(d["root_uses_mem"] == d["root_unsafe_blocks"] == 0, d)
     require("vec.Vec._grow" in sites and not ({"vec.Vec.extend_slice", "vec.Vec.push"} & sites.keys()), sites)
     require(sites.get("vec.Vec.extend_from_within") == 1, sites)
+    # Replacing a word-sized owner needs only one raw exchange, with cleanup in the caller's effect set.
+    d = report("import std/vec\nstruct Ticket: id uint\nTicket.close() {}\n"
+               "put(v *vec.Vec<Ticket>,i uint,x Ticket): v.set(i,x)\n")
+    require(d["ok"] and d["root_uses_mem"] == d["root_unsafe_blocks"] == 0, d)
+    require(sum(r["trust_blocks"] for r in d["reachable_trust_sites"]) <= 1, d["reachable_trust_sites"])
     # Transitive reachability: std/vec lists ONLY reachable trust/mem functions, excluding dead std/vec functions.
     d = report('import std/vec\nmain() uses alloc:\n use v=vec.new<uint>()\n v.push(1)\n x=v.pop()??0\n assert(v.len==0&&x==1)\n')
     require(d["ok"] and d["root_unsafe_blocks"] == 0 and d["reachable_extern_count"] == 0, d)

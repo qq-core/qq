@@ -151,8 +151,16 @@ Vec<T>.set(i uint,val T):
  if T.size==0 {assert(i<len);_old=val}
  elif T.has_close:
   assert(i<len)
-  _old=_take_slot(i)
-  trust { *(ptr+i*T.size)=val}
+  // A single load can put the old owner in val for cleanup after the write.
+  // For other widths, take it directly into held to avoid another copy.
+  held=if T.size in 1,2,4,8: val else: _take_slot(i)
+  trust:
+   if T.size in 1,2,4,8:
+    p=ptr+i*T.size
+    val=load(p)
+    *p=held
+    return
+   *(ptr+i*T.size)=val
  else:
   s=self[..];assert(i<s.len);s[i]=val
 
