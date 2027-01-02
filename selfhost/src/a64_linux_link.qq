@@ -5,16 +5,13 @@ _error(err str) LinkOut: LinkOut{ok=false =err buf=str.buf_new()}
 
 _imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
  if !g.c_callbacks&&libs.len==0: return NO
- use seen=map.str_new()
- for i..g.a.fixups.len:
-  fx=g.a.fixups[i]
-  if fx.kind==FX_EXT:
-   id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
-   g.a.fixups[i].a=id
- start=g.threads.finish(&g.dyn,&seen,libs,elf64.EM_AARCH64,
+ sm=g.sm
+ ext=sm.externs[..]
+ use seen=g.dyn.declarations(&g.a.fixups,FX_EXT,ext)
+ start=g.threads.finish(&g.dyn,&seen.names,libs,elf64.EM_AARCH64,
   has_rt(g.rt_used,a64_rt.RT_TH_SPAWN),has_rt(g.rt_used,a64_rt.RT_TH_JOIN),g.need_signal)
  if start!=NO&&has_rt(g.rt_used,a64_rt.RT_EXIT):
-  exit_id=g.dyn.intern(&seen,"exit")
+  exit_id=g.dyn.intern(&seen.names,"exit")
   for i..g.a.fixups.len:
    fx=g.a.fixups[i]
    if fx.kind==FX_RT&&fx.a==a64_rt.RT_EXIT:

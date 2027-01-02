@@ -45,3 +45,38 @@ pkg has_export(names,n str) bool:
    hi=mid;continue
   lo=end
  false
+
+/// Assign imports in first-use order after dead code removal and folding.
+pkg struct Imports:
+ names map.StrMap
+ slots Vec<uint>
+ remaining uint
+
+pkg imports(count uint) Imports:
+ Imports{names=map.str_new() remaining=count}
+
+Imports.close() uses alloc:
+ names.close()
+ slots.close()
+
+// Distinct declarations may name the same export. The canonical slot for a
+// spelling never changes while this image is being linked.
+pkg Imports.intern<T>(ext const []T,xid uint) uint uses alloc:
+ if xid<slots.len:
+  cached=slots[xid]
+  if cached!=0: return cached-1
+ name=ext[xid].link
+ id=names.get(name) else:
+  next=names.len
+  names.set(name,next)
+  return next
+ if slots.len==0:
+  // Wait for as many name hits as there are declarations. Aliases used
+  // only once cannot reach this threshold.
+  if remaining>1:
+   remaining--
+   return id
+  slots.reset_zeros(ext.len)
+ // Zero means unseen. The first import has slot zero.
+ slots[xid]=id+1
+ id

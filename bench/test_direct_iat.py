@@ -17,7 +17,9 @@ from verify_output import PROBE_QQ
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-windows"
-SOURCE = r'''import std/os
+# Emit separate call sites so both aliases reuse their import between heap queries.
+RECHECKS = "\n".join([" if other_pid()!=process||GetProcessHeap()!=heap||pid()!=process: return 10"] * 7)
+SOURCE = rf'''import std/os
 extern "GetCurrentProcessId" pid() word
 extern "GetCurrentProcessId" other_pid() word
 extern GetModuleHandleW(name uint) uint
@@ -34,8 +36,11 @@ extern PathCombineA(out *byte,dir,file const *byte) *byte
 extern unreachable_symbol() i32
 
 main() int uses io mem:
- if pid()==0||pid()!=other_pid()||pid() as uint!=os.pid(): return 1
- if GetModuleHandleW(0)==0||GetProcessHeap()==0: return 5
+ process=pid()
+ heap=GetProcessHeap()
+ if process==0||process as uint!=os.pid(): return 1
+ if GetModuleHandleW(0)==0||heap==0: return 5
+{RECHECKS}
  if positive(-17)!=17||root(144.0)!=12.0||crt_pid() as word!=pid(): return 2
  x=acoshl(2.0)
  if !(x>1.31&&x<1.32)||fegetround()!=0: return 7

@@ -16,17 +16,21 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux")
 PLAIN = '''\
 extern "__errno_location" errno_slot() *i32 uses mem
+extern "__errno_location" errno_alias() *i32 uses mem
 extern "close" close_bad(fd i32) i32 uses io mem
 
 worker(raw uint) uses io mem:
  done=raw as *bool
- *done=close_bad(-1)==-1&&*errno_slot()==9
+ slot=errno_slot()
+ *done=close_bad(-1)==-1&&errno_alias()==slot&&*errno_slot()==9
 
 main() uses io sync mem panic:
  assert(thread_join(0)==-1&&thread_spawn(0,0)==0)
+ parent=errno_slot()
+ assert(errno_alias()==parent)
  done=false
  h=thread_spawn(worker,(&done) as uint)
- assert(h!=0&&thread_join(h)==0&&done)
+ assert(h!=0&&thread_join(h)==0&&done&&errno_slot()==parent)
  puts("joined")
 '''
 

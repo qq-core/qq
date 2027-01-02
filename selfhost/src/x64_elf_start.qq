@@ -5,16 +5,13 @@ import x64_ext_call: FX_ELF_EXT
 
 pkg x64_imports(g *x64_gen.XGen,libs const []str,threads *linux_pthread.Plan) uint uses alloc:
  if !g.calls_extern&&libs.len==0: return NO
- use seen=map.str_new()
- for i..g.a.fixes.len:
-  fx=g.a.fixes[i]
-  if fx.kind==FX_ELF_EXT:
-   id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
-   g.a.fixes[i].a=id
- start=threads.finish(&g.dyn,&seen,libs,elf64.EM_X86_64,
+ sm=g.sm
+ ext=sm.externs[..]
+ use seen=g.dyn.declarations(&g.a.fixes,FX_ELF_EXT,ext)
+ start=threads.finish(&g.dyn,&seen.names,libs,elf64.EM_X86_64,
   x64_rt_linux.rt_bit(g.rt_used,RT_TH_SPAWN),x64_rt_linux.rt_bit(g.rt_used,RT_TH_JOIN),g.a.need_signal)
  if start!=NO&&x64_rt_linux.rt_bit(g.rt_used,RT_EXIT):
-  exit_id=g.dyn.intern(&seen,"exit")
+  exit_id=g.dyn.intern(&seen.names,"exit")
   for i..g.a.fixes.len:
    fx=g.a.fixes[i]
    if fx.kind==FX_RT&&fx.a==RT_EXIT:

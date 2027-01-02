@@ -161,21 +161,20 @@ Plan._add_import(d uint,n str) Slot:
  dlls[d].names.push(n)
  slot
 
-Plan._bind(a *Asm,first,rt_start uint,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
+Plan._bind(app []x64_asm.Fix,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
  slots *Vec<Slot>,link ?const *pkg_link.Direct) uses io alloc mem:
- use seen=map.str_new()
+ use seen=link_search.imports(ext.len)
  // Store the extern ID until the DLL and its ordinal in our table are known.
- for i in first..rt_start:
-  if a.fixes[i].kind!=FX_EXT: continue
-  xid=a.fixes[i].a
-  n=ext[xid].link
-  if old=seen.get(n) {a.fixes[i].a=old;continue}
-  seen.set(n,slots.len)
-  a.fixes[i].a=slots.len
-  slots.push(Slot{ast.NO,xid})
+ for i..app.len:
+  fx=&app[i]
+  if fx.kind!=FX_EXT: continue
+  xid=fx.a
+  id=seen.intern(ext,xid)
+  fx.a=id
+  if id==slots.len: slots.push(Slot{ast.NO,xid})
  for d.._CRT:
   for i..dlls[d].names.len:
-   if id=seen.get(dlls[d].names[i]): slots[id]=Slot{d,i}
+   if id=seen.names.get(dlls[d].names[i]): slots[id]=Slot{d,i}
  if inputs=link:
   if inputs.dirs.len>0&&p.custom!=ast.NO: _bind_searched(ext,sp,p,slots[..],inputs.dirs[..])
   if err.len>0: return
@@ -263,9 +262,9 @@ Plan._layout() !overflow:
   for n in dlls[d].names: cur=pe.align32(pe.add32(cur,pe.add32(n.len,3)?)?,2)?
  tot=cur
 
-Plan._flatten(a *Asm,first uint,slots const []Slot):
- for i in first..a.fixes.len:
-  fx=&a.fixes[i]
+Plan._flatten(fixes []x64_asm.Fix,slots const []Slot):
+ for i..fixes.len:
+  fx=&fixes[i]
   if fx.kind==FX_EXT:
    slot=slots[fx.a]
    fx.a=dlls[slot.dll].tab/8+slot.index
@@ -296,11 +295,14 @@ _plan(a *Asm,rt_start uint,sm const *tys.Sema,sp *pool.Pool,link ?const *pkg_lin
    if im.err.len==0: im._providers(&p,inputs.libs[..])
    if im.err.len>0: return im
  use slots=vec.new<Slot>()
+ end=rt_start
  if imports:
-  im._bind(a,first,rt_start,sm.externs[..],sp,p,&slots,link)
+  while end>first+1&&a.fixes[end-1].kind!=FX_EXT: end--
+  im._bind(a.fixes[first..end],sm.externs[..],sp,p,&slots,link)
   if im.err.len>0: return im
  im._layout() !_: {im.err="Windows import table exceeds 32-bit RVAs";return im}
- if imports||runtime: im._flatten(a,first,slots[..])
+ if imports: im._flatten(a.fixes[first..end],slots[..])
+ if runtime: im._flatten(a.fixes[rt_start..],slots[..])
  im
 
 _name(b *Buf,s str):

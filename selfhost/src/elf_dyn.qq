@@ -49,17 +49,29 @@ pkg Image.require_environment(version str) bool uses alloc:
 
 pkg Image.env_va() uint: if has_environment(): BASE_VA+env_got else: 0
 
-// Preserve first use order after dead code removal and identical code folding.
+pkg Image.declarations<F>(fixes *Vec<F>,kind uint,ext const []tys.ExtInfo) link_search.Imports uses alloc:
+ seen=link_search.imports(ext.len)
+ for i..fixes.len:
+  fx=&fixes[i]
+  if fx.kind!=kind: continue
+  id=seen.intern(ext,fx.a)
+  if id==symbols.len: _append_symbol(ext[fx.a].link)
+  fx.a=id
+ seen
+
 pkg Image.intern(seen *map.StrMap,name str) uint uses alloc:
  if id=seen.get(name): return id
  id=symbols.len
  seen.set(name,id)
- if id==0: names.push_byte(0)
+ _append_symbol(name)
+ id
+
+Image._append_symbol(name str) uses alloc:
+ if symbols.len==0: names.push_byte(0)
  symbols.push(names.len)
  hashes.push(sysv_hash(name))
  names.push(name)
  names.push_byte(0)
- id
 
 _soname(sp *pool.Pool,lib str) str uses alloc:
  match lib:
