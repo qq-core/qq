@@ -196,7 +196,8 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  else: 0
  if rt_bit(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos
  if rt_bit(used, RT_FREE): rpos[RT_FREE] = free_pos
- if need_realloc: rpos[RT_REALLOC] = x64_linux_alloc.emit_realloc(a, alloc_pos, free_pos, alloc_trap, oom_stub != 0)
+ if need_realloc:
+  rpos[RT_REALLOC]=x64_linux_alloc.emit_realloc(a,heap_off,threading,alloc_pos,free_pos,alloc_trap,oom_stub!=0)
  heap=if a.symbols&&need_heap:
   x64_heap_frames.finish(a,lock_slow,alloc_pos,free_pos,heap_end,cstr_end,if need_realloc: rpos[RT_REALLOC] else: 0)
  else: x64_heap_frames.Heap{}

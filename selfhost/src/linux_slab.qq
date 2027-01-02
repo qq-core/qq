@@ -25,6 +25,8 @@ pkg const RECLAIMED = 40
 // demand for this class and takes just one slot.
 // The thread flag arms this pause under the class lock.
 pkg const PAUSE_REFILL=48
+// Only bin zero uses the last word, for one idle mapping on single-thread x86-64.
+pkg const MAP_SLOT=56
 pkg const MAX_KEEP = 4 * 1024 * 1024
 pkg const KEEP_SHIFT = 8
 pkg const FREE = 0

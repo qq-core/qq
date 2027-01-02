@@ -4,7 +4,7 @@
 import linux_slab.*
 import x64_asm.*; import x64_rt_linux.*
 
-_SYS_MMAP = 9; _SYS_MUNMAP = 11; _SYS_MREMAP = 25; _SYS_FUTEX = 202
+_SYS_FUTEX=202
 _FUTEX_WAIT_PRIV = 128; _FUTEX_WAKE_PRIV = 129
 _MAX_SMALL = 65536
 BINS_SZ = BINS
@@ -280,7 +280,7 @@ _unlink(a *Asm, unlock uint=ast.NO) uses alloc:
  a.load(RDX, RDI, PREV_LINK, 8); a.load(next, RDI, NEXT, 8)
  if unlock != ast.NO:
   // Save both links outside the mapping. Reuse the slab if munmap fails.
-  a.load(RSI, RDI, END, 8); a.sub(RSI, RDI); sys(a, _SYS_MUNMAP)
+  a.load(RSI,RDI,END,8);a.sub(RSI,RDI);sys(a,x64_linux_maps.MUNMAP)
   a.test_(RAX, RAX); ok = a.jcc_rel32(CC_E)
   a.xor32(RAX, RAX); a.store(RDI, FREE, RAX, 8); a.store(RDI, LIVE, RAX, 8)
   a.lea(RAX, RDI, HEADER); a.store(RDI, CUR, RAX, 8); a.jmp_pos(unlock)
@@ -363,8 +363,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
  a.push(RCX); a.push(R8)
  if threading==.workers: a.push(R9)
  a.push(R11)
- a.xor32(RDI, RDI); a.mov_ri64(RDX, 3); a.mov_ri64(R10, 0x22)
- a.mov_ri64(R8, U64_MAX); a.xor32(R9, R9); sys(a, _SYS_MMAP)
+ x64_linux_maps.map(a,heap_off,threading,true)
  a.cmp_i(RAX, -4095)
  oom = if trace_oom: a.jcc_rel32(CC_AE) else { a.jcc_pos(CC_AE, trap_pos); ast.NO }
  a.pop(R11)
@@ -392,8 +391,7 @@ emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,initial_c
  a.patch_here(j_large)
  a.test_(RDI, RDI); a.jcc_pos(CC_S, trap_pos)
  a.lea(RSI, RDI, 4111); a.and_i(RSI, -4096)
- a.xor32(RDI, RDI); a.mov_ri64(RDX, 3); a.mov_ri64(R10, 0x22)
- a.mov_ri64(R8, U64_MAX); a.xor32(R9, R9); sys(a, _SYS_MMAP)
+ x64_linux_maps.map(a,heap_off,threading,false)
  a.cmp_i(RAX, -4095); a.jcc_pos(CC_AE, trap_pos)
  a.store(RAX, 0, RSI, 8); a.add_i(RAX, 16); a.ret_()
  p
@@ -440,13 +438,13 @@ emit_free(a *Asm,heap_off,lock_slow uint,threading Threading,initial_cache bool)
  if threading==.workers&&SLAB_BATCHES: a.store(R8,PAUSE_REFILL,R9,4)
  _unlink(a, unlock); a.jmp_pos(unlock)
  a.patch_here(j_large)
- a.sub_i(RDI, 16); a.mov_rr(RSI, RCX); sys(a, _SYS_MUNMAP); a.ret_()
+ x64_linux_maps.release(a,heap_off,threading)
  if miss!=ast.NO:
   a.patch_here(miss);_initial_free(a,shared)
  (p,drain)
 
 /// `realloc(RDI=ptr, RSI=size) -> RAX`: leaf in-place fast path for small fits, slab grow/shrink, `mremap` for large.
-emit_realloc(a *Asm, alloc_pos, free_pos, trap_pos uint, trace_oom bool) uint uses alloc:
+emit_realloc(a *Asm,heap_off uint,threading Threading,alloc_pos,free_pos,trap_pos uint,trace_oom bool) uint uses alloc:
  p = a.pos()
  a.test_(RDI, RDI); j_null = a.jcc_rel32(CC_E)
  a.test_(RSI, RSI); j_nz = a.jcc_rel32(CC_NE); a.mov_ri64(RSI, 1); a.patch_here(j_nz)
@@ -479,19 +477,19 @@ emit_realloc(a *Asm, alloc_pos, free_pos, trap_pos uint, trace_oom bool) uint us
  a.mov_rr(R12, RAX); a.mov_rr(R8, RCX)
  a.mov_rr(RDI, R12); a.mov_rr(RSI, RBX); a.shr_i(RCX, 3); _rep_movsq(a)
  a.mov_rr(RCX, R8); a.and_i(RCX, 7); a.rep_movsb()
- a.lea(RDI, RBX, -16); a.mov_rr(RSI, R13); sys(a, _SYS_MUNMAP)
+ x64_linux_maps.unmap_old(a)
  a.mov_rr(RAX, R12); j_done1 = a.jmp_rel32()
  // Large -> large via mremap (with alloc+copy+munmap fallback)
  a.patch_here(j_l2l)
- a.lea(RDI,RBX,-16);a.mov_rr(RSI,R13);a.mov_rr(R12,RDX);a.mov_ri64(R10,1)
- sys(a, _SYS_MREMAP); a.cmp_i(RAX, -4095); j_fb = a.jcc_rel32(CC_AE)
+ x64_linux_maps.remap(a,heap_off,threading)
+ a.cmp_i(RAX,-4095);j_fb=a.jcc_rel32(CC_AE)
  a.store(RAX, 0, R12, 8); a.add_i(RAX, 16); j_done2 = a.jmp_rel32()
  a.patch_here(j_fb); a.cmp(R12, R13); j_shrink = a.jcc_rel32(CC_B)
  a.lea(RDI, R12, -16); a.call_pos(alloc_pos)
  if trace_oom: a.add_fix(FX_SITE, a.pos() - 1, ast.NO)
  a.mov_rr(R12, RAX)
  a.lea(RCX, R13, -16); a.mov_rr(RDI, R12); a.mov_rr(RSI, RBX); a.shr_i(RCX, 3); _rep_movsq(a)
- a.lea(RDI, RBX, -16); a.mov_rr(RSI, R13); sys(a, _SYS_MUNMAP)
+ x64_linux_maps.unmap_old(a)
  a.mov_rr(RAX, R12); j_done3 = a.jmp_rel32()
  a.patch_here(j_same); a.patch_here(j_shrink); a.mov_rr(RAX, RBX)
  a.patch_here(j_done0); a.patch_here(j_done1); a.patch_here(j_done2); a.patch_here(j_done3)

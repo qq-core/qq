@@ -7,8 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from direct_host import direct_runner, require_output
-from direct_linux import ROOT, TARGETS, check_release
+from direct_host import direct_runner, early_status, require_output
+from direct_linux import ROOT, TARGETS, check_release, programs, started, wait_ready
 
 CASE = ROOT / "tests/qq/linux_slab.qq"
 
@@ -45,11 +45,59 @@ def check(qq, target, out, references):
     print(f"{target} passed")
 
 
+def single_maps(qq, directory):
+    target = "x86_64-linux"
+    if sys.platform != "linux" or direct_runner(target, ROOT) != ():
+        return
+    import resource
+
+    directory = directory / "single"
+    directory.mkdir()
+    command, = programs(qq, directory, ["linux_maps"], targets=(target,))
+    with started(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        soft, hard = resource.prlimit(child.pid, resource.RLIMIT_AS)
+
+        def size():
+            pages = Path(f"/proc/{child.pid}/statm").read_text().split()[0]
+            return int(pages) * resource.getpagesize()
+
+        def advance(limit, released=None):
+            resource.prlimit(child.pid, resource.RLIMIT_AS, (limit, hard))
+            child.stdin.write(b"x")
+            child.stdin.flush()
+            try:
+                wait_ready(child.stdout)
+            except RuntimeError as error:
+                if early_status(child) is None:
+                    raise
+                raise child.early_exit(error) from error
+            if released:
+                excess = size() - base
+                if excess:
+                    raise RuntimeError(f"{released} left {excess} mapped bytes")
+
+        base = size()
+        cap = base + 512 * 1024
+        advance(soft, "above-cap free")
+        advance(soft)
+        advance(cap, "limited growth and free")
+        advance(soft)
+        # With no new address space, only a hit can satisfy the request.
+        # A finite inherited limit disables retention from the start.
+        advance(base if soft == resource.RLIM_INFINITY else cap, "limited free after zero fill")
+        advance(soft)
+        resource.prlimit(child.pid, resource.RLIMIT_AS, (cap, hard))
+        out, err = child.communicate(b"x", timeout=10)
+        require_output("single-thread mappings", child.returncode, out, err, b"ok\n")
+    print(f"{target} single-thread mapping limits passed")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=ROOT / "bin/qq", type=Path)
     qq = ap.parse_args().qq.resolve()
     with tempfile.TemporaryDirectory() as tmp:
+        single_maps(qq, Path(tmp))
         references = {}
         for target in TARGETS:
             check(qq, target, Path(tmp) / target, references)

@@ -1,0 +1,59 @@
+/// Check the mapping boundary and reuse with a changing address-space limit.
+import std/vec
+
+const _CAP=512*1024-16
+
+_gate() uses io mem panic:
+ c byte=0
+ assert(write_fd(1,"READY\n".ptr,6)==6)
+ assert(read_fd(0,&c,1)==1)
+
+_owners() uses alloc mem panic:
+ n=128*1024-16
+ free(alloc(n))
+ a=alloc(n)
+ b=alloc(n)
+ a[0]=17;b[0]=41
+ assert(a!=b&&a[0]==17&&b[0]==41)
+ free(a);free(b)
+
+_grow() uses alloc io mem panic:
+ p=alloc(128*1024-16)
+ p[0]=17;p[128*1024-17]=41
+ free(alloc(256*1024-16))
+ // Growth fits after releasing the spare. A copy would need 544 KiB.
+ _gate()
+ q=realloc(p,416*1024-16)
+ assert(q[0]==17&&q[128*1024-17]==41)
+ free(q)
+
+_dirty() uses alloc mem panic:
+ p=alloc(_CAP)
+ for i.._CAP: p[i]=255
+ free(p)
+
+_zero() uses alloc panic:
+ // One less byte still requires the same number of pages.
+ use v=vec.zeros<byte>(_CAP-1)
+ for i..v.len {assert(v[i]==0);v[i]=255}
+
+main() int uses alloc io mem panic:
+ _gate()
+ free(alloc(_CAP+1))
+ _gate()
+ _owners()
+ _grow()
+ _gate()
+ _dirty()
+ _gate()
+ _zero()
+ _gate()
+ _dirty()
+ _gate()
+ // A slab needs fresh headers even when its length matches the spare.
+ a=alloc(65536);b=alloc(65536)
+ a[0]=17;b[0]=41
+ assert(a[0]==17&&b[0]==41)
+ free(a);free(b)
+ puts("ok")
+ 0

@@ -1,0 +1,82 @@
+/// Direct Linux x86-64 mappings. Standalone single-thread programs can
+/// retain one payload pointer in the first bin. Its header owns the length.
+import x64_asm.*
+import x64_rt_linux.*
+
+const _MMAP=9
+pkg const MUNMAP=11
+const _MREMAP=25
+const _GETRLIMIT=97
+const _RLIMIT_AS=9
+const _MAX_KEEP=512*1024
+
+enum _Request: slab,direct,grow
+
+// Worker and hosted code can be concurrent from the first allocation.
+// Signal-aware accept can map a separate gate outside this allocator.
+_slot(a const *Asm,heap_off uint,threading linux_slab.Threading) uint:
+ if threading==.single&&!a.need_signal: heap_off+linux_slab.MAP_SLOT else: 0
+
+// Claim an exact match before returning it. Release any other spare
+// before asking the kernel for more space, including on slab refill.
+// R8 holds the slot. Linux preserves R9 and the remap length in RDX.
+_prepare(a *Asm,slot uint,request _Request) uses alloc:
+ lea_glob(a,R8,slot)
+ a.load(RAX,R8,0,8);a.test_(RAX,RAX);empty=a.jcc_rel32(CC_E)
+ a.lea(RDI,RAX,-16)
+ if request!=.grow: a.mov_rr(R9,RSI)
+ a.load(RSI,RDI,0,8)
+ if request==.direct:
+  a.cmp(R9,RSI);miss=a.jcc_rel32(CC_NE)
+  a.xor32(R9,R9);a.store(R8,0,R9,8);a.ret_()
+  a.patch_here(miss)
+ sys(a,MUNMAP)
+ // Keep ownership if the kernel could not split the mapping.
+ a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
+ a.store(R8,0,RAX,8)
+ a.patch_here(failed)
+ if request!=.grow: a.mov_rr(RSI,R9)
+ a.patch_here(empty)
+
+// A slab needs fresh zero pages even when its length matches a freed payload.
+pkg map(a *Asm,heap_off uint,threading linux_slab.Threading,slab bool) uses alloc:
+ slot=_slot(a,heap_off,threading)
+ if slot!=0: _prepare(a,slot,if slab: .slab else: .direct)
+ a.xor32(RDI,RDI);a.mov_ri64(RDX,3);a.mov_ri64(R10,0x22)
+ a.mov_ri64(R8,U64_MAX);a.xor32(R9,R9);sys(a,_MMAP)
+
+pkg release(a *Asm,heap_off uint,threading linux_slab.Threading) uses alloc:
+ slot=_slot(a,heap_off,threading)
+ if slot!=0:
+  a.cmp_i(RCX,_MAX_KEEP);large=a.jcc_rel32(CC_A)
+  lea_glob(a,R8,slot)
+  a.load(RAX,R8,0,8);a.test_(RAX,RAX);full=a.jcc_rel32(CC_NE)
+  // A spare can prevent stack growth under a finite address-space limit.
+  // Use the freed payload for the two limit words. A failed query opts out.
+  a.mov_rr(RSI,RDI);a.mov_ri64(RDI,_RLIMIT_AS);sys(a,_GETRLIMIT)
+  a.mov_rr(RDI,RSI);a.test_(RAX,RAX);failed=a.jcc_rel32(CC_NE)
+  a.load(RAX,RDI,0,8);a.cmp_i(RAX,-1);limited=a.jcc_rel32(CC_NE)
+  a.store(R8,0,RDI,8);a.ret_()
+  a.patch_here(failed);a.patch_here(limited)
+  a.load(RCX,RDI,-16,8)
+  a.patch_here(full);a.patch_here(large)
+ a.sub_i(RDI,16);a.mov_rr(RSI,RCX)
+ sys(a,MUNMAP);a.ret_()
+
+// Realloc keeps the old payload in RBX and its mapped length in R13.
+_old(a *Asm) uses alloc:
+ a.lea(RDI,RBX,-16);a.mov_rr(RSI,R13)
+
+pkg unmap_old(a *Asm) uses alloc:
+ _old(a);sys(a,MUNMAP)
+
+// An equal size already returned. A shrink needs no extra address space.
+pkg remap(a *Asm,heap_off uint,threading linux_slab.Threading) uses alloc:
+ slot=_slot(a,heap_off,threading)
+ if slot!=0:
+  a.cmp(RDX,R13);shrink=a.jcc_rel32(CC_B)
+  _prepare(a,slot,.grow)
+  a.patch_here(shrink)
+ _old(a)
+ a.mov_rr(R12,RDX);a.mov_ri64(R10,1)
+ sys(a,_MREMAP)
