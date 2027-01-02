@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 
 from direct_host import unique_fields
+from direct_linux import ROOT, host_target
 from verify_receipts import build_probe, build_receipt
 
-ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """\
 while_effect(data const []uint) uint:
  if data.len < 2: return 0
@@ -366,15 +366,18 @@ negative(a str) uint:
 
 
 def check_runtime(qq, source, work, settings):
-    probe = build_probe(qq, ROOT, work, settings, direct=True)
+    target = host_target()
+    if target is None:
+        raise RuntimeError("loop checks require a supported Linux host")
+    probe = build_probe(qq, ROOT, work, settings, direct=True, target=target)
     guarded = work / "slice_guarded.qq"
     control = work / "slice_control.qq"
     guarded.write_text(SLICE_GUARDED, encoding="utf-8")
     control.write_text(SLICE_CONTROL, encoding="utf-8")
     check_slices(qq, work, settings, guarded, control)
-    guarded_proof = build_receipt(qq, probe, "x86_64-linux", guarded,
+    guarded_proof = build_receipt(qq, probe, target, guarded,
                                   work / "slice_guarded", settings)
-    control_proof = build_receipt(qq, probe, "x86_64-linux", control,
+    control_proof = build_receipt(qq, probe, target, control,
                                   work / "slice_control", settings)
     if (guarded_proof["bounds_proved"], guarded_proof["bounds_retained"]) != (1, 0):
         raise ValueError(f"checked slice was not elided {guarded_proof}")
@@ -382,7 +385,7 @@ def check_runtime(qq, source, work, settings):
         raise ValueError(f"unchecked slice lost its retained check {control_proof}")
     output = work / "loop-effects"
     for release, expected in EXPECTED.items():
-        proof = build_receipt(qq, probe, "x86_64-linux", source, output, settings, release=release, cwd=work)
+        proof = build_receipt(qq, probe, target, source, output, settings, release=release, cwd=work)
         if not (proof["bounds_proved"] and proof["bounds_retained"]):
             raise ValueError(f"Both bounds dispositions must reach the receipt in release={release}")
         stdout = invoke(output, work=work, settings=settings)
