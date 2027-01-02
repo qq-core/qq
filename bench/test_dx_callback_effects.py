@@ -116,6 +116,22 @@ probe() uint!bad(uint): relay(read_f)?"""
     return origins
 
 
+def visitor_effects(check, flags):
+    for api, args, result, call in (
+        ("str.split_each", "s", "", " str.split_each(text,',',visit)"),
+        ("str.lines_each", "s", "", " str.lines_each(text,visit)"),
+        ("json.obj_each", "k,v", " bool", " _=json.obj_each(text,visit)"),
+    ):
+        module = api.split(".")[0]
+        tail = " true" if result else " _=s"
+        source = (f"import std/{module}\nimport std/time\nvisit({args} str){result} uses io:\n"
+                  f" _=time.now()\n{tail}\nwalk(text str):\n{call}\n")
+        check(source.replace("walk(text str):", "walk(text str) uses io:"), flags=flags)
+        check(source.replace(" uses io", "").replace(" _=time.now()\n", ""), flags=flags)
+        check(source, (6, 1, "function 'walk' performs undeclared effect(s): io",
+                       7, call.index("visit") + 1, f"passing 'visit' to '{api}' requires io"), flags=flags)
+
+
 def global_cleanup_effects(check, flags):
     types = "struct M: n uint\nM.close() uses alloc sync: _ = n\n"
     cases = (
@@ -255,6 +271,7 @@ else: 0
                     raise AssertionError(rows)
         origins.extend(global_cleanup_effects(check, flags))
         origins.extend(forwarded_origins(check, flags))
+        visitor_effects(check, flags)
         for source, effects, line, missing, required, fix in (
             (SHARED_DROP, "", 6, "alloc sync", "alloc sync", " uses alloc sync"),
             (SHARED_DROP, " uses alloc", 6, "sync", "sync", " sync"),

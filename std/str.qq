@@ -480,11 +480,11 @@ Split.next_u64() uint!badint:
   if hi<s.len: pos=hi+1 else {pos=hi;done=true}
  parse_u64(s[lo..hi])?
 /// Streams each `ch`-delimited slice of `s` to `f` without allocation.
-split_each(s str,ch byte,f Fn(str) void):
+split_each(s str,ch byte,f Fn(str) void uses alloc io net sync) uses ..f:
  i=0;while index_of_byte(s[i..],ch) as off {f(s[i..i+off]);i+=off+1};f(s[i..])
 /// Splits `s` into borrowed lines and streams them to `f` without allocation,
 /// stripping `\r\n` or `\n` and omitting a trailing empty line.
-lines_each(s str,f Fn(str) void):
+lines_each(s str,f Fn(str) void uses alloc io net sync) uses ..f:
  i=0
  while index_of_byte(s[i..],'\n') as off {end=i+off;f(if off>0&&s[end-1]=='\r': s[i..end-1] else: s[i..end]);i=end+1}
  if i<s.len: f(s[i..])
