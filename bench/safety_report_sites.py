@@ -21,6 +21,13 @@ def check_sites(report, run, dep, memory):
     sites = run("audit", "--json")["items"]
     require([site["name"] for site in sites if site["kind"] == "trust"] == ["deep", "leaf", "dead"], sites)
 
+    d = report('extern "c_probe" probe(n uint) uint req trust {n>0} ens trust arena {ret>0}\n'
+               'extern unused() uint ens trust {ret>0}\n'
+               'main() uint: trust {probe(1)}\n')
+    require(d["unsafe_blocks"] == 4 and d["reachable_extern_count"] == 1, d)
+    require([(r["fn"], r["line"], r["trust_blocks"], r["trust_arena"]) for r in d["reachable_trust_sites"]]
+            == [("main.probe", 1, 2, 1), ("main.main", 3, 1, 0)], d)
+
     # The first inference pass sees an unresolved return type at both casts.
     d = report("f() int: (value() as int) + int(value())\nvalue(): 7\n")
     require(d["ok"] and d["mem_casts"] == d["unchecked_operations"] == 0, d)

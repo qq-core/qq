@@ -201,6 +201,13 @@ collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
   mn=if ex.module < ctx.mods.len: ctx.mods[ex.module].name else: ""
   sym=if mn.len > 0: pool.join3(sp,mn,".",ex.name) else: ex.name
   ax.externs.push(ExtSite{symbol=sym c_name=ex.link file=file line=ex.line})
+  if ex.req_n==0&&ex.ens_n==0: continue
+  counter.totals=audit.Counts{}
+  audit.body(&counter,ex.req_s,ex.req_n,ex.ens_s,ex.ens_n,0,0)
+  cnt=counter.totals
+  if cnt.blocks()!=0:
+   ax.trust_sites.push(TrustSite{fn_name=sym =file line=ex.line trust_blocks=cnt.blocks() trust_arena=cnt.arena
+    uses_mem=false uses_mmio=false =is_std})
  if ax.trust_sites.len > 1: ax.trust_sites.sort_by(|a,b|_trust_cmp(*a,*b))
  if ax.externs.len > 1: ax.externs.sort_by(|a,b|_ext_cmp(*a,*b))
  ax
