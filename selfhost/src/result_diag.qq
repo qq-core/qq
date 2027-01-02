@@ -238,6 +238,16 @@ pkg borrow_mismatch(ctx *Ctx,row,id uint,by_ref bool) uses alloc mem:
  text=if by_ref: f"&{ex.s}" else: f"*{ex.s}"
  check_repair.replace(ctx,row,start,start+ex.s.len,&text)
 
+// A read or an address needs both effect bounds before the edit is tried.
+// Private functions, including closures, infer effects after body checking.
+_bounded(f const *FnInfo) bool:
+ !f.is_priv&&!f.is_test&&(f.decl_eff&EFF_MEM)==0
+
+pkg can_edit_argument(fc const *chk.FnCtx,callee uint) bool:
+ if fc.in_trust||fc.fn_id==NO: return false
+ sm const *Sema=fc.sm
+ _bounded(&sm.fns[fc.fn_id])&&_bounded(&sm.fns[sm.einfo[callee].r1])
+
 // Reflected copies can pass different types at the same written argument.
 pkg local_argument(fc *chk.FnCtx,id,fr,to,callee uint) ?str:
  sm=fc.sm

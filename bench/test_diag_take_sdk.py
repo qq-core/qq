@@ -353,6 +353,11 @@ def check_borrow(binary, source, sdk):
         head.replace(b"const ", b"") + call, head + call * 5, original + b" bad bool=n\r\n",
         address + b"probe(n uint) uint uses mem: address(n)\n",
         address + b"probe(n uint) uint: trust { address(n) }\n",
+        address + b"_probe(n uint) uint: address(n)\n",
+        address + b"probe() uint: trust { f=|n uint| address(n); f(1) }\n",
+        b"read(p const *uint) uint: *p\npkg probe(n uint) uint: read(n)\n",
+        b"probe(n uint) uint: _address(n)\n_address(p const *uint) uint: p as uint\n",
+        b"twice(x uint) uint: x+x\nprobe(n uint) uint uses mem:\n f=|p const *uint| twice(p)\n f(&n)\n",
     ):
         reject_edits(binary, source, sdk, code, "E116")
 
