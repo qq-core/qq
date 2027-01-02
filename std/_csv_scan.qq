@@ -12,7 +12,14 @@ pkg window(n,lo,hi uint) uint:
 
 // In each lane, a set high bit is a structural candidate. Only the first candidate is exact.
 pkg field_stop_mask(x uint) uint:
- ((x-_ONES)|((x^_QUOTE)-_ONES)|((x^_CR)-_ONES)|((x^_LF)-_ONES))&~x
+ // Reuse one register for all four subtractions on direct x86-64.
+ ones=_ONES
+ ((x-ones)|((x^_QUOTE)-ones)|((x^_CR)-ones)|((x^_LF)-ones))&~x
+
+// Find the first quote, control below 0x20 or non-ASCII byte. As above,
+// subtraction can mark a later lane. The caller uses only the first high bit.
+pkg text_stop_mask(x uint) uint:
+ x|(x-(_ONES*32))|((x^_QUOTE)-_ONES)
 
 // Nineteen decimal digits fit in uint. The caller handles longer fields and CSV errors.
 // Leave the cursor untouched on a miss so the full reader can consume the original field.
@@ -74,12 +81,6 @@ test "unsigned CSV advances from the current offset only after a complete field"
  assert(u64_field("00000000,9",&pos,',',&more,0)==0&&pos==9&&more)
  pos=0;more=true
  assert(u64_field("12345678x",&pos,',',&more,12345678)==none&&pos==0&&more)
-
-// Set only the high bits of lanes that are non-ASCII or below 0x20.
-// Setting each high bit prevents borrow between lanes.
-pkg nonprintable_ascii(x uint) uint:
- hi=0x8080_8080_8080_8080
- (x|~((x|hi)-0x2020_2020_2020_2020))&hi
 
 // The scan leaves quoted, padded beyond 19 digits and malformed fields to the reader.
 pkg i64_field(s str,pos uint,d byte) ?(int,uint,bool):

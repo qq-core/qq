@@ -210,51 +210,52 @@ Reader.next_row(out *Row) bool!badquote uses alloc:
 
 /// Streams the next single field without any `Vec` allocation.
 /// Unquoted and unescaped quoted fields borrow `src`. Fields with doubled `""` quotes unescape into `scratch`.
-Reader.next_field(scratch *str.Buf) ?Field!badquote uses alloc: _next_field<Field>(scratch)?
+Reader.next_field(scratch *str.Buf) ?Field!badquote uses alloc: _next_field(scratch,false)?
 /// Reads the next field as UTF-8 with no bytes below 0x20. Invalid text is consumed before `badtext` is reported.
 Reader.next_text(scratch *str.Buf) ?Field!badquote|badtext uses alloc:
- f,plain=_next_field<(Field,bool)>(scratch)? else return none
+ plain=true
+ f=_next_field(scratch,&plain)? else return none
  plain||unicode.is_utf8_no_c0(f.val) else badtext
  f
-Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
+// next_text passes a fresh true flag. Clear it when the field needs validation.
+// next_field passes false so the scan skips text checks.
+Reader._next_field<T>(scratch *str.Buf,plain T) ?Field!badquote uses alloc:
  scratch.clear()
  n=src.len;d=delim
  if _bad_delim(d) {pos=n;trailing=false;fail badquote}
  if pos>=n:
-  if trailing {trailing=false;return if R.kind=="tuple": (
-   Field{val="" end_row=true},true) else: Field{val="" end_row=true}}
+  if trailing {trailing=false;return Field{val="" end_row=true}}
   return none
- st=pos;i=st;first=src[i];plain=true
- if first==d||first=='\n' {pos=i+1;trailing=first==d;return if R.kind=="tuple": (
-  Field{val="" end_row=!trailing},true) else: Field{val="" end_row=!trailing}}
+ st=pos;i=st;first=src[i]
+ if first==d||first=='\n' {pos=i+1;trailing=first==d;return Field{val="" end_row=!trailing}}
  if first>'"'&&n-i>=2:
   b=src[i+1]
   if b==d||b=='\n':
    pos=i+2;trailing=b==d
-   f=Field{val=src[i..i+1] end_row=!trailing}
-   return if R.kind=="tuple": (f,first<0x80) else: f
+   if T.kind=="ptr": *plain=first<0x80
+   return Field{val=src[i..i+1] end_row=!trailing}
   if b>'"'&&n-i>=3&&src[i+2]==d:
    pos=i+3;trailing=true
-   f=Field{val=src[i..i+2] end_row=false}
-   return if R.kind=="tuple": (f,(first|b)<0x80) else: f
+   if T.kind=="ptr": *plain=(first|b)<0x80
+   return Field{val=src[i..i+2] end_row=false}
  if first=='"':
   cell,more=_read_quoted(scratch) !badquote {pos=n;trailing=false;fail badquote}
   trailing=more
-  f=Field{val=_cell_at(src,scratch,cell) end_row=!more}
-  return if R.kind=="tuple": (f,false) else: f
+  if T.kind=="ptr": *plain=false
+  return Field{val=_cell_at(src,scratch,cell) end_row=!more}
  pat=_delim_pat;if (pat as byte)!=d {pat=(d as uint)*_ONES;_delim_pat=pat}
  while i<n:
   c byte
   if n-i>=8:
    x=str_scan.u64_at(src,i)
-   mask=if R.kind=="tuple"&&plain: _hit(x^(_ONES*'"'))|cs.nonprintable_ascii(x) else: cs.field_stop_mask(x)
+   mask=if T.kind=="ptr"&&*plain: cs.text_stop_mask(x) else: cs.field_stop_mask(x)
    m=(_hit(x^pat)|mask)&(_ONES<<7)
    if m==0 {i+=8;continue}
    lane=ctz(m)>>3;i+=lane;c=(x>>(lane<<3)) as byte
   elif n-i>=4&&n>=8:
    left=n-i
    x=str_scan.u64_at(src,n-8)>>((8-left)<<3)
-   mask=if R.kind=="tuple"&&plain: _hit(x^(_ONES*'"'))|cs.nonprintable_ascii(x) else: cs.field_stop_mask(x)
+   mask=if T.kind=="ptr"&&*plain: cs.text_stop_mask(x) else: cs.field_stop_mask(x)
    m=(_hit(x^pat)|mask)&(_ONES<<7)
    if m==0 {i=n;break}
    lane=ctz(m)>>3
@@ -263,19 +264,16 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
   else: c=src[i]
   if c==d:
    pos=i+1;trailing=true
-   f=Field{val=src[st..i] end_row=false}
-   return if R.kind=="tuple": (f,plain) else: f
+   return Field{val=src[st..i] end_row=false}
   if c<='"':
    if c=='\n'||(c=='\r'&&i+1<n&&src[i+1]=='\n'):
     pos=i+1+((c=='\r') as uint);trailing=false
-    f=Field{val=src[st..i] end_row=true}
-    return if R.kind=="tuple": (f,plain) else: f
+    return Field{val=src[st..i] end_row=true}
    if c in 0,'"','\r' {pos=n;trailing=false;fail badquote}
-  if R.kind=="tuple": plain=plain&&c>=0x20&&c<0x80
+  if T.kind=="ptr"&&(c<0x20||c>=0x80): *plain=false
   i++
  pos=n;trailing=false
- f=Field{val=src[st..i] end_row=true}
- if R.kind=="tuple": (f,plain) else: f
+ Field{val=src[st..i] end_row=true}
 
 /// Reads the next field as strict unsigned decimal, or returns `badint` for an empty, invalid or overflowing value.
 /// The field is consumed before a numeric error is reported. Plain fields remain borrowed and do not grow `scratch`.
