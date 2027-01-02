@@ -52,8 +52,15 @@ _test(sp *Pool,name str,ordinal uint) str uses alloc:
   buf.push_u64(ordinal)
  sp.take(&buf)
 
-// Each lambda has one source position, shared by all its specializations.
-// Use it to assign an ordinal, keeping the position out of the snapshot.
+struct _Lambda: decl,line,col,fid uint
+
+_position(a,b _Lambda) int:
+ if a.decl!=b.decl: return (a.decl as int)-(b.decl as int)
+ if a.line!=b.line: return (a.line as int)-(b.line as int)
+ (a.col as int)-(b.col as int)
+
+// Generic branches can instantiate in either order. Number the distinct
+// sites in source order without putting their positions in the snapshot.
 _labels(sm const *Sema,sp *Pool,hidden []bool) Vec<str> uses alloc mem:
  labels=vec.filled<str>(sm.fns.len,"")
  use tests=map.u64_new_fast()
@@ -67,30 +74,31 @@ _labels(sm const *Sema,sp *Pool,hidden []bool) Vec<str> uses alloc mem:
   labels[fid]=_test(sp,f.name,n)
   if hidden.len>0: hidden[fid]=true
   if index=lambda_decl(sm,f): tests.set(index,fid)
- use sites=map.str_new()
- use counts=map.u64_new_fast()
+ use sites=vec.new<_Lambda>()
  for fid..sm.fns.len:
   f=&sm.fns[fid]
   if !mono_name.profile_lambda(f): continue
   index=lambda_decl(sm,f) else:
    labels[fid]=sp.dup(f.name)
    continue
-  d=&sm.ctx.decls[index]
-  if d.kind==DK_TEST&&hidden.len>0: hidden[fid]=true
-  key=f"{index}:{f.line}:{f.col}"
-  if old=sites.get(key.as_str()):
-   labels[fid]=labels[old]
-   key.close()
+  sites.push(_Lambda{index f.line f.col fid})
+  if hidden.len>0&&sm.ctx.decls[index].kind==DK_TEST: hidden[fid]=true
+ sort.sort_by(sites[..],_position)
+ ordinal=0
+ for i,site in sites:
+  index=site.decl;fid=site.fid
+  if i==0||sites[i-1].decl!=index: ordinal=0
+  elif _position(sites[i-1],site)==0:
+   labels[fid]=labels[sites[i-1].fid]
    continue
-  sites.set(sp.take(&key),fid)
+  else: ordinal++
+  d=&sm.ctx.decls[index]
   owner=d.name
   if d.kind==DK_TEST:
    if tid=tests.get(index): owner=labels[tid]
   elif d.kind==DK_FN:
    recv=sm.ctx.fndecls[d.a].recv
    if recv.len!=0: owner=join3(sp,recv,".",owner)
-  ordinal=counts.get(index) ??0
-  counts.set(index,ordinal+1)
   label=f"{owner}.<lambda#{ordinal}>"
   labels[fid]=sp.take(&label)
  labels

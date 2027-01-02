@@ -138,6 +138,18 @@ def check(qq, work):
     entry.write_text(generic + 'read(2 as byte)+read(1)\n', encoding='utf-8')
     require(run('--snapshot') == instances, 'generic call order changed a snapshot')
     require(json.loads(run('--baseline', baseline, '--json')) == same, 'generic call order changed a baseline')
+    # Each specialization reaches a different lambda in the same declaration.
+    branch = ('read<T>(x T) uint:\n if T.size==1:\n  f=|n uint| 10/sizeof(T)\n  return f(1)\n'
+              ' else:\n  g=|n uint| 20/sizeof(T)\n  return g(1)\nmain() uint: ')
+    entry.write_text(branch + 'read(1)+read(2 as byte)\n', encoding='utf-8')
+    sites = run('--snapshot')
+    baseline.write_bytes(sites)
+    swapped = branch + 'read(2 as byte)+read(1)\n'
+    entry.write_text(swapped, encoding='utf-8')
+    require(run('--snapshot') == sites, 'generic branch order changed lambda identity')
+    entry.write_text(swapped.replace('10/sizeof(T)', '10/(sizeof(T)-1)'), encoding='utf-8')
+    lost = json.loads(run('--baseline', baseline, '--json', code=1))['regressions']
+    require(len(lost) == 1 and lost[0]['kind'] == 'div' and lost[0]['fn'] == 'read.<lambda#0>$u8', lost)
     # A display name can refer to two unrelated argument types.
     for module, ty in (('a', 'byte'), ('b', 'uint')):
         (entry.parent / f'{module}.qq').write_text(f'struct Row: n {ty}\n', encoding='utf-8')
