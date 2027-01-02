@@ -19,69 +19,62 @@ pkg field_base(sm *Sema,field uint) uint:
  ex=sm.ctx.exprs[field];base=ex.a
  if ex.kind!=EK_FIELD||!sm.drops.cutover||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return base
  addr=if sm.ctx.exprs[base].kind==EK_DEREF: sm.ctx.exprs[base].a else: base
- if addr>=sm.ctx.exprs.len||addr>=sm.einfo.len||sm.ctx.exprs[addr].kind!=EK_ADDROF: return base
- inner=sm.ctx.exprs[addr].a;ty=sm.einfo[addr].ty
- if inner>=sm.einfo.len||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return base
- rec=sm.tys[ty].a
- if rec>=sm.tys.len||sm.tys[rec].kind!=K_STRUCT||sm.einfo[inner].ty!=rec: return base
+ if addr>=sm.ctx.exprs.len||sm.ctx.exprs[addr].kind!=EK_ADDROF||!pointer_expr(sm,addr): return base
+ inner=sm.ctx.exprs[addr].a;rec=sm.tys[sm.einfo[addr].ty].a
+ if inner>=sm.einfo.len||rec>=sm.tys.len||sm.tys[rec].kind!=K_STRUCT||sm.einfo[inner].ty!=rec: return base
  if addr!=base&&sm.einfo[base].ty!=rec: return base
  inner
 
 // Only traverse inline fields. A pointer may supply the root but a pointer
 // loaded from a field can lead back into a different part of the aggregate.
-_fields(sm *Sema,id uint,path *FieldPath,indexed bool=false) bool uses alloc:
- if id>=sm.ctx.exprs.len: return false
+_fields(sm *Sema,id uint,indexed bool=false) ?FieldPath:
+ if id>=sm.ctx.exprs.len: return none
  if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
- if id>=sm.einfo.len: return false
+ if id>=sm.einfo.len: return none
  if !indexed&&sm.ctx.exprs[id].kind==EK_INDEX:
-  base=sm.ctx.exprs[id].a
-  if !string_vector(sm,base): return false
-  id=base
- path.leaf=id
- while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
+  id=sm.ctx.exprs[id].a
+  if !string_vector(sm,id): return none
+ leaf=id;n=0
+ while id<sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_FIELD:
   ex=sm.ctx.exprs[id];ei=sm.einfo[id]
-  if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD: return false
+  if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD: return none
   base=field_base(sm,id);bt=sm.einfo[base].ty
-  if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
+  if bt>=sm.tys.len||scfg_alias.storage_pointer(sm,ex.s,base,ei.rk,ei.r2): return none
   t=sm.tys[bt]
   if t.kind==K_PTR:
-   if !(sm.einfo[base].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
-  elif t.kind!=K_STRUCT: return false
-  path.n++;id=base
- if id>=sm.einfo.len: return false
- // The caller separately matches the element or its saved address.
- path.base=id
- if indexed: return path.n!=0&&id<sm.ctx.exprs.len&&(sm.ctx.exprs[id].kind==EK_INDEX||
-  sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL&&pointer_expr(sm,id))
- // An unqualified receiver or use field is the first path component.
+   if !(sm.einfo[base].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return none
+  elif t.kind!=K_STRUCT: return none
+  n++;id=base
  root=sm.einfo[id]
- if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
- if !(root.rk in RK_SELF_FIELD,RK_WITH_FIELD): return false
- path.n++;true
+ if indexed:
+  // The caller separately matches the element or its saved address.
+  if n==0||id>=sm.ctx.exprs.len: return none
+  kind=sm.ctx.exprs[id].kind
+  if kind!=EK_INDEX&&!(kind==EK_IDENT&&root.rk==RK_LOCAL&&pointer_expr(sm,id)): return none
+ elif root.rk in RK_SELF_FIELD,RK_WITH_FIELD: n++
+ elif !(root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF): return none
+ FieldPath{leaf n id}
 
-pkg field_pointer(sm *Sema,id uint) uint uses alloc:
- path=FieldPath{}
- if _fields(sm,id,&path,true)&&sm.ctx.exprs[path.base].kind==EK_IDENT: path.base else: NO
+pkg field_pointer(sm *Sema,id uint) uint:
+ path=_fields(sm,id,true) else return NO
+ if sm.ctx.exprs[path.base].kind==EK_IDENT: path.base else: NO
 
-pkg has_path(sm *Sema,id uint) bool uses alloc:
- path=FieldPath{}
- _fields(sm,id,&path)
+pkg has_path(sm *Sema,id uint) bool: _fields(sm,id)!=none
 
 // For a deep address, recover the slot from its own borrow operation.
-pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint uses alloc:
- path=FieldPath{}
- if pid==NO||!_fields(sm,id,&path): return NO
+pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint:
+ if pid==NO||!has_path(sm,id): return NO
  i=st.current_op;i min=cfg.ops.len
- while i>0:
-  i--;o=cfg.ops[i]
-  if o.kind!=SC_BORROW||o.origin_expr!=id||o.dst!=pid: continue
+ while prev=previous_result(cfg,id,i):
+  i=prev;o=&cfg.ops[i]
+  if o.kind!=SC_BORROW||o.dst!=pid: continue
   k=place_key(cfg,o.place)
   return if key_root_kind(k)!=SC_ROOT_TEMP&&saturated_path(k): k else: NO
  NO
 
-pkg disjoint_fields(sm *Sema,left,right uint,indexed bool=false) bool uses alloc:
- x=FieldPath{};y=FieldPath{}
- if !_fields(sm,left,&x,indexed)||!_fields(sm,right,&y,indexed): return false
+pkg disjoint_fields(sm *Sema,left,right uint,indexed bool=false) bool:
+ x=_fields(sm,left,indexed) else return false
+ y=_fields(sm,right,indexed) else return false
  // Compare fields at equal depth. A prefix still overlaps.
  while x.n>y.n {x.leaf=field_base(sm,x.leaf);x.n--}
  while y.n>x.n {y.leaf=field_base(sm,y.leaf);y.n--}
