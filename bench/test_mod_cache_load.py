@@ -100,7 +100,7 @@ def replay(trial):
     require(trial.build(True) == initial and record.read_bytes() == original, 'failed to repair the resolution')
 
 
-def alternate(trial):
+def alternate(trial, payload=False):
     root = trial.root
     change(root.parent / 'qq.toml', 'name="sample"\nversion="1.0.0"\n')
     sub = root / 'sub'
@@ -109,7 +109,10 @@ def alternate(trial):
     source = 'step() uint: 1\npkg value() uint: peer.get()+step()\n'
     change(logic, source)
     change(root / 'peer.qq', 'get() uint: 5\n')
-    change(trial.main, 'import sub/logic\nmain() uint:\n v=0\n' + ' v=v^3\n' * 512 + ' v+logic.value()\n')
+    entry = 'import sub/logic\nmain() uint: // entry\n v=0\n' + ' v=v^3\n' * 512 + ' v+logic.value()\n'
+    if payload:
+        entry += 'read(n uint) uint!bad(uint): fail bad(n)\n'
+    change(trial.main, entry)
     base = same(trial, 6)
     record, = images(trial, 'x64load')
     pinned = stamp(record)
@@ -132,16 +135,37 @@ def alternate(trial):
     def digest(data):
         return hashlib.sha256(data).digest()
 
-    src = hashlib.sha256(edited.encode()).hexdigest().encode()
-    delta = digest(number(1) + field(src))
-    tag = digest(field(b'qq-resolved-edit-v1') + record.read_bytes()[-32:] + delta)
-    origin = field(b'qq-x64-static-main-v3') + graph.read_bytes()[-32:] + number(0) + number(1)
-    require(image.read_bytes()[-64:-32] == digest(origin + tag), 'missing the checked resolution in the edited image')
+    def check_tag(*changes):
+        delta = digest(b''.join(number(i) + field(hashlib.sha256(text.encode()).hexdigest().encode())
+                                for i, text in changes))
+        tag = digest(field(b'qq-resolved-edit-v1') + record.read_bytes()[-32:] + delta)
+        origin = field(b'qq-x64-static-main-v3') + graph.read_bytes()[-32:] + number(0) + number(1)
+        require(image.read_bytes()[-64:-32] == digest(origin + tag), 'missing the checked resolution')
+
+    check_tag((1, edited))
     saved = stamp(record), stamp(image)
     for text, result in ((edited, expected), (source, base), (edited, expected)):
         change(logic, text)
         require(trial.build(True) == result, 'wrong image for a saved source')
         require((stamp(record), stamp(image)) == saved, 'rewrote a saved source or image')
+
+    # A comment in the first file and a new result in the next file share one exact image.
+    first, second = entry.replace('// entry', '// start'), source.replace(': 1', ': 3')
+    change(trial.main, first)
+    change(logic, second)
+    result = same(trial, 8)
+    require(trial.records() == checked, 'replaced the mixed checked graph')
+    check_tag((0, first), (1, second))
+    pinned_image = stamp(image)
+    require(trial.build(True) == result and stamp(image) == pinned_image, 'replaced the mixed edit')
+    require(stamp(record) == pinned, 'replaced the mixed resolution')
+    if payload:
+        trial.settings['QQ_CLANG_JOBS'] = '2'
+        trial.compare('--verify-output', '--receipt', '-', exit_code=8)
+        require(trial.records() == checked, 'replaced the verified mixed graph')
+        require((stamp(record), stamp(image)) == (pinned, pinned_image), 'verification changed a saved input')
+    change(trial.main, entry)
+    change(logic, edited)
 
     # The exact source still needs the current implicit peer.
     change(sub / 'peer.qq', 'get() uint: 8\n')
@@ -269,6 +293,9 @@ def main():
         extra = root / 'alternate/src'
         extra.mkdir(parents=True)
         alternate(Build(extra, args.qq.resolve()))
+        shared = root / 'shared/src'
+        shared.mkdir(parents=True)
+        alternate(Build(shared, args.qq.resolve()), payload=True)
         other = root / 'paths'
         other.mkdir()
         redirect(Build(other, args.qq.resolve()))

@@ -344,6 +344,8 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
     selected=source
     continue
    mixed=true
+   // An exact image checks the complete ordered delta before reuse.
+   if probe!=none&&binding!=none: continue
    // Either file may contain the saved edit. Keep the other files
    // at the strongest common match, relaxing only for an image.
    while !_trivia(sp,ctx,row,i,key,&dir,mode):
@@ -356,7 +358,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
  origin=mod_cache_reach.Origin{=stamp edited=fi!=ast.NO}
  if origin.edited: origin.overlay=delta.finish_bytes()
  if edit=binding:
-  if !mixed&&fi==edit.index&&origin.overlay[..] as str==edit.delta[..] as str: origin.overlay=edit.tag
+  if origin.edited&&origin.overlay[..] as str==edit.delta[..] as str: origin.overlay=edit.tag
   elif probe!=none: return false
  if files=request:
   if files.len!=0&&_image(sp,&dir,&rows,&origin,(*files)[0],unchecked):
@@ -374,7 +376,7 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
   text=_text(&src) !_: return false
   payload=data[src.pos..]
   // A build without an image still needs the same proof for a single literal.
-  if origin.image_miss||request==none&&native&&literal.required&&!mixed:
+  if origin.image_miss||request==none&&native&&literal.required:
    literal.blocked=rows[fi].blocked
    original,code,image=_match_source(sp,text,ctx.files[fi].src,fi,&literal,origin.image_miss)
    if files=request:
@@ -391,8 +393,9 @@ Checked._replay(plan *query_cache.Plan,sp *Pool,key,compiler str,native,unchecke
      return true
     if original&&mode==_Match.Image: return false
     if prior.edited: origin.single=mod_cache_x64_image.image_tag(&prior,unchecked)
- // With error contracts elsewhere, admit only a single checked literal in a closed body.
- if mode==_Match.Value||literal.required&&(!native||mixed||literal.kind==0): return false
+ if mode==_Match.Value||literal.required&&(!native||literal.kind==0): return false
+ // With shared errors, the other files must keep their layout and the integer its width.
+ if mixed&&literal.required&&(mode!=_Match.Layout||literal.kind!=tok.TK_INT||literal.resized): return false
  if mode==_Match.Image||layout.len!=0:
   files=request else return false
   if files.len==0||hashes.len==0||plan.boundaries.len!=0: return false

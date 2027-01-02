@@ -12,22 +12,24 @@ struct Source:
 
 // Bind the exact edit to the validated resolution, including implicit peers
 // and the baseline digests. Token-equivalent images keep their own tag.
-pkg struct Binding: index uint,delta,tag byte[32]
+pkg struct Binding: delta,tag byte[32]
+
+struct Pending: index,prelude,end uint
 
 // Before replay, the files hold only paths. On a failed read or changed
 // edge, only the accepted prefix owns source buffers that need freeing.
 pkg struct Replay:
  hashes Vec<str>
  accepted uint
- changed bool
+ pending Vec<Pending>
  overlay ?byte[32]
  binding ?Binding
  peers Vec<str>
- prelude uint
  record Buf
  pool Pool
 
 pkg Replay.close() uses alloc mem:
+ pending.close()
  peers.close()
  record.close()
  pool.close()
@@ -72,8 +74,6 @@ pkg labels(ctx const *ast.Ctx,paths ?*load_overlay.Snapshot,roots const []str) b
 
 // Only read paths that the current loader has resolved again.
 Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan,stamp disk.Stamp) bool uses alloc mem io:
- pending=ast.NO
- many=false
  delta=crypto.sha256_init()
  for i..ctx.files.len:
   src=pkg_cache.read_src(ctx.files[i].path) !_: return false
@@ -82,31 +82,21 @@ Replay._sources(ctx *ast.Ctx,plan const *query_cache.Plan,stamp disk.Stamp) bool
   use digest=crypto.sha256_hex_buf(src)
   if hashes[i]!=digest.as_str():
    if ctx.mods[i].is_std||ctx.mods[i].sdk_fallback: return false
-   if !changed: pending=i
-   else:
-    many=true
-    e=plan.edges[i]
-    if !_same_edges(ctx,i,e.prelude,plan.names[e.first..e.first+e.n]): return false
+   e=plan.edges[i]
+   for name in plan.names[e.first..e.first+e.n]: peers.push(pool.dup(name))
+   pending.push(Pending{index=i prelude=e.prelude end=peers.len})
    fresh=pool.dup(digest.as_str())
    hashes[i]=fresh
    disk.difference(&delta,i,fresh)
-   changed=true
- if pending==ast.NO: return true
- e=plan.edges[pending]
- refs=plan.names[e.first..e.first+e.n]
+ if pending.len==0: return true
  d=delta.finish_bytes()
- if many:
-  overlay=d
-  return _same_edges(ctx,pending,e.prelude,refs)
  h=crypto.sha256_init()
  disk.field(&h,"qq-resolved-edit-v1")
  h.update_bytes(stamp.digest[..])
  h.update_bytes(d[..])
  tag=h.finish_bytes()
- binding=Binding{index=pending delta=d =tag}
+ binding=Binding{delta=d =tag}
  overlay=tag
- prelude=e.prelude
- for name in refs: peers.push(pool.dup(name))
  true
 
 // Keep the resolved modules in place. The parser appends one temporary
@@ -188,7 +178,7 @@ Replay._pack(sp *Pool,ctx *ast.Ctx,plan *query_cache.Plan,snap *load_overlay.Sna
 // leave the baseline unchanged and write only their own image.
 pkg Replay.seal(sp *Pool,request str,origin *mod_cache_reach.Origin) uses alloc mem:
  if record.len==0||!origin.stamp.valid||record.len+hashes.len*_HASH_LEN>_LIMIT: return
- if accepted!=0&&(origin.edited||!changed): return
+ if accepted!=0&&(origin.edited||pending.len==0): return
  data=record.take()
  for hash in hashes: data.push(hash)
  origin.request=request
@@ -242,9 +232,13 @@ pkg Replay.read(sp *Pool,key str,ctx *ast.Ctx,files const *Vec<str>,
 
 // Only a fully validated exact image can finish before this check.
 pkg Replay.confirm(ctx *ast.Ctx) bool uses io alloc mem:
- edit=binding else return true
- if _same_edges(ctx,edit.index,prelude,peers[..]): return true
- _discard(ctx)
+ first=0
+ matched=true
+ for e in pending:
+  matched=_same_edges(ctx,e.index,e.prelude,peers[first..e.end])
+  if !matched: break
+  first=e.end
+ matched||_discard(ctx)
 
 Replay._discard(ctx *ast.Ctx) bool uses alloc mem:
  record.clear()
@@ -255,7 +249,8 @@ Replay._discard(ctx *ast.Ctx) bool uses alloc mem:
  empty.rewind(ctx,0)
  hashes.clear()
  accepted=0
- changed=false
+ peers.clear()
+ pending.clear()
  false
 
 pkg write(sp *Pool,origin *mod_cache_reach.Origin) uses io alloc mem:
