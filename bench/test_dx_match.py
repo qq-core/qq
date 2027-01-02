@@ -266,7 +266,12 @@ main() int:
     void = "type mismatch: expected 'uint', got 'void'"
     hint = " (remove ':' before '{ ... }' to write a match arm block)"
     ordinary = [("E116", 9, 4, void), ("E116", 10, 4, pair)]
-    yield "record_mistaken_for_arm", body, [("E116", 9, 4, void + hint), ("E116", 10, 4, pair)]
+    repair = ("E017", 8, 7, "remove ':' before '{ ... }' to write a match arm block")
+    yield "record_mistaken_for_arm", body, [repair]
+    yield "record_arm_bad_scrutinee", body.replace("match x:", "match missing:"), [
+        ("E108", 7, 8, "undefined identifier 'missing'"), repair]
+    yield "record_arm_and_sibling", body.replace("false: make()", "false: missing"), [
+        ("E116", 9, 4, void + hint), ("E116", 10, 4, pair), ("E108", 12, 10, "undefined identifier 'missing'")]
     yield "record_arm_repaired", body.replace("true: {", "true {"), []
     for name, field in (("separator", "mark()"), ("trailing_comma", "make()")):
         yield "record_arm_" + name, body.replace(f"   {field}\n", f"   {field},\n"), ordinary
@@ -308,15 +313,19 @@ def check_braced_records(exe, root, env):
             report = json.loads(result.stdout)
             sites = [(d["code"], d["line"], d["col"], d["msg"]) for d in report.get("errors", [])]
             actual = (result.returncode, sites, report.get("edits", []))
-            if actual != (int(bool(expected)), expected, []):
+            edits = []
+            if any(code == "E017" for code, *_ in expected):
+                colon = text.encode().index(b"true:") + len(b"true")
+                edits = [{"file": source.name, "p": [colon, colon + 1], "s": ""}]
+            if actual != (int(bool(expected)), expected, edits):
                 raise AssertionError((exe, name, mode, actual, expected))
-        if name in ("record_mistaken_for_arm", "record_arm_binding"):
-            plain = subprocess.run([exe, "check", source.name], cwd=root, env=env,
-                                   capture_output=True, text=True, timeout=20)
-            errors = [line for line in plain.stderr.splitlines() if ": error[" in line]
-            want = [f"{source.name}:{line}:{col}: error[{code}]: {msg}" for code, line, col, msg in expected]
-            if (plain.returncode, errors) != (1, want):
-                raise AssertionError((exe, name, plain))
+            if edits or name == "record_arm_binding":
+                plain = subprocess.run([exe, "check", *mode, source.name], cwd=root, env=env,
+                                       capture_output=True, text=True, timeout=20)
+                errors = [line for line in plain.stderr.splitlines() if ": error[" in line]
+                want = [f"{source.name}:{line}:{col}: error[{code}]: {msg}" for code, line, col, msg in expected]
+                if (plain.returncode, errors) != (1, want):
+                    raise AssertionError((exe, name, mode, plain))
         if not expected:
             run = subprocess.run([exe, "run", "-t", "interp", source.name], cwd=root, env=env,
                                  capture_output=True, text=True, timeout=20)

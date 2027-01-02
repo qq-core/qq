@@ -228,6 +228,7 @@ impl Checker<'_> {
     ) -> TyId {
         let before = self.diags.items.len();
         let st0 = self.check_expr(arena, ctx, scrut, None);
+        let arm_mark = self.diags.items.len();
         let st = match *self.types.get(st0) {
             Ty::Ptr { inner, .. } if matches!(self.types.get(inner), Ty::Enum(_)) => inner,
             _ => st0,
@@ -286,11 +287,11 @@ impl Checker<'_> {
         if !ctx.report { return res; }
         let diags = &mut self.diags.items[before..];
         if diags.iter().any(|d| d.level == Level::Error) {
-            match_body::hint(self.sm, arena, arms, &self.expr_ty, self.types.void, self.types.error, diags);
             let void_or_error = [self.types.void, self.types.error];
+            match_body::hint(self.sm, arena, arms, &self.expr_ty, void_or_error, self.diags, arm_mark);
             if !strict_void && (!req_c || void_or_error.contains(&res)
                 && ctx.inferred_ret.is_none_or(|ty| void_or_error.contains(&ty)))
-            { Self::hint_empty_match_arms(arena, arms, diags); }
+            { Self::hint_empty_match_arms(arena, arms, &mut self.diags.items[arm_mark..]); }
             return res;
         }
         // An empty enum permits a partial match. Only a wildcard proves coverage.
@@ -330,7 +331,7 @@ impl Checker<'_> {
             let (Expr::Ident(name), span) = arena.get_expr(*e) else { continue; };
             if name != "_" { continue; }
             for d in diags.iter_mut().filter(|d| {
-                d.code == "E108" && d.span == span && d.msg == "undefined identifier '_'"
+                d.level == Level::Error && d.code == "E108" && d.span == span && d.msg == "undefined identifier '_'"
             }) {
                 d.msg.push_str(" (replace the whole arm body with '{}' on the header line)");
             }

@@ -78,6 +78,13 @@ impl<'a> Choice<'a> {
     }
 }
 
+pub(super) fn report_block_colon(bag: &mut crate::span::DiagBag, span: Span, prefix: &str, msg: &str) {
+    let at = prefix.len();
+    let sep = if at + 1 < span.start as usize || prefix.ends_with([' ', '\t']) { "" } else { " " };
+    let fix = crate::span::Fix { line: 0, at, old: ":".into(), new: sep.into() };
+    bag.error_fix("E017", Span::new(span.file, at, at + 1), msg, fix);
+}
+
 impl Checker<'_> {
     // A projection spans its receiver and selector. A generated name may have no source token.
     pub(super) fn written_name(&self, span: Span, name: &str) -> Option<Span> {
@@ -204,10 +211,7 @@ impl Checker<'_> {
             Stmt::If { then_body, elifs, else_body, .. } if elifs.is_empty() && else_body.is_empty()
             && is_body(then_body)
         )) { return false; }
-        let at = prefix.len();
-        let sep = if at + 1 < open || prefix.ends_with([' ', '\t']) { "" } else { " " };
-        self.diags.error_fix("E017", Span::new(span.file, at, at + 1), "remove `:` before `{ ... }` for a statement block",
-            crate::span::Fix { line: 0, at, old: ":".into(), new: sep.into() });
+        report_block_colon(self.diags, span, prefix, "remove `:` before `{ ... }` for a statement block");
         true
     }
 
