@@ -1,7 +1,7 @@
 /// Checked element addresses and scalar reads of an input view.
 /// Keep the first possible trap at its original site.
 import ir.*
-import types: U64,integer_or_bool
+import types: U64,VOID,integer_or_bool
 import signatures: Signatures,BY_VALUE
 import storage: Storage
 import verify
@@ -11,12 +11,12 @@ struct Plan:
  view,index,element uint
  loc SourceLoc
 
-// The verifier ties the place to its view. The other argument must be
-// the single scalar input, regardless of their order in the declaration.
-_plan(table const *Signatures,fid uint,p Place,loc SourceLoc) ?Plan:
+// The verifier ties the place to its view. Scalar parameters omit
+// the view, so skip that ordinal when recovering the ABI argument.
+_plan(table const *Signatures,fid uint,p Place,loc SourceLoc,inputs uint=1,item uint=0) ?Plan:
  sig=table.entries[fid]
- if sig.params.count!=2||!p.formal||!p.read_only: return none
- index=1-p.root
+ if sig.params.count!=inputs+1||item>=inputs||!p.formal||!p.read_only: return none
+ index=item+((item>=p.root) as uint)
  formal=sig.params.first+index
  if table.param_modes[formal]!=BY_VALUE||table.param_types[formal]!=U64: return none
  Plan{view=p.root =index element=p.ty =loc}
@@ -70,3 +70,27 @@ inline_at(out *Mir,body const *Mir,table const *Signatures,fid uint,args const [
  if !view.formal||!view.read_only||view.element!=plan.element: return none
  p=Place{root=view.root ty=view.element =base =item formal=true read_only=true}
  out.place(PLACE_INDEX,p,plan.loc)
+
+_read(m const *Mir,table const *Signatures,fid,id uint) ?Plan:
+ at=m.code[id]
+ value=m.code[id+1]
+ if at.op!=PLACE_INDEX||value.op!=LOAD||value.x!=id||!integer_or_bool(value.ty): return none
+ p=m.places[at.x]
+ if m.code[p.base].op!=VIEW_ARG: return none
+ _plan(table,fid,p,at.loc,2,p.item)
+
+/// Share the descriptor of two scalar reads and keep both checks in order.
+/// The caller establishes a stable receiver and effect-free indices.
+/// The enclosing operation consumes both values and keeps its own effects.
+pair(m const *Mir,table const *Signatures,fid uint) ?(Plan,Plan) uses alloc:
+ if m.blocks.len!=1||!(m.code.len in 7,8)||m.slots.len!=0||m.calls.len!=0: return none
+ b=m.blocks[0]
+ if b.params!=2||m.result!=VOID||m.fallible||b.term.kind!=RET: return none
+ if m.code[0].ty!=U64||m.code[1].ty!=U64||m.code[2].op!=VIEW_ARG: return none
+ // The second projection can reuse the first view directly.
+ if m.code.len==8&&m.code[5].op!=VIEW_ARG: return none
+ if verify.check_body(m,table,fid)!=none: return none
+ left=_read(m,table,fid,3) else: return none
+ right=_read(m,table,fid,m.code.len-2) else: return none
+ if left.view!=right.view: return none
+ (left,right)

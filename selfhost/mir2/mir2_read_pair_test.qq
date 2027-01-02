@@ -1,0 +1,65 @@
+import ir.*
+import types.*
+import signatures: BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
+import verify
+import mir2_index_leaf
+
+_pair(tag byte,root uint,shared bool=true,reuse bool=false,extra byte=0) Mir uses alloc:
+ m=Mir{}
+ b=m.start([U64,U64])
+ base=0
+ for k in 0..2:
+  if k==1&&extra!=0:
+   _=m.add(Inst{op=extra ty=U64 x=0 y=1 loc=SourceLoc{line=14 col=2}})
+  if k==0||!reuse: base=m.view(VIEW_ARG,View{=root element=tag formal=true read_only=shared})
+  p=Place{=root ty=tag =base item=k formal=true read_only=shared}
+  at=m.place(PLACE_INDEX,p,SourceLoc{file=k line=13+k*2 col=6})
+  _=m.add(Inst{op=LOAD ty=tag x=at})
+ m.finish(b,Term{kind=RET})
+ m
+
+test "read pairs keep their input ordinals and both sites after sharing the view":
+ for tag in [I8,U8,I16,U16,I32,U32,I64,U64,BOOL,F32,F64]:
+  for root in 0..3:
+   use t=signatures.new(2)
+   assert(t.define_borrows(0,[U8],[VIEW_SHARED],VOID))
+   args=[U64 as uint,U64,U64]
+   modes=[BY_VALUE,BY_VALUE,BY_VALUE]
+   args[root]=tag
+   modes[root]=VIEW_SHARED
+   assert(t.define_borrows(1,args[..],modes[..],VOID))
+   use m=_pair(tag,root)
+   assert(verify.check_body(&m,&t,1)==none)
+   if floating(tag):
+    assert(mir2_index_leaf.pair(&m,&t,1)==none)
+    continue
+   a,b=mir2_index_leaf.pair(&m,&t,1) else: trap()
+   assert(a.view==root&&b.view==root&&a.element==tag&&b.element==tag)
+   assert(a.index==(root==0) as uint&&b.index==1+((root!=2) as uint))
+   assert(a.loc==m.code[3].loc&&b.loc==m.code[6].loc)
+   use one=_pair(tag,root,reuse=true)
+   x,y=mir2_index_leaf.pair(&one,&t,1) else: trap()
+   assert(x==a&&y==b)
+
+test "only the declared scalar inputs may feed the two ordered checks":
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[U64,U64,U64],[VIEW_SHARED,BY_VALUE,BY_VALUE],VOID))
+ use m=_pair(U64,0)
+ m.places[0].item=1
+ m.places[1].item=0
+ a,b=mir2_index_leaf.pair(&m,&t,0) else: trap()
+ assert(a.index==2&&b.index==1&&a.loc.line==13&&b.loc.line==15)
+ m.places[1].item=4
+ assert(verify.check_body(&m,&t,0)==none&&mir2_index_leaf.pair(&m,&t,0)==none)
+ m.places[1].item=0
+ m.code[7].x=3
+ assert(verify.check_body(&m,&t,0)==none&&mir2_index_leaf.pair(&m,&t,0)==none)
+ m.code[7].x=6
+ m.code[6].loc=SourceLoc{}
+ assert(verify.check_body(&m,&t,0)!=none&&mir2_index_leaf.pair(&m,&t,0)==none)
+ for op in [ADD,DIV]:
+  use extra=_pair(U64,0,reuse=true,extra=op)
+  assert(verify.check_body(&extra,&t,0)==none&&mir2_index_leaf.pair(&extra,&t,0)==none)
+ use mutable=_pair(U64,0,shared=false)
+ assert(t.define_borrows(0,[U64,U64,U64],[VIEW_MUTABLE,BY_VALUE,BY_VALUE],VOID))
+ assert(verify.check_body(&mutable,&t,0)==none&&mir2_index_leaf.pair(&mutable,&t,0)==none)
