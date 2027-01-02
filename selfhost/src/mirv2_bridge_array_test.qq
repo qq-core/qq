@@ -87,3 +87,27 @@ test "MirV2 shares a named range inside each branch and checks every index":
   if inst.op==ir.VIEW_RANGE: ranges++
   if inst.op==ir.PLACE_INDEX&&body.code[body.places[inst.x].base].op==ir.VIEW_RANGE: indices++
  assert(ranges==3&&indices==4)
+
+test "nested array literals keep one destination across a branch and a fallible call":
+ src=r"struct Cell: left,right int
+value(n int) int!missing:
+ if n<0: fail missing
+ n
+score(flag bool,n int) int!missing:
+ cells Cell[2][2]=[[Cell{left=3},Cell{right=if flag: 5 else: 7}],[Cell{right=value(n)?},Cell{left=13}]]
+ cells[0][1].right+cells[1][0].right
+main() int!missing: score(true,7)?
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="cells.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"score")
+ use layouts=storage.Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
+ // The outer zero also initializes each omitted field.
+ zeros=0
+ for inst in body.code:
+  if inst.op==ir.ZERO: zeros++
+  assert(inst.op!=ir.COPY)
+ assert(zeros==1)

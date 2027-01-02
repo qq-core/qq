@@ -164,7 +164,7 @@ pkg retain(b *Builder,id uint,persistent bool=false) uint uses alloc:
    continue
   if !(inst.op in ir.PLACE_FIELD,ir.PLACE_INDEX): break
   p=b.m.places[inst.x]
-  if inst.op==ir.PLACE_INDEX:
+  if inst.op==ir.PLACE_INDEX&&b.m.code[p.item].op!=ir.LIT:
    if persistent: _=b.save_slot(p.item,inst.loc)
    else: mirv2_bridge_logic.hold(b,p.item)
   cur=p.base
@@ -190,8 +190,12 @@ pkg replay(b *Builder,id,first uint,persistent bool=false) ?uint uses alloc:
  p=b.m.places[inst.x]
  next=first
  if inst.op==ir.PLACE_INDEX:
-  p.item=if persistent: b.load_slot(first,inst.loc) else: mirv2_bridge_logic.read(b,first,inst.loc)
-  next++
+  // Literal indices carry no state across blocks and consume no saved slot.
+  index=b.m.code[p.item]
+  if index.op==ir.LIT: p.item=b.m.add(index)
+  else:
+   p.item=if persistent: b.load_slot(first,inst.loc) else: mirv2_bridge_logic.read(b,first,inst.loc)
+   next++
  p.base=replay(b,p.base,next,persistent) else: return none
  b.m.place(inst.op,p,inst.loc)
 
@@ -263,9 +267,9 @@ _fill(b *Builder,root,eid,source_ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
 // Return the current parent place so siblings can reuse it after a block split.
 _init(b *Builder,parent,ordinal,expr,expected,tag uint,loc ir.SourceLoc,array bool=false) ?uint uses alloc mem:
  aggregate=tag>=AGGREGATE_BASE
- // Start at a root so a split replays at most one field and never needs a saved index.
- nested=(aggregate&&!array&&expr!=NO&&b.m.code[parent].op==ir.PLACE_ROOT&&
-  b.sm.ctx.exprs[expr].kind in EK_STRUCT,EK_ARRAY)
+ // A fresh literal reaches its destination only through fields and constant indices.
+ nested=(aggregate&&expr!=NO&&
+  b.sm.einfo[expr].ty==expected&&b.sm.ctx.exprs[expr].kind in EK_STRUCT,EK_ARRAY)
  value=NO
  if !nested:
   value=if aggregate: source(b,expr,expected) else: mirv2_bridge_calls.coerce(b,expr,expected,loc) else: return none
