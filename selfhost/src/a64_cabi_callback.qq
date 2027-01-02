@@ -63,6 +63,7 @@ _bridge_entry(g *AGen,fid uint,trace bool) uint:
  g.a.mov_sp(SP,FP)
  g.a.ldp_post(FP,LR,SP,16)
  g.a.ret()
+ a64_cfi.callback(g,at,false)
  at
 
 _int_entry(g *AGen,fid uint) uint:
@@ -87,6 +88,7 @@ _int_entry(g *AGen,fid uint) uint:
    g.a.str_uoff(X16,base,8,off)
  if g.a.pos()==at: return body
  g.a.b((body as int)-(g.a.pos() as int))
+ a64_cfi.callback(g,at,true)
  at
 
 pkg entry(g *AGen,fid uint,normalize,trace bool) uint:

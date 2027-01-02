@@ -19,7 +19,6 @@ pkg struct Debug:
  heap a64_cfi.Heap
  sites Vec<Location>
  pending Vec<Check>
- arg_ranges eh_frame.ArgRanges
 
 pkg Debug.locations() bool: active||compact
 pkg Debug.plain(traps,trace bool) bool: if compact: bare else: traps&&!trace
@@ -279,9 +278,10 @@ pkg elf(g *AGen,rt *a64_rt.RtOut,main,main_end,start uint,opt trap_table.Options
  use sp=pool.pool_new()
  leaves=g.a.bt.leaves
  heap=g.a.bt.heap
+ use callbacks=if debug: a64_cfi.callback_symbols(g,&sp) else: vec.new<elf64.Sym>()
  use syms=if debug:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4,
-   &leaves,heap.items[..heap.n])
+   &leaves,heap.items[..heap.n],callbacks[..])
  else: vec.new<elf64.Sym>()
  use d=debug_elf.Build{debug_cwd=opt.debug_cwd dynamic=g.dyn.active()}
  if debug: a64_cfi.collect(g,&syms,main,start,&d)

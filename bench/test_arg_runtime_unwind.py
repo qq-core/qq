@@ -89,9 +89,8 @@ def inspect_symbols(exe, wanted):
 
 
 def inspect(exe, target, wanted):
-    # Both sampling targets reserve reader names. Only x64 currently emits the reader symbols.
     if target in (X64, "aarch64-linux"):
-        inspect_symbols(exe, wanted if target == X64 else {})
+        inspect_symbols(exe, wanted)
     frames = run("readelf", "--debug-dump=frames", exe)
     if frames.stderr or "Contents of the .eh_frame section:" not in frames.stdout:
         raise AssertionError(frames)

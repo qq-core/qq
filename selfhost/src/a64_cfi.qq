@@ -7,8 +7,22 @@ _FRAME=11
 _EXIT=12
 _PROBE=13
 _VAR=14
+_CALLBACK=16 // 15 is the address of an adapter in the text segment.
 
-pkg marker(kind uint) bool: LINE<=kind<=_VAR
+pkg marker(kind uint) bool: LINE<=kind<=_VAR||kind==_CALLBACK
+
+// Mark the final branch or return so any trace site inside the adapter stays in PC order.
+pkg callback(g *AGen,start uint,tail bool) uses alloc:
+ if g.is_linux&&g.a.bt.symbols: g.a.fixups.push(Fixup{_CALLBACK,g.a.pos()-1,start,0,tail})
+
+pkg callback_symbols(g const *AGen,sp *pool.Pool) Vec<elf64.Sym> uses alloc mem:
+ out=vec.new<elf64.Sym>()
+ if g.sm.externs.len!=0:
+  for fx in g.a.fixups:
+   if fx.kind==_CALLBACK:
+    off=fx.a*4
+    out.push(elf64.Sym{name=pool.join_u(sp,"__qq_callback$",off) =off size=(fx.idx+1-fx.a)*4})
+ out
 
 pkg parameters(g *AGen,fid uint) uses alloc:
  f=g.sm.fns[fid]
@@ -283,7 +297,6 @@ _helper(w *eh_frame.Writer,h const *Heap,i,end uint) uses alloc:
 
 pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
  _print_symbols(&g.a.bt.heap.prints,syms)
- d.w.args=g.a.bt.arg_ranges
  i=0
  h=0
  for s in *syms:
@@ -303,6 +316,12 @@ pkg collect(g *AGen,syms *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) use
     i++
     if fx.idx*4<s.off: continue
     if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.idx*4,fx.a,fx.b})
+    elif fx.kind==_CALLBACK&&!fx.tail:
+     // x29 anchors the caller's stack while outgoing arguments move SP.
+     _pair(&d.w,s.off+4,16)
+     d.w.at(s.off+8)
+     d.w.cfa(FP,16)
+     _leave(&d.w,end-4,false)
     elif fx.kind==_FRAME {_save(&d.w,fx);saved=fx.b}
     elif fx.kind==_VAR: dap_slots.record(&d.vars,g.sm,s.off,fx.idx*4,fx.a)
     elif fx.kind==_EXIT:

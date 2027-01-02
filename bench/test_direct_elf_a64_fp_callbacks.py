@@ -5,11 +5,14 @@
 import argparse
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 
 from direct_host import direct_runner, verified_artifact
 from ffi_bool_callbacks import hosted_cases
+from test_profile_elf import check_index
+from test_x64_output_symbols import CALLBACK, FDE, TEXT, dwarf
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "aarch64-linux"
@@ -100,6 +103,44 @@ def run(command, settings=None, status=0):
     return result
 
 
+def check_adapters(image, count, tail):
+    sections = run(["readelf", "-SW", image]).stdout.decode()
+    table = run(["readelf", "--debug-dump=frames-interp", image]).stdout.decode()
+    check_index(image, sections, table)
+    _, address, offset, _ = TEXT.search(sections).groups()
+    base = int(address, 16)
+    code = image.read_bytes()[int(offset, 16):]
+    records = list(FDE.finditer(table))
+    ranges = {}
+    for line in run(["readelf", "-Ws", image]).stdout.decode().splitlines():
+        fields = line.split()
+        if len(fields) != 8 or fields[3] != "FUNC" or not fields[7].startswith(CALLBACK):
+            continue
+        start, size, name = int(fields[1], 16), int(fields[2]), fields[7]
+        end = start + size
+        if name != f"{CALLBACK}{start - base}" or name in ranges or size < 8 or size % 4:
+            raise ValueError(line)
+        ranges[name] = start, end
+        entry, = (r for r in records if (int(r[2], 16), int(r[3], 16)) == (start, end))
+        block = table[entry.end() - 1:].split("\n\n", 1)[0].splitlines()[1:]
+        last, = struct.unpack_from("<I", code, end - base - 4)
+        if tail:
+            if last >> 26 != 5 or any(row.strip() for row in block):
+                raise ValueError((line, block))
+            continue
+        # A wide callback moves sp again to pass stack arguments. The CFA stays on x29.
+        first, link = struct.unpack_from("<II", code, start - base)
+        if (first, link, last) != (0xA9BF7BFD, 0x910003FD, 0xD65F03C0):
+            raise ValueError(line)
+        rows = [(int(r[0], 16), *r[1:]) for text in block[1:] if (r := text.split())]
+        if rows != [(start, "sp+0", "u", "s"), (start + 4, "sp+16", "c-16", "c-8"),
+                    (start + 8, "x29+16", "c-16", "c-8"), (end - 4, "sp+0", "u", "s")]:
+            raise ValueError((line, rows))
+    if len(ranges) != count:
+        raise ValueError((image, ranges, count))
+    dwarf(image, ranges)
+
+
 def exercise(qq, work, cc, runner):
     provider = work / "provider.c"
     provider.write_text(PROVIDER, encoding="utf-8")
@@ -118,13 +159,17 @@ def exercise(qq, work, cc, runner):
         path = work / f"{name}.qq"
         path.write_text(body, encoding="utf-8")
         modes = (("-g",), ("--release", "-g")) if debug else ((), ("-g",), ("--release",))
+        if name in ("typed", "bool_erased"):
+            modes += (("--profile",),)
         libs = ("-l", LIB) if linked else ()
         for flags in modes:
             image = work / name
             receipt = work / f"{name}.json"
             run([qq, "build", "-t", TARGET, "--verify-output", "--receipt", receipt, *flags, *libs,
                  "-o", image, path], build)
-            verified_artifact(receipt.read_bytes(), image, TARGET, "--release" in flags)
+            verified_artifact(receipt.read_bytes(), image, TARGET, "--release" in flags or "--profile" in flags)
+            if name in ("typed", "bool_erased") and ("-g" in flags or "--profile" in flags):
+                check_adapters(image, 3 if name == "typed" else 1, name == "bool_erased")
             run([*runner, image, *(["valid"] if debug else [])], runtime)
             if debug:
                 trace = run([*runner, image], runtime, status=1).stderr

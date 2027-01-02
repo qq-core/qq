@@ -15,7 +15,7 @@ _absent(a *Asm) uses alloc:
 
 pkg emit_args_len(a *Asm,argc_off uint) uint uses alloc:
  p=a.pos();emit_glob_addr(a,0,argc_off);a.ldr_uoff(0,0,8,0);a.ret()
- a.bt.arg_ranges.record(a.bt.symbols,p,a.pos())
+ a.bt.leaves.add(elf64.ARGS_LEN,p,a.pos(),4)
 
 emit_arg(a *Asm, argc_off uint) uint uses alloc:
  p = a.pos()
@@ -23,7 +23,7 @@ emit_arg(a *Asm, argc_off uint) uint uses alloc:
  a.cmp(0, 2); j_oob = a.reserve()
  a.ldr_reg_lsl3(0, 3, 0); _return_string(a)
  a.patch_cc_here(j_oob, CC_HS); _absent(a)
- a.bt.arg_ranges.record(a.bt.symbols,p,a.pos())
+ a.bt.leaves.add(elf64.ARG,p,a.pos(),4)
 
 // X3 is envp, one pointer past argv[argc]. Preserve X0 and X1.
 pkg envp(a *Asm,argc_off uint) uses alloc:
