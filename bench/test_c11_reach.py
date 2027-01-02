@@ -54,6 +54,18 @@ main() int uses alloc io net:
 """
 
 
+def check_library_exports(compiler, tmp):
+    src, out = tmp / "cell.qq", tmp / "cell.c"
+    # Internal calls pass zero. An exported function also accepts arbitrary indices from C.
+    for name in ("lookup", "_lookup"):
+        src.write_text(f"{name}(i uint) byte:\n a byte[4]\n a[i]\nfirst() byte: {name}(0)\nmain() int: 0\n",
+                       encoding="ascii")
+        subprocess.run([compiler, "build", "--release", "-t", "dll", "-o", out, src],
+                       cwd=tmp, env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=60)
+        if (b"=qq_idx(" in out.read_bytes()) != (name == "lookup"):
+            raise SystemExit(f"{compiler} used the wrong bounds check for {name} in a C library")
+
+
 def check(compiler, cc, tmp):
     src, out, exe = tmp / "reach.qq", tmp / "reach.c", tmp / "reach"
     src.write_text(PROGRAM)
@@ -138,6 +150,7 @@ if __name__ == "__main__":
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
+        check_library_exports(args.qq.resolve(), Path(work))
         check_udp_close_headers(args.qq.resolve(), Path(work))
         for binary in (args.qq, args.qqc):
             check(binary.resolve(), args.cc, Path(work))

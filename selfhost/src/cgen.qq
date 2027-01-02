@@ -135,7 +135,7 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  con=verify_contract.con_elid_new()
  full=usage.index||usage.slice||usage.contract
  if !unchecked&&(full||usage.divide):
-  verify.compute_elidable_ex(sm.ctx,sm,&r.fn_live,!full,false,&elid,&con)
+  verify.compute_elidable_ex(sm.ctx,sm,&r.fn_live,!full,false,&elid,&con,exports)
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
   =release =unchecked =trace =debug =coverage =bare =need_capture =need_run_stderr
   clean=vec.new<Cleanup>() =ctys =callbacks =elid =con
