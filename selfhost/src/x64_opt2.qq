@@ -7,7 +7,7 @@
 
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*; import x64_bounds
 import x64_scalar
-import mirv2_x64_address
+import mirv2_x64_sites
 
 pkg emit_cmp_bool(g *XGen, cc, lhs, rhs uint, imm int = 0) uses alloc:
  x64_scalar.cmp_bool_rax(&g.a,cc,lhs,rhs,imm)
@@ -227,7 +227,7 @@ raw_rw(cp const *byte, off, ln uint) (uint, uint, bool) uses mem:
    mov=cp[q]==0x0f&&cp[q+2]<0xc0&&((ext in 0x10,0x11)||pfx==0xf3&&(ext in 0x6f,0x7f))
    if cmp||mov:
     operand=if cmp: q+1 else: q+2
-    end,addr=mirv2_x64_address.read(cp,operand,e,rx,cmp)
+    end,addr=mirv2_x64_sites.address(cp,operand,e,rx,cmp)
     if end!=0:
      rd|=addr&~wr
      if cmp: wr|=_RFL

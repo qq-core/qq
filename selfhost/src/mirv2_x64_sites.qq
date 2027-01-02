@@ -1,8 +1,32 @@
-/// Match complete direct calls. An immediate can contain a call opcode.
-/// Each caller allows one kind of additional relocation.
+/// Inspect complete x86-64 memory operands and direct call sites.
 import verify_x64_decode: XK_CALL,XK_CALL_IND,XK_CALL_RIP,XK_JMP_IND,XK_LEA_RIP,XK_JCC
-import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP
+import x64_asm: Fix,FX_FN,FX_RO,FX_TRAP,RSP
 
+// Decode the address registers for byte compares and vector moves.
+pkg address(cp const *byte,pos,end,rx uint,cmp bool) (uint,uint):
+ if pos>=end: return (0,0)
+ m=cp[pos] as uint
+ mode=m>>6
+ if mode==3||cmp&&(m&0x38)!=0x38: return (0,0)
+ pos++
+ base=m&7
+ rd=0
+ if base==4:
+  if pos>=end: return (0,0)
+  sib=cp[pos] as uint
+  pos++
+  base=sib&7
+  index=((sib>>3)&7)|((rx&2)<<2)
+  if index!=RSP: rd=1<<index
+ // With mode 0, base 5 needs a displacement and reads no base register, even with REX.B.
+ no_base=mode==0&&base==5
+ if !no_base: rd|=1<<(base|((rx&1)<<3))
+ disp=if mode==1: 1 elif mode==2||no_base: 4 else: 0
+ tail=disp+(cmp as uint)
+ if end-pos<tail: return (0,0)
+ (pos+tail,rd)
+
+// A call opcode in an immediate is not a call site. Allow one extra relocation kind.
 pkg direct(text str,start uint,fixes const []Fix,extra uint,inlined bool=false) ?uint:
  calls=0
  site=0
