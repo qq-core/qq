@@ -1,0 +1,73 @@
+import ast
+import verify_x64_decode.*
+import x64_asm: CC_B,CC_AE
+
+// Follow the function passed to the indirect call. The single byte
+// compare must be the target of the back edge.
+_compare(text str,key byte) uint:
+ pc=0
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0)
+  pc+=d.len
+  if d.kind!=XK_LEA_RIP: continue
+  start=((pc as int)+d.imm) as uint
+  if start>=text.len: continue
+  pc=start
+  head=ast.NO
+  cc=ast.NO
+  while pc<text.len:
+   ins=decode(text.ptr,pc,text.len)
+   assert(ins.ok&&ins.len!=0)
+   if ins.kind==XK_RET: return ast.NO
+   if ins.len==4&&text[pc..pc+3]=="\x80\x3c\x0f"&&text[pc+3]==key: head=pc
+   if ins.kind==XK_JCC&&head!=ast.NO:
+    if ins.imm<0:
+     assert(((pc as int)+(ins.len as int)+ins.imm) as uint==head)
+     return cc
+    assert(cc==ast.NO)
+    cc=ins.reg
+   pc+=ins.len
+ assert(false)
+ ast.NO
+
+_check(src str,key byte,cc uint) uses alloc io mem:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="predicate.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  data=out.data.as_str()
+  assert(out.ok&&receipt.verify_bytes("x86_64-linux",data).ok)
+  sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+  base=read_u64(data.ptr,sh+24)
+  assert(_compare(data[base..base+read_u64(data.ptr,sh+32)],key)==cc)
+  if cc!=ast.NO: assert(count==1)
+
+test "the first control byte ends the scan with false":
+ _check(r"clean(s str) bool:
+ for i..s.len: if s[i]<32: return false
+ true
+main() uses io:
+ f fn(str) bool=clean
+ print_u(f(arg(1)) as uint)
+",32,CC_B)
+
+test "a high byte compares unsigned against the inclusive cutoff":
+ _check(r"high(s const []byte) bool:
+ for i..s.len: if s[i]>=128: return true
+ false
+main() uses io:
+ f fn(const []byte) bool=high
+ print_u(f(arg(1)) as uint)
+",128,CC_AE)
+
+test "a checked next byte cannot be replaced by the current byte":
+ _check(r"next(s str) bool:
+ for i..s.len: if s[i+1]<32: return false
+ true
+main() uses io:
+ f fn(str) bool=next
+ print_u(f(arg(1)) as uint)
+",32,ast.NO)

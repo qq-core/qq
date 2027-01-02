@@ -177,6 +177,8 @@ _pool(d *mir2_text.Dispatch,fid uint,text str,fixes const []Fix,ro str) ?Body us
 // distinct key. Branches with the same result share a single return.
 pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const []Fix,
  ro str="") ?Body uses alloc:
+ if fixes.len==0:
+  if scan=mirv2_x64_any.emit(m,t,fid,text): return scan
  use plan=mir2_text.plan(m,t,fid) else: return none
  if plan.keys.len<2||plan.keys.len>24||!_calls(&plan,start,text,fixes): return none
  // Keep the early exits of a dispatch that already fits. If the

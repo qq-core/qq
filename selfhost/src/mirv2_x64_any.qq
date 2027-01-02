@@ -1,0 +1,98 @@
+/// First-match predicates over a checked, shared byte view.
+import mir2/ir.*
+import mir2/types: U8,U64,BOOL
+import mir2/signatures: Signatures
+import x64_asm: Asm,RAX,RCX,RDI,CC_E,CC_NE
+
+_pair(m const *Mir,e Edge,to,index,limit uint) bool:
+ e.target==to&&e.count==2&&m.args[e.first]==index&&m.args[e.first+1]==limit
+
+// Entry passes zero and the whole length. The header passes both
+// unchanged to the load, so it reads exactly the guarded index.
+_guard(m const *Mir) bool:
+ start=m.blocks[0]
+ if start.end!=3||start.params!=0||start.term.kind!=JUMP||!_pair(m,start.term.yes,1,0,2): return false
+ zero=m.code[0]
+ length=m.code[2]
+ if zero.op!=LIT||zero.ty!=U64||zero.x!=0: return false
+ if m.code[1].op!=VIEW_ARG||length.op!=VIEW_LEN||length.x!=1: return false
+ b=m.blocks[1]
+ i=b.first
+ t=b.term
+ if b.params!=2||b.end!=i+3||t.kind!=BRANCH||t.value!=i+2: return false
+ lt=m.code[t.value]
+ lt.op==LT&&lt.x==i&&lt.y==i+1&&t.no.target==6&&_pair(m,t.yes,2,i,i+1)
+
+// The miss edge may only advance the index by one. In particular
+// the saved limit cannot be replaced by the next index.
+_advance(m const *Mir) bool:
+ skip=m.blocks[4]
+ k=skip.first
+ if skip.params!=2||skip.end!=k+2||skip.term.kind!=JUMP||!_pair(m,skip.term.yes,5,k,k+1): return false
+ b=m.blocks[5]
+ i=b.first
+ if b.params!=2||b.end!=i+4||b.term.kind!=JUMP||!_pair(m,b.term.yes,1,i+3,i+1): return false
+ one=m.code[i+2]
+ add=m.code[i+3]
+ one.op==LIT&&one.x==1&&add.op==ADD&&add.x==i&&add.y==i+2
+
+_compare(m const *Mir) ?(uint,uint):
+ b=m.blocks[2]
+ t=b.term
+ i=b.first
+ if b.params!=2||b.end!=i+7||t.kind!=BRANCH||t.value!=i+6: return none
+ if t.yes.target!=3||!_pair(m,t.no,4,i,i+1): return none
+ p=m.code[i+3]
+ if m.code[i+2].op!=VIEW_ARG||p.op!=PLACE_INDEX: return none
+ addr=m.places[p.x]
+ if addr.base!=i+2||addr.item!=i: return none
+ load=m.code[i+4]
+ key=m.code[i+5]
+ cmp=m.code[i+6]
+ if load.op!=LOAD||load.x!=i+3||key.op!=LIT||key.ty!=U8: return none
+ if cmp.x!=i+4||cmp.y!=i+5: return none
+ cc=mirv2_x64_emit.condition(cmp.op,false) else: return none
+ (cc,key.x)
+
+_result(m const *Mir,b Block) ?uint:
+ if b.params!=0||b.term.kind!=RET||b.end!=b.first+1||b.term.value!=b.first: return none
+ v=m.code[b.first]
+ if v.op!=LIT||v.ty!=BOOL: return none
+ v.x
+
+pkg emit(raw const *Mir,t const *Signatures,fid uint,text str) ?mir_bridge.Body uses alloc:
+ if raw.blocks.len!=7||raw.result!=BOOL: return none
+ // Promotion verifies both bodies and requires the only argument to
+ // be a shared byte view. Keep the edges before jump threading.
+ use m=Mir{}
+ if !mirv2_native_ssa.promote(raw,t,fid,&m,max_args=1,view=0,rewrite=false): return none
+ if m.blocks.len!=7||!_guard(&m)||!_advance(&m): return none
+ cc,key=_compare(&m) else: return none
+ hit=_result(&m,m.blocks[3]) else: return none
+ miss=_result(&m,m.blocks[6]) else: return none
+ if hit==miss: return none
+
+ // The negative offset from the end reaches zero after the last byte.
+ // The empty case takes the same exit without touching the data.
+ use a=Asm{}
+ a.load(RCX,RDI,8,8)
+ a.load(RDI,RDI,0,8)
+ a.add(RDI,RCX)
+ a.neg(RCX)
+ a.jcc_rel8(CC_E,0)
+ head=a.pos()
+ a.u8(0x80)
+ a.sib_rm(7,RDI,RCX,0,0)
+ a.u8(key)
+ a.jcc_rel8(cc,0)
+ step=a.pos()
+ a.add_i(RCX,1)
+ a.jcc_pos(CC_NE,head)
+ a.code[head-1]=(a.pos()-head) as byte
+ a.mov_ri64(RAX,miss)
+ a.ret_()
+ a.code[step-1]=(a.pos()-step) as byte
+ a.mov_ri64(RAX,hit)
+ a.ret_()
+ if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
+ mir_bridge.Body{=fid code=a.code.take() fixes=a.fixes.take()}
