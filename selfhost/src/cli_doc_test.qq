@@ -1,23 +1,75 @@
 /// Run explicit qq test fences with the normal project loader and interpreter.
-import ast.*; import doc_test_source; import pool.*; import std/cell
+import ast.*;import pool.*;import std/cell
+import doc;import doc_comments;import doc_fence;import sigs
 
 pkg valid_flags(fl const *main.Flags) bool uses io:
  if fl.pargs.len>0:
   io.eprintln("qq test --doc: pass source paths before --")
   return false
- if (fl.has_tgt && fl.target!="interp") || fl.affected.len>0 || fl.diff || fl.link_dirs.len>0 || fl.link_libs.len>0:
+ if (fl.has_tgt&&fl.target!="interp")||fl.affected.len>0||fl.diff||fl.link_dirs.len>0||fl.link_libs.len>0:
   io.eprintln("qq test --doc: use the interpreter without --affected, --diff, --trace or linker flags")
   return false
  true
 
+struct Position: line,col uint
+struct Row: pos Position,pad uint
+
+struct Block:
+ source Buf
+ rows Vec<Row>
+ opening,closing Position
+
+Block.close() uses alloc:
+ source.close();rows.close()
+
+// Generated indentation may include spaces expanded from one source tab.
+Block.original(line,col uint) Position:
+ if line==0: return opening
+ if line>rows.len: return if closing.line==0: opening else: closing
+ row=rows[line-1]
+ if col==0: return Position{line=row.pos.line}
+ if col<=row.pad: return Position{line=row.pos.line col=row.pos.col-1}
+ Position{line=row.pos.line col=row.pos.col+col-row.pad-1}
+
+Block._append(raw,body str,ln uint,fence const *doc_fence.Fence) uses alloc:
+ code,pad=fence.content(body)
+ rows.push(Row{pos=Position{line=ln col=raw.len-code.len+1} =pad})
+ for _i..pad: source.push_byte(' ')
+ source.push(code);source.push_byte('\n')
+
+_marker(raw,body str,ln uint) Position:
+ Position{line=ln col=raw.len-str.trim_left(body).len+1}
+
+_collect(src str) Vec<Block> uses alloc mem io:
+ blocks=vec.new<Block>()
+ if !str.contains(src,"qq test"): return blocks
+ use lines=sigs.build_lines(src)
+ use comments=doc_comments.Index{}
+ fence=doc_fence.Fence{}
+ selected=false
+ for ln in 1..=lines.nlines:
+  raw=comments.doc_line(src,&lines,ln) else {fence.width=0;selected=false;continue}
+  body=doc.doc_body(raw)
+  if fence.width==0:
+   marker=doc_fence.opening(body) else continue
+   fence=marker
+   selected=fence.info=="qq test"
+   if selected: blocks.push(Block{opening=_marker(raw,body,ln)})
+  elif fence.closes(body):
+   if selected: blocks[blocks.len-1].closing=_marker(raw,body,ln)
+   fence.width=0
+  elif selected:
+   blocks[blocks.len-1]._append(raw,body,ln,&fence)
+ blocks
+
 struct Origin:
  path,src str
- block const *doc_test_source.Block
+ block const *Block
  columns *diag_columns.Cache
 
 // Resolve line and column numbers before borrowing paths for display.
 _mapped(og Origin,ctx *Ctx,at SourceLoc,primary bool=false) SourceLoc uses alloc:
- if at.file!=0 && !(primary && at.file>=ctx.files.len):
+ if at.file!=0&&!(primary&&at.file>=ctx.files.len):
   display=diag_columns.display_location(ctx,at)
   return SourceLoc{file=at.file line=at.line col=display.col}
  pos=if at.file>=ctx.files.len: og.block.opening else: og.block.original(at.line,at.col)
@@ -30,7 +82,7 @@ _display(og Origin,ctx const *Ctx,at SourceLoc) diag_columns.DisplayLoc:
 
 _diagnostics(og Origin,ctx *Ctx) uses alloc mem io:
  for i..ctx.diags.len:
-  raw=diag_columns.error_sites(&ctx.diags[i]); mapped SourceLoc[4]
+  raw=diag_columns.error_sites(&ctx.diags[i]);mapped SourceLoc[4]
   timeline=diag_timeline.source_sites(&ctx.diags[i])
   for j..raw.len:
    mapped[j]=_mapped(og,ctx,raw[j],j==0)
@@ -40,34 +92,34 @@ _diagnostics(og Origin,ctx *Ctx) uses alloc mem io:
   for j..raw.len: sites[j]=_display(og,ctx,mapped[j])
   diag_columns.print_error_at(ctx,i,&sites,&timeline,og.path)
  for i..ctx.warnings.len:
-  w=ctx.warnings[i]; mapped=_mapped(og,ctx,SourceLoc{w.file w.line w.col},true)
+  w=ctx.warnings[i];mapped=_mapped(og,ctx,SourceLoc{w.file w.line w.col},true)
   diag_columns.print_warning_at(ctx,i,_display(og,ctx,mapped))
 
 _location(out *Buf,at diag_columns.DisplayLoc) uses alloc:
- push_term_esc(out,at.path); out.push_byte(':'); out.push_u64(at.line)
- if at.col>0 { out.push_byte(':'); out.push_u64(at.col) }
+ push_term_esc(out,at.path);out.push_byte(':');out.push_u64(at.line)
+ if at.col>0 {out.push_byte(':');out.push_u64(at.col)}
 
-struct Report: total,failed,written uint, json,fail_only bool, cases Buf
+struct Report: total,failed,written uint,json,fail_only bool,cases Buf
 
 Report.close() uses alloc: cases.close()
 
 Report.result(path,name str,ok bool,detail str="") uses io alloc:
  total++
  if !ok: failed++
- if fail_only && ok: return
+ if fail_only&&ok: return
  if json:
   cli_test_output.push_case(&cases,&written,path,name,ok,false,detail)
  else:
   use line=str.buf_with_cap(path.len+name.len+32)
   line.push(if ok: "  PASS  " else: "  FAIL  ")
-  push_term_esc(&line,path); line.push(" :: \""); push_term_esc(&line,name); line.push_byte('"')
-  if detail.len>0 { line.push("  ["); line.push(detail); line.push_byte(']') }
+  push_term_esc(&line,path);line.push(" :: \"");push_term_esc(&line,name);line.push_byte('"')
+  if detail.len>0 {line.push("  [");line.push(detail);line.push_byte(']')}
   io.println(line.as_str())
 
-Report.issue(path str,at doc_test_source.Position,msg str) uses alloc io:
+Report.issue(path str,at Position,msg str) uses alloc io:
  use line=str.buf_with_cap(path.len+msg.len+24)
  _location(&line,diag_columns.DisplayLoc{=path line=at.line col=at.col})
- line.push(": error: "); line.push(msg)
+ line.push(": error: ");line.push(msg)
  io.eprintln(line.as_str())
  result(path,"<doc>",false)
 
@@ -77,7 +129,7 @@ _select(sm *tys.Sema,filter str,cases *Vec<uint>) bool uses alloc:
   if !sm.fns[i].is_test: continue
   if sm.fns[i].module==0:
    named=true
-   if filter.len==0 || str.contains(sm.fns[i].name,filter) { cases.push(i); continue }
+   if filter.len==0||str.contains(sm.fns[i].name,filter) {cases.push(i);continue}
   sm.fns[i].is_test=false
  named
 
@@ -91,7 +143,7 @@ _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
  if og.block.closing.line==0:
   rep.issue(og.path,og.block.opening,"unclosed qq test fence")
   return
- ctx=ctx_new(); defer cli_aux.close_ctx_srcs(&ctx)
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
  if !_load_example(&ctx,og.path,og.block.source.as_str()):
   _diagnostics(og,&ctx)
@@ -117,12 +169,12 @@ _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
   use detail=str.buf_new()
   at=SourceLoc{}
   ran=interp.test_fn(&sm,id,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,&detail,&bitmap,&at)
-  ok=ran ?? false
+  ok=ran ??false
   if !ok:
    if ran==none: detail.push("example is unsupported by the interpreter")
    mapped=_mapped(og,sm.ctx,at,true)
    site=_display(og,sm.ctx,mapped)
-   detail.push(" at "); _location(&detail,site)
+   detail.push(" at ");_location(&detail,site)
   rep.result(og.path,sm.fns[id].name,ok,detail.as_str())
 
 _read_original(path str,win bool) Buf!read uses alloc io:
@@ -133,18 +185,18 @@ _read_original(path str,win bool) Buf!read uses alloc io:
 
 pkg run(files const *Vec<str>,fl const *main.Flags) int uses alloc mem io sync net:
  use rep=Report{json=fl.as_json fail_only=fl.fail_only cases=str.buf_with_cap(if fl.as_json: 256 else: 0)}
- use paths=pool_new(); use seen=map.str_new()
- dedup=source_path.may_repeat(files); win=source_path.windows(files)
+ use paths=pool_new();use seen=map.str_new()
+ dedup=source_path.may_repeat(files);win=source_path.windows(files)
  for path in *files:
-  if dedup && fs.is_file(path) && source_path.duplicate(&paths,&seen,path): continue
+  if dedup&&fs.is_file(path)&&source_path.duplicate(&paths,&seen,path): continue
   use original=_read_original(path,win) !_:
-   rep.issue(path,doc_test_source.Position{line=1 col=1},"cannot read documentation source")
+   rep.issue(path,Position{line=1 col=1},"cannot read documentation source")
    continue
   src=original.as_str()
   if !str.is_utf8(src):
-   rep.issue(path,doc_test_source.Position{line=1 col=1},"invalid UTF-8 documentation source")
+   rep.issue(path,Position{line=1 col=1},"invalid UTF-8 documentation source")
    continue
-  use blocks=doc_test_source.collect(src)
+  use blocks=_collect(src)
   use columns=diag_columns.Cache{by_file=map.u64_new_fast()}
   for i..blocks.len: _example(&rep,Origin{=path =src block=&blocks[i] columns=&columns},fl)
  cli_test_output.finish(&rep.cases,rep.total,rep.failed,0,fl.as_json,fl.fail_only)

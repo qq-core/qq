@@ -194,7 +194,7 @@ def check_compiler_imports(binaries, sdk):
             "call_field_address", "call_lock",
         ),
         "doc": (
-            "builtin", "comments", "exports", "expr", "fence", "html", "members", "receiver", "test_source",
+            "builtin", "comments", "exports", "expr", "fence", "html", "members", "receiver",
         ),
         "mir": (
             "bridge", "bridge_calls", "bridge_fields", "bridge_layout", "bridge_tail",
