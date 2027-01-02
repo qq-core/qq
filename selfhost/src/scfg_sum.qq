@@ -398,10 +398,10 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
  for fid..nf:
   f=sm.fns[fid]
   if !root_slots_fit(&f): roots_fit=false
-  is_ar=f.has_arena_trust || (f.recv!=NO && f.recv<sm.structs.len && ((sm.structs[f.recv].name=="Pool" && sm.structs[f.recv].module<sm.ctx.mods.len && sm.ctx.mods[sm.structs[f.recv].module].name=="pool") || (sm.structs[f.recv].name=="Arena" && safety_util.std_short_name(sm.ctx, sm.structs[f.recv].module)=="mem")))
+  is_ar=f.has_arena_trust||f.recv!=NO&&arena_receiver(sm,f.recv)
   mask=0
-  if f.recv==NO:
-   vo=vec_op(sm, fid)
+  if f.recv==NO&&(f.par_n in 1,2):
+   vo=vec_op(sm,fid)
    if vo==SC_VEC_FROM:
     pt=sm.fparams[f.par_s].ty
     if pt<sm.tys.len && sm.tys[pt].kind==K_SLICE && is_view_ty(sm, sm.tys[pt].a): mask=2

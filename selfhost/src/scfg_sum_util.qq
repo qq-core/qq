@@ -263,6 +263,11 @@ pkg call_callee_expr(sm const *Sema, call_eid uint) uint:
  cid=sm.ctx.exprs[call_eid].a
  if cid<sm.ctx.exprs.len && sm.ctx.exprs[cid].kind==EK_GENERIC_REF: sm.ctx.exprs[cid].a else: cid
 
+pkg arena_receiver(sm *Sema,sid uint) bool:
+ if sid>=sm.structs.len: return false
+ st const *SInfo=&sm.structs[sid]
+ if st.name=="Pool": return st.module<sm.ctx.mods.len&&sm.ctx.mods[st.module].name=="pool"
+ st.name=="Arena"&&safety_util.std_short_name(sm.ctx,st.module)=="mem"
 pkg is_close_fn(f FnInfo) bool:
  if f.recv==NO || f.par_n!=0: return false
  bn=f.name
