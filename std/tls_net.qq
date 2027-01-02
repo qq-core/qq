@@ -363,7 +363,7 @@ _webpki_handshake(conn net.TcpStream,host,bundle str,system_store bool,deadline_
 
 /// Takes ownership of a connected TCP stream and authenticates `host` with TLS 1.3.
 /// A literal IPv6 host may have brackets and a local %zone. Its address must match an IP SAN.
-/// Supply a PEM file or OpenSSL hash directory, or leave `bundle_path` empty for system trust.
+/// Use a PEM bundle, one DER CA file or an OpenSSL hash directory. Leave `bundle_path` empty for system trust.
 /// Set `required_alpn` to require one exact protocol. Offers over 255 bytes fail with `badlen` before trust lookup.
 /// One deadline covers retries. Local trust lookups can take longer. Success keeps the blocking mode and failure closes the socket.
 client_webpki(conn net.TcpStream,host str,bundle_path str="",

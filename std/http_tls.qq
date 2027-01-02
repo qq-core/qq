@@ -30,7 +30,7 @@ struct Client:
  _ca str.Buf
  _closed bool
 
-/// Uses system roots by default. Pass a PEM bundle or an OpenSSL CA directory to override them.
+/// Uses system roots by default. Pass a PEM bundle, one DER CA file or an OpenSSL hash directory to override them.
 client(bundle_path str="") Client uses alloc:
  Client{_pool=vec.with_cap<_Link>(_CAP) _ca=str.buf_from(bundle_path)}
 

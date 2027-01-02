@@ -6,7 +6,7 @@ import std/_tls_name
 import std/_tls_constraints as nc
 import std/testing
 
-const _MAX_CERT_BYTES=1_048_576
+pkg const MAX_CERT_BYTES=1_048_576
 /// Maximum number of certificates accepted in one parsed chain.
 const MAX_CHAIN_DEPTH=16
 const _VERSION="\xa0\x03\x02\x01\x02"
@@ -194,7 +194,7 @@ parse_cert(der str) ?Certificate: _parse(der,false)
 pkg parse_anchor(der str) ?Certificate: _parse(der,true)
 
 _parse(der str,anchor bool) ?Certificate:
- if der.len==0||der.len>_MAX_CERT_BYTES: return none
+ if der.len==0||der.len>MAX_CERT_BYTES: return none
  root=_tls_der.read_tlv(der,0,der.len)?
  if root.tag!=0x30||root.end!=der.len: return none
  t=_tls_der.read_tlv(der,root.head,root.end)?

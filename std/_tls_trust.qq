@@ -163,8 +163,16 @@ _Paths.trusted(der str,chain []_tls_x509.Certificate,now int) bool uses alloc:
    if (restricted|excluded)==0||prove(chain,i,allowed,_room(anchor,chain.len)): return true
  false
 
-/// Reads a PEM CA bundle or an OpenSSL hash directory with a 32 MiB aggregate cap.
-read_bundle(file str) str.Buf!open|read|limit uses io alloc: _tls_pem.read(file)?
+// A PEM description can start with 0 (0x30). A DER CA follows that tag with a long-form length.
+// Treat the entire file as one certificate, including any trailing bytes.
+_der_prefix(data str) bool: data.len>1&&data[0]==0x30&&data[1]>=0x80&&data[1]<=0x84
+
+/// Reads a PEM bundle, one DER CA or an OpenSSL hash directory. Returns PEM for all three.
+read_bundle(file str) str.Buf!open|read|limit uses io alloc:
+ data=_tls_pem.read(file)?
+ if !_der_prefix(data.as_str()): return data
+ if data.len>_tls_x509.MAX_CERT_BYTES: fail limit
+ _pem(data.as_str())
 
 /// Selects macOS system policy even if loading a framework later fails.
 macos_keychain_available() bool uses io:
@@ -193,12 +201,12 @@ system_bundle() ?str.Buf uses io alloc:
   "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem","/etc/ssl/certs","/etc/pki/tls/certs"]
  for file in paths:
   if fs.path_kind(file)==fs.PK_MISSING: continue
-  bundle=read_bundle(file) !_ {return none}
+  bundle=_tls_pem.read(file) !_ {return none}
   if _bundle_has_cert(bundle.as_str()): return bundle
   return none
  none
 
-_test_bundle(der str) str.Buf uses alloc:
+_pem(der str) str.Buf uses alloc:
  pem=str.buf_new();pem.push_line(_tls_pem.BEGIN_CERT)
  encoding.b64_encode_into(der,&pem)
  pem.push("\n");pem.push(_tls_pem.END_CERT)
@@ -232,7 +240,7 @@ test "RSA certificate chain, host constraints, and PEM trust anchor":
   if root=_tls_x509.parse_cert(root_der.as_str()):
    chain _tls_x509.Certificate[2]=[leaf,root]
    assert(_tls_x509.parse_anchor(leaf_der.as_str())==none)
-   pem=_test_bundle(root_der.as_str())
+   pem=_pem(root_der.as_str())
    mixed=str.buf_new();mixed.push(_tls_pem.BEGIN_CERT);mixed.push("\nnot base64!\n")
    mixed.push_line(_tls_pem.END_CERT);mixed.push(pem.as_str())
    testing.ok(_bundle_has_cert(mixed.as_str()),"invalid PEM block does not hide a later certificate")
@@ -254,7 +262,7 @@ test "RSA SHA-2 certificate signatures accept absent algorithm parameters":
  root_der=fixtures.pkcs1_root()?
  if leaf=_tls_x509.parse_cert(leaf_der.as_str()):
   chain _tls_x509.Certificate[1]=[leaf]
-  use pem=_test_bundle(root_der.as_str())
+  use pem=_pem(root_der.as_str())
   assert(verify_server_chain(chain[..],"service.example.test",1_893_456_000,pem.as_str()))
   // Only the absent and ASN.1 NULL forms identify these signature algorithms.
   use alg=str.buf_from(leaf.signature_alg)
@@ -287,7 +295,7 @@ test "RSA-PSS certificate signatures validate the supported SHA-256 profile":
    pss_issuer.spki=shorter.as_str()
    assert(!_verify_signature(leaf,pss_issuer))
    chain _tls_x509.Certificate[2]=[leaf,root]
-   pem=_test_bundle(root_der.as_str())
+   pem=_pem(root_der.as_str())
    testing.ok(verify_server_chain(chain[..],"localhost",1_798_200_000,pem.as_str()),
     "PSS certificate signature passes full chain validation")
    bad_alg=str.buf_new();bad_alg.push(leaf.signature_alg);bad_alg[bad_alg.len-1]=0x14
@@ -314,7 +322,7 @@ test "ECDSA P-256 certificate chain and PEM trust anchor":
  if leaf=_tls_x509.parse_cert(leaf_der.as_str()):
   if root=_tls_x509.parse_cert(root_der.as_str()):
    chain _tls_x509.Certificate[2]=[leaf,root]
-   pem=_test_bundle(root_der.as_str())
+   pem=_pem(root_der.as_str())
    testing.ok(verify_server_chain(chain[..],"localhost",1_798_200_000,pem.as_str()),
     "OpenSSL ECDSA leaf passes full chain validation")
   else: assert(false)
@@ -327,7 +335,7 @@ test "ECDSA P-256 SHA-384 certificate path validates":
    testing.ok(leaf.signature_alg==_ECDSA_SHA384_ALG&&_verify_signature(leaf,root),
     "OpenSSL P-256 ECDSA-SHA384 certificate signature verifies")
    chain _tls_x509.Certificate[2]=[leaf,root]
-   pem=_test_bundle(root_der.as_str())
+   pem=_pem(root_der.as_str())
    testing.ok(verify_server_chain(chain[..],"localhost",leaf.not_before+1,pem.as_str()),
     "ECDSA-SHA384 path passes full chain validation")
    bad_sig=str.buf_new();bad_sig.push(leaf.signature);bad_sig[0]^=1
@@ -347,7 +355,7 @@ _example_chain(change_signature bool) bool!bad_hex uses alloc io panic:
  c3=_tls_x509.parse_cert(d3.as_str()) ??_tls_x509.Certificate{}
  testing.ok(c0.der.len>0&&c1.der.len>0&&c2.der.len>0&&c3.der.len>0,"captured example.com chain certificates parse")
  chain _tls_x509.Certificate[4]=[c0,c1,c2,c3]
- pem=_test_bundle(d3.as_str())
+ pem=_pem(d3.as_str())
  sig=str.buf_from(c1.signature)
  if change_signature:
   sig[sig.len-1]^=1
@@ -365,7 +373,7 @@ test "X.501 name equivalence validates an OpenSSL-signed chain":
  leaf=_tls_x509.parse_cert(leaf_der.as_str()) ??_tls_x509.Certificate{}
  root=_tls_x509.parse_cert(root_der.as_str()) ??_tls_x509.Certificate{}
  chain _tls_x509.Certificate[2]=[leaf,root]
- pem=_test_bundle(root_der.as_str())
+ pem=_pem(root_der.as_str())
  testing.ok(leaf.issuer!=root.subject&&_tls_name.equal(leaf.issuer,root.subject),
   "OpenSSL-signed issuer Name uses PrintableString for UTF8String CA subject")
  host="localhost"
@@ -379,14 +387,39 @@ test "X.501 name equivalence validates an OpenSSL-signed chain":
   "The re-encoded issuer matches the CA supplied only by the trust bundle")
  assert(!verify_server_chain(chain[..1],host,last+1,pem.as_str()))
  earlier=fixtures.rsa_root()?
- other=_test_bundle(earlier.as_str())
- truncated=_test_bundle(root_der.as_str()[..root_der.len-1])
+ other=_pem(earlier.as_str())
+ truncated=_pem(root_der.as_str()[..root_der.len-1])
  bundle=str.buf_new()
  bundle.push_line(other.as_str());bundle.push_line(other.as_str())
  bundle.push_line(truncated.as_str())
  assert(!verify_server_chain(chain[..],host,leaf.not_before+1,bundle.as_str()))
  bundle.push_line(pem.as_str())
  assert(verify_server_chain(chain[..1],host,leaf.not_before+1,bundle.as_str()))
+
+test "a CA file accepts one DER root and keeps PEM descriptions":
+ dir=fs.temp_dir_new("qq_ca_")?
+ defer: _=fs.remove_all(dir.as_str())
+ file=path.join(dir.as_str(),"root.cer")
+ leaf_der=fixtures.p256_leaf()?
+ root=fixtures.p256_root()?
+ leaf=_tls_x509.parse_cert(leaf_der.as_str())?
+ chain _tls_x509.Certificate[1]=[leaf]
+ now=leaf.not_before+1
+ fs.write_all(file.as_str(),root.as_str())?
+ bundle=read_bundle(file.as_str())?
+ assert(verify_server_chain(chain[..],"localhost",now,bundle.as_str()))
+ assert(!verify_server_chain(chain[..],"localhost",now,root.as_str()))
+ described=str.buf_from("01 local root\n")
+ described.push(bundle.as_str())
+ fs.write_all(file.as_str(),described.as_str())?
+ text=read_bundle(file.as_str())?
+ assert(text.as_str()==described.as_str())
+ // A trailing PEM block cannot turn a malformed DER file into a valid root.
+ root.push_byte('\n')
+ root.push(text.as_str())
+ fs.write_all(file.as_str(),root.as_str())?
+ mixed=read_bundle(file.as_str())?
+ assert(!verify_server_chain(chain[..],"localhost",now,mixed.as_str()))
 
 test "PEM boundaries respect disabled entries and recover after an incomplete block":
  sample="-----BEGIN CERTIFICATE-----\r\nAQID\r\n-----END CERTIFICATE-----"
