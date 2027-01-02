@@ -405,7 +405,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cle
   target=if last: dest else: NO
   if k==SK_EXPR&&last:
    if dest==NO&&optional_exit(tree,exprs[st.a]): k=SK_RETURN
-   elif view_error.guard(tree,st.a) {raw=true;return}
+   elif view_catch.guard(tree,st.a) {raw=true;return}
   if k==SK_EXPR:
    e=exprs[st.a]
    if lang==PY&&e.kind==EK_CALL&&view_py.assertion(v,e): continue
@@ -434,9 +434,9 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cle
     elif view_names.contextual(tree,e): view_names.expr_type(v,target) else: NO)
     v.expr(st.a,if lang==JS&&e.kind==EK_STRUCT: 1 else: 0,expected=expected)
     replacement=saved
-  elif k==SK_FAIL&&st.a!=NO: view_error.failure(v,st.s,st.a)
+  elif k==SK_FAIL&&st.a!=NO: view_catch.failure(v,st.s,st.a)
   elif k==SK_GUARD&&st.b==GK_FAIL&&st.c!=NO:
-   _unless(v,st.a);v.line(seen);view_error.failure(v,st.s,st.c);v.end_block()
+   _unless(v,st.a);v.line(seen);view_catch.failure(v,st.s,st.c);v.end_block()
   elif k==SK_RETURN:
    if st.a!=NO&&optional_exit(tree,exprs[st.a]):
     tmp=_operand(v,st.a)

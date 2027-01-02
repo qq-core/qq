@@ -1,5 +1,6 @@
-/// Project a handled call and keep its error tag local to each arm.
+/// Project typed failures and keep each handled error local to its arm.
 import ast.*
+import std/json
 import view_expr.*
 import view_block
 import view_fn_result
@@ -68,11 +69,10 @@ pkg binding(use v *View,a CatchArm,bind str,callee uint) uses alloc:
 // on a later row. A single JavaScript wildcard needs no inner condition.
 pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,
  exited bool=false,after_success bool=false) bool uses alloc:
- with tree
  wildcard=a.tag_n==0;first=i==0&&!after_success
- at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
+ at=if a.b_n==0: seen else: tree.stmts[tree.ids[a.b_s]].line
  if bind.len>0||!wildcard:
-  word=if bind.len>0: bind else: strs[a.tag_s]
+  word=if bind.len>0: bind else: tree.strs[a.tag_s]
   if off=suggest.name_start(tree,Expr{s=word}):
    while at<idx.nlines&&idx.offs[at]<=off: at++
    while at>seen&&idx.offs[at-1]>off: at--
@@ -85,24 +85,21 @@ pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,
  elif first||lang==PY||exited {v.before(at);v.line(seen)}
  else {view_block.next_arm(v,at);v.put(if wildcard&&(lang==JS||after_success): "else" else: "else ")}
  if lang==PY:
-  v.put("except ")
-  if a.tag_n==0: v.put("Exception")
-  if a.tag_n>1: v.put("(")
-  for j..a.tag_n:
-   if j>0: v.put(", ")
-   v.put(strs[a.tag_s+j])
-  if a.tag_n>1: v.put(")")
-  if bind.len>0 {v.put(" as ");v.put(bind)}
+  v.put(if wildcard: "except Exception" elif a.tag_n>1: "except (" else: "except ")
  elif !wildcard||lang==GO&&!after_success:
   if !scoped||!first: v.put(if lang==JS: "if (" else: "if ")
   if wildcard {out.push(go_err);v.put(" != nil")}
-  else:
-   if lang==GO&&!after_success {out.push(go_err);v.put(" != nil && (")}
-   for j..a.tag_n:
-    if j>0: v.put(" || ")
-    if lang==JS {out.push(js_err);v.put(".tag === ")} else {out.push(go_err);v.put(".Error() == ")}
-    view_error.quoted(v,strs[a.tag_s+j])
-   if lang==JS||!after_success: v.put(")")
+  elif lang==GO&&!after_success {out.push(go_err);v.put(" != nil && (")}
+ for j..a.tag_n:
+  if j>0: v.put(if lang==PY: ", " else: " || ")
+  if lang==JS {out.push(js_err);v.put(".tag === ")}
+  elif lang==GO {out.push(go_err);v.put(".Error() == ")}
+  with tree
+  if lang==PY: v.put(strs[a.tag_s+j]) else: quoted(v,strs[a.tag_s+j])
+ if lang==PY:
+  if a.tag_n>1: v.put(")")
+  if bind.len>0 {v.put(" as ");v.put(bind)}
+ elif !wildcard&&(lang==JS||!after_success): v.put(")")
  v.begin()
  true
 
@@ -114,8 +111,7 @@ _go_commit(use v *View,lhs uint) uses alloc:
 
 pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
  discard bool=false,tuple ?const *Stmt=none,link_lhs bool=false) uses alloc:
- with tree
- reassign=lang==GO&&lhs!=NO&&!fresh&&exprs[lhs].kind==EK_IDENT&&v.known(exprs[lhs].s)&&!view_scope.implicit(v)
+ reassign=lang==GO&&lhs!=NO&&!fresh&&tree.exprs[lhs].kind==EK_IDENT&&v.known(tree.exprs[lhs].s)&&!view_scope.implicit(v)
  scoped=lang==GO&&(reassign||lhs==NO&&!ret&&temp.len==0&&tuple==none)
  if reassign&&(!v.available("nil",true)||view_names.type_parameter(v,"nil")) {raw=true;return}
  if lang==JS&&tuple==none&&(fresh||temp.len>0):
@@ -126,13 +122,13 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
   if t=tuple: _=view_unpack.bind_targets(v,t.a,t.b)
   v.put("try");v.begin();v.line(seen)
  if lang==GO:
+  if scoped: v.put("if ")
   if reassign:
-   v.put("if ")
-   if link_lhs: view_sites.word(v,exprs[lhs].s,go_result)
-   else: out.push(go_result)
-   v.put(", ")
+   with tree
+   if link_lhs: view_sites.rename(v,exprs[lhs].s,go_result.len)
+   out.push(go_result);v.put(", ")
   elif scoped:
-   v.put("if ")
+   with tree
    call=exprs[e.a]
    decl=if call.kind==EK_CALL: view_names.declaration(v,call) else: NO
    view_fn_result.go_targets(v,decl,true,if discard: 2 else: 1)
@@ -154,10 +150,11 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
  if lang!=GO: v.end_block()
  if lang==JS:
   v.put(" catch")
-  if e.c!=1||carms[e.b].tag_n!=0||_bind(carms[e.b]).len>0 {v.put(" (");out.push(js_err);v.put(")")}
+  if e.c!=1||tree.carms[e.b].tag_n!=0||_bind(tree.carms[e.b]).len>0 {v.put(" (");out.push(js_err);v.put(")")}
   v.begin()
  wildcard=false;exited=lang==GO&&!scoped
  for i..e.c:
+  with tree
   a=carms[e.b+i]
   if a.b_n==0&&(lhs!=NO||ret||temp.len>0) {raw=true;return}
   bind=_bind(a)
@@ -183,3 +180,30 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
    v.begin();v.line(seen);view_go.forward_error(v);v.end_block()
  if lang==JS: v.end_block()
  if lang==GO&&ret {v.line(seen);v.put("return ");out.push(go_result);if go_fallible: v.put(", nil")}
+
+// Resolve the payload by declaration slot. Different functions can reuse a tag with different types.
+pkg member(use v *View,slot uint) uses alloc:
+ with tree
+ v.put(strs[slot])
+ ty=err_syntax.ty(tree,slot)
+ if ty!=NO:
+  v.put(if lang==JS: "<" else: "[");v.ty(ty);v.put(if lang==JS: ">" else: "]")
+
+// Error tags in strings retain the spelling of the original identifier.
+pkg quoted(use v *View,tag str) uses alloc:
+ if track_sites:
+  if start=suggest.name_start(tree,Expr{s=tag}): sites.push(Site{out.len+1 start tag.len})
+ json.push_str(&out,tag)
+
+pkg failure(use v *View,tag str,payload uint) uses alloc:
+ if lang==GO: return view_go.failure(v,tag,payload=payload)
+ if lang==PY {v.put("raise ");v.put(tag);v.put("(")}
+ else {v.put("throw { tag: ");quoted(v,tag);v.put(", payload: ")}
+ v.expr(payload);v.put(if lang==PY: ")" else: " }")
+
+pkg guard(ctx const *Ctx,id uint) bool:
+ if !ctx.has_fail_payload||id==NO||ctx.exprs[id].kind!=EK_IF: return false
+ b=ctx.ifs[ctx.exprs[id].a]
+ if b.bind!="$v"||b.eb_n==0: return false
+ alt=ctx.stmts[ctx.ids[b.eb_s+b.eb_n-1]]
+ alt.kind==SK_FAIL&&alt.a!=NO

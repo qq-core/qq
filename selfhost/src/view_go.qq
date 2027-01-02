@@ -453,9 +453,9 @@ forward_error(use v *View) uses alloc:
 failure(use v *View,tag str,is_tag bool=false,payload uint=NO) uses alloc:
  _failure_start(v)
  if payload!=NO:
-  v.helper("errorWithPayload");view_error.quoted(v,tag);v.put(", ");v.expr(payload);v.put(")")
+  v.helper("errorWithPayload");view_catch.quoted(v,tag);v.put(", ");v.expr(payload);v.put(")")
  elif is_tag:
-  v.go_errors=true;v.put(v.go_error_pkg);v.put(".New(");view_error.quoted(v,tag);v.put(")")
+  v.go_errors=true;v.put(v.go_error_pkg);v.put(".New(");view_catch.quoted(v,tag);v.put(")")
  else: v.put(tag)
 
 pattern(use v *View,name str) uses alloc:

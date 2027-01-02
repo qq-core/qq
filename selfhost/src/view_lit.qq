@@ -88,7 +88,7 @@ pkg error_alias(use v *View,d Decl) uses alloc:
  if lang==JS&&d.d>0: v.put("Exclude<")
  for j..d.b:
   if j>0 {if lang==PY: v.hint(view_layout.LOGIC);v.put(" | ")}
-  view_error.member(v,d.a+j)
+  view_catch.member(v,d.a+j)
  for j..d.d:
   v.put(if lang!=JS: " - " elif j==0: ", " else: " | ");v.put(strs[d.c+j])
  if lang==JS&&d.d>0: v.put(">")

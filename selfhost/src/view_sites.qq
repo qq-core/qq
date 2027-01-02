@@ -3,11 +3,13 @@ import ast.*
 import view_expr.*
 
 // Record a spelling change only where the renderer knows the original word.
-pkg word(use v *View,name,spelling str,at uint=NO) uses alloc:
+pkg rename(use v *View,name str,shown uint,at uint=NO) uses alloc:
  if track_sites:
   if at==NO: at=suggest.name_start(tree,Expr{s=name}) ??NO
-  if at!=NO: sites.push(Site{out.len at name.len spelling.len})
- out.push(spelling)
+  if at!=NO: sites.push(Site{out.len at name.len shown})
+
+pkg word(use v *View,name,spelling str,at uint=NO) uses alloc:
+ rename(v,name,spelling.len,at);out.push(spelling)
 
 pkg on_row(use v *View,source,row uint) bool:
  if row==0||row>idx.offs.len: return false
