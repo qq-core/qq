@@ -77,7 +77,7 @@ _term_fields(m const *Mir,b Block,view_from,element_from ?uint) bool:
   SWITCH:
    ty=prior_type(m,b,t.value,b.end)
    (integer(ty)||ty==ERROR_TAG)&&_empty(t.no)
-  TRAP: _empty(t.yes)&&_empty(t.no)&&(t.value in TRAP_ASSERT,TRAP_EXPLICIT,TRAP_DIV_ZERO,TRAP_UNHANDLED_ERR)
+  TRAP: _empty(t.yes)&&_empty(t.no)&&(t.value in TRAP_ASSERT,TRAP_EXPLICIT,TRAP_INV,TRAP_DIV_ZERO,TRAP_UNHANDLED_ERR)
   _: false
 
 _switch_cases(m const *Mir,b Block,id uint) ?Failure:

@@ -31,13 +31,13 @@ pkg struct Builder:
  formals ir.Span
  guards ?*Vec<Guard>
  block uint
- may_split bool
+ may_split,skip_invariants bool
 
 /// Lower a checked function into an empty body for independent replay.
 /// Local aggregates and registered cleanup receivers share the layout table.
 /// Supply an empty order table to carry index comparisons and replay it with the body.
 pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir,
- layouts ?*Storage=none,orders ?*Orders=none) bool uses alloc mem:
+ layouts ?*Storage=none,orders ?*Orders=none,skip_invariants bool=false) bool uses alloc mem:
  sig=mirv2_bridge_calls.entry(declarations,fid) else return false
  f=sm.fns[fid]
  if sig.fallible!=f.fallible: return false
@@ -45,7 +45,8 @@ pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body 
  body.fallible=f.fallible
  use guards=Vec<Guard>{}
  use assigned=Vec<bool>{}
- use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts slots=vec.filled<uint>(f.nlocals,NO) view_assignments=&assigned}
+ use b=Builder{=sm =fid result_type=f.ret =declarations m=body =layouts =skip_invariants
+  slots=vec.filled<uint>(f.nlocals,NO) view_assignments=&assigned}
  if sig.result!=body.result:
   if !mirv2_bridge_calls.result_matches(sm,f.ret,sig.result,f.fallible,layouts): return false
   b.storage_types.push(NominalStorage{source=f.ret layout=sig.result})
@@ -213,9 +214,7 @@ Builder.statement(sid uint,tail bool,base uint=NO,rest ir.Span=ir.Span{}) bool u
     return mirv2_bridge_expr.lower(self,st.c,allow_void=true)!=none
    assign(sid,loc)
   SK_IF: conditional(st.a,0,tail,loc,rest)
-  SK_WHILE:
-   if st.f!=0: return false
-   loop(sid,loc)
+  SK_WHILE: loop(sid,loc)
   _: false
 
 Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc,base uint) bool uses alloc mem:
@@ -303,11 +302,11 @@ Builder.loop(sid uint,loc ir.SourceLoc) bool uses alloc mem:
  entry=block
  header=begin()
  jump(entry,header,loc)
+ if !st.flag&&!mirv2_bridge_loop.invariants(self,st): return false
  split=mirv2_bridge_option.condition(self,st.a,st.flag,loc) else: return false
  before=initialized.len
- previous=mirv2_bridge_loop.enter(self)
  body=mirv2_bridge_option.bind(self,split,sm.sinfo[sid].var_id,loc,ir.Span{first=st.b count=st.c}) else: return false
- if !sequence(st.b,st.c,false): return false
+ previous=mirv2_bridge_loop.body(self,st,st.flag,loc) else: return false
  if block!=NO: jump(block,header,loc)
  initialized.len=before
  exit=begin()

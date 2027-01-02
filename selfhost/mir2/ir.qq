@@ -107,6 +107,7 @@ const RET_ELEMENT byte=10
 const TRAP_ASSERT uint=0x01
 const TRAP_EXPLICIT uint=0x04
 const TRAP_BOUNDS uint=0x05
+const TRAP_INV uint=0x06
 const TRAP_DIV_ZERO uint=0x10
 const TRAP_UNHANDLED_ERR uint=0x11
 

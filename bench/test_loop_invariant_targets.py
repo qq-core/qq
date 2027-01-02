@@ -143,6 +143,9 @@ def main():
             for fixture, result in c11_fixtures:
                 expect([qqc, "run", "-t", "interp", *flags, fixture], result)
                 expect([qq, "run", "-t", "native", *flags, fixture], result)
+                image = root / "invariant-mir"
+                expect([qq, "build", "-t", "native", "--mir", *flags, "-o", image, fixture], 0)
+                expect([image], result)
             for fixture, result in ((source, expected), (breaks, expected_breaks)):
                 expect([qqc, "run", "-t", "native", *flags, fixture], result)
             for target in ("x86_64-linux", "aarch64-linux", "aarch64", "x86_64-windows"):

@@ -7,7 +7,7 @@ import mir2/storage: AGGREGATE_BASE
 import mirv2_bridge: Builder
 
 struct Counted:
- index,upper,first,count,filter uint
+ index,upper,sid,filter uint
  inclusive bool
  source,item,home,element uint
  offset,table ?uint
@@ -17,22 +17,21 @@ struct Counted:
 pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  si=b.sm.sinfo[sid]
- if st.f!=0||si.var_ty!=T_U64: return false
- lo,hi,first,count,inclusive,filter=(st.a,st.b,st.c,st.d,st.flag,st.filter)
+ if si.var_ty!=T_U64: return false
+ lo,hi,inclusive,filter=(st.a,st.b,st.flag,st.filter)
  lid=si.var_id
  outer=b.initialized.len
  lower=mirv2_bridge_array.bound(b,lo,loc) else: return false
  if !b.bind(lid,U64,lower,loc): return false
  index=b.slots[lid]
  upper=mirv2_bridge_array.bound(b,hi,loc) else: return false
- plan=Counted{=index =upper =first =count =filter =inclusive source=NO}
+ plan=Counted{=index =upper =sid =filter =inclusive source=NO}
  _counted(b,plan,outer,loc)
 
 pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  st=b.sm.ctx.stmts[sid]
  si=b.sm.sinfo[sid]
- if st.f!=0: return false
- eid,filter,first,count=(st.a,st.b,st.c,st.d)
+ eid,filter=(st.a,st.b)
  item=si.var_id
  lid=if st.flag: si.var2_id else: NO
  ty=b.sm.einfo[eid].ty
@@ -73,7 +72,7 @@ pkg iterate(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  else:
   if !b.bind(lid,U64,zero,loc): return false
   index=b.slots[lid]
- plan=Counted{=index =upper =first =count =filter =source =item =element =offset =table =formal =home =text}
+ plan=Counted{=index =upper =sid =filter =source =item =element =offset =table =formal =home =text}
  _counted(b,plan,outer,loc)
 
 _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc mem:
@@ -83,6 +82,10 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
  entry=b.block
  header=b.begin()
  b.jump(entry,header,loc)
+ st=b.sm.ctx.stmts[plan.sid]
+ paired=plan.inclusive||plan.filter!=NO||st.kind==ast.SK_FOR_ITER
+ if !paired&&!mirv2_bridge_loop.invariants(b,st): return false
+ compare=b.block
  i=b.load_slot(plan.index,loc)
  end=b.load_slot(limit,loc)
  active=b.m.add(ir.Inst{op=if plan.inclusive: ir.LE else: ir.LT ty=BOOL x=i y=end =loc})
@@ -124,11 +127,10 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
   filter_end=b.block
   _=b.begin()
  body=b.block
- previous=mirv2_bridge_loop.enter(b)
- if !b.sequence(plan.first,plan.count,false): return false
+ previous=mirv2_bridge_loop.body(b,st,paired,loc) else: return false
  b.initialized.len=live
  body_end=b.block
- latch=if filter_end!=NO||b.loop_scope.has_continue: b.begin() else: body_end
+ latch=if filter_end!=NO||(b.loop_scope.has_continue&&b.loop_scope.post==none): b.begin() else: body_end
  step=NO
  more=NO
  if latch!=NO:
@@ -147,7 +149,7 @@ _counted(b *Builder,plan Counted,outer uint,loc ir.SourceLoc) bool uses alloc me
 
  b.initialized.len=outer
  done_=b.begin()
- b.branch(header,active,gate,done_,loc)
+ b.branch(compare,active,gate,done_,loc)
  if filter_end!=NO: b.branch(filter_end,keep,body,latch,loc)
  if step!=NO: b.branch(latch,more,step,done_,loc)
  mirv2_bridge_loop.leave(b,previous,done_,latch)

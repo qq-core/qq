@@ -58,3 +58,29 @@ main() int!zero|large: choose(0)? as int
  assert(second.kind==ir.BRANCH&&body.blocks[second.yes.target].term.kind==ir.RET)
  failure=body.blocks[second.no.target].term
  assert(failure.kind==ir.RET_ERROR&&body.code[failure.value].x==pool.fnv1a_32("large"))
+
+test "MirV2 shares paired checks and retains each header trap location":
+ src=r"main() int:
+ n=0
+ while n<2 inv n<=2:
+  n++
+ for i..n inv i<=n:
+  if i==1: break
+ for j..=3 if j!=0 inv j<=3 inv n!=0:
+  if j==1: continue
+  n+=j
+ n as int
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="invariants.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&funcs.table)
+ lines uint[4]=[3,5,7,7]
+ seen=0 as uint
+ for block in body.blocks:
+  term=block.term
+  if term.kind!=ir.TRAP: continue
+  assert(term.value==0x06&&term.loc.line==lines[seen])
+  seen++
+ assert(seen==lines.len)

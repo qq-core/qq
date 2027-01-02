@@ -25,7 +25,7 @@ pkg emit(g *CGen,r *reach.Reach,selected *uint) bool uses alloc mem:
   use body=ir.Mir{}
   use orders=Orders{}
   shared.begin_body()
-  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,&shared,&orders): return false
+  if !mirv2_bridge.lower_body(g.sm,fid,&table,&body,&shared,&orders,skip_invariants=g.release): return false
   wrap=if body.fallible: g.sm.fns[fid].ret else: none
   if !mirv2_c11.emit(g,&body,&table,fid,g.sm.ctx.files.len,&shared,wrap,mirv2_bridge_order.witness(&orders)): return false
   w(g,"}\n")
