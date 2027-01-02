@@ -117,6 +117,24 @@ class Trial:
               " if n>0: _=run(n-1)\n ", "hits+=1\n 1",
               ("hits+=2\n 1", True), ("_=hits\n 1", False), ("_=hits+1\n 1", True))
 
+    def caller_edits(self):
+        from query_client import session
+
+        # Only the inner method changes which field it updates.
+        nested = ("struct Cell: n uint\nCell.save(x uint): n=x\nstruct Pair: left,right Cell\n"
+                  "Pair.next() uint:\n left.n++\n left.n+2\nstep(p *Pair): p.right.save(p.next())\n")
+        # Projecting a scalar from the new literal requires cleanup in the initializer.
+        init = ("struct Counter: n uint\nCounter.close() uses io: print_u(n)\n"
+                "make() Counter:\n c=Counter{1}\n c.n++\n c\nmut g uint=make().n\n")
+        for good, bad, code in ((nested, nested.replace("left.n++", "right.n++"), b"E132"),
+                                (init, init.replace("c=Counter{1}\n c.n++\n c", "Counter{2}"), b"E105")):
+            with session(self.qq, self.root, self.main.name, raw=True) as query:
+                for src in (good, bad, bad, good):
+                    change(self.main, src)
+                    result = self.compare(int(src == bad))
+                    live = query("c")
+                    require(live == result[1] and (code in live) == (src == bad), (live, result))
+
     def cleanup_caller(self):
         from query_client import session
 
@@ -555,7 +573,7 @@ def main():
         print("PASS fresh checks without a running compiler image handle", flush=True)
         return
     for group in ("overlays", "call_cleanup", "guard_form", "self_store", "sdk_record_source", "damage",
-                  "cleanup_caller", "helper_returns", "interfaces", "cycles_and_types", "resolution", "diagnostics",
+                  "caller_edits", "cleanup_caller", "helper_returns", "interfaces", "cycles_and_types", "resolution", "diagnostics",
                   "compiler_image", "source_labels",
                   "copied_defaults", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:

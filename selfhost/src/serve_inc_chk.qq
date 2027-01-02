@@ -1,6 +1,11 @@
 /// Single-function incremental type, effect, safety, and drop checking with soundness verification.
 import ast.*; import tys.*; import fstr_effects
 
+// A caller used this body to validate code outside it. Retire the saved
+// checkpoint for both disk and live edits, only while building the baseline.
+pkg require_full(fc *chk.FnCtx,fid uint):
+ if fc.note_type_limits&&fid<fc.sm.type_limits.len: fc.sm.type_limits[fid]=0
+
 struct SemaMark:
  tys, tids, strs, err_schema, structs, enums, fns, fparams, substs, caps, iimpls uint
  moved_rec,moved_calls,origins,closure_tails,capture_flags uint

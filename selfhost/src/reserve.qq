@@ -224,6 +224,7 @@ allows(sc *SCtx, st *State, id, i, j uint) bool:
   if inner.vid == outer.vid && inner.slot < 16:
    f = inner.fid; slot = inner.slot; sig = &sm.fns[f]; eff = sig.decl_eff | sig.inf_eff
    if !sig.fallible && !sig.has_trust && !sig.has_arena_trust && (eff & (~(EFF_MEM | EFF_STATE | EFF_DIV))) == 0 && (outer.slot != 0 || ((eff & (EFF_MEM | EFF_STATE)) == 0 && _scalar_update(sm, f))) && !sum.closes_slot(f, slot) && !sum.arena_mutates_slot(f, slot) && !sum.stores_to_global(f, slot) && !sum.stores_into(f, slot, slot):
+    if outer.slot==0: serve_inc_chk.require_full(sc.fc,f)
     return true
  // Disjoint-field nested method call: e.g. `t.cells.push(t.add_str("hello"))` where `add_str`
  // only mutates inline fields of `t` disjoint from `cells` and returns a non-borrowing value.
@@ -233,7 +234,10 @@ allows(sc *SCtx, st *State, id, i, j uint) bool:
  inner2 = _head(sc, st, outer2.nested, 0, true, outer2.vid)
  if inner2.vid != outer2.vid || inner2.slot != 0: return false
  f2 = inner2.fid
- !sum.closes_slot(f2, 0) && !sum.arena_mutates_slot(f2, 0) && !sum.stores_to_global(f2, 0) && !sum.stores_into(f2, 0, 0) && _disjoint_field_update(sm, sum, f2, outer2.field)
+ if sum.closes_slot(f2,0)||sum.arena_mutates_slot(f2,0)||sum.stores_to_global(f2,0)||sum.stores_into(f2,0,0): return false
+ if !_disjoint_field_update(sm,sum,f2,outer2.field): return false
+ serve_inc_chk.require_full(sc.fc,f2)
+ true
 
 // Both indexes and computed destinations need their storage until the store.
 pkg target_first(sm *Sema, indirect uint) bool:
