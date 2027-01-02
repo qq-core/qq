@@ -55,27 +55,39 @@ const _SECP256R1 half=tls.GRP_P256
 const _SCHEMES half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
  cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
 
-/// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
-client_hello_config(sni str,group half,webpki bool=false,alpn str="") tls.TlsConfig uses alloc:
- cfg=tls.client_config(sni,group,webpki)
+_set_ciphers(cfg *tls.TlsConfig) uses alloc:
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
+ cfg.set_ciphers(cs[..])
+
+pkg pinned_hello_config(sni str,group half) tls.TlsConfig uses alloc:
+ cfg=tls.client_config(sni,group,false)
+ _set_ciphers(&cfg)
+ sig half[1]=[cv.ED25519]
+ es half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
+ cfg.set_sig_algs(sig[..])
+ cfg.set_ext_order(es[..])
+ cfg
+
+/// Builds the split or full WebPKI offer. Only the full client offers certificate compression.
+client_hello_config(sni str,group half,webpki bool=false,alpn str="") tls.TlsConfig uses alloc:
+ // A split caller chooses between a pin and WebPKI after sending ClientHello.
+ cfg=tls.client_config(sni,group,true)
+ _set_ciphers(&cfg)
  sa half[9]=_SCHEMES
  es half[8]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_CERT_COMP,tls.EXT_ALPN]
  if webpki:
   algorithms half[1]=[_tls_cert.ZLIB]
   cfg.set_cert_comp(algorithms[..])
- cfg.set_ciphers(cs[..])
- ns=if webpki: sa.len else: 6
- cfg.set_sig_algs(sa[..ns])
+ cfg.set_sig_algs(sa[..])
  if alpn.len!=0: cfg.add_alpn(alpn)
  count=if alpn.len!=0: es.len else: es.len-1
  cfg.set_ext_order(es[..count])
  // PKCS#1 signatures are advertised for certificates only.
  legacy half[3]=[0x0401,0x0501,0x0601]
- cert_sigs byte[26];n=2*(ns+legacy.len)
+ cert_sigs byte[26];n=2*(sa.len+legacy.len)
  write_u16_be(cert_sigs[..],0,n)
- for i..ns: write_u16_be(cert_sigs[..],2+2*i,sa[i])
- for i..legacy.len: write_u16_be(cert_sigs[..],2+2*(ns+i),legacy[i])
+ for i..sa.len: write_u16_be(cert_sigs[..],2+2*i,sa[i])
+ for i..legacy.len: write_u16_be(cert_sigs[..],2+2*(sa.len+i),legacy[i])
  cfg.add_raw_ext(50,cert_sigs[..2+n] as str)
  cfg
 
@@ -89,11 +101,13 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
   if sh.key_share_group!=group: fail badtls
   _=_tls_retry.check_session(hello.as_str(),sid)?
   return (sh.cipher,group,false)
- if !allow_retry||group!=tls13.GROUP_X25519: fail badtls
+ if !allow_retry: fail badtls
  retry=hello.as_str()
  requested,cookie=_tls_retry.extensions(retry,sid)?
  share byte[x25519.HYBRID_EK_BYTES];selected=group;n=0
  if requested!=0:
+  // Only X25519 offers alternate groups. A cookie alone preserves either share.
+  if group!=tls13.GROUP_X25519: fail badtls
   selected=requested
   crypto.ct_zero_slice((*dk)[..])
   if selected==_SECP256R1:
@@ -366,37 +380,48 @@ test "CertificateVerify distinguishes invalid signatures from unsupported scheme
  write_u16_be(msg[..],4,0x0401)
  assert(_verify_alert(msg.as_str(),true)==47)
 
-test "ClientHello separates certificate and CertificateVerify signature schemes":
- cfg=client_hello_config("localhost.",tls13.GROUP_X25519)
- assert(cfg.sni_name()=="localhost")
+test "split and full clients offer all CertificateVerify schemes":
+ expected half[9]=[0x0804,0x0805,0x0806,0x0403,0x0503,0x0807,0x0809,0x080a,0x080b]
  random byte[32];sid byte[32];share byte[32]
- for i..32 {random[i]=i as byte;sid[i]=i as byte;share[i]=i as byte}
- wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
- ch=tls.parse_client_hello(wire.as_str()[5..])?
- assert(ch.alpn.len==0&&ch.cert_comp.len==0)
- has_pkcs1=false;has_pss=false;has_ecdsa=false;has_p384=false
- for s in ch.sig_algs {
-  if s==cv.P384 {has_p384=true}
-  if s in 0x0401,0x0501,0x0601 {has_pkcs1=true}
-  if s==0x0804 {has_pss=true}
-  if s==0x0403 {has_ecdsa=true}
- }
- assert(!has_pkcs1&&has_pss&&has_ecdsa&&has_p384)
- cert_sigs="\x00\x32\x00\x14\x00\x12\x08\x04\x08\x05\x08\x06\x04\x03\x05\x03\x08\x07\x04\x01\x05\x01\x06\x01"
- assert(str.find(wire.as_str(),cert_sigs)!=none)
+ for full in [false,true]:
+  use cfg=client_hello_config("localhost.",tls13.GROUP_X25519,full)
+  use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
+  use ch=tls.parse_client_hello(wire.as_str()[5..])?
+  assert(ch.sni_name()=="localhost"&&ch.alpn.len==0)
+  assert(ch.groups.len==3&&ch.groups[0]==tls13.GROUP_X25519)
+  assert(ch.groups[1]==tls.GRP_P256&&ch.groups[2]==tls13.GROUP_X25519_MLKEM768)
+  assert(ch.key_share_groups.len==1&&ch.key_share_groups[0]==tls13.GROUP_X25519)
+  assert(ch.sig_algs.len==expected.len)
+  for i..expected.len: assert(ch.sig_algs[i]==expected[i])
+  if full: assert(ch.cert_comp.len==1&&ch.cert_comp[0]==_tls_cert.ZLIB)
+  else: assert(ch.cert_comp.len==0)
 
-test "WebPKI ClientHello advertises PSS keys in both signature extensions":
- cfg=client_hello_config("localhost",tls13.GROUP_X25519,true)
+test "split ClientHello honors explicit certificate compression":
+ use cfg=client_hello_config("localhost",tls13.GROUP_X25519)
+ algorithms half[1]=[_tls_cert.ZLIB]
+ cfg.set_cert_comp(algorithms[..])
  random byte[32];sid byte[32];share byte[32]
- wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
- ch=tls.parse_client_hello(wire.as_str()[5..])?
- assert(ch.sig_algs.len==9&&ch.cert_comp.len==1&&ch.cert_comp[0]==_tls_cert.ZLIB)
- for i..3: assert(ch.sig_algs[6+i]==0x0809+i)
+ use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
+ use ch=tls.parse_client_hello(wire.as_str()[5..])?
+ assert(ch.cert_comp.len==1&&ch.cert_comp[0]==_tls_cert.ZLIB)
+
+test "ClientHello adds PKCS#1 only to certificate signature schemes":
  cert_sigs byte[30]=[
   0x00,0x32,0x00,0x1a,0x00,0x18,0x08,0x04,0x08,0x05,0x08,0x06,0x04,0x03,0x05,0x03,0x08,0x07,
   0x08,0x09,0x08,0x0a,0x08,0x0b,0x04,0x01,0x05,0x01,0x06,0x01,
  ]
- assert(str.find(wire.as_str(),cert_sigs[..] as str)!=none)
+ random byte[32];sid byte[32];share byte[32]
+ for full in [false,true]:
+  use cfg=client_hello_config("localhost",tls13.GROUP_X25519,full)
+  use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
+  assert(str.find(wire.as_str(),cert_sigs[..] as str)!=none)
+
+test "dedicated pins offer only Ed25519 and the selected key exchange":
+ for group in [tls13.GROUP_X25519,tls13.GROUP_X25519_MLKEM768]:
+  use cfg=pinned_hello_config("localhost",group)
+  assert(cfg.sig_algs.len==1&&cfg.sig_algs[0]==cv.ED25519)
+  assert(cfg.groups.len==1&&cfg.groups[0]==group&&cfg.cert_comp.len==0)
+  for id in cfg.ext_order: assert(id!=50)
 
 test "Server extensions follow the client offer before the transcript advances":
  // A framed server_name acknowledgement is valid only after a DNS offer.

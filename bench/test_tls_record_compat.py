@@ -24,8 +24,12 @@ BAD_RETRY = 43
 
 CLIENT = r'''
 import std/ed25519
+import std/fs
+import std/net
 import std/os
 import std/str
+import std/time
+import std/tls13
 import std/tls_net
 
 main() int uses io alloc net:
@@ -33,6 +37,12 @@ main() int uses io alloc net:
  stream=if ca.len==0:
   seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
   tls_net.dial_x25519_timeout("127.0.0.1",port,pk[..] as str,"localhost",5000) !badrec: return 41
+ elif os.argc()==4&&os.argv(3)=="split":
+  use roots=fs.read_limit(ca,32768)?
+  conn=net.connect_timeout("127.0.0.1",port,5000)?
+  use hs=tls_net.client_start_timeout(&conn,"localhost",tls13.GROUP_X25519,5000)?
+  now=time.unix_ms()?
+  tls_net.client_finish_webpki(conn,&hs,"localhost",(now/1000) as int,roots.as_str()) !badtls: return 43
  else:
   tls_net.dial_webpki_timeout("localhost",port,ca,5000,"127.0.0.1") !badrec {return 41} !badtls {return 43}
  stream.write_all_timeout("hi",5000)?
@@ -250,7 +260,8 @@ def assert_client_flight(proxy, retry=False):
         raise AssertionError("client emitted CCS before the server flight")
 
 
-def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=False, leaf="rsa-leaf", **changes):
+def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=False,
+                leaf="rsa-leaf", split_api=False, **changes):
     context = server_context(cwd / leaf)
     if group:
         context.set_ecdh_curve(group)
@@ -291,7 +302,7 @@ def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=Fa
     transform, applied = transform_record(**changes)
     with RecordProxy(listener.getsockname()[1], transform) as proxy:
         peer.start()
-        child = run_client(client, cwd, proxy.front, cwd / "rsa.pem")
+        child = run_client(client, cwd, proxy.front, cwd / "rsa.pem", split_api)
     peer.join(9)
     if peer.is_alive():
         raise TimeoutError(f"{label}: TLS peer did not stop")
@@ -307,8 +318,11 @@ def run_openssl(client, cwd, label, expected=0, group="", late=False, handoff=Fa
     print(f"{label}: {'accepted' if not expected else 'rejected'}", flush=True)
 
 
-def run_client(binary, cwd, port, ca=""):
-    return subprocess.run([str(binary), str(port), str(ca)], cwd=cwd, capture_output=True, text=True, timeout=12)
+def run_client(binary, cwd, port, ca="", split_api=False):
+    args = [str(binary), str(port), str(ca)]
+    if split_api:
+        args.append("split")
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=12)
 
 
 def run_cookie_retry(client, cwd):
@@ -424,6 +438,7 @@ def main():
         run_openssl(client, cwd, "ignored handshake record version and repeated CCS", version=0x7F01, after=2)
         run_openssl(client, cwd, "HRR with repeated CCS and ignored record version",
                     version=0x7F01, after=2, group="prime256v1")
+        run_openssl(client, cwd, "split WebPKI P-256 retry", group="prime256v1", split_api=True)
         run_openssl(client, cwd, "record version 0x0300", version=0x0300)
         run_openssl(client, cwd, "ignored CCS record version", ccs_version=0x7F01, after=1)
         run_openssl(client, cwd, "fragmented ServerHello", split=False)

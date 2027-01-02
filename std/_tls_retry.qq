@@ -22,7 +22,7 @@ pkg check_session(hello,sid str) uint!badtls:
  start+5
 
 // The summary checked framing and duplicate IDs. A retry must request
-// a new group, a cookie or both. Zero preserves the initial X25519 share.
+// a new group, a cookie or both. Zero preserves the initial share.
 pkg extensions(hello,sid str) (half,str)!badtls:
  i=check_session(hello,sid)?
  requested half=0;cookie=""
