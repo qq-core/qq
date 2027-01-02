@@ -327,7 +327,8 @@ Builder.conditional(if_id,index uint,tail bool,loc ir.SourceLoc,rest ir.Span) bo
  initialized.len=before
  mirv2_bridge_option.finish(self,split,yes,no,loc)
  if yes_end==NO&&no_end==NO: return true
- if sole&&m.blocks[no].params!=0: return true
+ // A recursive continuation can start here without a forwarding block.
+ if sole&&(self_only||m.blocks[no].params!=0): return true
  join=begin()
  if yes_end!=NO: jump(yes_end,join,loc)
  if no_end!=NO: jump(no_end,join,loc)

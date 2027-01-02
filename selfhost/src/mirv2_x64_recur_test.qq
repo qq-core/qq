@@ -110,3 +110,12 @@ test "a local product of two offsets stays independent of the recursive result":
  x^fold(n-1)
 main() uses io: print_u(fold(arg(1).len))
 ")==1)
+
+test "a recursive argument can still need scalar simplification after promotion":
+ p=_plan(r"fold(n uint) uint:
+ if n==0: return 7
+ folded=fold(n*1-1)
+ n+folded
+main() int: fold(6) as int
+") else: assert(false)
+ assert(p.next==0-1&&!p.invoke&&p.seed()==7)

@@ -3,6 +3,7 @@
 import ast
 import tys: Sema,T_U64,T_I64
 import mir2/ir
+import mir2/mir2_opt
 import mir2/signatures
 
 pkg struct Word: literal bool,value uint
@@ -173,7 +174,14 @@ pkg plan(sm *Sema,fid uint) ?Reduction uses alloc mem:
  use raw=ir.Mir{}
  if !mirv2_bridge.lower_body(sm,fid,&table,&raw,self_only=true)||raw.calls.len==0: return none
  use m=ir.Mir{}
- if !mirv2_native_ssa.promote(&raw,&table,0,&m,calls=true,word_casts=true): return none
+ if !mirv2_native_ssa.promote(&raw,&table,0,&m,calls=true,word_casts=true,rewrite=false): return none
+ // A complete reduction needs no further simplification. Retry on
+ // optimized SSA when combining expressions can expose a simpler term.
+ if direct=_plan(&m,0):
+  if direct.inner==0:
+   direct.signed=ret==T_I64
+   return direct
+ if !mir2_opt.optimize(&m,&table,0): return none
  p=_plan(&m,0) else: return none
  p.signed=ret==T_I64
  p

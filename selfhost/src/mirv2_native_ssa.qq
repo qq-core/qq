@@ -241,9 +241,10 @@ _word_calls(m const *ir.Mir,table const *Signatures,max_args uint) bool:
 
 /// Replay both bodies. Eliminate only local accesses whose complete
 /// projections are known and whose addresses cannot escape.
+/// A selector can inspect promoted SSA before requesting optimization.
 pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_args uint=6,
  calls bool=false,layouts ?const *Storage=none,previous ?*ir.Mir=none,word_casts bool=false,
- view uint=NO) bool uses alloc:
+ view uint=NO,rewrite bool=true) bool uses alloc:
  if !word_type(m.result)||m.fallible||verify.check_body(m,table,fid,layouts)!=none: return false
  if m.calls.len!=0&&(!calls||!_word_calls(m,table,max_args)): return false
  params=table.entries[fid].params
@@ -260,4 +261,5 @@ pkg promote(m const *ir.Mir,table const *Signatures,fid uint,out *ir.Mir,max_arg
   values=vec.zeros<uint>(m.code.len) slots=vec.zeros<uint>(parts.count(m))}
  for b in m.blocks:
   if !r._block(b,view!=NO): return false
+ if !rewrite: return verify.check_body(out,table,fid)==none
  mir2_opt.optimize(out,table,fid,previous=previous)
