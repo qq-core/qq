@@ -212,7 +212,7 @@ def runtime(out, work, settings, workload, changed):
     return result.stdout
 
 
-def sample(qq, mode, work, cache, trial, workload):
+def sample(qq, mode, work, cache, trial, workload, *, require_retained_graph=False):
     out = work / 'program'
     command = [qq, 'check', '--json', workload.entry] if mode == 'check' else [
         qq, 'build', '--release', '--timings', '-t', RELEASE_TARGET, '-o', out, workload.entry,
@@ -225,6 +225,7 @@ def sample(qq, mode, work, cache, trial, workload):
     else:
         after = after[1:] + after[:1]
     rows = {}
+    baseline = None
     try:
         for name, enabled in order + after:
             if name == after[0][0]:
@@ -241,6 +242,15 @@ def sample(qq, mode, work, cache, trial, workload):
             current = snapshot(cache)
             if not enabled and current != before:
                 raise RuntimeError('Disabled run changed cache records')
+            if require_retained_graph and enabled:
+                # Compare paths and stamps to catch removals as well as replacements.
+                checked = {p: stamp for p, stamp in current.items() if p.suffix in ('.graph', '.qmi')}
+                if name == 'cold':
+                    if {p.suffix for p in checked} != {'.graph', '.qmi'}:
+                        raise RuntimeError('Cold run did not save both graph and module records')
+                    baseline = checked
+                elif checked != baseline:
+                    raise RuntimeError(f'{name} changed the saved graph or module records')
             # Count final sizes of new or replaced records outside the timed interval.
             writes, record_bytes = Counter(), Counter()
             for path, stamp in current.items():
@@ -314,6 +324,8 @@ def main():
     parser.add_argument('--verify-reference', action='store_true', help='Verify both revisions outside the timed runs')
     parser.add_argument('--require-module-cache', action='store_true',
                         help='Fail if cold runs do not write module records')
+    parser.add_argument('--require-retained-graph', action='store_true',
+                        help='Require the cold graph and module files to stay unchanged across edits and repeats')
     args = parser.parse_args()
     if args.samples < 1:
         parser.error('--samples must be positive')
@@ -335,7 +347,8 @@ def main():
         results = []
         for i in range(args.samples):
             cache = work / 'cache'
-            row = sample(qq, args.mode, work, cache, i, workload)
+            row = sample(qq, args.mode, work, cache, i, workload,
+                         require_retained_graph=args.require_retained_graph)
             if args.require_module_cache and not row['cold']['writes'].get('.qmi'):
                 raise RuntimeError('Cold run did not produce module records')
             if results and any(row[name]['output'] != results[0][name]['output'] for name in row):
