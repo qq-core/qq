@@ -127,6 +127,30 @@ sum(s str) uint:
         require((trial.records() == seed) == earlier, "expected only the earlier field loop to keep its locations")
 
 
+def unused_method(trial):
+    source = """struct Left: n uint
+struct Right: n uint
+Left.adjust(x uint) uint: x
+Right.adjust(x uint) uint: x+4
+"""
+    entry = """import core
+read(n uint) uint!bad(uint): fail bad(n)
+main() uint: core.Left{}.adjust(7)
+"""
+    change(trial.main, entry)
+    change(trial.core, source)
+    build(trial, 7)
+    seed = trial.records(pin=True)
+    require(len(seed) == 3, "missing checked records")
+    change(trial.core, source.replace("x+4", "x+5"))
+    build(trial, 7)
+    require(trial.records() == seed, "unused method replaced the checked graph")
+    change(trial.main, entry.replace("Left", "Right"))
+    build(trial, 12)
+    change(trial.core, source)
+    build(trial, 11)
+
+
 def operator_bounds(trial):
     source = "offset() uint:\n n=3\n n-2\n"
     change(trial.main, ENTRY)
@@ -378,6 +402,7 @@ def main():
         ("operator bounds", operator_bounds, ()),
         ("elif bounds", elif_bounds, ()),
         ("scalar", scalar, ()),
+        ("unused method", unused_method, ()),
         ("decimal width", width, ()),
         ("integer result", integer_result, ()),
         ("string result", string_result, ()),

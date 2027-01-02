@@ -61,7 +61,7 @@ pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
  use f=slot.open_read() !_: return str.buf_new()
  if edited.len!=0:
   n=f.seek(-96,fs.SEEK_END) !_: return str.buf_new()
-  if n==0||n+64>limit: return str.buf_new()
+  if n+64>limit: return str.buf_new()
   tail byte[64]
   f.read_exact(tail[..]) !_: return str.buf_new()
   if !image_tag(tail[..] as str,edited): return str.buf_new()

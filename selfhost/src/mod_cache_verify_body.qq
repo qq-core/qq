@@ -5,6 +5,10 @@ import std/serde
 
 _scalar(ty uint) bool: T_BOOL<=ty&&ty<=T_I64
 
+// A bare constant must keep its checked value and spelling.
+pkg scalar_read(info const *ExprInfo) bool:
+ info.rk==RK_LOCAL||info.rk==RK_CONST&&info.r2==0
+
 // Primitive values and plain enums compare directly. Other types may
 // require helpers whose order depends on the checked body.
 _direct(sm const *Sema,ty uint) bool:
@@ -60,8 +64,7 @@ _expr(sm const *Sema,a,b uint,edits ?*mod_cache_scalar_edit.Edits,exact bool=fal
    return _expr(sm,a,b,none,true,edit)
   if !(x.kind in EK_INT,EK_CHAR,EK_BOOL,EK_IDENT,EK_UNARY,EK_CAST,EK_BINARY,EK_CHAINED,EK_IN,EK_IF): return false
   if x.kind==EK_IDENT:
-   // A bare constant must keep its checked value and spelling.
-   if rk!=RK_LOCAL&&(rk!=RK_CONST||sm.einfo[a].r2!=0): return false
+   if !scalar_read(&sm.einfo[a]): return false
   elif rk!=RK_NONE: return false
   if x.ival!=y.ival&&(!(x.kind in EK_INT,EK_CHAR)||!edit.consume(*x,*y)): return false
   if x.flag!=y.flag&&(ty!=T_BOOL||!edit.consume(*x,*y)): return false
@@ -273,7 +276,7 @@ _terminal_match(live const *serve_inc.Live,old,f const *FnInfo,
  returned=false
  edit.complete()&&mod_cache_x64_proof.candidate(live,edit,&returned)
 
-_scalar_signature(sm const *Sema,f const *FnInfo) bool:
+pkg scalar_signature(sm const *Sema,f const *FnInfo) bool:
  if f.fallible||f.ret_inf||f.cap_n!=0||!_scalar(f.ret): return false
  if (f.decl_eff|f.type_eff|(f.inf_eff&~EFF_DIV))!=0: return false
  for i in f.par_s..f.par_s+f.par_n:
@@ -298,7 +301,7 @@ pkg same(live *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool use
    edit=edits else return false
    if b.body_n!=0&&sm.ctx.stmts[sm.ctx.ids[b.body_s+b.body_n-1]].kind==SK_MATCH:
     if !_terminal_match(live,&a,&b,edit): return false
-   elif !edit.scalar()||!_scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
+   elif !edit.scalar()||!scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,edits): return false
    // Only a single integer in a call-free scalar method can qualify.
    // The scalar walk rejects every access to the receiver.
    if b.recv!=NO:

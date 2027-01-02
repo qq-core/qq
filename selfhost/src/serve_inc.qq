@@ -158,41 +158,44 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
 pkg can_copy_errors(errors query_cache.ErrorSyntax) bool:
  !errors.payload&&!errors.typed&&!errors.callable
 
-_integer(ctx const *Ctx,id uint,t ?const *tok.Tok,seen *bool,depth uint) bool:
+_integer(ctx const *Ctx,id uint,t ?const *tok.Tok,seen *bool,depth uint,checked ?const *Sema) bool:
  if depth==0: return false
  e=&ctx.exprs[id]
  match e.kind:
-  EK_IDENT: true
+  EK_IDENT:
+   if sm=checked: return id<sm.einfo.len&&mod_cache_verify_body.scalar_read(&sm.einfo[id])
+   true
   EK_INT:
    if x=t:
     if e.line==x.line&&e.col==x.col&&e.ival==x.ival: *seen=true
    true
-  EK_UNARY: _integer(ctx,e.b,t,seen,depth-1)
+  EK_UNARY: _integer(ctx,e.b,t,seen,depth-1,checked)
   EK_BINARY:
    if e.a in BO_DIV,BO_REM: return false
-   _integer(ctx,e.b,t,seen,depth-1)&&_integer(ctx,e.c,t,seen,depth-1)
+   _integer(ctx,e.b,t,seen,depth-1,checked)&&_integer(ctx,e.c,t,seen,depth-1,checked)
   _: false
 
-_integer_result(ctx const *Ctx,start,n uint,t ?const *tok.Tok,seen *bool) bool:
+_integer_result(ctx const *Ctx,start,n uint,t ?const *tok.Tok,seen *bool,checked ?const *Sema) bool:
  if n!=1: return false
  s=&ctx.stmts[ctx.ids[start]]
  if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return false
- _integer(ctx,s.a,t,seen,64)
+ _integer(ctx,s.a,t,seen,64,checked)
 
-pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none) bool:
- if fd.body_n!=1||fd.recv.len!=0||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
+pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none,checked ?const *Sema=none) bool:
+ if fd.body_n!=1||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
  s=&ctx.stmts[ctx.ids[fd.body_s]]
  seen=t==none
- if s.kind!=SK_IF: return _integer_result(ctx,fd.body_s,1,t,&seen)&&seen
+ if s.kind!=SK_IF:
+  return _integer_result(ctx,fd.body_s,1,t,&seen,checked)&&seen
  // Check every arm even when only a condition changed.
  d=&ctx.ifs[s.a]
- if s.d!=0||d.has_bind||!_integer(ctx,d.cond,t,&seen,64): return false
- if !_integer_result(ctx,d.th_s,d.th_n,t,&seen): return false
+ if s.d!=0||d.has_bind||!_integer(ctx,d.cond,t,&seen,64,checked): return false
+ if !_integer_result(ctx,d.th_s,d.th_n,t,&seen,checked): return false
  for j in d.el_s..d.el_s+d.el_n:
   arm=&ctx.elifs[j]
-  if arm.has_bind||!_integer(ctx,arm.cond,t,&seen,64): return false
-  if !_integer_result(ctx,arm.b_s,arm.b_n,t,&seen): return false
- _integer_result(ctx,d.eb_s,d.eb_n,t,&seen)&&seen
+  if arm.has_bind||!_integer(ctx,arm.cond,t,&seen,64,checked): return false
+  if !_integer_result(ctx,arm.b_s,arm.b_n,t,&seen,checked): return false
+ _integer_result(ctx,d.eb_s,d.eb_n,t,&seen,checked)&&seen
 
 // The disk reader can recheck one closed body outside modules with typed
 // errors. The parser and typed walk must agree on every site.

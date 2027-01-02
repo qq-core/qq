@@ -94,11 +94,12 @@ _has_new_fnval(sm const *Sema, from uint) bool:
   if rk == RK_FNVAL || rk == RK_CLOSURE: return true
  false
 
-_may_have_callers(sm const *Sema, base const *chk.Baseline, fid uint) bool:
+pkg may_have_callers(sm const *Sema,base const *chk.Baseline,fid uint,names ?const *map.StrMap=none) bool:
  if fid < base.cg_head.len && base.cg_head[fid] != NO: return true
  if fid < base.taken_fns.len && base.taken_fns[fid] != 0: return true
  f = &sm.fns[fid]
  if f.recv != NO && sm.ifaces.len > 0:
+  if index=names: return index.has(f.name)
   for im in sm.imethods: if im.name == f.name: return true
  false
 
@@ -380,7 +381,7 @@ recheck_fns(live *serve_inc.Live, base *chk.Baseline, fids const *Vec<uint>, new
   if bound==0: return false
   limit = base.fn_limit[fid] as uint
   if !reach.calls_before(&live.sm, fid, limit): return false
-  hc = _may_have_callers(&live.sm, base, fid)
+  hc=may_have_callers(&live.sm,base,fid)
   // An edit can close a cycle through an unchanged caller. Its cached
   // result would seed an inference fixed point that a clean check never reaches.
   f=&live.sm.fns[fid]

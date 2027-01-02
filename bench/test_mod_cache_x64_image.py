@@ -362,7 +362,12 @@ def unused_leaf(trial, *flags, method=False):
     require(watched(trial, image, True, *flags) == baseline and stamp(image) == before,
             'unused integer edit rebuilt the original image')
     edited, = images(trial, 'x64edit')
+    require(edited.stat().st_size == 96, 'unused edit duplicated its original image')
     require(watched(trial, edited, True, *flags) == baseline, 'repeated unused edit missed its image')
+    require(watched(trial, image, True, *flags) == baseline, 'unused edit did not check the original image')
+    image.unlink()
+    require(same(trial, 128, *flags) == baseline and edited.stat().st_size > 96,
+            'missing original did not replace the reference with a complete edited image')
     change(trial.main, ENTRY.replace('v+core.layout()', call + '+core.layout()'))
     same(trial, 133, *flags)
     change(trial.core, source)

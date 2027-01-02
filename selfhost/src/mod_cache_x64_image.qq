@@ -46,14 +46,22 @@ _key(sp *pool.Pool,graph str,mir bool) str uses alloc:
 
 _kind(edited bool) str: if edited: "x64edit" else: "x64image"
 
-_read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32]) Buf uses io alloc mem:
+_read(sp *pool.Pool,dir const *check_cache.Entry,key str,origin const *mod_cache_reach.Origin,
+ unchecked bool) Buf uses io alloc mem:
+ edited=origin.edited
+ tag=image_tag(origin,unchecked)
  size=if edited: 2*_TAG_LEN else: _TAG_LEN
  expected=tag[..] as str
  use data=disk.read(sp,key,_kind(edited),_LIMIT+size,dir,edited=if edited: expected else: "")
- if data.len>size:
+ if data.len>=size:
   n=data.len-size
   tags=data.as_str()[n..]
   if (if edited: disk.image_tag(tags,expected) else: tags==expected):
+   // An edit with only tags refers to the original image under this graph.
+   if n==0&&edited:
+    base=*origin
+    base.edited=false
+    return _read(sp,dir,key,&base,unchecked)
    data.truncate(n)
    return data.take()
  str.buf_new()
@@ -63,7 +71,7 @@ _read(sp *pool.Pool,dir const *check_cache.Entry,key str,edited bool,tag byte[32
 pkg lookup(sp *pool.Pool,dir const *check_cache.Entry,origin *mod_cache_reach.Origin,
  unchecked,mir bool) Buf uses io alloc mem:
  if !origin.stamp.valid||!running_build(): return str.buf_new()
- use data=_read(sp,dir,_key(sp,origin.stamp.key,mir),origin.edited,image_tag(origin,unchecked))
+ use data=_read(sp,dir,_key(sp,origin.stamp.key,mir),origin,unchecked)
  origin.image_miss=data.len==0
  data.take()
 
@@ -79,24 +87,22 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
  use graph=str.buf_from(_key(sp,_graph(sm,entry,names ?? []),mir!=none))
  use dir=if graph.len==0: check_cache.Entry{} else: check_cache.directory(sp)
  edited=sm.reach_state.origin.edited
- tag byte[32]
- if dir.name.len!=0:
-  tag=image_tag(&sm.reach_state.origin,unchecked)
-  if !sm.reach_state.origin.image_miss:
-   use data=_read(sp,&dir,graph.as_str(),edited,tag)
-   if data.len!=0:
-    mod_cache_load.write(sp,&sm.reach_state.origin)
-    return X64Out{ok=true data=data.take()}
+ if dir.name.len!=0&&!sm.reach_state.origin.image_miss:
+  use data=_read(sp,&dir,graph.as_str(),&sm.reach_state.origin,unchecked)
+  if data.len!=0:
+   mod_cache_load.write(sp,&sm.reach_state.origin)
+   return X64Out{ok=true data=data.take()}
  if mir==none: mod_cache_reach.prepare(sp,sm,entry)
  use data=if dir.name.len!=0&&edited&&_unused(&sm.reach_state):
   base=sm.reach_state.origin
   base.edited=false
-  _read(sp,&dir,graph.as_str(),false,image_tag(&base,unchecked))
+  _read(sp,&dir,graph.as_str(),&base,unchecked)
  else: str.buf_new()
  // Keep the edited image slot so exact repeats skip checking and lowering.
- use out=if data.len!=0: X64Out{ok=true data=data.take()} else:
+ use out=if data.len!=0: X64Out{ok=true} else:
   mir_bridge_layout.emit_linux(sm,entry,true,false,unchecked,opts,mir,libs=names)
- if dir.name.len!=0&&out.ok&&out.data.len<=_LIMIT:
+ if dir.name.len!=0&&out.ok&&(data.len!=0||out.data.len!=0)&&out.data.len<=_LIMIT:
+  tag=image_tag(&sm.reach_state.origin,unchecked)
   n=out.data.len
   if edited:
    single=sm.reach_state.origin.single ??tag
@@ -105,4 +111,5 @@ pkg emit(sp *pool.Pool,sm *tys.Sema,entry uint,unchecked bool,
   disk.write(sp,graph.as_str(),_kind(edited),out.data.as_str(),&dir)
   out.data.truncate(n)
   mod_cache_load.write(sp,&sm.reach_state.origin)
+ if data.len!=0: return X64Out{ok=true data=data.take()}
  X64Out{ok=out.ok err=out.err data=out.data.take()}

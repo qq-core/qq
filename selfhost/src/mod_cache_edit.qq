@@ -4,6 +4,14 @@ pkg const FIXED=2 as byte
 
 pkg blocks(sm const *tys.Sema,base const *chk.Baseline) Vec<byte> uses alloc:
  out=vec.zeros<byte>(sm.ctx.fndecls.len)
+ restricted=!serve_inc.can_copy_errors(query_cache.error_syntax(sm.ctx))
+ use names=map.str_new()
+ if restricted&&sm.ifaces.len!=0:
+  for im in sm.imethods: names.set(im.name,1)
+ // A method on a generic receiver can omit its type parameters.
+ // Such templates have no ordinary checked function to recheck.
+ if restricted:
+  for t in sm.gmethods: out[sm.ctx.decls[t.decl_idx].a]=1
  use sites=vec.zeros<byte>(sm.ctx.files.len)
  for fid..sm.fns.len:
   f=&sm.fns[fid]
@@ -14,6 +22,14 @@ pkg blocks(sm const *tys.Sema,base const *chk.Baseline) Vec<byte> uses alloc:
   // The live checker needs both checkpoints to recheck an edited body.
   missing=fid>=base.fn_limit.len||base.fn_limit[fid]==0||fid>=sm.type_limits.len||sm.type_limits[fid]==0
   called=fid<base.cg_head.len&&base.cg_head[fid]!=ast.NO
+  // With a shared error registry a method needs a closed scalar body.
+  // Record failed proofs here so an edit can skip loading the graph.
+  if restricted&&f.recv!=ast.NO&&!missing&&!sm.ctx.mods[f.module].is_std:
+   fd=sm.ctx.fndecls[(f.decl as uint)-1]
+   missing=f.body_s!=fd.body_s||fd.reflect_sites!=0||f.sub_n!=0||f.inf_eff!=0
+   if !missing: missing=!mod_cache_verify_body.scalar_signature(sm,f)
+   if !missing: missing=serve_inc_chk.may_have_callers(sm,base,fid,&names)
+   if !missing: missing=!serve_inc.integer_body(sm.ctx,fd,checked=sm)
   // A caller may use the aggregate summary inferred from this body.
   if missing||(called&&(f.ret_inf||serve_inc_chk.intra_candidate(&base.sum,fid))): out[(f.decl as uint)-1]=1
  // Keep the file condition separate from the per-function recheck bit.
@@ -51,7 +67,9 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
   if d.end_at<=t.start: continue
   if d.kind!=ast.DK_FN: return
   if blocked.len!=0&&(d.a>=blocked.len||(blocked[d.a]&~FIXED)!=0): return
-  if serve_inc.integer_body(&pair.ctx,pair.ctx.fndecls[d.a],&t): kind=t.kind
+  fd=pair.ctx.fndecls[d.a]
+  if resized&&fd.recv.len!=0: return
+  if serve_inc.integer_body(&pair.ctx,fd,&t): kind=t.kind
   return
 
 pkg Literal.accept(edits const *mod_cache_scalar_edit.Edits) bool:
