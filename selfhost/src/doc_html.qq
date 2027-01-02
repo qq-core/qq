@@ -171,6 +171,12 @@ _fragment_bytes(out *Buf,s str) uses alloc:
    out.push_byte(hex[b>>4])
    out.push_byte(hex[b&15])
 
+pkg ModulePaths.relative(sp *pool.Pool,base,path str) (str,bool) uses alloc mem io:
+ real=_canonical(sp,path)
+ if pkg_cache.path_within(real,base): return (str.strip_prefix(real[base.len..],"/"),true)
+ if base.len>0&&real.len>0: return (pkg_paths.relative(sp,base,real),false)
+ (if real.len>0: real else: path,false)
+
 pkg ModulePaths.fragment(sp *pool.Pool,base,path,sdk,name str) Buf uses alloc mem io:
  out=str.buf_with_cap(32)
  if str.starts_with(sdk,"std/"):
@@ -180,16 +186,13 @@ pkg ModulePaths.fragment(sp *pool.Pool,base,path,sdk,name str) Buf uses alloc me
   out.push("module-")
   _fragment_bytes(&out,name)
  else:
-  real=_canonical(sp,path)
-  if pkg_cache.path_within(real,base):
+  identity,local=relative(sp,base,path)
+  if local:
    out.push("source-")
-   _fragment_bytes(&out,str.strip_prefix(real[base.len..],"/"))
+   _fragment_bytes(&out,identity)
   else:
    // A source outside the input roots keeps its identity without exposing its absolute path.
    out.push("external-")
-   identity=if base.len>0&&real.len>0: pkg_paths.relative(sp,base,real)
-   elif real.len>0: real
-   else: path
    digest=crypto.sha256_bytes(identity)
    out.push_hex_slice(digest[..])
  out

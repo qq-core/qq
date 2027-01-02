@@ -5,24 +5,28 @@ import tys: Sema,scalar_by_name,ConstInfo,T_BOOL,T_STR,T_U64,RK_NONE,RK_CONST,RK
 pkg hidden_module(name str) bool:
  pool.is_priv(name)||str.contains(name,"/_")
 
-_public_import(sm const *Sema,mi,owner uint,name str) bool uses mem:
- if sm.exports.owner(mi,name)==owner: return !hidden_module(sm.ctx.mods[mi].name)
+_hidden_module(sm const *Sema,mi uint,shown const []bool) bool:
+ if mi<shown.len: !shown[mi] else: hidden_module(sm.ctx.mods[mi].name)
+
+_public_import(sm const *Sema,mi,owner uint,name str,shown const []bool) bool uses mem:
+ if sm.exports.owner(mi,name)==owner: return !_hidden_module(sm,mi,shown)
  m=sm.ctx.mods[mi]
  for i in m.imp_s..m.imp_s+m.imp_n:
   imp=sm.ctx.imports[i]
   target=imports.resolve_imp_mod(sm,imp)
-  if target==NO||hidden_module(sm.ctx.mods[target].name): continue
+  if target==NO||_hidden_module(sm,target,shown): continue
   if sm.exports.owner(target,name)!=owner: continue
   if imp.kind==IK_ALL: return true
   if imp.kind==IK_LIST:
    for j in imp.item_s..imp.item_s+imp.item_n: if sm.ctx.imp_items[j].name==name: return true
  false
 
-pkg private_name(sm const *Sema,mi,owner uint,name,qual str) bool uses alloc mem:
+pkg private_name(sm const *Sema,mi,owner uint,name,qual str,shown const []bool=[]) bool uses alloc mem:
  if pool.is_priv(name)||sm.ctx.mods[owner].pkg_item(sm.ctx,name): return true
- if qual.len==0: return hidden_module(sm.ctx.mods[owner].name)&&!_public_import(sm,mi,owner,name)
+ if qual.len==0: return _hidden_module(sm,owner,shown)&&!_public_import(sm,mi,owner,name,shown)
  scope=sm.lookup_mod(mi,qual)
- scope<sm.ctx.mods.len&&hidden_module(sm.ctx.mods[scope].name)
+ if scope>=sm.ctx.mods.len: return owner<shown.len&&!shown[owner]
+ _hidden_module(sm,scope,shown)||shown.len>0&&sm.exports.owner(scope,name)!=owner
 
 _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo uses alloc mem:
  name=if member.len>0: member else: base

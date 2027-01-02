@@ -8,10 +8,14 @@ const LIMIT=20
 // Keep one qualified spelling. A zero function-name length marks a non-callable declaration.
 struct Row: line,mod_n,fn_leaf_n uint,full,sig,docs,errs str,prefixes uint
 struct Index: files Vec<File>,rows Vec<Row>,wp Pool
-pkg struct ErrAliases: names map.StrMap,slots,hidden map.U64Map,decls,starts,lens,tags,mod_starts Vec<uint>,keep_public bool
+pkg struct ErrAliases:
+ names map.StrMap,slots,hidden,selected map.U64Map
+ decls,starts,lens,tags,mod_starts Vec<uint>
+ keep_public bool
 
 ErrAliases.close() uses alloc:
- names.close();slots.close();hidden.close()
+ names.close();slots.close()
+ hidden.close();selected.close()
  decls.close();starts.close();lens.close()
  tags.close();mod_starts.close()
 
@@ -48,8 +52,9 @@ _resolve_err_set(ctx const *Ctx,ea ?const *ErrAliases,ea_s,ea_n,es_s,es_n uint,o
  out.truncate(w)
 
 pkg empty_err_aliases() ErrAliases:
- ErrAliases{names=map.str_new() slots=map.u64_new() hidden=map.u64_new() decls=vec.new<uint>()
-  starts=vec.new<uint>() lens=vec.new<uint>() tags=vec.new<uint>() mod_starts=vec.new<uint>()}
+ ErrAliases{names=map.str_new() slots=map.u64_new() hidden=map.u64_new()
+  selected=map.u64_new() decls=vec.new<uint>() starts=vec.new<uint>()
+  lens=vec.new<uint>() tags=vec.new<uint>() mod_starts=vec.new<uint>()}
 
 pkg resolve_err_aliases(ctx const *Ctx,m Mod) ErrAliases uses alloc:
  ea=empty_err_aliases()

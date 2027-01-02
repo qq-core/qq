@@ -108,6 +108,54 @@ def check_module_listings(checked, root):
         raise AssertionError(override)
 
 
+def check_hidden_deps(checked, root):
+    read = "### `read(id) uint!bad|missing uses io`\nRestore the next ticket."
+    get = "### `Ticket<T>.get() T`\nReturn the retained value."
+    local = str(root / "api.qq")
+    for args in (("--deps", "std/public_api"), (local,), ("--no-std", local)):
+        text = checked("doc", *args)
+        page = checked("doc", "--html", *args)
+        links = Fragments(page)
+        if len(links.sections) != 1 or text.count(read) != 1 or text.count(get) != 1:
+            raise AssertionError((args, text, links.sections))
+        for name in ("read", "Ticket.get"):
+            if links.articles.count(f"{links.sections[0]}.{name}") != 1:
+                raise AssertionError((args, links.articles))
+        if any(s in text or s in page for s in ("_impl", "_bridge", "spare", "_private")):
+            raise AssertionError((args, text, links.articles))
+    # Removing a public module must leave the signature independent of unrelated aliases.
+    public = str(root / "front.qq")
+    for args in ((), ("--no-deps",)):
+        text = checked("doc", "--no-std", *args, public)
+        if "### `read<T>(v T) T!bad|missing`" not in text:
+            raise AssertionError((args, text))
+    outer = str(root / "_work" / "outer.qq")
+    nested = checked("doc", "--deps", outer)
+    if nested.count("### `take() uint`") != 2 or "# via\n" not in nested or "spare" in nested:
+        raise AssertionError(nested)
+    sub = root / "_work" / "sub"
+    named, bare = (str(sub / f"{mod}.qq") for mod in ("named", "bare"))
+    for paths in ((named, bare), (bare, named)):
+        listing = checked("doc", "--deps", *paths)
+        for mod, expected in (("named", "Fault"), ("bare", "bad|missing")):
+            section = listing.split(f"# {mod}\n")[-1].split("\n# ")[0]
+            if f"### `read<T>(v T) T!{expected}`" not in section:
+                raise AssertionError(listing)
+    qualified = str(sub / "qualified.qq")
+    for flag in ("--deps", "--no-deps"):
+        text = checked("doc", flag, qualified)
+        if ("### `call<T>(v T) T!bad|missing`" not in text or "src.Fault" in text
+                or "### `keep<T>(v T) T!named.Fault`" not in text):
+            raise AssertionError((flag, text))
+    bridge = str(sub / "_detail" / "bridge.qq")
+    for paths in ((outer, bridge), (bridge, outer)):
+        listing = checked("doc", "--deps", *paths)
+        if "spare" in listing or "# bridge\n" not in listing:
+            raise AssertionError(listing)
+    if "### `spare() uint`" not in checked("doc", "--deps", "std/_impl"):
+        raise AssertionError("explicit module missing")
+
+
 def check_hints(exe, sdk):
     for selector, suggestion in (
         ("facade.raed", "facade.read"),
@@ -133,6 +181,26 @@ def check(qq, qqc, root):
     sdk = root / "std"
     sdk.mkdir()
     (sdk / "leaf.qq").write_text(LEAF, encoding="utf-8")
+    (sdk / "lib.qq").write_text("type Fault=bad|missing\nread<T>(v T) T!Fault: v\n", encoding="utf-8")
+    (root / "front.qq").write_text("pub import std/lib: read\n", encoding="utf-8")
+    project = root / "_work"
+    leaf = project / "sub" / "_detail"
+    leaf.mkdir(parents=True)
+    (leaf / "parts.qq").write_text(
+        "type Fault=bad|missing\nread<T>(v T) T!Fault: v\ntake() uint: 1\nspare() uint: 2\n", encoding="utf-8")
+    for mod, items in (("named", "Fault, read"), ("bare", "read")):
+        (leaf.parent / f"{mod}.qq").write_text(
+            f'pub import "./_detail/parts.qq": {items}\n', encoding="utf-8")
+    (leaf.parent / "qualified.qq").write_text(
+        'import "./_detail/parts.qq" as src\nimport "./named.qq"\n'
+        'call<T>(v T) T!src.Fault: v\nkeep<T>(v T) T!named.Fault: v\n', encoding="utf-8")
+    (leaf / "bridge.qq").write_text('pub import "./parts.qq": take\n', encoding="utf-8")
+    (leaf.parent / "via.qq").write_text('pub import "./_detail/parts.qq": take\n', encoding="utf-8")
+    (project / "outer.qq").write_text('pub import "./sub/via.qq": take\n', encoding="utf-8")
+    (sdk / "_impl.qq").write_text(LEAF, encoding="utf-8")
+    (sdk / "_bridge.qq").write_text("pub import std/_impl: Ticket, read\n", encoding="utf-8")
+    for path in (sdk / "public_api.qq", root / "api.qq"):
+        path.write_text("pub import std/_bridge: Ticket, read\n", encoding="utf-8")
     for name in ("left", "right"):
         (sdk / f"{name}.qq").write_text(f"pub import std/leaf: {IMPORTS}\n", encoding="utf-8")
     (sdk / "facade.qq").write_text(
@@ -221,7 +289,8 @@ def check(qq, qqc, root):
                 raise AssertionError(missing)
             if not (f"public symbol not found: std/facade.{name}" in missing.stderr):
                 raise AssertionError(missing)
-        check_module_listings(lambda *args: checked(exe, *args), root)
+        for verify in (check_module_listings, check_hidden_deps):
+            verify(lambda *args: checked(exe, *args), root)
         check_hints(exe, sdk)
 
 

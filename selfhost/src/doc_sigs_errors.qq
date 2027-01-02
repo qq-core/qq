@@ -65,7 +65,7 @@ pkg needs_imports(ctx const *Ctx,opts SigsOpts) bool:
     if _needs_link(ctx,m,f.ea_s,f.ea_n,true)||_needs_link(ctx,m,f.es_s,f.es_n,false): return true
  false
 
-_link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses alloc mem:
+_link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool,shown const []bool) uses alloc mem:
  for i in s..s+n:
   if typed && err_syntax.ty(sm.ctx,i)!=NO: continue
   id=imports.lookup_err_alias(sm,mi,sm.ctx.strs[i])
@@ -74,7 +74,7 @@ _link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses al
   d=sm.ctx.decls[ea.decls[id]]
   if d.file>=sm.ctx.mods.len: continue
   qual=if pair=str.split_once(sm.ctx.strs[i],"."): pair.0 else: ""
-  if doc_values.private_name(sm,mi,d.file,d.name,qual): ea.hidden.set(i,1)
+  if doc_values.private_name(sm,mi,d.file,d.name,qual,shown): ea.hidden.set(i,1)
 
 _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
  use sm=tys.sema_new(ctx)
@@ -83,7 +83,8 @@ _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
 
 // Shell registration has already assigned IDs in declaration order in SDK queries.
 // Syntax-only signatures register just the aliases here.
-pkg link(sm *tys.Sema,roots uint,registered ?const *Vec<bool> =none) find.ErrAliases uses alloc mem:
+pkg link(sm *tys.Sema,roots uint,registered ?const *Vec<bool> =none,
+ shown const []bool=[]) find.ErrAliases uses alloc mem:
  ctx=sm.ctx
  ea=find.empty_err_aliases()
  for mi..ctx.mods.len:
@@ -99,7 +100,7 @@ pkg link(sm *tys.Sema,roots uint,registered ?const *Vec<bool> =none) find.ErrAli
     sm.ealias_map.set(key,ea.decls.len);imports.record_sym(sm,mi,key,imports.SYM_ERRALIAS)
    ea.decls.push(idx)
  ea.mod_starts.push(ea.decls.len)
- resolve(sm,roots,&ea)
+ resolve(sm,roots,&ea,shown)
  ea
 
 // Documentation keeps an accessible contract as written. Link private aliases
@@ -110,47 +111,62 @@ pkg local_hidden(ctx const *Ctx,m Mod) bool:
   if d.kind==DK_ERRALIAS&&(!doc.pub_decl(d)||doc_values.hidden_module(m.name)): return true
  false
 
-pkg has_hidden(ctx const *Ctx) bool:
- for m in ctx.mods: if local_hidden(ctx,m): return true
+pkg has_hidden(ctx const *Ctx,shown const []bool=[]) bool:
+ for mi..ctx.mods.len:
+  m=ctx.mods[mi]
+  // An omitted public module can own an alias or supply its qualifier.
+  if mi<shown.len&&!shown[mi]&&(m.decl_n>0||m.imp_n>0): return true
+  if local_hidden(ctx,m): return true
  for imp in ctx.imports: if doc_values.hidden_module(imp.path): return true
  false
 
-pkg checked(sm *tys.Sema) find.ErrAliases uses alloc mem:
- if sm.ealiases.len==0||!has_hidden(sm.ctx): return find.empty_err_aliases()
+pkg checked(sm *tys.Sema,shown const []bool=[]) find.ErrAliases uses alloc mem:
+ if sm.ealiases.len==0||!has_hidden(sm.ctx,shown): return find.empty_err_aliases()
  // Checked modules already have unique declarations and registered IDs.
  use dup=Vec<bool>{}
- ea=link(sm,sm.ctx.mods.len,&dup)
+ ea=link(sm,sm.ctx.mods.len,&dup,shown)
  ea.keep_public=true
  ea
+
+// Linked signatures use slots for lookup. Keep only the aliases that the
+// current facade also exports by name so a different owner cannot match.
+pkg project(sm const *tys.Sema,mi uint,ea *find.ErrAliases) uses alloc:
+ if ea.hidden.len==0||mi>=sm.exports.mods.len: return
+ ea.selected.clear()
+ use key=LookupKey{}
+ for name,owner in sm.exports.mods[mi].iter():
+  if owner!=mi:
+   if id=sm.ealias_map.get(key.make(owner,name)): ea.selected.set(id,1)
 
 _hidden(ctx const *Ctx,ea const *find.ErrAliases,s,n uint) bool:
  for i in s..s+n:
   if err_syntax.ty(ctx,i)!=NO: continue
   id=ea.at(i,ctx.strs[i]) else continue
   d=ctx.decls[ea.decls[id]]
-  if !doc.pub_decl(d)||ea.hidden.has(i): return true
+  if !doc.pub_decl(d): return true
+  if ea.hidden.has(i)&&(ctx.strs[i]!=d.name||!ea.selected.has(id)): return true
   if ea.mod_starts.len==0&&d.file<ctx.mods.len&&doc_values.hidden_module(ctx.mods[d.file].name): return true
  false
 
-pkg resolve(sm const *tys.Sema,roots uint,ea *find.ErrAliases) uses alloc mem:
+pkg resolve(sm const *tys.Sema,roots uint,ea *find.ErrAliases,shown const []bool=[]) uses alloc mem:
  ctx=sm.ctx
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
   for di..m.decl_n:
    dl=ctx.decls[m.decl_s+di]
    if dl.kind==DK_ERRALIAS:
-    _link_set(sm,ea,mi,dl.a,dl.b,true)
-    _link_set(sm,ea,mi,dl.c,dl.d,false)
+    _link_set(sm,ea,mi,dl.a,dl.b,true,shown)
+    _link_set(sm,ea,mi,dl.c,dl.d,false,shown)
    elif mi<roots && dl.kind==DK_FN:
     f=ctx.fndecls[dl.a]
-    _link_set(sm,ea,mi,f.ea_s,f.ea_n,true)
-    _link_set(sm,ea,mi,f.es_s,f.es_n,false)
+    _link_set(sm,ea,mi,f.ea_s,f.ea_n,true,shown)
+    _link_set(sm,ea,mi,f.es_s,f.es_n,false,shown)
  for site in ctx.callable_sites:
   mi=site.at.file
   if mi>=ctx.mods.len: continue
   e=ctx.callable_errors[site.index]
-  _link_set(sm,ea,mi,e.add_s,e.add_n,true)
-  _link_set(sm,ea,mi,e.sub_s,e.sub_n,false)
+  _link_set(sm,ea,mi,e.add_s,e.add_n,true,shown)
+  _link_set(sm,ea,mi,e.sub_s,e.sub_n,false,shown)
  find.expand_err_aliases(ctx,ea)
 
 pkg format_linked(raw *Ctx,files *Vec<str>,opts SigsOpts) (Buf,uint,uint) uses alloc mem io:

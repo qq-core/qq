@@ -25,11 +25,11 @@ _push_heading(sig str,sb *Buf):
  for _i..ticks: sb.push_byte('`')
  sb.push_byte('\n')
 
-struct _Writer: li LineIdx,tmp,notes Buf,aliases ?const *find.ErrAliases
+struct _Writer: li LineIdx,tmp,notes Buf
 _Writer.close() uses alloc {li.close();tmp.close();notes.close()}
 
-_Writer._module(sm *tys.Sema,mi uint,include_reexports,as_html bool,fragment str,
- comments *doc_comments.Cache,sb *Buf) uses alloc mem io:
+_Writer._module(sm *tys.Sema,mi uint,covered const []bool,as_html bool,fragment str,
+ comments *doc_comments.Cache,sb *Buf,aliases ?const *find.ErrAliases) uses alloc mem io:
  m=sm.ctx.mods[mi];need_gap=false
  has_src=m.file < sm.ctx.files.len
  src=if has_src: sm.ctx.files[m.file].src else: ""
@@ -47,7 +47,7 @@ _Writer._module(sm *tys.Sema,mi uint,include_reexports,as_html bool,fragment str
    sb.push_byte(b)
   sb.push_byte('\n')
   if has_src&&_emit_mod_doc(src,&li,first_ln,sb): need_gap=true
- use entries=doc_exports.entries(sm,mi,include_reexports=include_reexports)
+ use entries=doc_exports.entries(sm,mi,covered)
  file=m.file
  for e in entries.iter_ref():
   dl=sm.ctx.decls[e.decl]
@@ -70,23 +70,45 @@ _Writer._module(sm *tys.Sema,mi uint,include_reexports,as_html bool,fragment str
  if as_html: sb.push("</section>\n")
 
 pkg requested_module(sm *tys.Sema,mi uint,comments *doc_comments.Cache,sb *Buf,aliases ?const *find.ErrAliases) uses alloc mem io:
- use writer=_Writer{=aliases}
- writer._module(sm,mi,true,false,"",comments,sb)
+ use writer=_Writer{}
+ writer._module(sm,mi,[],false,"",comments,sb,aliases)
+
+_included(ctx const *Ctx,mi uint,roots const *map.StrMap,no_deps,no_std bool,
+ links *doc_html.ModulePaths,sp *Pool,base str) bool uses alloc mem io:
+ m=ctx.mods[mi]
+ if no_std&&is_std_mod(m): return false
+ if m.file>=ctx.files.len: return !no_deps&&!doc_values.hidden_module(m.name)
+ f=ctx.files[m.file]
+ if mi==0&&f.path.len==0: return false
+ if roots.has(f.path): return true
+ if no_deps||doc_values.hidden_module(m.name): return false
+ if str.starts_with(f.sdk_name,"std/"): return !doc_values.hidden_module(f.sdk_name)
+ // Use the same local base for every input, even when a nested root comes first.
+ if base.len==0: return !doc_values.hidden_module(f.trap_path)
+ label,_=links.relative(sp,base,f.path)
+ !doc_values.hidden_module(label)
 
 pkg format(sm *tys.Sema,no_deps,no_std bool,root_files *Vec<str>,as_html bool) Buf uses alloc mem io:
  use dsp=pool.pool_new()
- use roots=if no_deps||as_html: source_path.roots(&dsp,root_files) else: map.str_new()
- use links=doc_html.module_paths(as_html)
- doc_base=if as_html: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
+ use roots=source_path.roots(&dsp,root_files)
+ // Standalone pages still need to distinguish public and private qualifiers.
+ roots_only=no_deps&&sm.ealiases.len==0
+ paths=as_html||!roots_only
+ use links=doc_html.module_paths(paths)
+ doc_base=if paths: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
+ use shown=vec.with_cap<bool>(sm.ctx.mods.len)
+ for mi..sm.ctx.mods.len: shown.push(_included(sm.ctx,mi,&roots,roots_only,no_std,&links,&dsp,doc_base))
+ // Standalone pages are complete. Dependency listings share visible owners.
+ covered=if no_deps: 0 else: shown.len
  est=sm.fns.len * 80+sm.structs.len * 96+256
  sb=str.buf_with_cap(est);any_module=false
- use aliases=doc_sigs_errors.checked(sm);use comments=doc_comments.Cache{}
- use writer=_Writer{tmp=str.buf_with_cap(128) aliases=aliases.linked()}
+ use comments=doc_comments.Cache{}
+ use aliases=doc_sigs_errors.checked(sm,shown[..])
+ use writer=_Writer{tmp=str.buf_with_cap(128)}
  if as_html: doc_html.begin(&sb)
  for mi..sm.ctx.mods.len:
+  if !shown[mi]: continue
   m=sm.ctx.mods[mi]
-  if mi==0&&m.file<sm.ctx.files.len&&sm.ctx.files[m.file].path.len==0: continue
-  if no_std&&is_std_mod(m): continue
   has_src=m.file<sm.ctx.files.len
   if no_deps&&!(has_src&&roots.has(sm.ctx.files[m.file].path)): continue
   use fragment=if as_html:
@@ -94,7 +116,8 @@ pkg format(sm *tys.Sema,no_deps,no_std bool,root_files *Vec<str>,as_html bool) B
    sdk=if has_src: sm.ctx.files[m.file].sdk_name else: ""
    links.fragment(&dsp,doc_base,path,sdk,m.name)
   else: Buf{}
-  writer._module(sm,mi,no_deps,as_html,fragment.as_str(),&comments,&sb)
+  doc_sigs_errors.project(sm,mi,&aliases)
+  writer._module(sm,mi,shown[..covered],as_html,fragment.as_str(),&comments,&sb,aliases.linked())
   any_module=true
  if as_html: doc_html.finish(&sb,any_module)
  sb

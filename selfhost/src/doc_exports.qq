@@ -19,13 +19,13 @@ _has_method(ctx const *Ctx,entries const []Entry,name,recv str) bool:
 
 struct _Link: entry Entry,next uint
 
-pkg entries(sm *Sema,mi uint,include_reexports bool=true) Vec<Entry> uses alloc:
+pkg entries(sm *Sema,mi uint,covered const []bool=[]) Vec<Entry> uses alloc:
  ctx=sm.ctx
  m=ctx.mods[mi]
  entries=vec.with_cap<Entry>(m.decl_n)
  for di in m.decl_s..m.decl_s+m.decl_n:
   if e=_entry(ctx,mi,di): entries.push(e)
- if !include_reexports||m.imp_n==0: return entries
+ if m.imp_n==0: return entries
  locals=entries.len
  // Give each imported name a slot in source order. Scan an owner once even
  // when a facade selects many of its names or reaches it by multiple paths.
@@ -39,6 +39,7 @@ pkg entries(sm *Sema,mi uint,include_reexports bool=true) Vec<Entry> uses alloc:
    name=ctx.imp_items[j].name
    owner=sm.exports.owner(mi,name)
    if owner==mi||owner>=ctx.mods.len||slots.has(name): continue
+   if owner<covered.len&&covered[owner]: continue
    slots.set(name,heads.len)
    heads.push(NO)
    owners.set(owner,1)
