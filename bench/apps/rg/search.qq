@@ -225,6 +225,10 @@ Worker.flush() bool uses io sync:
  if output.len==0: return true
  guard=writable.lock()
  if !guard.get(): return false
+ // Normal shutdown drains every job. A failed visit leaves its job pending.
+ if ready.as_ref().is_closed():
+  use state=work.lock()
+  if state.as_mut().pending!=0: return false
  if !io.write_all_fd(1,output):
   guard.set(false)
   return false
@@ -372,6 +376,14 @@ run(input (Worker,par.Shared<Query>)) bool uses io alloc sync:
   finished=true
  job.flush()
 
+new_work(n uint,root str.Buf) par.SharedLock<Work> uses alloc sync:
+ first Lane
+ first.stack.push(Folder{name=root})
+ lanes=vec.with_cap<Lane>(n)
+ lanes.push(first)
+ for i in 1..n: lanes.push(Lane{})
+ par.shared_lock(Work{=lanes pending=1})
+
 main() int uses io alloc sync panic:
  repo=args_len()==5
  if args_len()!=4&&(!repo||arg(4)!="repo"): return 2
@@ -388,10 +400,7 @@ main() int uses io alloc sync panic:
  // Only a regular output can appear in the walk. Pipes need no per-file checks.
  redirected=fs.same_regular_file(1,1) !unsupported: false !io: return 1
  query=par.shared(Query{=needle pattern=rx =redirected})
- lanes=vec.with_cap<Lane>(n)
- for i..n: lanes.push(Lane{})
- lanes[0].stack.push(Folder{name=str.buf_from(".")})
- work=par.shared_lock(Work{=lanes pending=1})
+ work=new_work(n,str.buf_from("."))
  ready=par.shared(sync.chan<byte>(n))
  writable=par.shared_lock(true)
  tasks=vec.with_cap<par.Future<bool>>(n - 1)
@@ -461,3 +470,15 @@ test "a busy worker can join a listing but must stop at cancellation":
  assert(stopped&&worker.output.len==0)
  assert(worker.next(false)==none)
  assert(worker.ready.as_ref().try_recv()==1)
+
+test "a failed directory visit cancels a peer's buffered output":
+ dir=fs.temp_dir_new("qq-search-")?
+ fs.remove_all(dir)?
+ work=new_work(2,dir)
+ ready=par.shared(sync.chan<byte>(2))
+ writable=par.shared_lock(true)
+ owner=Worker{parallel=true work=work.clone() ready=ready.clone() writable=writable.clone()}
+ peer=Worker{id=1 parallel=true =work =ready =writable output=str.buf_from("buffered")}
+ q=par.shared(Query{})
+ assert(!run((owner,q.clone())))
+ assert(!run((peer,q)))
