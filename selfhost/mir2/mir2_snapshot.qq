@@ -1,0 +1,53 @@
+/// Read scalar fields directly from a checked element of a shared view.
+/// The caller must account for all uses of the copy and exclude effects
+/// between the binding and the last read. Keep each load at its use.
+import ir.*
+import types: U64,VOID,integer_or_bool
+import storage: Storage,RECORD
+import signatures: Signatures
+import verify
+import std/mem
+
+project(m const *Mir,table const *Signatures,fid uint,layouts const *Storage) ?Mir uses alloc:
+ if m.blocks.len!=1||m.slots.len!=1||m.calls.len!=0||m.fallible: return none
+ if m.code.len<7||m.code.len%2==0||verify.check_body(m,table,fid,layouts)!=none: return none
+ b=m.blocks[0]
+ t=b.term
+ if b.params!=1||t.kind!=RET||m.result!=VOID&&m.code[t.value].op!=LOAD: return none
+ // One checked row initializes the only local. Verification ties the
+ // row and each projected ordinal to the same nominal record.
+ layout=layouts.lookup(m.slots[0]) else: return none
+ if layout.kind!=RECORD: return none
+ view=m.code[1]
+ index=m.code[2]
+ copy=m.code[4]
+ if view.op!=VIEW_ARG||index.op!=PLACE_INDEX||m.code[3].op!=PLACE_ROOT: return none
+ if copy.op!=COPY||copy.x!=3||copy.y!=2: return none
+ row=m.places[index.x]
+ if !row.read_only||row.base!=1||row.item!=0: return none
+
+ use out=Mir{result=m.result}
+ entry=out.start([U64])
+ out.code[0].loc=m.code[0].loc
+ row.base=out.view(VIEW_ARG,m.views[view.x],view.loc)
+ base=out.place(PLACE_INDEX,row,index.loc)
+ i=5
+ while i<m.code.len:
+  field=m.code[i]
+  load=m.code[i+1]
+  if field.op!=PLACE_FIELD||load.op!=LOAD||load.x!=i||!integer_or_bool(load.ty): return none
+  p=m.places[field.x]
+  if p.base!=copy.x: return none
+  p.base=base
+  p.root=row.root
+  p.formal=true
+  p.read_only=true
+  load.x=out.place(PLACE_FIELD,p,field.loc)
+  value=out.add(load)
+  if b.term.value==i+1: t.value=value
+  i+=2
+ out.finish(entry,t)
+ if verify.check_body(&out,table,fid,layouts)!=none: return none
+ next=Mir{}
+ mem.swap(&out,&next)
+ next

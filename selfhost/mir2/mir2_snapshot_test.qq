@@ -1,0 +1,76 @@
+import ir.*
+import types.*
+import storage: Storage
+import signatures: VIEW_SHARED,VIEW_MUTABLE,BY_VALUE
+import verify
+import mir2_snapshot
+
+_at(line uint) SourceLoc: SourceLoc{file=3 =line col=2}
+
+_region(tag,ordinal uint,shared bool=true,write bool=false) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64])
+ v=m.view(VIEW_ARG,View{root=ordinal element=tag formal=true read_only=shared},_at(3))
+ p=Place{root=ordinal ty=tag base=v item=0 formal=true read_only=shared}
+ row=m.place(PLACE_INDEX,p,_at(4))
+ slot=m.slot(tag)
+ dst=m.root(slot)
+ _=m.add(Inst{op=COPY x=dst y=row loc=_at(4)})
+ for i,ty in [U64,I8,BOOL,U64]:
+  col=m.place(PLACE_FIELD,Place{base=dst item=i ty=ty},_at(7+i))
+  _=m.add(Inst{op=LOAD ty=ty x=col loc=_at(17+i)})
+  if write&&i==0:
+   _=m.add(Inst{op=STORE x=col y=0})
+   _=m.add(Inst{op=LOAD ty=ty x=col})
+ value=if write: 8 else: 6
+ m.finish(entry,Term{kind=RET =value loc=_at(25)})
+ m
+
+test "record projection preserves the first check, source fields and a nonfinal result":
+ use layouts=Storage{}
+ tag=layouts.record([U64,I8,BOOL,U64]) else: trap()
+ use t=signatures.new(1)
+ for root in 0..2:
+  args=[U64 as uint,U64]
+  modes=[BY_VALUE,BY_VALUE]
+  args[root]=tag
+  modes[root]=VIEW_SHARED
+  assert(t.define_borrows(0,args[..],modes[..],U64))
+  use m=_region(tag,root)
+  for result in [6,12]:
+   m.blocks[0].term.value=result
+   use out=mir2_snapshot.project(&m,&t,0,&layouts) else: trap()
+   assert(verify.check_body(&out,&t,0,&layouts)==none)
+   assert(out.slots.len==0&&out.code.len==11&&m.slots.len==1&&m.code[4].op==COPY)
+   assert(out.code[2].op==PLACE_INDEX&&out.code[2].loc==_at(4))
+   assert(out.blocks[0].term.value==result-2&&out.blocks[0].term.loc==_at(25))
+   for i in 0..4:
+    id=3+2*i
+    p=out.places[out.code[id].x]
+    assert(p.base==2&&p.formal&&p.read_only&&p.root==root&&p.item==i)
+    assert(out.code[id].loc==_at(7+i)&&out.code[id+1].loc==_at(17+i))
+  m.result=VOID
+  m.blocks[0].term.value=0
+  assert(t.define_borrows(0,args[..],modes[..],VOID))
+  use region=mir2_snapshot.project(&m,&t,0,&layouts) else: trap()
+  assert(region.slots.len==0&&region.code.len==11&&region.blocks[0].term.value==0)
+  assert(region.code[2].op==PLACE_INDEX&&region.code[2].loc==_at(4))
+
+test "reject a changed copy, mutable input and a different nominal record":
+ use layouts=Storage{}
+ tag=layouts.record([U64,I8,BOOL,U64]) else: trap()
+ other=layouts.record([U64,I8,BOOL,U64]) else: trap()
+ use t=signatures.new(1)
+ assert(t.define_borrows(0,[tag,U64],[VIEW_SHARED,BY_VALUE],U64))
+ use m=_region(tag,0,write=true)
+ assert(verify.check_body(&m,&t,0,&layouts)==none)
+ assert(mir2_snapshot.project(&m,&t,0,&layouts)==none)
+ use wrong=_region(tag,0)
+ wrong.slots[0]=other
+ wrong.places[1].ty=other
+ assert(verify.check_body(&wrong,&t,0,&layouts)!=none)
+ assert(mir2_snapshot.project(&wrong,&t,0,&layouts)==none)
+ assert(t.define_borrows(0,[tag,U64],[VIEW_MUTABLE,BY_VALUE],U64))
+ use mutable=_region(tag,0,shared=false)
+ assert(verify.check_body(&mutable,&t,0,&layouts)==none)
+ assert(mir2_snapshot.project(&mutable,&t,0,&layouts)==none)
