@@ -94,7 +94,7 @@ struct ComparisonEdge: src,value,next,key uint
 _comparisons(b *Builder,subject,items,count,ops uint,loc ir.SourceLoc) ?uint uses alloc mem:
  chain=ops!=NO
  left=b.sm.einfo[subject].ty
- if !types.integer_or_bool(scalar(left))&&!(chain&&types.floating(scalar(left))): return none
+ if scalar(left)==types.VOID: return none
  key=lower(b,subject) else return none
  if count==0: return _literal(b,types.BOOL,0,loc)
  use edges=Vec<ComparisonEdge>{}
@@ -102,8 +102,8 @@ _comparisons(b *Builder,subject,items,count,ops uint,loc ir.SourceLoc) ?uint use
  for i in 0..count:
   item=b.sm.ctx.ids[items+i]
   info=b.sm.einfo[item]
-  if !types.integer_or_bool(scalar(info.ty))&&!(chain&&types.floating(scalar(info.ty))): return none
-  literal=info.rk==RK_CONST||(info.rk==RK_NONE&&b.sm.ctx.exprs[item].kind in EK_INT,EK_CHAR,EK_BOOL)
+  if scalar(info.ty)==types.VOID: return none
+  literal=info.rk==RK_CONST||(info.rk==RK_NONE&&b.sm.ctx.exprs[item].kind in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT)
   if value!=NO&&!literal:
    mirv2_bridge_logic.spill(b,loc)
    src=b.block

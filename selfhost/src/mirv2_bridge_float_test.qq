@@ -72,3 +72,27 @@ main() int!missing:
   checked+=1
  assert(checked==3&&neg&&division&&narrowed&&comparison)
  assert(constant&&widened&&converted&&midpoint&&subnormal&&float_continuation)
+
+test "MirV2 keeps the original float across membership misses":
+ src=r"later() f32!missing: fail missing
+pick(x f32,y f64) bool!missing: x in 0.5,1.25,y,later()?
+main() int!missing:
+ if pick(2.5,2.5)?: return 37
+ 0
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="pick.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"pick")
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table)
+ first=body.blocks[0].term
+ assert(first.kind==ir.BRANCH&&body.code[first.value].op==ir.BIT_OR)
+ wide=body.blocks[first.no.target]
+ assert(wide.params==1&&body.code[wide.first].ty==types.F32)
+ assert(wide.term.kind==ir.BRANCH&&wide.term.yes.target==first.yes.target)
+ cmp=body.code[wide.term.value]
+ cast=body.code[cmp.x]
+ assert(cmp.op==ir.EQ&&cast.op==ir.FLOAT_CAST&&cast.ty==types.F64&&cast.x==wide.first)
+ last=body.blocks[wide.term.no.target]
+ assert(last.params==1&&body.code[last.first].ty==types.F32&&last.term.kind==ir.INVOKE)
