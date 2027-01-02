@@ -1,11 +1,22 @@
 """Go counterparts to the core runtime benchmarks in suite.py."""
 
+PROGRAM = """\
+package main
+import ("fmt"; "os")
+"""
+
+# Go has no numeric conversion for booleans. Add a byte per match in all four languages.
+COUNTING = PROGRAM + """\
+func bit(ok bool) byte {
+    if ok { return 1 }
+    return 0
+}
+"""
+
 GO_KERNELS = {
     "mix_work": {
         "desc": "100 million rounds of integer mixing",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": PROGRAM + """\
 func main() {
     n := uint64(100000000) + (uint64(len(os.Args)) >> 20)
     acc := uint64(0xcbf29ce484222325)
@@ -20,18 +31,14 @@ func main() {
     },
     "fib_rec": {
         "desc": "Recursive Fibonacci at 38",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": PROGRAM + """\
 func fib(n uint64) uint64 { if n < 2 { return n }; return fib(n-1) + fib(n-2) }
 func main() { fmt.Println(fib(38 + (uint64(len(os.Args)) >> 20))) }
 """,
     },
     "sieve": {
         "desc": "Count primes through ten million with a byte sieve",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": COUNTING + """\
 func main() {
     n := 10_000_000 + (len(os.Args) >> 20)
     comp := make([]byte, n+1)
@@ -45,7 +52,7 @@ func main() {
     for start := 2; start <= n; start += 128 {
         var total byte
         for _, c := range comp[start:min(start+128, len(comp))] {
-            if c == 0 { total++ }
+            total += bit(c == 0)
         }
         count += uint64(total)
     }
@@ -75,9 +82,7 @@ func main() {
     },
     "matmul": {
         "desc": "256 by 256 matrices of double-precision numbers",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": PROGRAM + """\
 func main() {
     n := 256 + (len(os.Args) >> 20)
     nn := n * n
@@ -106,9 +111,7 @@ func main() {
     },
     "hashmap": {
         "desc": "500,000 inserts and 500,000 lookups, qq map.u64_new, linear probing in C, Rust HashMap and Go map",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": PROGRAM + """\
 func main() {
     n := uint64(500_000 + (len(os.Args) >> 20))
     m := make(map[uint64]uint64)
@@ -125,9 +128,7 @@ func main() {
     },
     "byte_scan": {
         "desc": "Generate 16 MiB of ASCII and count digits, spaces and lowercase letters",
-        "go": """\
-package main
-import ("fmt"; "os")
+        "go": COUNTING + """\
 func main() {
     n := 16_777_216 + (len(os.Args) >> 20)
     buf := make([]byte, n)
@@ -140,9 +141,9 @@ func main() {
     for start := 0; start < n; start += 128 {
         var digits, spaces, lower byte
         for _, c := range buf[start:min(start+128, n)] {
-            if c-'0' < 10 { digits++ }
-            if c == ' ' { spaces++ }
-            if c-'a' < 26 { lower++ }
+            digits += bit(c-'0' < 10)
+            spaces += bit(c == ' ')
+            lower += bit(c-'a' < 26)
         }
         d += uint64(digits)
         sp += uint64(spaces)
