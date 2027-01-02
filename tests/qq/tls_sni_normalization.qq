@@ -39,3 +39,28 @@ test "a root dot stays out of the longest DNS name in SNI":
  name=buf.as_str()
  _check_sni(name[..253],name[..253])?
  _check_sni(name,name[..253])?
+
+test "native TLS omits bracketed and scoped IPv6 literals from SNI":
+ for host in ["[::1]","fe80::1%eth0","[fe80::1%25lo]"]: _check_sni(host,"")?
+
+_rejected(host str) bool uses alloc:
+ use cfg=_tls_client.client_hello_config(host,tls13.GROUP_X25519,true)
+ random byte[32];sid byte[32];share byte[32]
+ use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..]) !badtls {return true}
+ false
+
+test "ClientHello rejects invalid DNS labels and literal address syntax in SNI":
+ for host in [".","a..","-a.b","a-.b","a..b","*.test","[::1","fe80::1%","[x]","a_b","127.0.0.1.."]: assert(_rejected(host))
+ use buf=str.repeat("a",254)
+ assert(_rejected(buf.as_str()[..64]))
+ for i..3: buf[63+i*64]='.'
+ assert(_rejected(buf.as_str()))
+
+test "ClientHello parsing checks SNI independently of the encoder":
+ use cfg=tls.default_config("a.example")
+ random byte[32];sid byte[32];share byte[32]
+ use wire=tls.encode_client_hello(&cfg,random[..],sid[..],share[..])?
+ i=str.find(wire.as_str(),"a.example")?
+ wire[i+8]='.'
+ use parsed=tls.parse_client_hello(wire.as_str()) !badtls {return}
+ assert(false)

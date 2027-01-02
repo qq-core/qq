@@ -233,6 +233,26 @@ _app_alert_err(lvl, desc byte) uint!net|eof|badtls|badrec|badtag|badcert|badfin|
  ln.close()
  code
 
+test "split ClientHello names never borrow an identical value from another extension":
+ host="h2.example"
+ use cfg=tls.default_config(host)
+ cfg.clear_alpn()
+ cfg.add_alpn(host)
+ rnd byte[32];sid byte[32];share byte[32]
+ use wire=tls.encode_client_hello(&cfg,rnd[..],sid[..],share[..])?
+ body=wire.as_str()[5..]
+ sni=str.find(body,host) else trap()
+ start=sni+host.len
+ proto=str.find(body[start..],host) else trap()
+ for pos in [sni,start+proto]:
+  use parts=_split_two(body,pos+1)
+  use parsed=tls.parse_client_hello(parts.as_str())?
+  assert((parsed.sni.len==0)==(pos==sni))
+  assert((parsed.alpn.len==0)==(pos!=sni))
+  assert(parsed.sni_name()==host&&parsed.first_alpn()==host)
+  use rebuilt=tls.encode_client_hello(&parsed,rnd[..],sid[..],share[..])?
+  assert(rebuilt.as_str()[5..]==body)
+
 test "tls multi-record ClientHello preserves first_alpn, sni_name, and JA4 across every split offset":
  cfg = tls.default_config("example.com")
  rnd byte[32]

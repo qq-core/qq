@@ -1,11 +1,33 @@
-/// ClientHello server names and application protocols (RFC 6066 §3 and RFC 7301 §3).
-import std/bytes: push_u16_be,read_u16_be
+/// ClientHello extension order, server names and application protocols (RFC 6066 §3 and RFC 7301 §3).
+import std/bytes: push_u16_be,push_u32_be,push_u64_be,read_u16_be,read_u32_be
 import std/str
+import std/vec
+import std/_ip
+import std/_tls_name
 
-/// Returned names must borrow the input, even when parsing a temporary reassembly.
-pkg hello_name(source,part str,offset uint,fragmented bool) ?str:
- pos=if fragmented: str.find(source,part)? else: offset
- source[pos..pos+part.len]
+// Keep the IDs so the caller can reject duplicates before decoding any extension.
+pkg extension_order(b str,pos uint,order *vec.Vec<half>) bool uses alloc:
+ while pos<b.len:
+  if b.len-pos<4: return false
+  header=read_u32_be(b,pos)
+  pos+=4+(header&0xffff)
+  if pos>b.len: return false
+  order.push((header>>16) as half)
+ true
+
+// Names arrive in body order. Each validated record adds five bytes to the wire offset.
+pkg struct NameCursor: _headers,_end uint
+
+pkg NameCursor.offset(source str,pos,n uint,fragmented bool) ?uint:
+ if !fragmented: return pos
+ pos+=4+_headers
+ while pos>=_end:
+  if _end>source.len||source.len-_end<5: return none
+  _end+=5+read_u16_be(source,_end+3)
+  _headers+=5
+  pos+=5
+ if n>_end-pos: return none
+ pos
 
 // A zero offset means a borrowed or absent name. Only the parser records
 // an offset, after validating the complete hostname or protocol list.
@@ -23,19 +45,39 @@ pkg first_alpn(buf str,off uint) str:
  protocols=list[1..]
  if n<=protocols.len: protocols[..n] else: ""
 
-pkg sni_ok(s str) bool:
- if s.len==0||s.len>255: return false
- for c in s {if c<=0x20||c>=0x7f: return false}
- true
+// Only the native client takes host syntax. Leave the verification identity untouched.
+pkg client_name(host str) str:
+ if host.len==0: return ""
+ name=if host.len>1: str.strip_suffix(host,".") else: host
+ // IPv4 starts with a digit. IPv6 starts with a hex digit, colon or bracket.
+ c=name[0]
+ if !str.is_hex(c)&&c!=':'&&c!='[': return name
+ ip byte[16]
+ addr=name
+ if name[0]=='['&&name[name.len-1]==']': addr=name[1..name.len-1]
+ if i=str.index_of_byte(addr,'%'):
+  if i+1==addr.len: return name
+  for z in addr[i+1..]:
+   if !_tls_name.ldh(z)&&!(z in '_','.','~'): return name
+  addr=addr[..i]
+ n=_ip.parse(addr,&ip)
+ if n==16||n==4&&addr.len==name.len: "" else: name
+
+// RFC 6066 §3 excludes IP literals and the final root dot from the wire name.
+sni_ok(s str) bool:
+ if s.len==0||s[s.len-1]=='.'||!_tls_name.valid_dns(s,false): return false
+ ip byte[16]
+ !str.is_digit(s[0])||_ip.parse(s,&ip)==0
+
+pkg valid_sni_ext(ed str) bool:
+ ed.len>=5&&read_u16_be(ed,0)==ed.len-2&&ed[2]==0&&read_u16_be(ed,3)==ed.len-5&&sni_ok(ed[5..])
 
 pkg emit_sni(out *str.Buf,name str) bool uses alloc:
  if name.len==0: return true
  if !sni_ok(name): return false
- push_u16_be(out,0)
- push_u16_be(out,name.len+5)
- push_u16_be(out,name.len+3)
- out.push_byte(0)
- push_u16_be(out,name.len)
+ // Both type fields and the high byte of the DNS length are zero.
+ push_u64_be(out,((name.len+5)<<32)|((name.len+3)<<16))
+ out.push_byte(name.len as byte)
  out.push(name)
  true
 
@@ -57,9 +99,8 @@ pkg emit_alpn(out *str.Buf,prefix str,added const []str) bool uses alloc:
  if total==0: return true
  if total>65533: return false
  push_u16_be(out,16)
- push_u16_be(out,total+2)
- push_u16_be(out,total)
- out.push(prefix)
+ push_u32_be(out,((total+2)<<16)|total)
+ if prefix.len!=0: out.push(prefix)
  for name in added:
   out.push_byte(name.len as byte)
   out.push(name)

@@ -2,7 +2,6 @@
 /// Use `TlsConfig` to choose the fields. The module also computes JA3 and JA4 fingerprints.
 /// See `std/tls13` for the TLS 1.3 handshake and record layer.
 import std/bytes: push_u16_be,push_u32_be,read_u16_be
-import std/_ip
 import std/_tls_hello_names as names
 import std/_tls_handshake_records as records
 import std/crypto; import std/sort; import std/str; import std/tls_hs; import std/vec
@@ -46,9 +45,7 @@ default_config(sni str) TlsConfig uses alloc:
 
 // RFC 6066 §3 excludes IP literals and the final root dot from HostName.
 pkg client_config(host str,group half,webpki bool=false) TlsConfig uses alloc:
- name=str.strip_suffix(host,".")
- ip byte[16]
- cfg=_empty_cfg(if _ip.parse(name,&ip)!=0: "" else: name)
+ cfg=_empty_cfg(names.client_name(host))
  gs half[3]=[group,GRP_P256,GROUP_X25519_MLKEM768]
  n=if webpki&&group==GROUP_X25519: gs.len else: 1
  cfg.versions.push(VER_13);cfg.set_groups(gs[..n]);cfg.key_share_groups.push(group)
@@ -274,7 +271,8 @@ _parse_ch_head(b str,cfg *TlsConfig) ?uint uses alloc:
  o+=cml
  if o==b.len: return o
  if b.len-o<2||read_u16_be(b,o)!=b.len-o-2: return none
- cfg.ext_order.reserve(16); o+2
+ cfg.ext_order.reserve(16)
+ if names.extension_order(b,o+2,&cfg.ext_order): o+2 else: none
 
 _parse_ch_ext_common(eid half,ed str,cfg *TlsConfig) bool uses alloc:
  if is_grease(eid): cfg.grease=true
@@ -297,16 +295,17 @@ _parse_ch_ext_common(eid half,ed str,cfg *TlsConfig) bool uses alloc:
 
 _parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
  o=_parse_ch_head(b,cfg) else return false
- if !tls_hs.exts_ok(b,o,b.len): return false
- while o<b.len:
-  eid=read_u16_be(b,o) as half;xn=read_u16_be(b,o+2);o+=4
-  ed=if xn==0: "" else: b[o..o+xn];o+=xn;cfg.ext_order.push(eid)
+ if !tls_hs.no_dup_halfs(cfg.ext_order[..]): return false
+ cursor names.NameCursor
+ for i..cfg.ext_order.len:
+  eid=cfg.ext_order[i]
+  xn=read_u16_be(b,o+2)
+  ed=b[o+4..o+4+xn]
+  o+=4+xn
   if eid==EXT_SNI:
-   if ed.len<5||read_u16_be(ed,0)!=ed.len-2||ed[2]!=0: return false
-   if read_u16_be(ed,3)!=ed.len-5||!names.sni_ok(ed[5..]): return false
-   if name=names.hello_name(source,ed[5..],o-xn+5,fragmented): cfg.sni=name
+   if !names.valid_sni_ext(ed): return false
+   if p=cursor.offset(source,o-xn+5,xn-5,fragmented): cfg.sni=source[p..p+xn-5]
    else: cfg._split_sni=(cfg.raw_buf.len+5) as half
-   if fragmented: cfg._save_raw(eid,ed)
   elif eid==EXT_ALPN:
    if ed.len<3||read_u16_be(ed,0)!=ed.len-2: return false
    off=2;borrowing=true
@@ -314,12 +313,14 @@ _parse_ch_body(b str,cfg *TlsConfig,source str,fragmented bool) bool uses alloc:
     n=ed[off] as uint;off++
     if n==0||n>ed.len-off: return false
     if borrowing:
-     if name=names.hello_name(source,ed[off..off+n],o-xn+off,fragmented): cfg.alpn.push(name)
+     if p=cursor.offset(source,o-xn+off,n,fragmented): cfg.alpn.push(source[p..p+n])
      else {cfg.alpn.clear();borrowing=false}
     off+=n
    if !borrowing: cfg._split_alpn=(cfg.raw_buf.len+2) as half
-   if fragmented: cfg._save_raw(eid,ed)
-  elif !_parse_ch_ext_common(eid,ed,cfg): return false
+  else:
+   if !_parse_ch_ext_common(eid,ed,cfg): return false
+   continue
+  if fragmented: cfg._save_raw(eid,ed)
  true
 /// Parses a raw TLS record (single or multi-record, or bare `0x01` Handshake message) into `TlsConfig` (borrows `rec`).
 /// For multi-record input, reassembles the handshake stream and populates all parsed fields (`sni`/`alpn` are validated and stored in `raw_exts`).
