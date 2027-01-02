@@ -27,6 +27,9 @@ _call_io(b *Buf,g *WGen,imp,errno uint):
  lget(b,0);i32c(b,0);i32c(b,1)
  if imp==wasm_wasi.W_PREAD||imp==wasm_wasi.W_PWRITE: lget(b,3)
  i32c(b,8);call(b,g.wasi.ids[imp])
+ _retry_end(b,errno)
+
+_retry_end(b *Buf,errno uint):
  ltee(b,errno);i32c(b,_ERRNO_INTR);op(b,I32_EQ);br_if(b,0)
  op(b,END);lget(b,errno)
 
@@ -93,9 +96,30 @@ _io(g *WGen,b *Buf,rt uint):
  if positional:
   lget(b,3);i64c(b,0);op(b,I64_LT_S)
   op(b,IF);op(b,VOID);i32c(b,-1);op(b,RET);op(b,END)
- // Match the Node runner. A zero-byte read must not wait on a Preview1 stream.
- if rt==RT_READ_FD:
-  lget(b,2);op(b,I32_EQZ);op(b,IF);op(b,VOID);i32c(b,0);op(b,RET);op(b,END)
+ // A zero-byte read can wait on a stream and an append can move the cursor.
+ // Check fs_rights_base at byte 8 of fdstat without submitting an I/O request.
+ lget(b,2)
+ op(b,I32_EQZ)
+ op(b,IF)
+ op(b,VOID)
+ op(b,LOOP)
+ op(b,VOID)
+ lget(b,0)
+ i32c(b,16)
+ call(b,g.wasi.ids[wasm_wasi.W_FDSTAT])
+ _retry_end(b,n)
+ _stat_check(b)
+ rights=if rt in RT_READ_FD,RT_PREAD_FD: 2 else: 64
+ if positional: rights|=4
+ _load(b,24)
+ i32c_u(b,rights)
+ op(b,I32_AND)
+ i32c_u(b,rights)
+ op(b,I32_NE)
+ _stat_check(b)
+ i32c(b,0)
+ op(b,RET)
+ op(b,END)
  // Results are sign-extended by the qq ABI, so expose at most INT32_MAX.
  lget(b,2);i32c(b,0x7fff_ffff);lget(b,2);i32c(b,0x7fff_ffff)
  op(b,I32_LT_U);op(b,SELECT);lset(b,2)

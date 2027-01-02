@@ -1,0 +1,36 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ _emit_copy(g)
+ w(g,"static inline char *qq_cstr(qqt_str s){return qq_copy_str(s.ptr,s.len);}\n")
+ w(g,"static inline char *qq_path_cstr(qqt_str s){return qq_copy_path(s.ptr,s.len);}\n")
+
+_emit_copy(g *CGen) uses alloc mem:
+ w(g,r"static inline char *qq_cstr_alloc(uint64_t n) {
+ if (QQ_UNLIKELY(n >= (uint64_t)((size_t)-1))) qq_trap(0x12);
+ char *r = (char*)malloc((size_t)n + 1);
+ if (QQ_UNLIKELY(!r)) qq_trap(0x12);
+ r[n] = 0;
+ return r;
+}
+
+static inline char *qq_copy_str(const uint8_t *p, uint64_t n) {
+ char *r = qq_cstr_alloc(n);
+ if (n) memcpy(r, p, (size_t)n);
+ return r;
+}
+
+// An empty path fails lookup and keeps the same ownership as a valid copy.
+static inline char *qq_copy_path(const uint8_t *p, uint64_t n) {
+ char *r = qq_cstr_alloc(n);
+ for (uint64_t i = 0; i < n; ++i) {
+  uint8_t b = p[i];
+  if (QQ_UNLIKELY(!b)) {
+   r[0] = 0;
+   break;
+  }
+  r[i] = (char)b;
+ }
+ return r;
+}
+")

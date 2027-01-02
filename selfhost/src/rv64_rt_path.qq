@@ -1,0 +1,45 @@
+/// Heap and stack path copies for the Linux RV64 runtime.
+import rv_common.*
+import linux_abi: O_CLOEXEC,SYS_OPENAT
+import rv64_rt: syscall
+
+// Validate the owned copy, including stack paths. Keep the aligned bulk move.
+pkg end_path(a *Asm,start,end uint):
+ a.sb(ZERO,end,0)
+ a.mv(T1,start)
+ scan=a.pos()
+ a.lbu(T2,T1,0)
+ a.addi(T1,T1,1)
+ a.b_pos(BR_NE,T2,ZERO,scan)
+ a.addi(T1,T1,-1)
+ a.bcc(BR_EQ,T1,end,2)
+ a.sb(ZERO,start,0)
+
+// Shared prologue. S1 points at the path in the first stack page, S3 holds the fd.
+pkg open_path(a *Asm,flags,mm_pos uint) uint uses alloc:
+ p=a.pos()
+ rv64_rt_frame.save_s(a,64,3)
+ rv64_gen.reserve_stack(a,4096)
+ a.li(T0,4096)
+ too_big=a.b_fwd(BR_GEU,A1,T0)
+ a.add_imm(S1,SP,4095)
+ a.sub(S1,S1,A1)
+ a.mv(A2,A1)
+ a.mv(A1,A0)
+ a.mv(A0,S1)
+ a.call_pos(mm_pos)
+ a.add_imm(T0,SP,4095)
+ end_path(a,S1,T0)
+ a.li(A0,-100 as uint) // AT_FDCWD
+ a.mv(A1,S1)
+ a.li(A2,flags|O_CLOEXEC)
+ syscall(a,SYS_OPENAT)
+ opened=a.b_fwd(BR_GE,A0,ZERO)
+ a.patch_j_here(too_big)
+ a.li(A0,0)
+ a.li(A1,0)
+ a.add_imm(SP,SP,4096)
+ rv64_rt_frame.rest_s(a,64,3)
+ a.patch_j_here(opened)
+ a.mv(S3,A0)
+ p

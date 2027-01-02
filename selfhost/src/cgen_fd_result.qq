@@ -2,7 +2,28 @@ import cgen.*
 
 /// Keep the guest would-block status independent of host errno values.
 pkg emit(g *CGen) uses alloc mem:
- w(g, r"static inline int64_t qq_fd_result(ssize_t r) {
+ w(g,r"#ifdef _WIN32
+static inline int64_t qq_empty_fd(int fd, int writing);
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+// A zero-length transfer must not wait on a stream or send an empty datagram.
+static inline int64_t qq_empty_fd(int fd, int writing) {
+ int flags;
+ do { flags = fcntl(fd, F_GETFL); } while (flags < 0 && errno == EINTR);
+ if (flags < 0) return -1;
+#ifdef O_PATH
+ if (flags & O_PATH) return -1;
+#endif
+ int mode = flags & O_ACCMODE;
+ if (mode != O_RDWR && mode != (writing ? O_WRONLY : O_RDONLY)) return -1;
+ struct stat st;
+ int rc;
+ do { rc = fstat(fd, &st); } while (rc < 0 && errno == EINTR);
+ return rc == 0 && !S_ISDIR(st.st_mode) ? 0 : -1;
+}
+#endif
+static inline int64_t qq_fd_result(ssize_t r) {
 #ifndef _WIN32
  if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -11;
 #endif

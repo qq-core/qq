@@ -5,7 +5,7 @@ import tys.*
 pkg emit(g *CGen) uses alloc mem:
  read=has(g,BI_PREAD_FD)
  write=has(g,BI_PWRITE_FD)
- if read||write||has(g,BI_FS_LOCK_RANGE): cgen_win_reopen.emit(g)
+ if read||write||has(g,BI_FS_LOCK_RANGE)||has(g,BI_READ_FD)||has(g,BI_WRITE_FD): cgen_win_reopen.emit(g)
  if !read&&!write: return
  _emit_transfer(g)
  if read:
@@ -19,12 +19,16 @@ _emit_transfer(g *CGen) uses alloc mem:
  w(g,r"#include <limits.h>
 static inline int64_t qq_positioned_fd(uint64_t fd,void *dst,const void *src,uint64_t n,uint64_t off,int writing) {
  if(fd>INT32_MAX||off>INT64_MAX) return -1;
- if(!n) return 0;
 #ifdef _WIN32
  HANDLE original=qq_win_fd_handle((int)fd);
- if(original==INVALID_HANDLE_VALUE||!original) return -1;
+ if(original==INVALID_HANDLE_VALUE||!original||GetFileType(original)!=FILE_TYPE_DISK) return -1;
+ /* ReOpenFile requests fresh access. Check the original direction first. */
+ DWORD need=writing?FILE_WRITE_DATA:FILE_READ_DATA;
+ if(writing&&!n) need|=FILE_APPEND_DATA;
+ if(!(qq_win_access(original)&need)) return -1;
+ if(!n) return 0;
  /* Synchronous Windows transfers change the handle cursor even with an explicit offset. */
- DWORD access=SYNCHRONIZE|FILE_READ_ATTRIBUTES|(writing?FILE_WRITE_DATA:FILE_READ_DATA);
+ DWORD access=SYNCHRONIZE|FILE_READ_ATTRIBUTES|need;
  HANDLE file=qq_win_reopen(original,access);
  if(file==INVALID_HANDLE_VALUE) return -1;
  int64_t result=-1;
@@ -39,6 +43,8 @@ static inline int64_t qq_positioned_fd(uint64_t fd,void *dst,const void *src,uin
  return result;
 #else
  if(n>(uint64_t)SSIZE_MAX||(uint64_t)(off_t)off!=off) return -1;
+ uint8_t empty=0;
+ if(!n) { dst=&empty;src=&empty; }
  ssize_t r;
  do {
   r=writing?pwrite((int)fd,src,(size_t)n,(off_t)off):pread((int)fd,dst,(size_t)n,(off_t)off);

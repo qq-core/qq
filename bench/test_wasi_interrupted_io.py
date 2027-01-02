@@ -13,6 +13,9 @@ def check_interrupted_io(qq, node, root, release):
     wasm, _ = build(qq, root, "interrupted_io", '''
 main() int uses io mem:
  data byte[4]
+ if read_fd(0,data.ptr,0)!=0||pread_fd(0,data.ptr,0,0)!=-1: return 11
+ if write_fd(4,data.ptr,0)!=0||pwrite_fd(4,data.ptr,0,0)!=0: return 12
+ if read_fd(4,data.ptr,0)!=-1||write_fd(5,data.ptr,0)!=-1: return 13
  if read_fd(0,data.ptr,data.len)!=2: return 21
  if pread_fd(4,&data[2],2,7)!=1: return 22
  if (data[..3] as str)!="abc": return 23
@@ -33,7 +36,7 @@ const steps = [
   ['write', 1, 5, null, 'line\n', 2, 0],
   ['write', 1, 3, null, 'ne\n', 3, 2],
 ]
-let inst, firstPtr, step = 0, attempt = 0
+let inst, firstPtr, step = 0, attempt = 0, queries = 0
 function transfer(kind, fd, iov, count, out, offset = null) {
   const [expectedKind, expectedFd, size, expectedOffset, data, done, interrupts] = steps[step]
   const view = new DataView(inst.exports.memory.buffer)
@@ -56,6 +59,14 @@ function transfer(kind, fd, iov, count, out, offset = null) {
   return 0
 }
 const wasi_snapshot_preview1 = {
+  fd_fdstat_get(fd, out) {
+    if (queries++ % 3 !== 2) return 27
+    if (fd !== 0 && fd !== 4) return 8
+    // stdin is a stream. The append handle allows writes and seeks.
+    const view = new DataView(inst.exports.memory.buffer)
+    view.setBigUint64(out + 8, fd === 0 ? 2n : 68n, true)
+    return 0
+  },
   fd_read: (fd, iov, count, out) => transfer('read', fd, iov, count, out),
   fd_write: (fd, iov, count, out) => transfer('write', fd, iov, count, out),
   fd_pread: (fd, iov, count, off, out) => transfer('pread', fd, iov, count, out, off),
@@ -64,6 +75,7 @@ const wasi_snapshot_preview1 = {
 }
 inst = new WebAssembly.Instance(mod, {wasi_snapshot_preview1})
 assert.equal(inst.exports.main(), 0n)
+assert.equal(queries, 18)
 assert.equal(step, steps.length)
 '''
     result = run([node, "-e", source, str(wasm)])

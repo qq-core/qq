@@ -4,13 +4,13 @@ pub(super) const STAT: &str = r#"static uint64_t qq_stat(uint64_t kind, uint64_t
  if (!out) return UINT64_MAX;
  void *dst = (void*)(uintptr_t)out;
  if (!kind) return (uint64_t)qq_file_stat(a0, dst);
- return (uint64_t)QQ_PATH_STAT((const uint8_t*)(uintptr_t)a0, a1, qq_cstr(a0, a1), dst);
+ return (uint64_t)QQ_PATH_STAT((const uint8_t*)(uintptr_t)a0, a1, qq_path_cstr(a0, a1), dst);
 }
 "#;
 
 pub(super) fn emit_reopen(s: &mut String, u: &super::Used) {
-    use super::RuntimeFn::{FsLockRange, PreadFd, PwriteFd};
-    if u.any(&[FsLockRange, PreadFd, PwriteFd]) {
+    use super::RuntimeFn::{FsLockRange, PreadFd, PwriteFd, ReadFd, WriteFd};
+    if u.any(&[FsLockRange, PreadFd, PwriteFd, ReadFd, WriteFd]) {
         s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_win_reopen.qq")));
     }
     if u.has(FsLockRange) {

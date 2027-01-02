@@ -2,7 +2,7 @@ import cgen.*
 
 pkg emit_path(g *CGen) uses alloc mem:
  w(g,"static int64_t qq_path_stat(qqt_str s,void *out){\n")
- w(g," return QQ_PATH_STAT(s.ptr,s.len,qq_cstr(s),out);\n}\n")
+ w(g," return QQ_PATH_STAT(s.ptr,s.len,qq_path_cstr(s),out);\n}\n")
 
 pkg emit(g *CGen) uses alloc mem:
  w(g,r"#ifdef _WIN32

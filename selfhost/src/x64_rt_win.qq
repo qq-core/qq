@@ -2,6 +2,7 @@
 /// Every `call [rip + iat]` keeps `RSP` 16-byte aligned with 32 bytes of shadow space.
 /// Runtime thunks are emitted only when their builtin is reachable.
 import x64_asm.*; import x64_rt_linux.*
+import x64_rt_path: emit_cstr
 
 intern_imp(imps *Vec<str>, nm str) uint uses alloc:
  for i..imps.len:
@@ -93,8 +94,10 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  if rt_bit(used, RT_TCP_TIMED): rpos[RT_CLOCK_NS] = _emit_clock_ns(a, imps)
  x64_win_net.emit(a, imps, ws, used, path_pos, free_pos, &rpos)
  if rt_bit(used, RT_EXIT): rpos[RT_EXIT] = _emit_exit(a, imps, ws)
- if rt_bit(used, RT_WRITE_FD): rpos[RT_WRITE_FD] = _emit_rw_fd(a, imps, ws, true)
- if rt_bit(used, RT_READ_FD): rpos[RT_READ_FD] = _emit_rw_fd(a, imps, ws, false)
+ io=rt_bit(used,RT_READ_FD)||rt_bit(used,RT_WRITE_FD)||rt_bit(used,RT_PREAD)||rt_bit(used,RT_PWRITE)
+ access=if io: x64_win_fd.emit_access(a,imps,ro) else: ast.NO
+ if rt_bit(used,RT_WRITE_FD): rpos[RT_WRITE_FD]=_emit_rw_fd(a,imps,ws,access,true)
+ if rt_bit(used,RT_READ_FD): rpos[RT_READ_FD]=_emit_rw_fd(a,imps,ws,access,false)
  if rt_bit(used, RT_CLOSE_FD): rpos[RT_CLOSE_FD] = _emit_close_fd(a, imps, ws)
  if rt_bit(used,RT_OPEN_FD):
   rpos[RT_OPEN_FD]=x64_win_path.emit_open_fd(a,imps,cstr_pos,wide_pos,free_pos)
@@ -102,8 +105,8 @@ emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_chkstk, need_hs, need_ca
  if rt_bit(used, RT_TRUNCATE): rpos[RT_TRUNCATE] = _emit_truncate(a, imps)
  if rt_bit(used, RT_FILE_SYNC): rpos[RT_FILE_SYNC] = _emit_file_sync(a, imps)
  if rt_bit(used, RT_SEEK): rpos[RT_SEEK] = x64_win_fs.emit_seek(a, imps)
- if rt_bit(used, RT_PREAD): rpos[RT_PREAD] = x64_win_fs.emit_positional(a, imps, false)
- if rt_bit(used, RT_PWRITE): rpos[RT_PWRITE] = x64_win_fs.emit_positional(a, imps, true)
+ if rt_bit(used,RT_PREAD): rpos[RT_PREAD]=x64_win_fs.emit_positional(a,imps,access,false)
+ if rt_bit(used,RT_PWRITE): rpos[RT_PWRITE]=x64_win_fs.emit_positional(a,imps,access,true)
  if rt_bit(used,RT_FILE_EXISTS):
   rpos[RT_FILE_EXISTS]=x64_win_path.emit_path_op(a,imps,cstr_pos,wide_pos,free_pos,0)
  if rt_bit(used,RT_REMOVE_FILE):
@@ -236,7 +239,7 @@ _emit_writer(a *Asm,imps *Vec<str>) uint:
  epilog(a,3,RBX,RSI,RDI)
  p
 
-_emit_rw_fd(a *Asm, imps, ws *Vec<str>, write bool) uint:
+_emit_rw_fd(a *Asm,imps,ws *Vec<str>,access uint,write bool) uint:
  p = prolog(a, 3, RBX, RSI, RDI, 48)
  _clamp(a, R8, RAX, 0x7fffffff)
  socket_done = x64_win_net.io(a, ws, if write: "send" else: "recv")
@@ -251,6 +254,7 @@ _emit_rw_fd(a *Asm, imps, ws *Vec<str>, write bool) uint:
   a.test_(RBX, RBX); j0 = a.jcc_rel32(CC_NE)
   a.mov_ri64(RCX, 0xfffffffffffffff6); k32(a, imps, "GetStdHandle"); a.mov_rr(RBX, RAX)
   a.patch_here(j0)
+ empty=x64_win_fd.empty(a,access,write)
  a.mov_ri64(RAX, 0); a.store(RSP, 32, RAX, 8); a.store(RSP, 40, RAX, 8)
  a.mov_rr(RCX, RBX); a.mov_rr(RDX, RSI); a.mov_rr(R8, RDI)
  a.lea(R9, RSP, 40)
@@ -262,6 +266,7 @@ _emit_rw_fd(a *Asm, imps, ws *Vec<str>, write bool) uint:
  else { k32(a, imps, "GetLastError"); a.mov_rr32(RDX, RAX); a.xor32(RAX, RAX); a.mov_ri64(RCX, U64_MAX)
   a.cmp_i(RDX, 109); a.cmovcc(CC_NE, RAX, RCX) } // ERROR_BROKEN_PIPE means normal EOF
  a.patch_here(jo)
+ a.patch_here(empty)
  if socket_done != ast.NO: a.patch_here(socket_done)
  epilog(a, 3, RBX, RSI, RDI)
  p

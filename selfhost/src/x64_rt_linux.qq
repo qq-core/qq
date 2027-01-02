@@ -103,27 +103,6 @@ emit_fmt_u64(a *Asm, val_r, end_r uint) uint uses alloc:
  a.mov_rr(RAX, R9); a.ret_()
  p
 
-/// Allocate NUL-terminated copy of `(ptr, len)` in `(a0, a1)`; traps `TRAP_OOM` on `len == u64::MAX`/OOM.
-emit_cstr(a *Asm, a0, a1, alloc_pos, trap_pos, shadow uint) uint uses alloc:
- p = prolog(a, 2, R12, R13, 0, shadow)
- a.mov_rr(R12, a0); a.mov_rr(R13, a1)
- a.cmp_i(a1, -1); j_ovf = a.jcc_rel32(CC_E)
- a.lea(a0, a1, 1); a.call_pos(alloc_pos)
- a.mov_ri64(RCX, 0)
- lp = a.pos()
- a.cmp(RCX, R13); j_d = a.jcc_rel32(CC_AE)
- a.lea_idx(RDX, R12, RCX, 0, 0)
- a.load(RDX, RDX, 0, 1)
- a.lea_idx(R8, RAX, RCX, 0, 0)
- a.store(R8, 0, RDX, 1)
- a.add_i(RCX, 1); a.jmp_pos(lp)
- a.patch_here(j_d)
- a.mov_ri64(RDX, 0); a.lea_idx(R8, RAX, R13, 0, 0)
- a.store(R8, 0, RDX, 1)
- epilog(a, 2, R12, R13, 0)
- a.patch_here(j_ovf); a.jmp_pos(trap_pos)
- p
-
 // --- Linux x86-64 syscalls ---
 rt_bit(m, id uint) bool: (m & (1 << id)) != 0
 sys(a *Asm, n uint) uses alloc:
@@ -208,7 +187,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  else: 0
  free_pos,drain_pos=if need_free: x64_linux_alloc.emit_free(a,heap_off,lock_slow,threading,main_cache) else: (0,0)
  heap_end=a.pos()
- cstr_pos=if need_cstr: emit_cstr(a,RDI,RSI,alloc_pos,trap_pos,0) else: 0
+ cstr_pos=if need_cstr: x64_rt_path.emit_cstr(a,RDI,RSI,alloc_pos,trap_pos,0) else: 0
  cstr_end=a.pos()
  leaves=elf64.Leaves{}
  fmt_pos=if shared_fmt!=0: shared_fmt elif need_fmt:

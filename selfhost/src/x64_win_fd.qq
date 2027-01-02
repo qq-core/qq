@@ -1,0 +1,63 @@
+/// Inspect the original handle without transferring data. Even an empty
+/// WriteFile can move an append-only handle to the end of the file.
+import x64_asm.*
+import x64_rt_linux: prolog,epilog,ro_add,lea_ro
+import x64_rt_win: k32,bool_status
+
+// RCX holds the handle. Return granted file access in EAX and file type in EDX.
+// Keep the first 40 bytes for outgoing arguments and 56 for PUBLIC_OBJECT_BASIC_INFORMATION.
+pkg emit_access(a *Asm,imps *Vec<str>,ro *Buf) uint uses alloc mem:
+ p=prolog(a,2,RBX,RSI,0,96)
+ a.mov_rr(RBX,RCX)
+ k32(a,imps,"GetFileType")
+ a.mov_rr32(RSI,RAX)
+ a.test_(RSI,RSI)
+ invalid=a.jcc_rel32(CC_E)
+ lea_ro(a,RCX,ro_add(ro,"ntdll.dll\x00"))
+ k32(a,imps,"GetModuleHandleA")
+ a.test_(RAX,RAX)
+ missing=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RAX)
+ lea_ro(a,RDX,ro_add(ro,"NtQueryObject\x00"))
+ k32(a,imps,"GetProcAddress")
+ a.test_(RAX,RAX)
+ absent=a.jcc_rel32(CC_E)
+ a.mov_rr(RCX,RBX)
+ a.xor32(RDX,RDX) // ObjectBasicInformation
+ a.lea(R8,RSP,40)
+ a.mov_ri64(R9,56)
+ a.store(RSP,32,RDX,8)
+ a.call_r(RAX)
+ a.test32_i(RAX,0xffffffff)
+ failed=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,44,4) // GrantedAccess follows Attributes.
+ a.cmp_i(RSI,1)
+ disk=a.jcc_rel32(CC_E)
+ a.and_i(RAX,3) // FILE_APPEND_DATA is a different right on pipes.
+ done=a.jmp_rel32()
+ a.patch_here(invalid)
+ a.patch_here(missing)
+ a.patch_here(absent)
+ a.patch_here(failed)
+ a.xor32(RAX,RAX)
+ a.patch_here(disk)
+ a.patch_here(done)
+ a.mov_rr(RDX,RSI)
+ epilog(a,2,RBX,RSI,0)
+ p
+
+// FILE_APPEND_DATA suffices for empty writes. An actual positional write
+// needs FILE_WRITE_DATA on the original handle.
+pkg empty_result(a *Asm,write bool) uint uses alloc:
+ a.and_i(RAX,if write: 6 else: 1)
+ bool_status(a,RAX)
+ a.jmp_rel32()
+
+pkg empty(a *Asm,access uint,write bool) uint uses alloc:
+ a.test_(RDI,RDI)
+ nonempty=a.jcc_rel32(CC_NE)
+ a.mov_rr(RCX,RBX)
+ a.call_pos(access)
+ done=empty_result(a,write)
+ a.patch_here(nonempty)
+ done

@@ -293,10 +293,21 @@ pkg emit_seek(a *Asm, imps *Vec<str>) uint uses alloc:
  p
 
 /// A synchronous handle advances its cursor even with OVERLAPPED. Reopen for an independent cursor.
-pkg emit_positional(a *Asm, imps *Vec<str>, write bool) uint uses alloc:
+pkg emit_positional(a *Asm,imps *Vec<str>,access uint,write bool) uint uses alloc:
  p=prolog(a,3,RBX,RSI,RDI,96)
  a.test_(R9, R9); j_bad = a.jcc_rel32(CC_S)
  a.mov_rr(RSI,RDX);a.mov_rr(RDI,R8);a.store(RSP,64,R9,8);a.store(RSP,40,RCX,8)
+ // ReOpenFile requests fresh access. Check direction on the original disk handle.
+ a.call_pos(access)
+ a.cmp_i(RDX,1)
+ j_type=a.jcc_rel32(CC_NE)
+ a.test_(RDI,RDI)
+ nonempty=a.jcc_rel32(CC_NE)
+ j_empty=x64_win_fd.empty_result(a,write)
+ a.patch_here(nonempty)
+ a.test32_i(RAX,if write: 2 else: 1)
+ j_access=a.jcc_rel32(CC_E)
+ a.load(RCX,RSP,40,8)
  // FILE_WRITE_DATA or FILE_READ_DATA plus FILE_READ_ATTRIBUTES and SYNCHRONIZE.
  a.mov_ri64(RDX,if write: 0x00100082 else: 0x00100081)
  a.mov_ri64(R8, 7); a.xor32(R9, R9); k32(a, imps, "ReOpenFile")
@@ -324,8 +335,14 @@ pkg emit_positional(a *Asm, imps *Vec<str>, write bool) uint uses alloc:
  if !write: a.patch_here(eof_done)
  a.patch_here(j_close); a.mov_rr(RCX, RBX); k32(a, imps, "CloseHandle")
  a.mov_rr(RAX, RDI); j_ok = a.jmp_rel32()
- a.patch_here(j_bad); a.mov_ri64(RAX, U64_MAX)
- a.patch_here(j_open); a.patch_here(j_ok); epilog(a, 3, RBX, RSI, RDI)
+ a.patch_here(j_type)
+ a.patch_here(j_access)
+ a.patch_here(j_bad)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(j_empty)
+ a.patch_here(j_open)
+ a.patch_here(j_ok)
+ epilog(a,3,RBX,RSI,RDI)
  p
 
 // WIN32_FIND_DATAW follows eight outgoing arguments. Its cFileName starts at byte 44.

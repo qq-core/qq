@@ -209,6 +209,7 @@ def suites(c):
         ("test_wasi_read_dir", c.sh),
         ("test_wasi_remove", c.sh),
         ("test_wasi_rename", c.sh),
+        ("test_wasi_interrupted_io", c.sh),
         ("test_wasm_node_env", c.sh),
         ("test_wasm_node_env_alloc_growth", c.sh),
         ("test_wasm_node_fs_bytes", c.sh),

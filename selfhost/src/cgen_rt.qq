@@ -118,7 +118,9 @@ pkg emit_read_fd(g *CGen) uses alloc mem:
 #ifdef QQ_WINSOCK
  if(qq_is_socket(fd))return qq_ws_io(fd,(uintptr_t)p,n,0);
 #endif
- if(fd>INT32_MAX)return -1;if(!n)return 0;ssize_t r;
+ if(fd>INT32_MAX)return -1;
+ if(!n)return qq_empty_fd((int)fd,0);
+ ssize_t r;
  do{r=read((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return qq_fd_result(r);
 }
 ")
@@ -128,7 +130,9 @@ pkg emit_write_fd(g *CGen, library bool) uses alloc mem:
 #ifdef QQ_WINSOCK
  if(qq_is_socket(fd))return qq_ws_io(fd,(uintptr_t)p,n,1);
 #endif
- if(fd>INT32_MAX)return -1;if(fd==1)fflush(stdout);else if(fd==2)fflush(stderr);if(!n)return 0;ssize_t r;
+ if(fd>INT32_MAX)return -1;if(fd==1)fflush(stdout);else if(fd==2)fflush(stderr);
+ if(!n)return qq_empty_fd((int)fd,1);
+ ssize_t r;
 ")
  // A library cannot rely on its host's SIGPIPE disposition. Linux executables
  // start with write. Keep one cache line of hints for repeated descriptors.

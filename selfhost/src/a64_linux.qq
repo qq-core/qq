@@ -34,7 +34,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  need_cstr = need_cstr || has_rt(used, RT_RENAME) || has_rt(used, RT_RMDIR) || has_rt(used, RT_PATH_KIND)
  path_buf = need_cstr || has_rt(used, RT_REALPATH) || has_rt(used, RT_READ_DIR)
  need_realloc = need_cap || has_rt(used, RT_REALLOC) || has_rt(used, RT_READ_DIR)
- need_mm = path_buf || need_realloc || need_cap || has_rt(used, RT_MEMMOVE)
+ need_mm=need_realloc||has_rt(used,RT_REALPATH)||has_rt(used,RT_CHMOD_EXEC)||has_rt(used,RT_MEMMOVE)
  need_heap_ops = path_buf || need_cap || has_rt(used, RT_POLL) || has_rt(used, RT_RUN_PROC)
  need_alloc = need_heap_ops || has_rt(used, RT_ALLOC) || need_realloc || has_rt(used, RT_MU_NEW) || has_rt(used, RT_CV_NEW)
  need_free = need_heap_ops || has_rt(used, RT_FREE) || need_realloc || has_rt(used, RT_MU_FREE) || has_rt(used, RT_CV_FREE)
@@ -54,7 +54,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading,need_free) else: NO
  free_pos,drain_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: (NO,NO)
  empty_imps = vec.new<str>()
- cstr_pos = if need_cstr: emit_cstr(a, trap_pos, false, &empty_imps, alloc_pos, mm_pos) else: NO
+ cstr_pos=if need_cstr: emit_cstr(a,trap_pos,false,&empty_imps,alloc_pos) else: NO
  empty_imps.close()
  if has_rt(used, RT_ALLOC): rpos[RT_ALLOC] = alloc_pos
  if need_realloc: rpos[RT_REALLOC] = a64_linux_alloc.emit_realloc(a, alloc_pos, free_pos, mm_pos, trap_pos)
@@ -84,7 +84,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_RENAME): rpos[RT_RENAME] = a64_linux_fs.emit_rename(a, cstr_pos, free_pos)
  if has_rt(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = a64_linux_fs.emit_path_kind(a, cstr_pos, free_pos)
  if has_rt(used, RT_REALPATH): rpos[RT_REALPATH] = a64_linux_fs.emit_realpath(a, ro, alloc_pos, free_pos, mm_pos, fmt_pos)
- if has_rt(used, RT_READ_DIR): rpos[RT_READ_DIR] = a64_linux_fs.emit_read_dir(a, rpos[RT_REALLOC], free_pos, mm_pos)
+ if has_rt(used,RT_READ_DIR): rpos[RT_READ_DIR]=a64_linux_fs.emit_read_dir(a,rpos[RT_REALLOC],free_pos)
  if has_rt(used, RT_GETPID): rpos[RT_GETPID] = _emit_sys_leaf(a, SYS_GETPID)
  if has_rt(used,RT_ARGS_LEN): rpos[RT_ARGS_LEN]=a64_linux_args.emit_args_len(a,argc_off)
  if has_rt(used, RT_ARG): rpos[RT_ARG] = a64_linux_args.emit_arg(a, argc_off)

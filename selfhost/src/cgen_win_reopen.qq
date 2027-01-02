@@ -6,6 +6,7 @@ pkg emit(g *CGen) uses alloc mem:
 #include <io.h>
 #include <string.h>
 #include <windows.h>
+#include <winternl.h>
 #if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
 #include <stdlib.h>
 #ifdef __MINGW32__
@@ -30,7 +31,32 @@ static HANDLE qq_win_fd_handle(int fd) {
 #endif
     return file;
 }
-static HANDLE qq_win_reopen(HANDLE original,DWORD access) {
+/* An empty WriteFile can move an append-only handle to EOF. Inspect the
+   original handle before reopening it with an independent cursor. */
+#define QQ_WIN_NAME(name) #name
+static inline DWORD qq_win_access(HANDLE file) {
+    HMODULE lib=GetModuleHandleA(QQ_WIN_NAME(ntdll.dll));
+    if(!lib) return 0;
+    typedef LONG (WINAPI *query_fn)(HANDLE,OBJECT_INFORMATION_CLASS,PVOID,ULONG,PULONG);
+    query_fn query=(query_fn)(void*)GetProcAddress(lib,QQ_WIN_NAME(NtQueryObject));
+    PUBLIC_OBJECT_BASIC_INFORMATION info;
+    if(!query||query(file,ObjectBasicInformation,&info,sizeof(info),NULL)!=0) return 0;
+    return info.GrantedAccess;
+}
+#undef QQ_WIN_NAME
+static inline int64_t qq_empty_fd(int fd, int writing) {
+    HANDLE file=qq_win_fd_handle(fd);
+    if(!file||file==INVALID_HANDLE_VALUE) return -1;
+    DWORD type=GetFileType(file);
+    if(type==FILE_TYPE_UNKNOWN) return -1;
+    if(type==FILE_TYPE_PIPE||type==FILE_TYPE_CHAR) {
+        if((fd==0&&writing)||((fd==1||fd==2)&&!writing)) return -1;
+    }
+    DWORD need=writing?FILE_WRITE_DATA:FILE_READ_DATA;
+    if(writing&&type==FILE_TYPE_DISK) need|=FILE_APPEND_DATA;
+    return (qq_win_access(file)&need)?0:-1;
+}
+static inline HANDLE qq_win_reopen(HANDLE original,DWORD access) {
     HANDLE file=ReOpenFile(original,access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0);
     if(file==INVALID_HANDLE_VALUE) return file;
     FILE_ID_INFO a,b;

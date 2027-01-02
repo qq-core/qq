@@ -113,11 +113,11 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
  need_alloc=need_proc||_bit(used,RT_ALLOC)
  need_cstr=_bit(used,RT_STAT)||_bit(used,RT_OPEN_FD)||_bit(used,RT_FILE_EXISTS)
  need_cstr=need_cstr||_bit(used,RT_REMOVE_FILE)||_bit(used,RT_MKDIR)||_bit(used,RT_CHMOD_EXEC)
- need_cstr=need_cstr||_bit(used,RT_GETENV)||_bit(used,RT_PATH_KIND)||_bit(used,RT_READ_DIR)
+ need_cstr=need_cstr||_bit(used,RT_PATH_KIND)||_bit(used,RT_READ_DIR)
  need_cstr=need_cstr||_bit(used,RT_RENAME)||_bit(used,RT_RMDIR)||_bit(used,RT_REALPATH)
- need_cstr=need_cstr||_bit(used,RT_TCP_LISTEN)||_bit(used,RT_TCP_CONN)||_bit(used,RT_TCP_TIMED)
+ need_raw=_bit(used,RT_GETENV)||_bit(used,RT_TCP_LISTEN)||_bit(used,RT_TCP_CONN)||_bit(used,RT_TCP_TIMED)
  need_hs=_bit(used,RT_HASH_SEED);hs_off=if need_hs: align_up(argc_off+16,8) else: 0
- need_trap=has_trap||need_cv_wait_timeout||need_cstr||need_hs||need_alloc||_bit(used,RT_REALLOC)
+ need_trap=has_trap||need_cv_wait_timeout||need_cstr||need_raw||need_hs||need_alloc||_bit(used,RT_REALLOC)
  need_trap=need_trap||_bit(used,RT_TH_SPAWN)||_bit(used,RT_MU_NEW)||_bit(used,RT_CV_NEW)||_bit(used,RT_POLL)
  need_fmt=need_fmt_extra||_bit(used,RT_PRINT_U)||_bit(used,RT_PRINT_I)
  fmt_pos=if need_fmt: emit_fmt_u64(a) else: 0
@@ -125,7 +125,8 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
  number_out=_bit(used,RT_PRINT_U)||_bit(used,RT_PRINT_I)||_bit(used,RT_PRINT_F)
  writer=if need_trap||text_out||number_out: a64_macos_print.emit_writer(a,imps) else: 0
  trap_pos=if need_trap: _emit_trap(a,imps,writer) else: 0
- cstr_pos=if need_cstr: emit_cstr(a,trap_pos,true,imps,0,0) else: 0
+ cstr_pos=if need_cstr: emit_cstr(a,trap_pos,true,imps,0) else: 0
+ raw_pos=if need_raw: emit_cstr(a,trap_pos,true,imps,0,path=false) else: 0
  if need_alloc: rpos[RT_ALLOC]=_emit_alloc_thunk(a,imps,trap_pos,"_malloc",0)
  if _bit(used,RT_REALLOC): rpos[RT_REALLOC]=_emit_alloc_thunk(a,imps,trap_pos,"_realloc",1)
  if _bit(used,RT_FREE): rimp[RT_FREE]=intern_imp(imps,"_free")
@@ -153,7 +154,7 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
   a.ldr_uoff(X0,X0,8,0);a.ret()
   rpos[RT_ARGS_LEN]=p
  if _bit(used,RT_ARG): rpos[RT_ARG]=_emit_arg(a,imps,argc_off)
- if _bit(used,RT_GETENV): rpos[RT_GETENV]=_emit_getenv(a,imps,cstr_pos)
+ if _bit(used,RT_GETENV): rpos[RT_GETENV]=_emit_getenv(a,imps,raw_pos)
  if _bit(used,RT_CLOCK_NS)||_bit(used,RT_TCP_TIMED)||_bit(used,RT_POLL):
   rpos[RT_CLOCK_NS]=a.pos()
   a.stp_pre(FP,LR,SP,-32)
@@ -201,7 +202,7 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
  data_sz=if need_hs: hs_off+32 else: argc_off+16
  state=if need_signal: data_sz else: ast.NO
  if (used>>RT_TH_SPAWN)!=0||need_fs_at||need_cv_wait_timeout:
-  a64_rt_ext.emit_ext(a,used,need_fs_at,need_cv_wait_timeout,cstr_pos,trap_pos,imps,&rpos,&rimp,state)
+  a64_rt_ext.emit_ext(a,used,need_fs_at,need_cv_wait_timeout,cstr_pos,raw_pos,trap_pos,imps,&rpos,&rimp,state)
  if need_hs: rpos[RT_HASH_SEED]=a64_linux_sync.emit_hash_seed_macos(a,imps,hs_off,trap_pos)
  if need_signal: data_sz=a64_macos_signal.emit(a,imps,state,&rpos)
  if need_reactor: rpos[RT_REACTOR]=a64_macos_reactor.emit(a,imps,state)
@@ -234,7 +235,23 @@ _emit_alloc_thunk(a *Asm,imps *Vec<str>,trap_pos uint,sym str,sz_r uint) uint:
  a.patch_cc_here(j_hi,CC_MI);a.patch_cbz_here(j_oom,0);a.movz(0,0x12,0);a.bl_pos(trap_pos)
  p
 
-emit_cstr(a *Asm,trap_pos uint,use_imp bool,imps *Vec<str>,alloc_pos,mm_pos uint) uint uses alloc:
+// An embedded NUL makes the whole path empty. CBZ preserves the index comparison.
+pkg copy_path(a *Asm,dst,src,n uint) uses alloc:
+ a.movz(9,0,0)
+ check=a.reserve()
+ lp=a.pos()
+ a.ldr_reg(10,src,9,1)
+ nul=a.reserve()
+ a.str_reg(10,dst,9,1)
+ a.add_imm(9,9,1)
+ a.patch_b_here(check)
+ a.cmp(9,n)
+ a.b_cc(CC_LO,(lp as int) - (a.pos() as int))
+ a.patch_cbz_here(nul,10)
+ a.csel(9,9,31,CC_EQ)
+ a.str_reg(31,dst,9,1)
+
+emit_cstr(a *Asm,trap_pos uint,use_imp bool,imps *Vec<str>,alloc_pos uint,path bool=true) uint uses alloc:
  p=a.pos()
  a64_cfi.enter(a,true,track=!use_imp)
  a.mov_reg(19,0);a.mov_reg(20,1)
@@ -242,11 +259,15 @@ emit_cstr(a *Asm,trap_pos uint,use_imp bool,imps *Vec<str>,alloc_pos,mm_pos uint
  if use_imp: call_imp(a,imps,"_malloc") else: a.bl_pos(alloc_pos)
  a.mov_reg(21,0)
  j_oom=if use_imp: a.reserve() else: ast.NO
- j_nul=a.reserve()
- a.mov_reg(0,21);a.mov_reg(1,19);a.mov_reg(2,20)
- if use_imp: call_imp(a,imps,"_memcpy") else: a.bl_pos(mm_pos)
- a.patch_cbz_here(j_nul,20)
- a.add(2,21,20);a.str_uoff(31,2,1,0);a.mov_reg(0,21)
+ if path: copy_path(a,21,19,20)
+ else:
+  empty=a.reserve()
+  a.mov_reg(1,19)
+  a.mov_reg(2,20)
+  call_imp(a,imps,"_memcpy")
+  a.patch_cbz_here(empty,20)
+  a.str_reg(31,21,20,1)
+ a.mov_reg(0,21)
  a64_cfi.leave(a,true,track=!use_imp,early=true)
  a.ret()
  a.patch_cc_here(j_ovf,CC_HS)

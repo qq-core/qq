@@ -379,7 +379,7 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
  if g.need_eq: w(g, "static inline bool qq_str_eq(qqt_str a,qqt_str b){uint64_t n=a.len;if(n!=b.len)return false;if(!n||a.ptr==b.ptr)return true;const uint8_t*x=a.ptr,*y=b.ptr;uint64_t i=0;if(n>=8){uint64_t u,v;memcpy(&u,x,8);memcpy(&v,y,8);if(u!=v)return false;memcpy(&u,x+n-8,8);memcpy(&v,y+n-8,8);if(u!=v)return false;i=8;while(n-i>8){memcpy(&u,x+i,8);memcpy(&v,y+i,8);if(u!=v)return false;i+=8;}return true;}if(n>=4){uint32_t u,v;memcpy(&u,x,4);memcpy(&v,y,4);if(u!=v)return false;memcpy(&u,x+n-4,4);memcpy(&v,y+n-4,4);return u==v;}if(n>=2){uint16_t u,v;memcpy(&u,x,2);memcpy(&v,y,2);if(u!=v)return false;memcpy(&u,x+n-2,2);memcpy(&v,y+n-2,2);return u==v;}return x[0]==y[0];}\n")
  if has(g, BI_ALLOC): w(g, "static inline QQ_MALLOC uint8_t *qq_alloc(uint64_t n){if(QQ_UNLIKELY(n>((uint64_t)((size_t)-1)>>1)))qq_trap(0x12);uint8_t *p=(uint8_t*)malloc((size_t)(n?n:1));if(QQ_UNLIKELY(!p))qq_trap(0x12);return p;}\n")
  if has(g, BI_REALLOC): w(g, "static inline uint8_t *qq_realloc(uint8_t *p,uint64_t n){if(QQ_UNLIKELY(n>((uint64_t)((size_t)-1)>>1)))qq_trap(0x12);uint8_t *q=(uint8_t*)realloc(p,(size_t)(n?n:1));if(QQ_UNLIKELY(!q))qq_trap(0x12);return q;}\n")
- if g.need_cstr: w(g, "static char *qq_cstr(qqt_str s){if(QQ_UNLIKELY(s.len==UINT64_MAX))qq_trap(0x12);char *r=(char*)malloc((size_t)s.len+1);if(QQ_UNLIKELY(!r))qq_trap(0x12);if(s.len)memcpy(r,s.ptr,(size_t)s.len);r[s.len]=0;return r;}\n")
+ if g.need_cstr: cgen_cstr.emit(g)
  cgen_rt.emit_sockets(g)
  if has(g, BI_READ_FD) || has(g, BI_WRITE_FD): cgen_fd_result.emit(g)
  if has(g, BI_WRITE_FD): cgen_rt.emit_write_fd(g, library)
@@ -387,7 +387,8 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
  if has(g,BI_CLOSE_FD): w(g,"#ifndef QQ_WINSOCK\nstatic inline int64_t qq_close_fd(uint64_t fd){return fd>INT32_MAX?-1:(int64_t)close((int)fd);}\n#endif\n")
  if has(g, BI_OPEN_FD):
   cgen_open_fd.emit(g)
-  w(g, "static int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=qq_open_flags(fl);return of<0?-1:qq_open_path(qq_cstr(s),of,m);}\n")
+  w(g,"static int64_t qq_open_fd(qqt_str s,uint64_t fl,uint64_t m){int of=qq_open_flags(fl);")
+  w(g,"return of<0?-1:qq_open_path(qq_path_cstr(s),of,m);}\n")
  stat=has(g,BI_FILE_SIZE)||has(g,BI_FILE_STAT)||has(g,BI_PATH_STAT)
  actions=has(g,BI_FILE_EXISTS)||has(g,BI_REMOVE_FILE)||has(g,BI_REMOVE_DIR)
  if stat||actions||has(g,BI_FS_AT)||has(g,BI_MKDIR)||has(g,BI_REALPATH)||has(g,BI_PATH_KIND)||has(g,BI_READ_DIR):
@@ -401,15 +402,17 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
  if has(g,BI_SEEK_FD): cgen_file_seek.emit(g)
  cgen_positioned_io.emit(g)
  if has(g,BI_PATH_STAT): cgen_file_stat.emit_path(g)
- if has(g,BI_FILE_EXISTS): w(g,"static bool qq_file_exists(qqt_str s){return QQ_EXISTS(s.ptr,s.len,qq_cstr(s));}\n")
- if has(g,BI_REMOVE_FILE): w(g,"static int64_t qq_remove_file(qqt_str s){return QQ_UNLINK(s.ptr,s.len,qq_cstr(s));}\n")
+ if has(g,BI_FILE_EXISTS):
+  w(g,"static bool qq_file_exists(qqt_str s){return QQ_EXISTS(s.ptr,s.len,qq_path_cstr(s));}\n")
+ if has(g,BI_REMOVE_FILE):
+  w(g,"static int64_t qq_remove_file(qqt_str s){return QQ_UNLINK(s.ptr,s.len,qq_path_cstr(s));}\n")
  if has(g,BI_MKDIR):
   cgen_mkdir.emit(g)
-  w(g,"static int64_t qq_mkdir(qqt_str s){return QQ_MKDIR_PATH(s.ptr,s.len,qq_cstr(s));}\n")
+  w(g,"static int64_t qq_mkdir(qqt_str s){return QQ_MKDIR_PATH(s.ptr,s.len,qq_path_cstr(s));}\n")
  if has(g, BI_CHMOD_EXEC): cgen_proc.emit_chmod_exec(g)
  if has(g,BI_PATH_KIND):
   cgen_path_kind.emit(g)
-  w(g,"static int64_t qq_path_kind(qqt_str s){return QQ_PATH_KIND(s.ptr,s.len,qq_cstr(s));}\n")
+  w(g,"static int64_t qq_path_kind(qqt_str s){return QQ_PATH_KIND(s.ptr,s.len,qq_path_cstr(s));}\n")
  if has(g,BI_READ_DIR):
   w(g,"#define QQ_DIR_ENTRIES ");wu(g,dir_limits.ENTRIES)
   w(g,"\n#define QQ_DIR_BYTES ");wu(g,dir_limits.BYTES)
@@ -420,12 +423,12 @@ _emit_runtime(g *CGen,library bool,runtime ?*RuntimeSpan):
  if has(g, BI_FS_AT): cgen_fs_at.emit(g)
  if has(g,BI_RENAME):
   cgen_rename.emit(g)
-  w(g,"static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_cstr(a),*rb=qq_cstr(b);")
+  w(g,"static int64_t qq_rename(qqt_str a,qqt_str b){char *ra=qq_path_cstr(a),*rb=qq_path_cstr(b);")
   w(g,"int rc=QQ_RENAME_PATH(ra,rb);free(ra);free(rb);return(int64_t)rc;}\n")
- if has(g,BI_REMOVE_DIR): w(g,"static int64_t qq_rmdir(qqt_str s){return QQ_RMDIR(s.ptr,s.len,qq_cstr(s));}\n")
+ if has(g,BI_REMOVE_DIR): w(g,"static int64_t qq_rmdir(qqt_str s){return QQ_RMDIR(s.ptr,s.len,qq_path_cstr(s));}\n")
  if has(g,BI_REALPATH):
   cgen_realpath.emit(g)
-  w(g,"static const char *qq_realpath(qqt_str s,uint64_t *ol){return QQ_REALPATH(s.ptr,s.len,qq_cstr(s),ol);}\n")
+  w(g,"static const char *qq_realpath(qqt_str s,uint64_t *ol){return QQ_REALPATH(s.ptr,s.len,qq_path_cstr(s),ol);}\n")
  if has(g, BI_GETPID): w(g, "static uint64_t qq_getpid(void){return(uint64_t)(int64_t)getpid();}\n")
  if !g.bare: cgen_rt.emit_args(g)
  if has(g,BI_RUN_PROC)||g.need_capture||g.need_win_child: cgen_launch.emit(g)

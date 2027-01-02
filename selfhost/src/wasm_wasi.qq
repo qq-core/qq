@@ -12,7 +12,8 @@ W_PATH_UNLINK=21
 W_PATH_RMDIR=22
 W_READDIR=23
 W_PATH_MKDIR=24
-W_COUNT=25
+W_FDSTAT=25
+W_COUNT=26
 ARGS_CACHE=256;ENV_CACHE=288;HS_CACHE=320
 
 pkg struct State:
@@ -57,6 +58,7 @@ pkg prepare(g *WGen):
  if _uses(g,RT_SEEK_FD): _need(g,W_TELL)
  for rt..RT_COUNT:
   if !_uses(g,rt): continue
+  if rt in RT_READ_FD,RT_WRITE_FD,RT_PREAD_FD,RT_PWRITE_FD: _need(g,W_FDSTAT)
   mutation=_path_mutation_import(rt)
   if rt in RT_PUTS,RT_EPUTS,RT_PRINT_U,RT_PRINT_I,RT_WRITE_FD: _need(g,W_WRITE)
   elif rt==RT_READ_FD: _need(g,W_READ)
@@ -115,6 +117,7 @@ pkg imports(g *WGen,st *SigTab,names *Vec<str>,tids *Vec<uint>):
    W_READ: ("fd_read","iiii")
    W_CLOSE: ("fd_close","i")
    W_STAT: ("fd_filestat_get","ii")
+   W_FDSTAT: ("fd_fdstat_get","ii")
    W_EXIT: ("proc_exit","i")
    W_ARGS_SIZE: ("args_sizes_get","ii")
    W_ARGS_GET: ("args_get","ii")

@@ -89,7 +89,7 @@ _emit_stat(a *Asm, imps *Vec<str>, cstr_pos uint) uint:
  p
 
 /// Emits used v0.3 sync/thread/net thunks and direct import forwards into `rpos`/`rimp`.
-emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos uint,imps *Vec<str>,
+emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,raw_pos,trap_pos uint,imps *Vec<str>,
  rpos,rimp *Vec<uint>,state uint) uses alloc mem:
  if _has(used, RT_TRUNCATE): rpos[RT_TRUNCATE] = emit_fd(a, imps, "_ftruncate")
  if need_fs_at: rpos[RT_FS_AT] = a64_fs_at.emit_mac(a, imps)
@@ -130,7 +130,7 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
  if need_cv_wait_timeout: rpos[RT_CV_WAIT_TIMEOUT] = _emit_cv_wait_timeout(a, imps, trap_pos)
  if _has(used, RT_CV_SIG): rpos[RT_CV_SIG] = _emit_sync_op(a, imps, "_pthread_cond_signal", false)
  if _has(used, RT_CV_BCAST): rpos[RT_CV_BCAST] = _emit_sync_op(a, imps, "_pthread_cond_broadcast", false)
- if _has(used, RT_TCP_LISTEN): rpos[RT_TCP_LISTEN] = _emit_tcp_listen(a, imps, cstr_pos)
+ if _has(used,RT_TCP_LISTEN): rpos[RT_TCP_LISTEN]=_emit_tcp_listen(a,imps,raw_pos)
  if _has(used, RT_TCP_PORT): rpos[RT_TCP_PORT] = _emit_tcp_local_port(a, imps)
  if _has(used,RT_TCP_ACCEPT): rpos[RT_TCP_ACCEPT]=_emit_tcp_accept(a,imps,state)
  timed=_has(used,RT_TCP_TIMED)
@@ -139,8 +139,8 @@ emit_ext(a *Asm,used uint,need_fs_at,need_cv_wait_timeout bool,cstr_pos,trap_pos
  wait=if timed||_has(used,RT_POLL): _emit_wait(a,imps,rpos[RT_CLOCK_NS],timed) else: 0
  if timed:
   if _has(used,RT_TCP_CONN) { rpos[RT_TCP_CONN]=a.pos(); a.mov_reg(4,31) }
-  rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,cstr_pos,wait,rpos[RT_FD_NB],rpos[RT_CLOCK_NS])
- elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,cstr_pos,wait,0,0)
+  rpos[RT_TCP_TIMED]=_emit_tcp_connect(a,imps,raw_pos,wait,rpos[RT_FD_NB],rpos[RT_CLOCK_NS])
+ elif _has(used,RT_TCP_CONN): rpos[RT_TCP_CONN]=_emit_tcp_connect(a,imps,raw_pos,wait,0,0)
  if _has(used,RT_POLL): rpos[RT_POLL]=a64_poll.emit(a,imps,trap_pos,wait,state)
  if _has(used, RT_SYS_RANDOM): rpos[RT_SYS_RANDOM] = _emit_sys_random(a, imps)
 

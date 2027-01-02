@@ -129,7 +129,11 @@ pub(super) fn emit_rt_helpers(
     emit_table(s, &[
         (u.has(Alloc), "static inline QQ_MALLOC uint8_t *qq_alloc(uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *p = malloc((size_t)(n ? n : 1)); if (QQ_UNLIKELY(!p)) qq_trap(0x12); return (uint8_t*)p; }\n"),
         (u.has(Realloc), "static inline uint8_t *qq_realloc(uint8_t *p, uint64_t n) { if (QQ_UNLIKELY(n > ((uint64_t)((size_t)-1) >> 1))) qq_trap(0x12); void *q = realloc(p, (size_t)(n ? n : 1)); if (QQ_UNLIKELY(!q)) qq_trap(0x12); return (uint8_t*)q; }\n"),
-        (u.need_cstr(), "static char *qq_cstr(uint64_t p, uint64_t n) { if (QQ_UNLIKELY(n == UINT64_MAX)) qq_trap(0x12); char *r = (char*)malloc((size_t)n + 1); if (QQ_UNLIKELY(!r)) qq_trap(0x12); if (n) memcpy(r, (const void*)(uintptr_t)p, (size_t)n); r[n] = 0; return r; }\n"),
+        (u.need_cstr(), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_cstr.qq"))),
+        (u.need_cstr(), "static inline char *qq_cstr(uint64_t p, uint64_t n) { \
+         return qq_copy_str((const uint8_t*)(uintptr_t)p, n); }\n\
+                         static inline char *qq_path_cstr(uint64_t p, uint64_t n) { \
+         return qq_copy_path((const uint8_t*)(uintptr_t)p, n); }\n"),
         (super::winsock(u), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_winsock.qq"))),
         (u.any(&[ReadFd, WriteFd]), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_fd_result.qq"))),
         (write_fd, "static uint64_t qq_write_fd(uint64_t fd, uint64_t p, uint64_t n) {
@@ -137,7 +141,9 @@ pub(super) fn emit_rt_helpers(
  if (qq_is_socket(fd)) return (uint64_t)qq_ws_io(fd, (uintptr_t)p, n, 1);
 #endif
  if (fd > INT32_MAX) return UINT64_MAX;
- if (fd == 1) fflush(stdout); else if (fd == 2) fflush(stderr); if (!n) return 0; ssize_t r;\n"),
+ if (fd == 1) fflush(stdout); else if (fd == 2) fflush(stderr);
+ if(!n)return qq_empty_fd((int)fd,1);
+ ssize_t r;\n"),
         // Libraries share the host's SIGPIPE disposition. Linux executables start with write.
         // Keep one cache line of hints for repeated descriptors and retry on socket reuse.
         (write_fd && library, "#if !defined(SO_NOSIGPIPE) && defined(MSG_NOSIGNAL)\n"),
@@ -151,11 +157,13 @@ pub(super) fn emit_rt_helpers(
 #ifdef QQ_WINSOCK
  if (qq_is_socket(fd)) return (uint64_t)qq_ws_io(fd, (uintptr_t)p, n, 0);
 #endif
- if (fd > INT32_MAX) return UINT64_MAX; if (!n) return 0; ssize_t r;
+ if (fd > INT32_MAX) return UINT64_MAX;
+ if(!n)return qq_empty_fd((int)fd,0);
+ ssize_t r;
  do { r = read((int)fd, (void*)(uintptr_t)p, (size_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)qq_fd_result(r); }\n"),
         (u.has(OpenFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_open_fd.qq"))),
         (u.has(OpenFd), "static uint64_t qq_open_fd(uint64_t p, uint64_t n, uint64_t fl, uint64_t m) { int of = \
-            qq_open_flags(fl); return of < 0 ? UINT64_MAX : (uint64_t)qq_open_path(qq_cstr(p, n), of, m); }\n"),
+            qq_open_flags(fl); return of < 0 ? UINT64_MAX : (uint64_t)qq_open_path(qq_path_cstr(p, n), of, m); }\n"),
         (u.any(&[FileSize, Stat, FileExists, RemoveFile, RemoveDir, FsAt, Mkdir, RealPath, PathKind, ReadDir]),
          super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
         (u.any(&[FileExists, RemoveFile, RemoveDir]),
@@ -166,17 +174,17 @@ pub(super) fn emit_rt_helpers(
         (u.has(SeekFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_file_seek.qq"))),
         (u.has(Stat), super::file_pos::STAT),
         (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { \
-         return QQ_EXISTS((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+         return QQ_EXISTS((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n)); }\n"),
         (u.has(RemoveFile), "static uint64_t qq_remove_file(uint64_t p, uint64_t n) { \
-         return (uint64_t)QQ_UNLINK((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+         return (uint64_t)QQ_UNLINK((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n)); }\n"),
         (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_mkdir.qq"))),
         (u.has(Mkdir), "static int64_t qq_mkdir(uint64_t p,uint64_t n){
- return QQ_MKDIR_PATH((const uint8_t*)(uintptr_t)p,n,qq_cstr(p,n));
+ return QQ_MKDIR_PATH((const uint8_t*)(uintptr_t)p,n,qq_path_cstr(p,n));
 }\n"),
         (u.has(ChmodExec), super::rt_proc::C11_CHMOD_EXEC),
         (u.has(PathKind), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_path_kind.qq"))),
         (u.has(PathKind), "static uint64_t qq_path_kind(uint64_t p, uint64_t n) { \
-         return (uint64_t)QQ_PATH_KIND((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+         return (uint64_t)QQ_PATH_KIND((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n)); }\n"),
         (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_fs_at.qq"))),
         (u.has(FsAt), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_host_abi.qq"))),
         (u.has(FsAt), super::fs_at::C11_FS_AT),
@@ -188,12 +196,13 @@ pub(super) fn emit_rt_helpers(
          if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return (uint64_t)(uintptr_t)v; }\n"),
         (u.has(Rename), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_rename.qq"))),
         (u.has(Rename), "static uint64_t qq_rename(uint64_t op, uint64_t on, uint64_t np, uint64_t nn) { \
-         char *a = qq_cstr(op, on), *b = qq_cstr(np, nn); int rc = QQ_RENAME_PATH(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
+         char *a = qq_path_cstr(op, on), *b = qq_path_cstr(np, nn); \
+         int rc = QQ_RENAME_PATH(a, b); free(a); free(b); return (uint64_t)(int64_t)rc; }\n"),
         (u.has(RemoveDir), "static uint64_t qq_rmdir(uint64_t p, uint64_t n) { \
-         return (uint64_t)QQ_RMDIR((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n)); }\n"),
+         return (uint64_t)QQ_RMDIR((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n)); }\n"),
         (u.has(RealPath), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_realpath.qq"))),
         (u.has(RealPath), "static uint64_t qq_realpath(uint64_t p, uint64_t n, uint64_t ol) { \
-         uint64_t len; char *v = QQ_REALPATH((const uint8_t*)(uintptr_t)p, n, qq_cstr(p, n), &len); \
+         uint64_t len; char *v = QQ_REALPATH((const uint8_t*)(uintptr_t)p, n, qq_path_cstr(p, n), &len); \
          if (ol) memcpy((void*)(uintptr_t)ol, &len, 8); return (uint64_t)(uintptr_t)v; }\n"),
         (u.has(GetPid), "static uint64_t qq_getpid(void) { return (uint64_t)(int64_t)getpid(); }\n"),
     ]);

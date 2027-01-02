@@ -1,6 +1,6 @@
 /// Zero-libc Linux AArch64 path queries and directory listings.
 import a64_asm.*; import a64_linux.*
-import a64_rt: emit_ro_addr
+import a64_rt: emit_ro_addr,copy_path
 import linux_abi.*
 
 _RENAMEAT = 38
@@ -102,12 +102,13 @@ pkg emit_path_kind(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
 
 // X19 points to the NUL-terminated path at the end of the stack buffer.
 // On success X21 holds the fd. On failure return the absent (0, 0) pair.
-_open_path(a *Asm, flags, mm_pos uint) uint:
+_open_path(a *Asm,flags uint) uint:
  p=_save(a,true)
  a64_gen.reserve_stack(a, _PATH_MAX)
  a.cmp_imm(1, _PATH_MAX - 1); too_long = a.reserve()
- a.add_imm(19, SP, _PATH_MAX - 1); a.str_uoff(31, 19, 1, 0); a.sub(19, 19, 1)
- a.mov_reg(2, 1); a.mov_reg(1, 0); a.mov_reg(0, 19); a.bl_pos(mm_pos)
+ a.add_imm(19,SP,_PATH_MAX - 1)
+ a.sub(19,19,1)
+ copy_path(a,19,0,1)
  a.movn(0, AT_FDCWD_INV, 0); a.mov_reg(1, 19); a.mov_imm64(2, flags | O_CLOEXEC)
  a.movz(3, 0, 0); svc(a, SYS_OPENAT); a.cmp_imm(0, 0); opened = a.reserve()
  a.patch_cc_here(too_long, CC_HI)
@@ -134,7 +135,7 @@ pkg dir_args(a *Asm,track bool=false) uint uses alloc:
 
 // Compact aligned getdents64 batches in place. The output never overtakes
 // d_name. X19 is the packed length, X20 the allocation, X22 its capacity.
-pkg emit_read_dir(a *Asm, realloc_pos, free_pos, mm_pos uint) uint uses alloc:
+pkg emit_read_dir(a *Asm,realloc_pos,free_pos uint) uint uses alloc:
  p=a.pos()
  path=dir_args(a,true)
  a.mov_imm64(2, _O_DIRECTORY | O_CLOEXEC | 0x8000); svc(a, SYS_OPENAT) // O_NOFOLLOW
@@ -146,7 +147,9 @@ pkg emit_read_dir(a *Asm, realloc_pos, free_pos, mm_pos uint) uint uses alloc:
  _=_save(a,true)
  if a.bt.symbols: a.bt.heap.dir.fd=a.bt.heap.frames[a.bt.heap.n]
  a.mov_reg(21,0);ready=a.reserve()
- a.patch_cc_here(path, CC_EQ); _ = _open_path(a, _O_DIRECTORY, mm_pos); a.add_imm_lsl12(SP, SP, 1)
+ a.patch_cc_here(path,CC_EQ)
+ _=_open_path(a,_O_DIRECTORY)
+ a.add_imm_lsl12(SP,SP,1)
  a.patch_b_here(ready); a.movz(19, 0, 0); a.movz(20, 0, 0); a.movz(22, 4096, 0)
  _save_walk(a,0)
  a.mov_imm64(23,dir_limits.ENTRIES);a.mov_imm64(24,dir_limits.BYTES)
@@ -198,7 +201,7 @@ _readlink(a *Asm):
 
 // Open first to validate the full path, including execute-only files.
 pkg emit_realpath(a *Asm, ro *Buf, alloc_pos, free_pos, mm_pos, fmt_pos uint) uint uses alloc:
- p = _open_path(a, _O_PATH, mm_pos)
+ p=_open_path(a,_O_PATH)
  a.movz(0, _PATH_MAX, 0); a.bl_pos(alloc_pos); a.mov_reg(20, 0)
  a.sub_imm(SP, SP, 32); a.add_imm(1, SP, 31); a.str_uoff(31, 1, 1, 0)
  a.mov_reg(0, 21); a.bl_pos(fmt_pos)

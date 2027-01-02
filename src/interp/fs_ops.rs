@@ -30,7 +30,6 @@ impl Vm<'_> {
             }
             PreadFd | PwriteFd => {
                 if a[3] > i64::MAX as u64 { return Some(u64::MAX); }
-                if a[2] == 0 { return Some(0); }
                 let r = self.slice_range(a[1], a[2])?;
                 let read = func == PreadFd;
                 if read { self.check_write(r.start, r.len())?; }

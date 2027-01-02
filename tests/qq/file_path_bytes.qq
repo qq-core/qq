@@ -1,0 +1,29 @@
+import std/fs
+
+test "file operations reject the entire path when it contains a zero byte":
+ dir=fs.temp_dir_new("qq_path_")?
+ root=dir.as_str()
+ defer {_=sys_rmdir(root)}
+ name=f"{root}/data"
+ other=f"{root}/other"
+ path=name.as_str()
+ to=other.as_str()
+ fs.write_all(path,"abc")?
+ defer:
+  _=remove_file(path)
+  _=remove_file(to)
+ invalid=f"{path}\x00extra"
+ bad=invalid.as_str()
+ missing=f"{to}\x00"
+ folder=f"{root}\x00more"
+ extended=f"{path}.other\x00tail"
+ assert(file_exists(extended.as_str()[..path.len]))
+ st uint[3]
+ assert(!file_exists(bad)&&sys_path_kind(bad)==-1&&path_stat(bad,&st)==-1)
+ assert(sys_realpath(bad)==none&&sys_read_dir(folder.as_str())==none)
+ assert(open_fd(bad,0,0)==-1&&open_fd(missing.as_str(),4,0o600)==-1)
+ assert(sys_rename(bad,to)==-1&&sys_rename(path,missing.as_str())==-1)
+ assert(remove_file(bad)==-1&&mkdir(missing.as_str())==-1)
+ assert(!file_exists(to)&&path_stat(path,&st)==0&&st[0]==3)
+ assert(remove_file(path)==0)
+ assert(sys_rmdir(folder.as_str())==-1&&sys_path_kind(root)==2)

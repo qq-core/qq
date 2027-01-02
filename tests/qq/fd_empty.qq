@@ -1,0 +1,29 @@
+import std/fs
+
+_empty(fd int,read,write int) uses io mem:
+ p=0 as *byte
+ f=fd as uint
+ assert(read_fd(fd,p,0)==read)
+ assert(write_fd(fd,p,0)==write)
+ assert(pread_fd(f,p,0,7)==read)
+ assert(pwrite_fd(f,p,0,7)==write)
+
+test "empty transfers check the descriptor and access without moving the cursor":
+ file,path=fs.temp_file_new("qq_empty_")?
+ file.close_checked()?
+ defer {_=remove_file(path.as_str())}
+ for mode in [0,1,2,3,5]:
+  if mode==3: fs.write_all(path.as_str(),"hello")?
+  fd=open_fd(path.as_str(),mode,0o600)
+  assert(fd>=0)
+  f=fd as uint
+  size=file_size(fd)
+  assert(size>=0)
+  assert(seek_fd(f,3,0)==3)
+  _empty(fd,if mode in 1,3: -1 else: 0,if mode==0: -1 else: 0)
+  assert(seek_fd(f,0,1)==3&&file_size(fd)==size)
+  assert(pread_fd(f,0 as *byte,0,1<<63)==-1)
+  assert(pwrite_fd(f,0 as *byte,0,1<<63)==-1)
+  assert(close_fd(f)==0)
+  _empty(fd,-1,-1)
+ _empty(-1,-1,-1)

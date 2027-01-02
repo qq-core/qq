@@ -59,9 +59,12 @@ pkg call_fd(vm *Vm, bid, a0, a1, a2, a3, p0, p1 uint) uint uses alloc mem io net
   p = mem_r_init(vm, a1, a2, p1); if vm.flow != FL_NONE: return 0
   if sock: return interp_net.sock_write(vm, a0, p, a2)
   if bid == BI_PWRITE_FD: return pwrite_fd(hfd as uint, p, a2, a3) as uint
-  return if a2 == 0: 0 else: (write_fd(hfd, p, a2) as uint)
+  return write_fd(hfd,p,a2) as uint
  p = mem_w(vm, a1, a2, p1); if vm.flow != FL_NONE: return 0
- got = if sock: interp_net.sock_read(vm, a0, p, a2) elif bid == BI_PREAD_FD: pread_fd(hfd as uint, p, a2, a3) as uint elif a2 == 0: 0 else: read_fd(hfd, p, a2) as uint
+ got uint
+ if sock: got=interp_net.sock_read(vm,a0,p,a2)
+ elif bid==BI_PREAD_FD: got=pread_fd(hfd as uint,p,a2,a3) as uint
+ else: got=read_fd(hfd,p,a2) as uint
  if got > 0 && got <= a2: _written(vm, a1, got)
  got
 
