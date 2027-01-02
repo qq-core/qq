@@ -2,7 +2,7 @@
 
 import json
 
-from test_diag_timeline import BORROW, CONFLICT, CUTOVER, NAME, OWNER, events, require, run
+from test_diag_timeline import BORROW, CONFLICT, CUTOVER, END, NAME, OWNER, events, require, run
 
 
 def replacement_calls(binary, wd):
@@ -204,3 +204,155 @@ def replacement_calls(binary, wd):
                 decl = f"*{kind})"
             path.write_text("import std/mem\n" + head + decl + ": " + repair + "\n")
             run(binary, wd, NAME, *flags, status=0)
+
+
+def descriptor_writes(binary, wd):
+    choice = "if flag: &obj.item else: &direct"
+    buffers = "if flag: left.as_str() else: other.as_str()"
+    store = "alias[0]=next.as_str()"
+    call = "replace(alias,next.as_str())"
+    cases = (
+        ("&obj.item", "ptr[0]", store, "next", "obj", 9),
+        ("&obj.item", "ptr[0]", store, "left", "left", 10),
+        (choice, "ptr[0]", store, "next", "alias", 9),
+        (choice, buffers, store, "next", "alias", 9),
+        (choice, "ptr[0]", call, "next", "alias", 9),
+        (choice, "ptr[0]", "replace(s=next.as_str(),dst=alias)", "next", "alias", 9),
+        ("&obj.item", "ptr[0]", call, "next", "obj", 9),
+        (choice, "(&obj.item)[0]", store, "next", "obj", 9),
+        ("&obj.item", "&ptr", "ptr=&direct", "next", "ptr", 9),
+        ("identity(&obj.item)", "left.as_str()", store, "left", "left", 10),
+        ("identity(&obj.item)", "ptr[0]", store, "next", "obj", 9),
+    )
+    source = "import std/str\nstruct Entry: item str\n"
+    expected = []
+    for i, (target, view, write, clear, writer, end) in enumerate(cases):
+        source += f"""read{i}(left,other,next *str.Buf,flag bool) uses alloc mem:
+ obj=Entry{{left.as_str()}}
+ direct=other.as_str()
+ ptr={target}
+ held={view}
+ alias=ptr
+ {write}
+ {clear}.clear()
+ _=held
+"""
+        use = source.count("\n")
+        expected.append((writer, use - 4, end + i * 9, use))
+    source += """replace(dst *str,s str): *dst=s
+identity(p *str) *str: p
+nested() uses mem:
+ data byte[2]
+ slot=data[..]
+ ptr=&slot
+ held=data as const []byte
+ ptr[0][0]=7
+ _=held
+"""
+    use = source.count("\n")
+    expected.append(("data", use - 2, use - 1, use))
+    (wd / NAME).write_text(source, encoding="utf-8")
+    rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+    plain = run(binary, wd, NAME).stderr.splitlines()
+    lines = []
+    for row, (writer, start, end, use) in zip(rows, expected, strict=True):
+        msg = f"use of 'held' invalidated by mutation of '{writer}'"
+        require(row["code"] == "E130" and row["msg"] == msg, row)
+        require(row["binding"] == dict(file=NAME, line=start, col=2), row)
+        require(row["mutation"] == dict(file=NAME, line=end, col=2), row)
+        require(row["timeline"] == events((BORROW, start, 2), (END, end, 2), (CONFLICT, use, 4)), row)
+        lines.append(f"{NAME}:{use}:4: error[E130]: {msg}".encode())
+        chain = f"borrow starts at {start}:2 -> borrow ends at {end}:2 -> conflict at {use}:4"
+        lines.append(f"  timeline: {chain}".encode())
+    require([s for s in plain if b"error[" in s or s.startswith(b"  timeline:")] == lines, plain)
+
+
+def captured_descriptors(binary, wd):
+    def check(source, *sites, writer="b"):
+        (wd / NAME).write_text(source, encoding="utf-8")
+        rows = json.loads(run(binary, wd, NAME, "--json").stdout)["errors"]
+        lines = []
+        for row, (name, line, col, end, at) in zip(rows, sites, strict=True):
+            msg = f"use of '{name}' invalidated by mutation of '{writer}'"
+            require(row["code"] == "E130" and row["msg"] == msg, row)
+            require(row["mutation"] == dict(file=NAME, line=end, col=at), row)
+            require(row["timeline"] == events((END, end, at), (CONFLICT, line, col)), row)
+            lines.append(f"{NAME}:{line}:{col}: error[E130]: {msg}")
+            lines.append(f"{NAME}:{end}:{at}: note: borrow invalidated here")
+            lines.append(f"  timeline: borrow ends at {end}:{at} -> conflict at {line}:{col}")
+        plain = run(binary, wd, NAME).stderr.decode().splitlines()
+        require([s for s in plain if s.startswith((NAME + ":", "  timeline:"))] == lines, plain)
+
+    # The write through the record refreshes only the selected view.
+    check("""import std/str
+struct L: p *str
+f() uses alloc:
+ use b=str.buf_from("x")
+ v=b.as_str()
+ l=L{&v}
+ _=|| { *l.p=b.as_str(); b.push("2"); _=v.len }
+""", ("v", 7, 41, 7, 26))
+    siblings = """import std/str
+struct L: p,q *str
+f() uses alloc:
+ use b=str.buf_from("x")
+ v=b.as_str()
+ y=b.as_str()
+ l=L{&v,&y}
+ _=|| { b.push("a"); *l.p=b.as_str(); b.push("b"); _=v.len; _=y.len }
+"""
+    first = ("l", 8, 23, 8, 9)
+    check(siblings, first, ("v", 8, 54, 8, 39), ("y", 8, 63, 8, 9))
+    check(siblings.replace("L{&v,&y}", "L{q=&v,p=&y}"), first, ("v", 8, 54, 8, 9), ("y", 8, 63, 8, 39))
+    # With no later write the record assignment is the event.
+    check("""import std/str
+struct L: p *str
+f() uses alloc:
+ use b=str.buf_from("x")
+ v=b.as_str()
+ l=L{&v}
+ _=|| { *l.p=b.as_str(); _=v.len }
+""", ("v", 7, 28, 7, 9), writer="l")
+    # Replacing a view with an independent string keeps the later push unrelated.
+    check(siblings.replace("=b.as_str();", '="k";'), first, ("v", 8, 47, 8, 9), ("y", 8, 56, 8, 9))
+    # An intervening callback can retarget the field.
+    check("""struct L: p *[]byte
+f():
+ b byte[2]
+ y=b[..]
+ l=L{&y}
+ v []byte
+ g=|| { l=L{&v} }
+ g()
+ _=|| { b[0]=1; *l.p=b[..]; _=y.len }
+""", ("l", 9, 18, 9, 9), ("y", 9, 31, 9, 9))
+    # A write through a sibling field does not change the underlying bytes.
+    check("""struct L: p *[]byte,q *bool
+f():
+ b byte[2]
+ y=b[..]
+ q=false
+ l=L{&y,&q}
+ _=|| { b[0]=1; *l.p=b[..]; *l.q=true; b[0]=1; _=y.len }
+""", ("l", 7, 18, 7, 9), ("l", 7, 30, 7, 9), ("y", 7, 50, 7, 40))
+    # Neither a second assignment nor an argument that replaces the view
+    # lets a subsequent append to the old buffer explain the conflict.
+    check("""import std/str
+struct L: p *str
+f() uses alloc:
+ use b=str.buf_from("x")
+ y=b.as_str()
+ l=L{&y}
+ _=|| { *l.p=b.as_str(); y="x"; b.push("k"); _=y.len }
+""", ("y", 7, 48, 7, 9))
+    check("""import std/str
+struct L: p *str
+put(l L, r str) str:
+ *l.p=r
+ "k"
+f() uses alloc:
+ use b=str.buf_from("x")
+ y=b.as_str()
+ l=L{&y}
+ _=|| { *l.p=b.as_str(); b.push(put(l,"x")); _=y.len }
+""", ("y", 10, 48, 10, 9))

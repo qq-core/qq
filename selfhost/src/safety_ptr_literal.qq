@@ -177,6 +177,25 @@ _single(sm *Sema,id,old,off,want uint,found *bool) bool:
   return true
  t.kind in K_INT,K_BOOL,K_FLOAT
 
+// Resolve a single address in the literal immediately before the closure.
+// A saved pointer table could still describe an earlier version of the record.
+pkg direct_capture(sc *SCtx,sid uint,holder CapItem,off,inner uint) uint:
+ sm=sc.sm;s=sm.ctx.stmts[sid]
+ info=sm.sinfo[sid];rhs=NO
+ if s.kind==SK_ASSIGN&&s.b==AO_SET&&info.is_new&&sm.einfo[s.a].rk==RK_LOCAL:
+  if sm.einfo[s.a].r1!=holder.outer_lid: return NO
+  rhs=s.c
+ elif s.kind==SK_DECL&&info.var_id==holder.outer_lid: rhs=s.b
+ b=Prefix{fuel=64}
+ if rhs==NO||sm.einfo[rhs].ty!=holder.ty||!_plain(sm,rhs,&b): return NO
+ start=sm.fns[sc.fid].cap_s
+ for ci..sm.fns[sc.fid].cap_n:
+  cp=sm.caps[start+ci]
+  if cp.is_self||cp.outer_cap!=NO||cp.outer_fn!=holder.outer_fn||cp.ty!=inner: continue
+  found=false
+  if _single(sm,rhs,cp.outer_lid,0,off,&found)&&found: return safety_arena.cap_vid(sc,ci)
+ NO
+
 // Two addresses into a fresh literal still share any pointee used in both fields.
 pkg other_field(sc *SCtx,st *State,id,holder,owner uint) bool:
  if sc.stmt_n==0||sc.defer_base!=0||st.pointers.len==0||st.pointers.len>64||!safety_borrow.checked_caller(sc): return false

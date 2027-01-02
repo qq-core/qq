@@ -180,3 +180,94 @@ record_capture_edges(sm *Sema,sc *SCtx,st *State,thunk,cs,cn uint) uses alloc:
    if mask!=0:
     key=(thunk <<32)|ci;prev=sm.closure_arena.get(key) ??0
     sm.closure_arena.set(key,prev|mask)
+
+// A final closure or a final direct call leaves no intervening outer
+// statements that could replace the captured record or its fields.
+_prior_record(sc *SCtx,outer uint) uint:
+ if outer>=sc.fid: return NO
+ sm=sc.sm;ctx=sm.ctx;f=&sm.fns[outer]
+ if f.body_n<2||((f.inf_eff|f.decl_eff)&EFF_MEM)!=0: return NO
+ n=f.body_s+f.body_n-1
+ s=ctx.stmts[ctx.ids[n]];id=NO
+ if s.kind==SK_EXPR:
+  call=ctx.exprs[s.a]
+  if call.kind!=EK_CALL: return NO
+  callee=sm.einfo[call.a]
+  if callee.rk==RK_FN&&call.ival==1: id=ctx.cargs[call.d].val
+  elif callee.rk==RK_LOCAL&&call.ival==0&&f.body_n>=3:
+   n--
+   if callee.r1!=sm.sinfo[ctx.ids[n]].var_id: return NO
+   s=ctx.stmts[ctx.ids[n]]
+  else: return NO
+ if s.kind==SK_ASSIGN&&s.b==AO_SET&&ctx.exprs[s.a].kind==EK_IDENT: id=s.c
+ elif s.kind==SK_DECL: id=s.b
+ if id==NO||ctx.exprs[id].kind!=EK_LAMBDA||sm.einfo[id].r1!=sc.fid: return NO
+ ctx.ids[n-1]
+
+// Only a fresh view of the same storage makes its next write relevant.
+_same_storage(sc *SCtx,id,owner uint) bool:
+ sm=sc.sm;ctx=sm.ctx;at=sc.stmt_s+sc.stmt_n
+ if at>=ctx.ids.len: return false
+ s=ctx.stmts[ctx.ids[at]]
+ if s.kind!=SK_ASSIGN||s.b!=AO_SET||s.a!=id: return false
+ rhs=ctx.exprs[s.c];base=NO
+ if rhs.kind==EK_SLICE:
+  if !safety_expr.is_pure_ret_expr(sc,rhs.b,0)||!safety_expr.is_pure_ret_expr(sc,rhs.c,0): return false
+  base=rhs.a
+ elif rhs.kind==EK_CALL: base=safety_cursor.storage_view(sm,sc.sum,s.c)
+ base!=NO&&_is_capture(sc,base,owner)
+
+_is_capture(sc *SCtx,id,v uint) bool:
+ r=sc.sm.einfo[id]
+ r.rk==RK_CAPTURE&&safety_arena.cap_vid(sc,r.r1)==v
+
+_literal(ctx *Ctx,id uint) bool: ctx.exprs[id].kind in EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL,EK_STR
+
+// Keep the proof within one straight-line block. A second replacement,
+// alias, callback or branch can detach the view from its original owner.
+_stable_view(sc *SCtx,owner,writer,off uint) bool:
+ sm=sc.sm;ctx=sm.ctx
+ start=sm.fns[sc.fid].body_s;n=sm.fns[sc.fid].body_n
+ if sc.stmt_s!=start||sc.stmt_n>=n||n-sc.stmt_n>64: return false
+ for i in sc.stmt_n+1..n:
+  sid=ctx.ids[start+i];s=ctx.stmts[sid]
+  if !(s.kind in SK_EXPR,SK_ASSIGN): return false
+  e=ctx.exprs[s.a]
+  if s.kind==SK_EXPR:
+   if e.kind!=EK_CALL||sm.einfo[e.a].rk!=RK_METHOD||!_is_capture(sc,ctx.exprs[e.a].a,owner): return false
+   for j..e.ival: if !_literal(ctx,ctx.cargs[e.d+j].val): return false
+   continue
+  if s.b!=AO_SET: return false
+  if e.kind==EK_IDENT:
+   if safety_ptr_call.scalar_read(sm,sid,sc): continue
+   if e.s=="_"&&ctx.exprs[s.c].kind==EK_IDENT&&safety_expr.is_pure_ret_expr(sc,s.c,0): continue
+   return false
+  if !_literal(ctx,s.c): return false
+  if e.kind==EK_INDEX&&_is_capture(sc,e.a,owner)&&_literal(ctx,e.b): continue
+  if e.kind!=EK_DEREF||sm.einfo[e.a].rk!=RK_FIELD: return false
+  path=safety_pointer.pointer_path(sm,e.a)
+  if !_is_capture(sc,path.base,writer)||path.off==off||path.off==safety_pointee.ANY: return false
+ true
+
+// Identify the captured view only to name its invalidation. Keep the
+// ownership edges and the checker result independent of this lookup.
+pkg descriptor_target(sc *SCtx,writer,owner,key uint) uint:
+ sm=sc.sm;id=key & ~(1<<30)
+ if key==id||id>=sm.einfo.len||id>=sm.ctx.exprs.len||!safety_borrow.checked_caller(sc): return NO
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_DEREF||sm.einfo[e.a].rk!=RK_FIELD: return NO
+ ty=sm.einfo[e.a].ty
+ if ty==NO||!sm.is_ptr(ty)||sm.is_const_ptr(ty): return NO
+ inner=sm.tys[ty].a
+ if sm.einfo[id].ty!=inner||!sm.is_slice_like(inner): return NO
+ path=safety_pointer.pointer_path(sm,e.a);root=sm.einfo[path.base]
+ if root.rk!=RK_CAPTURE||safety_arena.cap_vid(sc,root.r1)!=writer: return NO
+ f=&sm.fns[sc.fid];flows=&sc.sum.cap_flows
+ if f.cap_n>=63||sc.fid>=flows.idx.len||flows.idx[sc.fid]==NO: return NO
+ cf=flows.meta[flows.idx[sc.fid]]
+ if (cf.mut_caps & ~(cf.addr_caps|cf.rebind_caps) & (1<<root.r1))==0: return NO
+ cp=sm.caps[f.cap_s+root.r1]
+ if cp.is_self||cp.outer_cap!=NO: return NO
+ sid=_prior_record(sc,cp.outer_fn)
+ if sid==NO||!_same_storage(sc,id,owner)||!_stable_view(sc,owner,writer,path.off): return NO
+ safety_ptr_literal.direct_capture(sc,sid,cp,path.off,inner)

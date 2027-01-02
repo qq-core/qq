@@ -192,6 +192,11 @@ sim() uses alloc:
         human = run(binary, wd, name)
         if not {(10, 5), (11, 5), (14, 5)}.issubset(shown(human)):
             raise AssertionError((binary, human.stderr))
+    reports = json.loads(run(qq, wd, name, "--json").stdout)["errors"]
+    if [(site(row), site(row["mutation"])) for row in reports] != [
+        ((10, 5), (9, 3)), ((11, 5), (9, 3)), ((12, 4), (9, 3)), ((14, 5), (13, 3))
+    ]:
+        raise AssertionError(reports)
 
 
 def check_cascades(qq, qqc, wd):

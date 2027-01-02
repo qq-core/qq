@@ -20,6 +20,35 @@ pkg read_payloads(sc *SCtx,st *State,id,begin uint) uses alloc:
   for i in begin..sc.al_grps.len:
    if sc.al_grps[i].rk==e.own: sc.al_grps[i].is_mut=false
 
+// Only a replacement can write through a pointer to a read-only byte view.
+// Match the single written parameter to the local, including named calls.
+_writes_view(sc *SCtx,id,writer,ty uint) bool:
+ sm=sc.sm;call=sm.ctx.exprs[id];ci=sm.einfo[call.a]
+ if ci.rk!=RK_FN||!safety_cursor.bytes_view(sm,sm.tys[ty].a): return false
+ f=&sm.fns[ci.r1];mask=sc.sum.mut_param[ci.r1]
+ if f.par_n>63||mask<2||(mask&(mask-1))!=0: return false
+ if f.has_trust||f.has_arena_trust||f.calls_extern||((f.inf_eff|f.decl_eff)&EFF_MEM)!=0: return false
+ pi=ctz(mask)-1
+ if pi>=f.par_n||sm.fparams[f.par_s+pi].ty!=ty: return false
+ info=&sm.einfo[id]
+ if pi>=info.ord_n: return false
+ ai=if info.ord_s==0: pi else: sm.tids[info.ord_s+pi]
+ if ai>=call.ival||safety_util.arg_to_param(sm,id,ai)!=pi: return false
+ a=sm.einfo[sm.ctx.cargs[call.d+ai].val]
+ a.rk==RK_LOCAL&&a.r1==writer&&a.ty==ty
+
+// Replacing a descriptor changes the slot. An element write changes its backing storage.
+pkg writes_slot(sc *SCtx,writer,key uint) bool:
+ if writer>=sc.var_ty.len||sc.var_ty[writer]==0: return false
+ sm=sc.sm;ty=sc.var_ty[writer]-1
+ target=key & ~(1<<30)
+ if key==target||target>=sm.einfo.len||target>=sm.ctx.exprs.len: return false
+ if !sm.is_ptr(ty)||sm.is_const_ptr(ty): return false
+ k=sm.ctx.exprs[target].kind
+ if k==EK_CALL: return _writes_view(sc,target,writer,ty)
+ inner=sm.tys[ty].a
+ (k in EK_INDEX,EK_DEREF)&&sm.is_slice_like(inner)&&sm.einfo[target].ty==inner
+
 // Both stores copy a descriptor. Only *dst with a const source can prove
 // the stronger input-to-output escape exemption.
 pkg view_setter(sm *Sema,fid,dst,src uint,into_field bool=false) bool:
