@@ -88,11 +88,11 @@ array_len(sm *Sema, mi uint, te const *TyExpr, ss,sn,fi,ln,col uint, rep bool) ?
  none
 
 // Keep an already diagnosed name available to body checking without publishing a constant value.
-pkg report_const(sm *Sema, mi uint, dl Decl) bool uses alloc mem io:
+pkg report_const(sm *Sema,mi,idx uint) bool uses alloc mem io:
  before = sm.ctx.errs
- changed = consts.step_const(sm, mi, dl, true)
+ changed=consts.step_const(sm,mi,idx,true)
  if sm.ctx.errs != before:
-  key = pool.key_mi(&sm.ctx.sp, mi, dl.name)
+  key=pool.key_mi(&sm.ctx.sp,mi,sm.ctx.decls[idx].name)
   if !sm.const_arr_map.has(key):
    cid = sm.const_map.get(key) ?? NO
    if cid == NO || !sm.consts[cid].ready: imports.record_sym(sm, mi, key, imports.SYM_REJECTED_CONST)
@@ -310,5 +310,5 @@ _order(sm *Sema) bool uses alloc mem io:
   if j.mi==NO: tuple_chk.layout_record(sm,i)
   elif i<ns: _=mono.layout_struct(sm,i,false)
   elif i<nt: _=mono.layout_enum(sm,i-ns,false)
-  else: _=consts.step_const(sm,j.mi,sm.ctx.decls[j.idx],false)
+  else: _=consts.step_const(sm,j.mi,j.idx,false)
  acyclic

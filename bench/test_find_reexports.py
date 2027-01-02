@@ -76,10 +76,172 @@ def find(exe, sdk, *queries):
     return json.loads(checked(exe, sdk, "find", "--json", "--all", *queries))
 
 
+def signature_values(qq, seed, root):
+    sdk = root / "values"
+    sdk.mkdir()
+    source = sdk / "_bounds.qq"
+    (sdk / "api.qq").write_text(
+        "import std/_bounds as h\n"
+        "const PUBLIC=7\nconst _TOP uint=h.SIZE-1\n"
+        "pkg const LOWER int=-2\n"
+        "slice(n uint=h.SIZE,k uint=PUBLIC) uint req n<=_TOP: n+k\n"
+        "start(n int=LOWER) int: n\n"
+        "shadow(_TOP uint) uint req _TOP>0: _TOP\n",
+        encoding="utf-8",
+    )
+    (sdk / "_reader.qq").write_text(
+        "import std/_bounds: SIZE\ntake(n uint=SIZE) uint: n\n", encoding="utf-8"
+    )
+    (sdk / "alias.qq").write_text("pub import std/_reader: take\n", encoding="utf-8")
+
+    def write(n):
+        source.write_text(f"pkg const SIZE uint={n}\n", encoding="utf-8")
+
+    def signatures(n):
+        return [f"slice(n = {n}, k = PUBLIC) uint req n <= {n - 1}", f"take(n = {n}) uint"]
+
+    queries = ["api.slice()", "alias.take()"]
+    write(18)
+    for exe in (qq, seed):
+        text = checked(exe, sdk, "std", "api", "alias")
+        expected = [signatures(18)[0], "start(n int = -2) int", "shadow(_TOP) uint req _TOP > 0"]
+        if any(sig not in text for sig in expected):
+            raise AssertionError((expected, text))
+        data = json.loads(checked(exe, sdk, "std", "--json", "api", "alias"))["modules"]
+        if [m["name"] for m in data] != ["api", "alias"]:
+            raise AssertionError(data)
+        row = data[0]["fns"][0]
+        if [p["default"] for p in row["params"]] != ["18", "PUBLIC"] or row["req"] != ["n <= 17"]:
+            raise AssertionError(row)
+        raw = checked(exe, sdk, "std", "--all", "api")
+        if "h.SIZE" not in raw:
+            raise AssertionError(raw)
+        batch = find(exe, sdk, ",".join(queries))
+        if [item["hits"][0]["sig"] for item in batch] != signatures(18):
+            raise AssertionError(batch)
+
+    with session(qq, root, std=sdk) as query:
+        def current():
+            return [same(query, "find " + q)["out"][0]["sig"] for q in queries]
+
+        for value in (18, 27, None, 39):
+            if value is None:
+                source.unlink()
+                direct, alias = current()
+                if "h.SIZE" not in direct or "SIZE" not in alias:
+                    raise AssertionError((direct, alias))
+                continue
+            write(value)
+            got = current()
+            if got != signatures(value):
+                raise AssertionError((got, value))
+
+    (sdk / "errors.qq").write_text(
+        "const _N=4\ntype _Fault=empty(byte[_N])\n"
+        "read(_N uint) uint!_Fault: _N\n"
+        "fetch(cb fn() uint!short(byte[_N])) uint!missing(byte[_N]): 2\n",
+        encoding="utf-8",
+    )
+    funcs = json.loads(checked(qq, sdk, "std", "--json", "errors"))["modules"][0]["fns"]
+    if [f["err_payloads"] for f in funcs] != [{"empty": "byte[4]"}, {"missing": "byte[4]"}]:
+        raise AssertionError(funcs)
+    fetch = find(qq, sdk, "errors.fetch()")[0]
+    if fetch["sig"].count("byte[4]") != 2:
+        raise AssertionError(fetch)
+
+    nested = sdk / "island" / "data"
+    nested.mkdir(parents=True)
+    boundary = nested.parent / "qq.toml"
+    (nested / "_limit.qq").write_text("pkg const MAX uint=31\n", encoding="utf-8")
+    (sdk / "scope.qq").write_text(
+        "import std/island/data/_limit as limit\ncap(n uint=limit.MAX) uint: n\n", encoding="utf-8"
+    )
+    (sdk / "partial.qq").write_text(
+        "const _BIG byte=300\nconst _NEXT=_BIG+1\nconst _ROW=9\n"
+        "view(n uint=_NEXT, k uint=_ROW) uint: k\n", encoding="utf-8"
+    )
+    text = checked(qq, sdk, "std", "partial", "api")
+    if "view(n = _NEXT, k = 9) uint" not in text or signatures(39)[0] not in text:
+        raise AssertionError(text)
+    with session(qq, root, std=sdk) as query:
+        for size in ("31", "limit.MAX", "31"):
+            if size == "limit.MAX":
+                boundary.write_text('src="data"\n', encoding="utf-8")
+            else:
+                boundary.unlink(missing_ok=True)
+            row = same(query, "find scope.cap()")["out"][0]
+            if row["sig"] != f"cap(n = {size}) uint":
+                raise AssertionError(row)
+
+
+def linked_errors(qq, seed, root):
+    sdk = root / "contracts"
+    sdk.mkdir()
+    size = sdk / "_size.qq"
+    source = sdk / "_errors.qq"
+    source.write_text(
+        "import std/_size: LEN\ntype _Inner=small(byte[LEN])\n"
+        "type _Detail=bad(fn() uint!_Inner)|gone\n"
+        "type Fault=_Detail|busy\ntype Omit=gone\n", encoding="utf-8",
+    )
+    (sdk / "_relay.qq").write_text("pub import std/_errors: Fault, Omit\n", encoding="utf-8")
+    (sdk / "_worker.qq").write_text(
+        "import std/_relay: Fault, Omit\nsend() uint!Fault-Omit: 1\n", encoding="utf-8",
+    )
+    (sdk / "api.qq").write_text(
+        "import std/_relay as err\npub import std/_worker: send\ntype Fault=bad(str)\n"
+        "read() uint!err.Fault-err.Omit: 1\nown() uint!Fault: 2\n", encoding="utf-8",
+    )
+
+    def expect(row, n):
+        if row.get("errs") != ["bad", "busy"] or row.get("err_payloads") != {"bad": f"fn() uint!small(byte[{n}])"}:
+            raise AssertionError(row)
+
+    size.write_text("pkg const LEN=4\n", encoding="utf-8")
+    queries = ["api.read()", "api.send()"]
+    for exe in (qq, seed):
+        mods = json.loads(checked(exe, sdk, "std", "--json", "api"))["modules"]
+        if [m["name"] for m in mods] != ["api"]:
+            raise AssertionError(mods)
+        remote, local = mods[0]["fns"]
+        expect(remote, 4)
+        if local.get("err_payloads") != {"bad": "str"}:
+            raise AssertionError(local)
+        for group in find(exe, sdk, ",".join(queries)):
+            expect(group["hits"][0], 4)
+        rows = {row["name"]: row for row in find(exe, sdk, "api")}
+        for name in ("read", "send"):
+            expect(rows[name], 4)
+        if rows["own"].get("err_payloads") != {"bad": "str"}:
+            raise AssertionError(rows)
+
+    with session(qq, root, std=sdk) as query:
+        for n in (4, 7):
+            size.write_text(f"pkg const LEN={n}\n", encoding="utf-8")
+            for q in queries:
+                expect(same(query, "find " + q)["out"][0], n)
+        source.write_text("type Fault=empty|gone\ntype Omit=gone\n", encoding="utf-8")
+        for q in queries:
+            row = same(query, "find " + q)["out"][0]
+            if row.get("errs") != ["empty"] or "err_payloads" in row:
+                raise AssertionError(row)
+
+        (sdk / "_other.qq").write_text("type Fault=other(str)\n", encoding="utf-8")
+        (sdk / "_relay.qq").write_text(
+            "pub import std/_errors: Fault, Omit\npub import std/_other: Fault\n", encoding="utf-8",
+        )
+        for q, tag in zip(queries, ("err.Fault", "Fault"), strict=True):
+            row = same(query, "find " + q)["out"][0]
+            if row.get("errs") != [tag] or "err_payloads" in row:
+                raise AssertionError(row)
+
+
 def check(qq, qqc, root):
     sdk = root / "std"
     write_sdk(sdk)
     seed = seed_copy(root, qqc, forward_to=qq)
+    signature_values(qq, seed, root)
+    linked_errors(qq, seed, root)
     queries = (
         "std/facade.read()", "facade.Ticket.get()", "facade.Fault",
         "std/facade.Ticket.value", "Window.height",

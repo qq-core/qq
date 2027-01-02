@@ -1,7 +1,7 @@
 /// Link the error aliases needed by syntax-only signatures.
 import ast.*; import pool.*; import sigs.*
 
-_may_import(ctx const *Ctx,m Mod,tag str) bool:
+pkg may_import(ctx const *Ctx,m Mod,tag str) bool:
  if str.contains(tag,"."): return true
  for ii..m.imp_n:
   imp=ctx.imports[m.imp_s+ii]
@@ -14,7 +14,7 @@ _needs_link(ctx const *Ctx,m Mod,s,n uint,typed bool) bool:
  for i in s..s+n:
   if typed && err_syntax.ty(ctx,i)!=NO: continue
   tag=ctx.strs[i]
-  if !_may_import(ctx,m,tag): continue
+  if !may_import(ctx,m,tag): continue
   local=false
   for di..m.decl_n:
    dl=ctx.decls[m.decl_s+di]
@@ -58,20 +58,29 @@ _link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses al
   if id<ea.decls.len: ea.slots.set(i,id)
 
 _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
- ea=find.empty_err_aliases()
- sm=tys.sema_new(ctx)
+ use sm=tys.sema_new(ctx)
  coll.reg_mods(&sm)
+ link(&sm,roots)
+
+// Shell registration has already assigned IDs in declaration order in SDK queries.
+// Syntax-only signatures register just the aliases here.
+pkg link(sm *tys.Sema,roots uint,registered ?const *Vec<bool> =none) find.ErrAliases uses alloc mem:
+ ctx=sm.ctx
+ ea=find.empty_err_aliases()
  for mi..ctx.mods.len:
   m=ctx.mods[mi]; ea.mod_starts.push(ea.decls.len)
   for di..m.decl_n:
    idx=m.decl_s+di; dl=ctx.decls[idx]
    if dl.kind!=DK_ERRALIAS: continue
-   key=key_mi(&ctx.sp,mi,dl.name)
-   if sm.ealias_map.has(key): continue
-   sm.ealias_map.set(key,ea.decls.len); imports.record_sym(&sm,mi,key,imports.SYM_ERRALIAS)
+   if dup=registered:
+    if idx<dup.len&&(*dup)[idx]: continue
+   else:
+    key=key_mi(&ctx.sp,mi,dl.name)
+    if sm.ealias_map.has(key): continue
+    sm.ealias_map.set(key,ea.decls.len);imports.record_sym(sm,mi,key,imports.SYM_ERRALIAS)
    ea.decls.push(idx)
  ea.mod_starts.push(ea.decls.len)
- resolve(&sm,roots,&ea)
+ resolve(sm,roots,&ea)
  ea
 
 pkg resolve(sm const *tys.Sema,roots uint,ea *find.ErrAliases) uses alloc mem:

@@ -216,8 +216,8 @@ pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses
   validate_facts.ValidationFacts{}
  }
  if ctx.errs>0: return 1
- if searching: if p=page: return doc_query.selected(&sm,&roots,p)
  doc_values.prepare(&sm)
+ if searching: if p=page: return doc_query.selected(&sm,&roots,p)
  use out=Buf{};expanded=false
  for mi..ctx.mods.len:
   m=ctx.mods[mi]

@@ -1,5 +1,5 @@
 /// Parse search terms and rank lexical matches.
-import ast: NO
+import ast: NO,FnDecl
 
 pkg struct Term: text,module str,call,member,qualified,camel bool
 
@@ -37,6 +37,16 @@ pkg bind_modules(terms *Vec<Term>,paths const *Vec<str>) uses io:
    if str.eq_ignore_ascii(str.path_stem(path),t.text)&&fs.is_file(path):
     terms[i].module=t.text
     break
+
+// A batch can fall back to independent searches for its individual terms.
+pkg includes_module(terms const *Vec<Term>,name str,fns const []FnDecl) bool:
+ for t in *terms:
+  if t.module.len>0&&!str.eq_ignore_ascii(t.module,name): continue
+  if !t.call||terms.len!=1: return true
+  // A call can match a module, a receiver or just the leaf. All need the same leaf.
+  leaf=if i=str.last_index_of_byte(t.text,'.'): t.text[i+1..] else: t.text
+  for f in fns: if str.eq_ignore_ascii(f.name,leaf): return true
+ terms.len==0
 
 _phrase_len(s str,terms const *Vec<Term>) ?uint:
  rest=s

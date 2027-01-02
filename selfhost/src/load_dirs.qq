@@ -12,6 +12,17 @@ pkg join_qq(sp *Pool,dir str,stem str) str uses alloc mem:
  memcpy((p as uint+dir.len+1+stem.len) as *byte,".qq".ptr,3)
  p[..n] as str
 
+pkg relative_import(imp str) str:
+ while str.starts_with(imp,"./"): imp=imp[2..]
+ imp
+
+pkg module_stem(rel str) str:
+ if str.ends_with(rel,".qq"): rel[..rel.len - 3] else: rel
+
+pkg module_path(sp *Pool,base,rel,root str,win bool) str uses alloc mem:
+ r=if str.ends_with(rel,".qq"): rel else: join2(sp,rel,".qq")
+ source_path.logical(sp,pkg_cache.join_raw(sp,base,r),win||source_path.volume(root)!=0)
+
 pkg has_qq(dc *load.DirCache,dir str,stem str) uint uses io alloc mem:
  if v=dc.idx.get(dir):
   if v==1: return 0

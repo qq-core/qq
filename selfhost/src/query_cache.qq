@@ -76,12 +76,16 @@ Tail.reuse(old,path,name,src str,trusted bool,refs *Vec<str>) uint uses alloc:
  for j..p.n: refs.push(names[p.first+j])
  p.prelude
 
+// A failed optional source read can discard just the syntax it appended.
+pkg checkpoint(ctx const *Ctx) Checkpoint:
+ Checkpoint{counts=counts(ctx) strings=ctx.sp.mark() errors=error_syntax(ctx)}
+
 // Save only complete, error-free modules. Keep names independent of parser scratch.
 Plan.record(ctx const *Ctx,mask uint,refs const *Vec<str>) uses alloc:
  changed=true
  first=names.len
  for i..refs.len: names.push(keys.dup(refs[i]))
- mark=Checkpoint{counts=counts(ctx) strings=ctx.sp.mark() keys=keys.mark() errors=error_syntax(ctx)}
+ mark=checkpoint(ctx);mark.keys=keys.mark()
  edges.push(Edges{first refs.len mask mark})
 
 trim_files(ctx *Ctx,n uint) uses alloc mem:
@@ -93,22 +97,26 @@ pkg rewind_checked(p *pool.Pool, m pool.PoolMark) uses alloc mem:
 
 // Keep only the unchanged prefix. Parsed modules and checker clones append to the same arenas.
 Plan.rewind(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
+ if n<edges.len {changed=true;names.truncate(edges[n].first)}
+ edges.truncate(n)
+ p=if n==0: Checkpoint{} else: edges[n-1].end
+ p.restore(ctx,n,keep_src)
+ rewind_checked(&keys,p.keys)
+
+pkg Checkpoint.restore(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
  if !keep_src:
   trim_files(ctx,n)
   if n==0:
    ctx.grants.clear()
    pkg_route.clear_namespace(ctx)
- if n<edges.len { changed=true; names.truncate(edges[n].first) }
- edges.truncate(n)
- p=if n==0: Checkpoint{} else: edges[n-1].end
- p.errors.restore(ctx)
+ errors.restore(ctx)
  with ctx
  mods.truncate(n)
- for f in Counts.fields: f.ptr(ctx).truncate(f.get(p.counts))
+ for f in Counts.fields: f.ptr(ctx).truncate(f.get(self.counts))
  diags.clear(); warnings.clear(); fix_index.clear(); errs=0; silent=false; sdk_hint=false
  if n==0: rewind_checked(&edited, PoolMark{})
  // Prefix entries were truncated above to match the saved checkpoint marks.
- rewind_checked(&sp, p.strings); rewind_checked(&keys, p.keys)
+ rewind_checked(&sp,self.strings)
 
 Plan.sdk_matches(ctx const *Ctx,i uint,sdk str,suffix uint) bool:
  f=ctx.files[i]

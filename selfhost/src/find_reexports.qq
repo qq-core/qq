@@ -3,34 +3,95 @@ import ast.*;import pool.*;import sigs: LineIdx,build_lines_into
 import cli_find_term: Term
 
 struct Binding: dir,name,target str
-pkg struct Watch: public_files uint,bindings Vec<Binding>
+pkg struct Watch:
+ public_files uint
+ bindings Vec<Binding>
+ extra Vec<File>
+ origins Vec<source_path.Origin>
+ wp Pool
+ incomplete bool
 
-pkg Watch.clear():
- bindings.clear();public_files=0
+pkg Watch.clear() uses alloc:
+ bindings.clear();extra.clear();origins.clear()
+ wp.rewind(PoolMark{})
+ public_files=0;incomplete=false
 
-struct _Resolver:
- dc load.DirCache
- ps load.PkgState
- opened load_overlay.Index
- seen map.StrMap
- win bool
+Watch._bind(dir,name,target str) uses alloc:
+ bindings.push(Binding{wp.dup(dir) wp.dup(name) wp.dup(target)})
 
-_Resolver.target(sp *Pool,root,dir,name str) str uses alloc mem io:
- if root.len==0: return ""
- use dirs=vec.new<str>()
- use sc=load.Scope{dc=&dc ps=&ps seen=&seen opened=&opened}
- cfg=load.ScopeCfg{dirs=&dirs roots=&dirs win=win}
- res=load.resolve_imp(sp,cfg,root,root,&sc,load.QMod{pkg_idx=NO in_std=true},dir,name)
- if res.st==load.ST_OK: res.item.canon else: ""
+Watch._remember(path,src str) uses alloc:
+ for i..extra.len:
+  file=extra[i]
+  if file.path!=path: continue
+  if file.src!=src: incomplete=true
+  return
+ extra.push(File{path=wp.dup(path) src=wp.dup(src)})
+
+// The session compares the ordered public paths separately. Put helper files
+// after that prefix and avoid checking a source twice on every request.
+pkg Watch.attach(index *find.Index) uses alloc:
+ stale=false
+ for f in extra:
+  present=false
+  for old in index.files:
+   if old.path!=f.path: continue
+   if old.src!=f.src: stale=true
+   present=true
+   break
+  if !present: index.files.push(File{path=index.wp.dup(f.path) src=index.wp.dup(f.src)})
+ if stale: incomplete=true
+ extra.clear()
+
+Watch._scope(scope source_path.Origin) uses alloc:
+ for i..origins.len:
+  old=origins[i]
+  if old.dir!=scope.dir: continue
+  if old.root!=scope.root: incomplete=true
+  return
+ origins.push(source_path.Origin{dir=wp.dup(scope.dir) root=wp.dup(scope.root)})
+
+struct _Resolver: dc load.DirCache,tmp Pool,win bool
+
+// Only a missing file permits a fallback to the SDK root. A rejected
+// candidate shadows the root even when the latter has a valid module.
+_Resolver.probe(root,dir,rel str) ?str uses alloc mem io:
+ cand="";stem="";slot=0
+ if _=str.index_of_byte(rel,'/'):
+  cand=load_dirs.module_path(&tmp,dir,rel,root,win)
+ else:
+  stem=load_dirs.module_stem(rel)
+  slot=load_dirs.has_qq(&dc,dir,stem)
+  if slot==0: return none
+  cand=load_dirs.join_qq(&tmp,dir,stem)
+ kind=fs.path_kind(cand)
+ if kind==fs.PK_MISSING: return none
+ if kind!=fs.PK_FILE: return ""
+ base=if slot>=2: dc.canons[slot - 2] else: ""
+ path=if base.len>0&&stem.len>0: load_dirs.join_qq(&tmp,base,stem) else: pkg_cache.canon(&tmp,cand)
+ if pkg_cache.path_within(path,root): path else: ""
+
+_Resolver.target(root,dir,name str) str uses alloc mem io:
+ if root.len==0||!pkg_cache.is_safe_rel_path(name)||!pkg_cache.has_rel_seg(name): return ""
+ if str.starts_with(name,"std/"):
+  sub=name[4..]
+  if !pkg_cache.has_rel_seg(sub): return ""
+  return probe(root,root,sub) ??""
+ rel=load_dirs.relative_import(name)
+ if dir!=root {if found=probe(root,dir,rel): return found}
+ probe(root,root,rel) ??""
 
 pkg Watch.same(sdir str) bool uses alloc mem io:
- if bindings.len==0: return true
- use canon=pool_new();root=pkg_cache.canon(&canon,sdir)
- use tmp=pool_new()
- use r=_Resolver{win=(source_path.on_windows()||source_path.volume(sdir)!=0)}
+ if incomplete: return false
+ if bindings.len==0&&origins.len==0: return true
+ use canon=pool_new()
+ _same_targets(pkg_cache.canon(&canon,sdir),source_path.on_windows()||source_path.volume(sdir)!=0)
+
+Watch._same_targets(root str,win bool) bool uses alloc mem io:
+ use r=_Resolver{tmp=pool_new() =win}
+ for old in origins:
+  if (source_path.package_dir(&r.tmp,old.dir,root,true) ??"")!=old.root: return false
  for b in bindings:
-  if r.target(&tmp,root,b.dir,b.name)!=b.target: return false
-  tmp.rewind(PoolMark{})
+  if r.target(root,b.dir,b.name)!=b.target: return false
  true
 
 pkg present(ctx const *Ctx,m Mod) bool:
@@ -45,12 +106,8 @@ _enqueue(todo *Vec<str>,ids *map.StrMap,fp str) uint uses alloc:
 
 _read(ctx *Ctx,fp str) str uses alloc mem io:
  src=pkg_cache.read_src(fp) !_: return "qq find: cannot read module"
- fi=ctx.files.len
  ctx.files.push(File{path=fp =src})
- if !str.is_utf8(src): return "qq find: invalid UTF-8"
- toks=lex.lex_vec(ctx,fi,src)
- _=prs.parse_module(ctx,str.path_stem(fp),fi,toks)
- if ctx.errs>0: "qq find: cannot parse module" else: ""
+ if str.is_utf8(src): "" else: "qq find: invalid UTF-8"
 
 struct _Conflict: mod,item uint
 struct _Edge: mod,next uint
@@ -96,7 +153,8 @@ struct _Owner:
  lines map.StrMap
 
 pkg emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root uint,result *find.Results,
- terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache,alias str="") uses alloc mem io:
+ terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache,alias str="",
+ linked ?const *find.ErrAliases=none) uses alloc mem io:
  m=ctx.mods[root]
  use listed=map.u64_new();use groups=vec.new<_Owner>()
  for i in m.imp_s..m.imp_s+m.imp_n:
@@ -124,27 +182,33 @@ pkg emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root ui
   f=ctx.mods[g.id].file
   build_lines_into(ctx.files[f].src,li)
   p=find_rows.Projection{module=m.name lines=&g.lines local_methods=&methods}
-  find_rows.collect(idx,ctx,g.id,li,comments.at(f),result,terms,sp,&p,alias)
+  find_rows.collect(idx,ctx,g.id,li,comments.at(f),result,terms,sp,&p,alias,linked)
 
 pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Results,
  terms const *Vec<Term>,sp *Pool,watch ?*Watch) (str,str) uses alloc mem io:
  use paths=pool_new();sdk=pkg_cache.canon(&paths,sdir)
  if sdk.len==0: return ("","")
- use r=_Resolver{win=(source_path.on_windows()||source_path.volume(sdir)!=0)}
- use tmp=pool_new()
+ use r=_Resolver{tmp=pool_new() win=(source_path.on_windows()||source_path.volume(sdir)!=0)}
  use todo=vec.new<str>();use ids=map.str_new();use public_files=map.str_new()
  if watch!=none:
-  for f in idx.files: public_files.set(path_base(f.path),1)
+  for f in idx.files: public_files.set(paths.dup(path_base(f.path)),1)
  for fp in *facades:
   path=pkg_cache.canon(&paths,fp)
   if path.len>0: _=_enqueue(&todo,&ids,path)
  roots=todo.len
  ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
+ use comments=doc_comments.Cache{}
+ use toks=vec.new<tok.Tok>();use ind=vec.new<uint>();psc=prs.scratch_new()
  mid=0
  while mid<todo.len:
   fp=todo[mid];err=_read(&ctx,fp)
   if err.len>0: return (sp.dup(path_base(fp)),err)
+  lex.Lexer{ctx=&ctx file=mid out=&toks indents=&ind}.scan()
+  comments.at(mid).seed(ctx.files[mid].src,none,toks[..])
+  _=prs.ModuleInput{ctx=&ctx sc=&psc file=mid toks=&toks}.parse(str.path_stem(fp))
+  toks.clear()
+  if ctx.errs>0: return (sp.dup(path_base(fp)),"qq find: cannot parse module")
   if watch!=none&&!(source_path.parent(fp,r.win)==sdk&&public_files.has(path_base(fp))):
    idx.files.push(File{path=idx.wp.dup(fp) src=idx.wp.dup(ctx.files[mid].src)})
   dir=source_path.parent(fp,r.win)
@@ -152,14 +216,258 @@ pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Result
   for i in m.imp_s..m.imp_s+m.imp_n:
    imp=ctx.imports[i]
    if !imp.reexport: continue
-   target=r.target(&tmp,sdk,dir,imp.path)
-   if w=watch: w.bindings.push(Binding{idx.wp.dup(dir) idx.wp.dup(imp.path) idx.wp.dup(target)})
+   target=r.target(sdk,dir,imp.path)
+   if w=watch: w._bind(dir,imp.path,target)
    if target.len>0: ctx.imports[i].target=_enqueue(&todo,&ids,paths.dup(target))
-   tmp.rewind(PoolMark{})
   mid++
+ use aliases=values(&ctx,sdir,watch,result.keep||result.as_json)
  use sm=tys.sema_new(&ctx)
  imports.reg_imports(&sm)
  use bad=_conflicts(&ctx,&sm.exports)
- use li=LineIdx{};use comments=doc_comments.Cache{}
- for root in 0..roots: emit(idx,&ctx,&sm.exports,&bad,root,result,terms,sp,&li,&comments)
+ use li=LineIdx{}
+ for root in 0..roots: emit(idx,&ctx,&sm.exports,&bad,root,result,terms,sp,&li,&comments,linked=aliases.linked())
  ("","")
+
+// The normal resolver follows a qualified module first and selected names
+// through public re-exports. Only follow imports used by a printed value.
+_matches(ctx const *Ctx,imp Import,name doc_values.Name) bool:
+ if imp.kind==IK_ALL: return true
+ if imp.kind==IK_LIST:
+  for i in imp.item_s..imp.item_s+imp.item_n: if ctx.imp_items[i].name==name.base: return true
+ false
+
+struct _Job: mi,mark,decl,slot uint,cyclic bool
+struct _Links:
+ names Pool
+ local,seen,shells,aliases map.StrMap
+ indexed map.U64Map
+ pending,order Vec<_Job>
+ depth Vec<uint>
+
+// Only a module alias consumes the member. A selected type property such
+// as Record.size follows Record through each re-export.
+_Links.edges(ctx const *Ctx,ref doc_values.Ref,source doc_values.Name,
+ refs,rows *doc_values.Refs,out *Vec<uint>) bool uses alloc mem:
+ mi=ref.mi;m=ctx.mods[mi]
+ name=source
+ if ref.selected:
+  base=if !ref.alias: source.base elif source.member.len!=0: source.member else: "len"
+  name=doc_values.Name{=base}
+ if !indexed.has(mi):
+  indexed.set(mi,1)
+  for j in m.decl_s..m.decl_s+m.decl_n:
+   d=ctx.decls[j]
+   if !(d.kind in DK_CONST,DK_STRUCT,DK_ENUM,DK_ERRALIAS): continue
+   k=key_mi(&names,mi,d.name)
+   local.set(k,if local.has(k): NO else: j)
+ key=key_mi(&names,mi,name.base)
+ field=name.member.len>0||(name.length&&!ref.compact&&!local.has(key))
+ if field&&!(ref.compact&&(name.member in "size","align")):
+  alias=NO
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   if import_alias(ctx.imports[i])!=name.base: continue
+   if alias!=NO: return false
+   alias=i
+  if alias!=NO {out.push(alias);return true}
+  // Selected names and sibling modules can both be candidates. Only the
+  // compiler can decide whether the field names a constant or a property.
+  if !local.has(key)&&name.base!="self"&&(ref.ty||ref.compact||ref.err||!is_upper(name.base)): out.push(NO)
+ // A pointer, slice or callback needs the type name but not its layout.
+ // Track pending re-exports as well as declarations so a cycle through a
+ // facade cannot expose a provisional size.
+ j=local.get(key) ??NO
+ if ref.err:
+  if aliases.has(key): return false
+  aliases.set(key,1)
+  if j!=NO&&mi>=rows.roots&&ctx.decls[j].kind==DK_ERRALIAS:
+   start=rows.items.len
+   rows.alias(ctx,mi,ctx.decls[j])
+   refs.items.extend_slice(rows.items[start..])
+ elif ref.shell:
+  if shells.has(key)||seen.has(key): return false
+  shells.set(key,1)
+ else:
+  if id=seen.get(key):
+   at=depth[id]
+   if at!=NO:
+    for i in at..pending.len: pending[i].cyclic=true
+   return false
+  slot=depth.len;seen.set(key,slot)
+  depth.push(pending.len)
+  pending.push(_Job{=mi mark=refs.items.len decl=j =slot})
+  if j!=NO&&ctx.decls[j].kind!=DK_ERRALIAS: refs.dependencies(ctx,mi,ctx.decls[j])
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if (j==NO||imp.reexport)&&_matches(ctx,imp,name): out.push(i)
+ false
+
+// A broken helper must not discard values in the other requested modules.
+_import(ctx *Ctx,path str,watch ?*Watch) bool uses alloc mem io:
+ fi=ctx.files.len
+ mark=query_cache.checkpoint(ctx)
+ fp=ctx.sp.dup(path)
+ err=_read(ctx,fp)
+ if w=watch:
+  if fi==ctx.files.len: w.incomplete=true
+  else: w._remember(path,ctx.files[fi].src)
+ if err.len==0:
+  toks=lex.lex_vec(ctx,fi,ctx.files[fi].src)
+  _=prs.parse_module(ctx,str.path_stem(fp),fi,toks)
+  if ctx.errs==0: return true
+ mark.restore(ctx,fi)
+ false
+
+struct _Sources:
+ win bool
+ tried map.U64Map
+ ids,peers map.StrMap
+ implicit Vec<pkg_route.Alias>
+ dirs Vec<str>
+ paths Pool
+
+_Sources.start(ctx const *Ctx) bool uses alloc mem io:
+ for m in ctx.mods:
+  fp=pkg_cache.canon(&paths,ctx.files[m.file].path)
+  if fp.len==0: return false
+  ids.set(fp,dirs.len);dirs.push(source_path.parent(fp,win))
+ true
+
+_Sources.fetch(ctx *Ctx,target str,watch ?*Watch) uint uses alloc mem io:
+ if target.len==0: return NO
+ id=ids.get(target) else {
+  if !_import(ctx,target,watch) {ctx.silent=true;return NO}
+  fp=paths.dup(target)
+  n=dirs.len
+  ids.set(fp,n);dirs.push(source_path.parent(fp,win))
+  n
+ }
+ id
+
+_Sources.scopes(ctx *Ctx,sp *Pool,sdk str,watch ?*Watch) uses alloc mem io:
+ needed=false
+ for m in ctx.mods: if m.has_pkg {needed=true;break}
+ if !needed: return
+ use seen=map.str_new()
+ use roots=map.str_new()
+ for mi,dir in dirs:
+  id=seen.get(dir) else {
+   root=source_path.package_dir(sp,dir,sdk,true) ??""
+   n=NO
+   if root.len>0 {n=roots.get(root) else {roots.set(root,mi+1);mi+1}}
+   if w=watch {w._scope(source_path.Origin{=dir =root})}
+   seen.set(dir,n);n
+  }
+  if id!=NO: ctx.mods[mi].origin=id as word
+
+_Links.trace(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) bool uses alloc mem io:
+ win=source_path.on_windows()||source_path.volume(sdir)!=0
+ use src=_Sources{=win paths=pool_new()}
+ use resolver=_Resolver{tmp=pool_new() =win}
+ use scopes=pool_new()
+ use refs=doc_values.Refs{types=true}
+ refs.items.extend_slice(rows.items[..])
+ use imports_used=vec.new<uint>()
+ sdk=""
+ while true:
+  while pending.len>0&&pending[pending.len-1].mark==refs.items.len:
+   if c=pending.pop():
+    depth[c.slot]=NO
+    if c.decl!=NO: order.push(c)
+  ref=refs.items.pop() else break
+  imports_used.clear()
+  name=ref.name(ctx) else continue
+  alias=edges(ctx,ref,name,&refs,rows,&imports_used)
+  if imports_used.len==0: continue
+  if sdk.len==0:
+   sdk=pkg_cache.canon(&scopes,sdir)
+   if sdk.len==0||!src.start(ctx): return false
+  peer=if imports_used[0]==NO: names.dup(name.base) else: ""
+  for i in imports_used:
+   id=NO;key=""
+   if i==NO:
+    key=key_mi(&names,ref.mi,peer)
+    if old=src.peers.get(key):
+     if old==NO: continue
+     id=old
+   else:
+    id=ctx.imports[i].target
+    if id==NO&&src.tried.has(i): continue
+   if id==NO:
+    label=if i==NO: peer else: names.dup(ctx.imports[i].path)
+    dir=src.dirs[ref.mi]
+    target=resolver.target(sdk,dir,label)
+    if w=watch: w._bind(dir,label,target)
+    id=src.fetch(ctx,target,watch)
+    if i==NO:
+     if id!=NO: src.implicit.push(pkg_route.Alias{from=ref.mi target=id name=peer})
+     src.peers.set(key,id)
+    else:
+     if id==NO: src.tried.set(i,1)
+     ctx.imports[i].target=id
+   if id!=NO:
+    next=ref
+    next.mi=id;next.selected=true;next.alias=ref.alias||alias||i==NO
+    refs.items.push(next)
+ if order.len==0&&aliases.len==0: return false
+ for a in src.implicit:
+  ctx.package_aliases.push(pkg_route.Alias{from=a.from target=a.target name=ctx.package_alias_pool.dup(a.name)})
+ if sdk.len>0: src.scopes(ctx,&scopes,sdk,watch)
+ true
+
+// Leave a failed declaration unavailable to consumers. The normal checker
+// can recover with a provisional size while reporting an invalid array bound.
+_discard(sm *tys.Sema,key str) uses alloc:
+ _=sm.const_map.remove(key);_=sm.const_arr_map.remove(key)
+ _=sm.struct_map.remove(key);_=sm.enum_map.remove(key);_=sm.ealias_map.remove(key)
+
+_check(sm *tys.Sema,jobs const *Vec<_Job>,rows const *doc_values.Refs,roots uint) find.ErrAliases uses alloc mem io:
+ coll.reg_mods(sm)
+ use dup=coll.reg_shells(sm)
+ sm.ctx.errs=0
+ use key=LookupKey{}
+ use bad=_conflicts(sm.ctx,&sm.exports)
+ for mi..bad.mods.len:
+  for name,_ in bad.mods[mi].iter():
+   _=sm.exports.mods[mi].remove(name)
+   _discard(sm,key.make(mi,name))
+ if dup.len>0:
+  for mi..sm.ctx.mods.len:
+   m=sm.ctx.mods[mi]
+   for i in m.decl_s..m.decl_s+m.decl_n:
+    if i<dup.len&&dup[i]: _discard(sm,key.make(mi,sm.ctx.decls[i].name))
+ for job in *jobs:
+  if job.cyclic: _discard(sm,key.make(job.mi,sm.ctx.decls[job.decl].name))
+ layouts=false
+ for job in *jobs:
+  if job.cyclic: continue
+  mi=job.mi;d=sm.ctx.decls[job.decl]
+  if mi<bad.mods.len&&bad.mods[mi].has(d.name): continue
+  k=key.make(mi,d.name)
+  ns=sm.structs.len;ne=sm.enums.len
+  if d.kind==DK_CONST:
+   if job.decl>=dup.len||!dup[job.decl]: _=layout.report_const(sm,mi,job.decl)
+  elif d.b==0:
+   layouts=true
+   if sid=sm.struct_map.get(k): _=mono.layout_struct(sm,sid,true)
+   elif eid=sm.enum_map.get(k): _=mono.layout_enum(sm,eid,true)
+  if ns!=sm.structs.len||ne!=sm.enums.len: _=coll.step_mono_se(sm,ns,ne,true)
+  if sm.ctx.errs==0: continue
+  sm.ctx.errs=0
+  _discard(sm,k)
+ if !layouts||layout.valid(sm,NO,false): rows.apply(sm)
+ if roots>0: return doc_sigs_errors.link(sm,roots,&dup)
+ find.empty_err_aliases()
+
+pkg values(ctx *Ctx,sdir str,watch ?*Watch=none,errors bool=false) find.ErrAliases uses alloc mem io:
+ use rows=doc_values.signature_refs(ctx,errors)
+ resolve_values(ctx,sdir,watch,&rows)
+
+pkg resolve_values(ctx *Ctx,sdir str,watch ?*Watch,rows *doc_values.Refs) find.ErrAliases uses alloc mem io:
+ if rows.items.len==0: return find.empty_err_aliases()
+ silent=ctx.silent;scoped=ctx.scoped_imports
+ ctx.silent=true;ctx.scoped_imports=true
+ defer {ctx.silent=silent;ctx.scoped_imports=scoped;ctx.errs=0}
+ use links=_Links{names=pool_new()}
+ if !links.trace(ctx,sdir,watch,rows): return find.empty_err_aliases()
+ use sm=tys.sema_new(ctx)
+ _check(&sm,&links.order,rows,if links.aliases.len>0: rows.roots else: 0)

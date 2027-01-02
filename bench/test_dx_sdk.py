@@ -47,6 +47,36 @@ def check(qq, qqc, work):
         require(literal or str(work) not in r.stdout, r)
         return json.loads(r.stdout)
 
+    # Duplicate spellings share a module. The following diagnostic keeps its own directory.
+    for sub in ("one", "two"):
+        (sdk / sub / "bad.qq").write_bytes(b"read():\n +\n")
+    bad = run(qq, "std", "one/item", "one/bad", "std/one/bad.qq", "two/bad", "--json")
+    expected_bad = [("E010", f"std/{sub}/bad.qq", 2, 2) for sub in ("one", "two")]
+    require(not bad["ok"] and [(e["code"], e["file"], e["line"], e["col"]) for e in bad["errors"]] == expected_bad, bad)
+    (sdk / "one/bad.qq").write_bytes(b"\xff")
+    data = run(qq, "std", "--json", "--all", "one/bad")
+    require(data == run(qq, "sigs", "--json", "--no-deps", "std/one/bad"), data)
+    error, = data["errors"]
+    require(error["code"] == "E001" and error["msg"].endswith("std/one/bad.qq"), error)
+
+    # Resolving the expanded shorthand again would select a different local file.
+    local_bad = work / "std/one/bad.qq"
+    local_bad.parent.mkdir()
+    local_bad.write_bytes(b"read() uint: 1\n")
+    short = "std/one/bad"
+    row, = run(qq, "s", "--json", short)["errors"]
+    require(row["msg"].endswith(": " + short), row)
+    literal_bad = str(sdk / "one/bad.qq")
+    for inputs in ((short, literal_bad), (literal_bad, short)):
+        row, = run(qq, "s", "--json", *inputs, literal=True)["errors"]
+        require(row["msg"].endswith(": " + literal_bad), row)
+    local_bad.write_bytes(b"\nread():\n +\n")
+    (sdk / "one/bad.qq").write_bytes(b"read():\n +\n")
+    rows = run(qq, "s", "--json", short, short + ".qq")["errors"]
+    require([(e["file"], e["line"]) for e in rows] == [(short, 2), (short + ".qq", 3)], rows)
+    listed = run(qq, "std", "--json", "one/item", "std/one/item.qq", "two/item", code=0)
+    require([m["file"] for m in listed["modules"]] == names, listed)
+
     def locations(data, expected):
         require(not data["ok"], data)
         rows = data["errors"]

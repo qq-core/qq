@@ -375,12 +375,19 @@ _collect_callees(wsp *Pool,ctx const *Ctx,found const *Vec<sym.DeclId>,out *Vec<
    if !seen.has(sb.as_str()) {s=wsp.dup(sb.as_str());seen.set(s,1);out.push(s)}
  sort_strs(out)
 
-// Parse-only signatures skip the SDK loader. Preserve shorthand on diagnostics.
-pkg label_input(ctx *Ctx,fi,i uint,given const *Vec<str>,path str) uses alloc:
- if i>=given.len||given[i]==path: return
- name=given[i]
- label=if str.ends_with(path,".qq")&&!str.ends_with(name,".qq"): join2(&ctx.sp,name,".qq") else: ctx.sp.dup(name)
- ctx.files[fi].sdk_name=label
+// A local file can shadow the expanded spelling of a shorthand SDK input.
+pkg input_label(sp *Pool,given ?const *Vec<str>,i uint,path,np str,loading bool=false) str uses io alloc mem:
+ raw=given else return np
+ if i>=raw.len||raw[i]==path: return np
+ // Load errors embed the path in their message before the diagnostic renderer runs.
+ if loading&&raw.len>1:
+  use literal=source_path.roots(sp,raw)
+  if literal.has(np): return np
+ name=raw[i]
+ if str.ends_with(path,".qq")&&!str.ends_with(name,".qq"):
+  full=join2(sp,name,".qq")
+  if full==np||fs.path_kind(full)==fs.PK_MISSING: return full
+ name
 
 load_cli(fsp *Pool,files *Vec<str>,ctx *Ctx,json,ast_only bool=false) int uses io alloc mem:
  ctx.quiet=json

@@ -177,6 +177,8 @@ _write_mi(p *byte,mi uint,name str) str uses mem:
 key_mi(sp *Pool,mi uint,name str) str uses alloc mem:
  _write_mi(sp.alloc_bytes(8+name.len),mi,name)
 
+pkg key_name(key str) str: key[8..]
+
 key_mi_buf(buf []byte,mi uint,name str,sp *Pool) str uses alloc mem:
  if buf.len>=8&&name.len <=buf.len - 8:
   return _write_mi(buf.ptr,mi,name)

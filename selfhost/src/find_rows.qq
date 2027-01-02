@@ -7,16 +7,42 @@ pkg struct Projection:
  module str
  lines,local_methods const *map.StrMap
 
+// Error details do not contribute to the score. When no signature needs a value,
+// link imported aliases only if this module still has a hit after ranking.
+pkg direct(idx *find.Index,ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
+ result *find.Results,terms const *Vec<Term>,sp *Pool,sdir str,watch ?*find_reexports.Watch) uses alloc mem io:
+ use refs=doc_values.signature_refs(ctx,result.keep||result.as_json)
+ if result.keep||watch!=none||!refs.only_errors():
+  use aliases=find_reexports.resolve_values(ctx,sdir,watch,&refs)
+  collect(idx,ctx,mid,li,comments,result,terms,sp,linked=aliases.linked())
+  return
+ collect(idx,ctx,mid,li,comments,result,terms,sp,pending=true)
+ first=0
+ while first<result.hits.len&&result.hits[first].pending==0: first++
+ if first==result.hits.len: return
+ use aliases=find_reexports.resolve_values(ctx,sdir,none,&refs)
+ use locals=if aliases.linked()==none: find.resolve_err_aliases(ctx,ctx.mods[mid]) else: find.empty_err_aliases()
+ use errs=Buf{}
+ for i in first..result.hits.len:
+  id=result.hits[i].pending
+  if id==0: continue
+  errs.clear()
+  find.push_ast_errs_json(ctx,aliases.linked() ??&locals,ctx.fndecls[id-1],&errs)
+  result.hits[i].errs=sp.dup(errs.as_str())
+  result.hits[i].pending=0
+
 pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
- result *find.Results,terms const *Vec<Term>,sp *Pool,projection ?const *Projection=none,alias str="") uses alloc mem io:
+ result *find.Results,terms const *Vec<Term>,sp *Pool,projection ?const *Projection=none,alias str="",
+ linked ?const *find.ErrAliases=none,pending bool=false) uses alloc mem io:
  m=ctx.mods[mid];src=ctx.files[m.file].src
  sig=Buf{};docs=Buf{};errs=Buf{};qualified=Buf{}
- need_errs=result.as_json||result.keep
+ need_errs=!pending&&(result.as_json||result.keep)
  calls_only=false
  if !result.keep:
   for term in *terms:
    if term.call {calls_only=true;break}
- use aliases=if need_errs: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+ use locals=if need_errs&&linked==none: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+ aliases=linked ??&locals
  for i..m.decl_n:
   dl=ctx.decls[m.decl_s+i];name=dl.name;recv="";fn_leaf_n=0
   if dl.kind==DK_FN:
@@ -37,10 +63,16 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
   if dl.kind==DK_FN:
    f=ctx.fndecls[dl.a]
    doc.fmt_ast_fn_to(ctx,f,&sig)
-   if need_errs: find.push_ast_errs_json(ctx,&aliases,f,&errs)
+   if result.keep: find.push_ast_errs_json(ctx,aliases,f,&errs)
   elif !doc.fmt_ast_decl_to(ctx,dl,true,&sig): continue
   docs.clear();_=doc.emit_doc_above(src,li,comments,dl.line,dl.col,&docs)
-  idx.add(find.Row{line mod.len fn_leaf_n full sig.as_str() docs.as_str() errs.as_str()},result,terms,sp,alias)
+  at=idx.add(find.Row{line mod.len fn_leaf_n full sig.as_str() docs.as_str() errs.as_str()},result,terms,sp,alias)
+  if at!=NO&&result.as_json&&dl.kind==DK_FN:
+   f=ctx.fndecls[dl.a]
+   if pending&&f.ea_n>0: result.hits[at].pending=dl.a+1
+   else:
+    find.push_ast_errs_json(ctx,aliases,f,&errs)
+    result.hits[at].errs=sp.dup(errs.as_str())
   if dl.kind!=DK_STRUCT: continue
   for j..dl.d:
    fl=ctx.fields[dl.c+j]
@@ -49,9 +81,10 @@ pkg collect(idx *find.Index,ctx const *Ctx,mid uint,li *LineIdx,comments *doc_co
    sig.clear();doc_members.field_to(ctx,dl,fl,&sig)
    docs.clear();_=doc.emit_doc_above(src,li,comments,fl.line,fl.col,&docs)
    field_line=if projection!=none: line else: fl.line
-   idx.add(find.Row{field_line mod.len 0 qualified.as_str() sig.as_str() docs.as_str() ""},result,terms,sp,alias)
+   _=idx.add(find.Row{field_line mod.len 0 qualified.as_str() sig.as_str() docs.as_str() ""},result,terms,sp,alias)
 
-pkg struct Hit: score,line uint,mod,name,sig,errs,context str
+// A pending function index is one-based and travels with the row as later hits displace it.
+pkg struct Hit: score,line uint,mod,name,sig,errs,context str,pending uint
 
 // Reserve up to eight bytes for ellipses around the excerpt.
 const EXCERPT_BYTES=112
@@ -78,6 +111,28 @@ pkg excerpt(docs str,anchor uint,sp *Pool) str uses alloc:
  text.push(str.trim(docs[left..right]))
  if right<end: text.push(" ...")
  sp.dup(text.as_str())
+
+// Strict insertion keeps equal scores in module and source order.
+pkg offer(r find.Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,alias str="") uint uses alloc:
+ mod=r.full[..r.mod_n]
+ name=r.full[r.mod_n+1..]
+ leaf=if r.fn_leaf_n==0: name else: name[name.len-r.fn_leaf_n..]
+ anchor=NO
+ public_mod=if alias.len==0: mod else: alias
+ full=r.full
+ if alias.len!=0:
+  label=f"{alias}{r.full[r.mod_n..]}"
+  full=sp.take(&label)
+ score=cli_find_term.score(terms,public_mod,leaf,name,full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
+ if score==0: return NO
+ *total=*total+1
+ if limit!=NO&&hits.len==limit&&hits[limit-1].score>=score: return NO
+ if limit==NO||hits.len<limit: hits.push(Hit{})
+ j=hits.len-1
+ while j>0&&hits[j-1].score<score {hits[j]=hits[j-1];j--}
+ hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)
+  excerpt(r.docs,anchor,sp) 0}
+ j
 
 pkg offer_builtin(terms const *Vec<Term>,hits *Vec<Hit>,total *uint,sp *Pool) uses alloc:
  if terms.len!=1: return

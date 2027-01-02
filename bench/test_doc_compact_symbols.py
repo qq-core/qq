@@ -190,6 +190,8 @@ def check_query(compiler, sdk, local):
         'pub import std/cards: Ticket, fetch\n'
         '/// Fetch a ticket.\nnext() uint: fetch()\n')
     (root / 'back.qq').write_text('fetch() uint: 1\n')
+    (root / '_size.qq').write_text('pkg const LEN uint=4\n')
+    (root / 'api.qq').write_text('import std/_size: LEN\nread(n uint=LEN) uint: n\n')
 
     def doc(*args, error='', library=root):
         p = run(compiler, library, 'doc', *args)
@@ -222,6 +224,13 @@ def check_query(compiler, sdk, local):
         rows = expected(query, mods)
         if doc('--compact', 'front', '--query', query, 'std/cards') != ''.join(rows):
             raise AssertionError((query, rows))
+    # Match the public default, including when a module is selected.
+    for query in ('api.read()', 'read 4'):
+        rows = expected(query, ('api',))
+        if rows != ['std/api.read  read(n = 4) uint\n'] or doc('--query', query, 'std/api') != rows[0]:
+            raise AssertionError((query, rows))
+    if doc('--query', 'read LEN', 'std/api') != 'No public matches.\n':
+        raise AssertionError('Matched a private constant name')
     rows = expected('fetch', ('front',))
     first = rows[0] + '--after 1\n'
     if doc('--query', 'fetch', '-b', str(len(first.encode())), 'front') != first:

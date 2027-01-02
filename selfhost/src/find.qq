@@ -1,5 +1,5 @@
 /// Standard library listings and lexical search with optional session reuse.
-import find_rows: Hit,offer_builtin,render
+import find_rows: Hit,offer,offer_builtin,render
 import ast.*;import cli_aux.*;import pool.*;import sigs.*
 import cli_find_term: Term,row_prefixes,search_term
 
@@ -12,6 +12,9 @@ pkg struct ErrAliases: names map.StrMap,slots map.U64Map,decls,starts,lens,tags,
 
 ErrAliases.close() uses alloc:
  names.close();slots.close();decls.close();starts.close();lens.close();tags.close();mod_starts.close()
+
+pkg ErrAliases.linked() ?const *ErrAliases:
+ if mod_starts.len>0: self else: none
 
 ErrAliases.at(slot uint,tag str) ?uint:
  if mod_starts.len > 0: slots.get(slot) else: names.get(tag)
@@ -180,34 +183,13 @@ modules(sp *Pool,sdir str) Vec<str>!io uses alloc io mem:
  sort_strs(&paths)
  paths
 
-// Strict insertion keeps equal scores in module and source order.
-_offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,alias str="") uses alloc:
- mod=r.full[..r.mod_n]
- name=r.full[r.mod_n+1..]
- leaf=if r.fn_leaf_n==0: name else: name[name.len-r.fn_leaf_n..]
- anchor=NO
- public_mod=if alias.len==0: mod else: alias
- full=r.full
- if alias.len!=0:
-  label=f"{alias}{r.full[r.mod_n..]}"
-  full=sp.take(&label)
- score=cli_find_term.score(terms,public_mod,leaf,name,full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
- if score==0: return
- *total=*total+1
- if limit!=NO&&hits.len==limit&&hits[limit-1].score>=score: return
- if limit==NO||hits.len<limit: hits.push(Hit{})
- j=hits.len-1
- while j>0&&hits[j-1].score<score {hits[j]=hits[j-1];j--}
- hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)
-  find_rows.excerpt(r.docs,anchor,sp)}
-
 Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,
  show_all bool=false,include_builtin bool=true) bool uses alloc:
  hits=vec.new<Hit>();total=0;limit=if show_all: NO else: LIMIT
  if include_builtin: offer_builtin(terms,&hits,&total,sp)
  needed=cli_find_term.required_pairs(terms)
  for i..rows.len:
-  if (rows[i].prefixes&needed)==needed: _offer(rows[i],terms,&hits,&total,limit,sp)
+  if (rows[i].prefixes&needed)==needed: _=offer(rows[i],terms,&hits,&total,limit,sp)
  render(&hits,total,as_json,out)
  hits.len>0
 
@@ -219,22 +201,21 @@ pkg struct Results:
  total,limit uint
  as_json,keep bool
 
-pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool,alias str="") uses alloc:
+pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool,alias str="") uint uses alloc:
  if result.keep:
   mask=row_prefixes(r.full,r.sig,r.docs)
   rows.push(Row{r.line r.mod_n r.fn_leaf_n wp.dup(r.full) wp.dup(r.sig) wp.dup(r.docs) wp.dup(r.errs) mask})
- else: _offer(r,terms,&result.hits,&result.total,result.limit,sp,alias)
+  return NO
+ offer(r,terms,&result.hits,&result.total,result.limit,sp,alias)
 
 // Both commands stream the same public declarations. Only serve keeps an SDK snapshot.
 Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
  load_only bool=false,show_all bool=false,hit_count ?*uint=none,
  watch ?*find_reexports.Watch=none,hits_out ?*Results=none) (str,str) uses io alloc mem:
  finding=load_only||terms.len!=0;cnt=0
- use local=Results{}
- result=hits_out ??&local
+ use local=Results{};result=hits_out ??&local
  result.limit=if show_all: NO else: LIMIT
- result.as_json=as_json
- result.keep=keep||load_only
+ result.as_json=as_json;result.keep=keep||load_only
  use facades=vec.new<str>()
  use li=LineIdx{}
  use ctx=ctx_new();use plan=query_cache.new(false)
@@ -252,25 +233,27 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
    if finding: return (nm,"qq find: cannot read module")
    continue
   }
-  build_lines_into(src,&li)
   defer plan.rewind(&ctx,0)
   ctx.silent=!finding;ctx.quiet=finding;fi=ctx.files.len;ctx.files.push(File{path=fp =src})
   if finding&&!str.is_utf8(src): return (nm,"qq find: invalid UTF-8")
   lex.Lexer{ctx=&ctx file=fi out=&toks indents=&ind}.scan()
-  use comments=doc_comments.Index{}
-  if finding: comments.seed(src,&li,toks[..])
   mid=prs.ModuleInput{ctx=&ctx sc=&psc file=fi toks=&toks}.parse(stem)
-  toks.clear()
+  defer toks.clear()
   if ctx.errs!=0: psc=prs.scratch_new()
   if finding:
    if ctx.errs!=0: return (nm,"qq find: cannot parse module")
    if keep&&!load_only: files.push(File{path=wp.dup(fp) src=wp.dup(src)})
-   find_rows.collect(self,&ctx,mid,&li,&comments,result,terms,sp)
+   if watch!=none||cli_find_term.includes_module(terms,stem,ctx.fndecls[..]):
+    build_lines_into(src,&li)
+    use comments=doc_comments.Index{}
+    comments.seed(src,&li,toks[..])
+    find_rows.direct(self,&ctx,mid,&li,&comments,result,terms,sp,sdir,watch)
    if find_reexports.present(&ctx,ctx.mods[mid]): facades.push(fp)
    continue
   nt=0;nf=0
   if !doc.count_pub_ast(&ctx,mid,&nt,&nf)&&!find_reexports.present(&ctx,ctx.mods[mid]): continue
   if !as_json {sb.push(stem);sb.push_byte('\n');continue}
+  build_lines_into(src,&li)
   loc=li.nlines;mdoc=if loc>0: doc.strip_doc(get_line(src,&li,1)) else: ""
   if cnt > 0: sb.push_byte(',')
   sb.push("{\"name\":");push_jstr(sb,stem)
@@ -283,6 +266,7 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
  if facades.len>0:
   name,err=find_reexports.collect(self,sdir,&facades,result,terms,sp,watch)
   if err.len>0: return (name,err)
+ if w=watch: w.attach(self)
  if load_only: return ("","")
  if keep: _=search_to(terms,sp,as_json,sb,show_all)
  elif finding:
@@ -422,8 +406,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
   if !as_json&&count==0&&raw_args.len==1: cli_sdk_hint.from_search((*raw_args)[0],&paths)
   return 0
  // Multi-arg or comma-separated batch: parse std once and score all queries.
- use no_terms=vec.new<Term>()
- name,err=idx.scan(&paths,sdir,&no_terms,sp,&sb,as_json,true,true)
+ name,err=idx.scan(&paths,sdir,&all_terms,sp,&sb,as_json,true,true)
  if err.len>0: return query_error(name,err,as_json)
  if multi_hint&&queries.len>1:
   _dedup_queries(&queries)
@@ -461,6 +444,7 @@ cmd_std(st,n uint) int uses io alloc mem:
  if sdir.len==0: return query_error("std","qq std: std/ directory not found (set QQ_STD)",as_json)
  if mod_args.len > 0:
   use fv=vec.with_cap<str>(mod_args.len)
+  use labels=vec.new<str>()
   use seen=map.str_new()
   for mod_arg in mod_args:
    sub=mod_arg
@@ -479,9 +463,16 @@ cmd_std(st,n uint) int uses io alloc mem:
     return status
    if seen.has(sub): continue
    seen.set(sub,1);fv.push(fp)
+   if as_json: labels.push(join3(&sp,"std/",sub,".qq"))
   ctx=ctx_new();defer close_ctx_srcs(&ctx)
-  if !parse_files_only(&ctx,&fv): return 1
-  use out=std_view.format_std_modules(&ctx,as_json,show_all)
+  ctx.quiet=as_json
+  use comments=doc_comments.Cache{}
+  if !parse_files_only(&ctx,&fv,&labels,&comments,sdk=as_json): return check_failed(&ctx)
+  roots=ctx.mods.len
+  use aliases=if show_all: empty_err_aliases() else: find_reexports.values(&ctx,sdir,errors=as_json)
+  // Format the requested modules only. Imported syntax still owns the literal data.
+  ctx.mods.truncate(roots)
+  use out=std_view.format_std_modules(&ctx,as_json,show_all,&comments,aliases.linked())
   io.print(out.as_str());return 0
  use terms=vec.new<Term>()
  scan_std(&sp,sdir,as_json,&terms)

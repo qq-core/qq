@@ -56,7 +56,7 @@ pkg possible_values(sm const *Sema, mi uint, name str, call bool) uint:
 
 // Names borrow stable declaration keys. Reset clears tables before the pool rewinds.
 record_sym(sm *Sema, mi uint, key str, kind uint) uses alloc mem:
- name = key[8..]
+ name=key_name(key)
  tab = &sm.import_syms.mods[mi]
  old = tab.get(name) ?? 0
  tab.set(name, old | kind)

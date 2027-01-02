@@ -96,22 +96,36 @@ resolve_cli_files(sp *Pool,files *Vec<str>) bool uses io alloc mem:
  if msg.len>0 { io.eprintln(msg); return false }
  true
 
-parse_files_only(ctx *ast.Ctx, files *Vec<str>,given ?const *Vec<str> = none) bool uses io alloc mem:
+_input_error(ctx *ast.Ctx,given ?const *Vec<str>,i uint,path,np,msg str) bool uses io alloc mem:
+ name=refs.input_label(&ctx.sp,given,i,path,np,loading=true)
+ load.load_error(ctx,join2(&ctx.sp,msg,name))
+
+parse_files_only(ctx *ast.Ctx,files *Vec<str>,given ?const *Vec<str> =none,
+ comments ?*doc_comments.Cache=none,sdk bool=false) bool uses io alloc mem:
  win=source_path.windows(files); check_paths=source_path.may_repeat(files)
  use seen=map.str_new()
+ use toks=vec.new<tok.Tok>();use ind=vec.new<uint>();psc=prs.scratch_new()
  for i..files.len:
   np = source_path.input(&ctx.sp,files[i],win)
-  k = fs.path_kind(np)
-  if k==fs.PK_LINK: return load.load_error(ctx,join2(&ctx.sp,"qq: symlinked file rejected: ",np))
-  if k!=fs.PK_FILE: return load.load_error(ctx,join2(&ctx.sp,"qq: cannot read ",np))
-  if check_paths && source_path.duplicate(&ctx.sp,&seen,np): continue
-  src=pkg_cache.read_src(np) !_ { return load.load_error(ctx,join2(&ctx.sp,"qq: cannot read ",np)) }
-  if !str.is_utf8(src) { pkg_cache.free_str(src); return load.load_error(ctx,join2(&ctx.sp,"qq: invalid UTF-8 source: ",np)) }
-  fi=ctx.files.len; ctx.files.push(ast.File{path=np src=src})
-  toks=lex.lex_vec(ctx,fi,src)
+  k=fs.path_kind(np)
+  if k!=fs.PK_FILE:
+   msg=if k==fs.PK_LINK: "qq: symlinked file rejected: " else: "qq: cannot read "
+   return _input_error(ctx,given,i,files[i],np,msg)
+  if check_paths&&source_path.duplicate(&ctx.sp,&seen,np): continue
+  src=pkg_cache.read_src(np) !_: return _input_error(ctx,given,i,files[i],np,"qq: cannot read ")
+  if !str.is_utf8(src):
+   pkg_cache.free_str(src)
+   return _input_error(ctx,given,i,files[i],np,"qq: invalid UTF-8 source: ")
+  fi=ctx.files.len;ctx.files.push(ast.File{path=np src=src})
+  lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
+  if cache=comments: cache.at(fi).seed(src,none,toks[..])
   logical = if win: source_path.logical(&ctx.sp,np,true) else: np
-  _ = prs.parse_module(ctx,ctx.sp.dup(str.path_stem(logical)),fi,toks)
-  if ctx.errs>0: if raw=given: refs.label_input(ctx,fi,i,raw,files[i])
+  m=prs.ModuleInput{=ctx file=fi};m.toks=&toks;m.sc=&psc
+  _=m.parse(ctx.sp.dup(str.path_stem(logical)));toks.clear()
+  if ctx.errs>0: psc=prs.scratch_new()
+  if sdk||ctx.errs>0:
+   name=refs.input_label(&ctx.sp,given,i,files[i],np)
+   if sdk||name!=np {label=ctx.sp.dup(name);ctx.files[fi].sdk_name=label}
  ctx.errs == 0
 
 close_ctx_srcs(ctx *ast.Ctx) uses alloc mem:

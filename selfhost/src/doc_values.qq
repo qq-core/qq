@@ -1,6 +1,19 @@
 /// Show checked values when a caller cannot name a signature constant.
 import ast.*
-import tys: Sema,ConstInfo,T_BOOL,T_STR,T_U64,RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR
+import tys: Sema,scalar_by_name,ConstInfo,T_BOOL,T_STR,T_U64,RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR
+
+_public_import(sm const *Sema,mi,owner uint,name str) bool uses mem:
+ if sm.exports.owner(mi,name)==owner: return !pool.is_priv(str.path_stem(sm.ctx.mods[mi].name))
+ m=sm.ctx.mods[mi]
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=sm.ctx.imports[i]
+  target=imports.resolve_imp_mod(sm,imp)
+  if target==NO||pool.is_priv(str.path_stem(sm.ctx.mods[target].name)): continue
+  if sm.exports.owner(target,name)!=owner: continue
+  if imp.kind==IK_ALL: return true
+  if imp.kind==IK_LIST:
+   for j in imp.item_s..imp.item_s+imp.item_n: if sm.ctx.imp_items[j].name==name: return true
+ false
 
 _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo uses alloc mem:
  name=if member.len>0: member else: base
@@ -9,10 +22,10 @@ _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo us
   owner=sm.lookup_member_mod(mi,base,name)
  elif !imports.has_sym(sm,mi,name,imports.PK_ASSIGN):
   owner=imports.imported(sm,mi,name,imports.PK_ASSIGN)
- if owner>=sm.ctx.mods.len: return none
+ if owner>=sm.ctx.mods.len||imports.hidden(sm.ctx,mi,owner,name): return none
  m=sm.ctx.mods[owner]
  if !pool.is_priv(name)&&!m.pkg_item(sm.ctx,name):
-  if member.len==0&&sm.exports.owner(mi,name)==owner: return none
+  if member.len==0&&_public_import(sm,mi,owner,name): return none
   scope=if member.len>0: sm.lookup_mod(mi,base) else: owner
   if scope>=sm.ctx.mods.len||!pool.is_priv(str.path_stem(sm.ctx.mods[scope].name)): return none
  use key=pool.LookupKey{}
@@ -26,34 +39,110 @@ _private(sm const *Sema,mi uint,base,member str,length bool=false) ?ConstInfo us
  if c.ty==T_STR: return ConstInfo{ty=T_U64 val=c.ftxt.len}
  none
 
-// Generic contracts may have no resolved expression roles yet.
-_shadowed(ctx const *Ctx,mi,fd uint,name str) bool:
- if fd==NO: return false
- f=ctx.fndecls[fd]
- for i..f.par_n {if ctx.params[f.par_s+i].name==name: return true}
- if f.recv.len==0: return false
+// Contracts can be printed before the body has been checked. Match the
+// parameter, receiver and use-field scopes that are visible to the checker.
+_field(ctx const *Ctx,mi uint,record,name str) bool:
+ if mi>=ctx.mods.len: return true
  m=ctx.mods[mi]
  for i in m.decl_s..m.decl_s+m.decl_n:
   d=ctx.decls[i]
-  if d.kind!=DK_STRUCT||d.name!=f.recv: continue
+  if d.kind!=DK_STRUCT||d.name!=record: continue
   for j..d.d {if ctx.fields[d.c+j].name==name: return true}
  false
 
-_leaf(sm const *Sema,mi,id,fd uint,length bool=false) ?ConstInfo uses alloc mem:
- if id>=sm.ctx.exprs.len: return none
- e=sm.ctx.exprs[id]
- if e.kind==EK_FIELD&&e.s=="len"&&!length: return _leaf(sm,mi,e.a,fd,true)
- if id<sm.einfo.len&&!(sm.einfo[id].rk in RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR): return none
- if e.kind!=EK_IDENT&&(e.kind!=EK_FIELD||sm.ctx.exprs[e.a].kind!=EK_IDENT): return none
- base=if e.kind==EK_FIELD: sm.ctx.exprs[e.a].s else: e.s
- c=_private(sm,mi,base,if e.kind==EK_FIELD: e.s else: "",length)?
- if _shadowed(sm.ctx,mi,fd,base): return none
- c
+// Drop lexical bindings before following imports. In particular, a slice
+// parameter in a length check should never trigger a sibling module lookup.
+Refs._value(ctx const *Ctx,r Ref,post bool) uses alloc:
+ if r.fd!=NO:
+  ref=r.name(ctx) else return
+  name=ref.base
+  d=ctx.decls[r.fd]
+  start=d.a;n=d.b;ret=d.ty
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   start=f.par_s;n=f.par_n;ret=f.ret
+   if f.recv.len!=0&&(name=="self"||_field(ctx,r.mi,f.recv,name)): return
+  if post&&name=="ret"&&!sigs.is_void_te(ctx,ret): return
+  for i..n: if ctx.params[start+i].name==name: return
+ items.push(r)
 
-_replace(sm *Sema,mi,id,fd uint) uses alloc mem:
+_shadowed(sm const *Sema,r Ref,name str) bool uses alloc mem:
+ if r.fd==NO||sm.ctx.decls[r.fd].kind!=DK_FN: return false
+ f=sm.ctx.fndecls[sm.ctx.decls[r.fd].a]
+ for i..f.par_n:
+  p=sm.ctx.params[f.par_s+i]
+  if !p.use_fields: continue
+  t=sm.ctx.tys[p.ty]
+  if t.kind==TE_PTR: t=sm.ctx.tys[t.a]
+  base=if t.kind==TE_NAMED: t.s else: t.s2
+  mi=r.mi
+  if t.kind!=TE_NAMED&&t.s.len>0: mi=sm.lookup_member_mod(mi,t.s,base)
+  else:
+   kind=if t.kind==TE_GENERIC: imports.PK_GTYPE else: imports.PK_TYPE
+   if !imports.has_sym(sm,mi,base,kind): mi=imports.imported(sm,mi,base,kind)
+  if _field(sm.ctx,mi,base,name): return true
+ false
+
+// Indices survive appending imported syntax and new literal expressions.
+pkg struct Ref: mi,id,fd uint,compact,selected,alias,ty,shell,err bool
+pkg struct Name: base,member str,length bool
+pkg struct Refs: items Vec<Ref>,types bool,roots uint
+
+Refs.close() uses alloc: items.close()
+
+pkg signature_refs(ctx const *Ctx,errors bool=false) Refs uses alloc mem:
+ rows=Refs{roots=if errors: ctx.mods.len else: 0}
+ rows.collect(ctx)
+ rows
+
+pkg Refs.only_errors() bool:
+ for r in items: if !r.err: return false
+ items.len!=0
+
+pkg Ref.name(ctx const *Ctx) ?Name:
+ if err:
+  tag=ctx.strs[id]
+  if pair=str.split_once(tag,"."): return Name{base=pair.0 member=pair.1}
+  return Name{base=tag}
+ if ty:
+  t=ctx.tys[id]
+  if t.s.len==0&&t.s2.len==0: return none
+  if t.s.len==0: return Name{base=t.s2}
+  return Name{base=t.s member=t.s2}
+ if compact:
+  t=ctx.tys[id]
+  if t.s.len==0: return none
+  if t.s2=="len": return Name{base=t.s length=true}
+  return Name{base=t.s member=t.s2}
+ e=ctx.exprs[id]
+ length=e.kind==EK_FIELD&&e.s=="len"
+ if length: e=ctx.exprs[e.a]
+ if e.kind!=EK_IDENT&&(e.kind!=EK_FIELD||ctx.exprs[e.a].kind!=EK_IDENT): return none
+ base=if e.kind==EK_FIELD: ctx.exprs[e.a].s else: e.s
+ if base.len==0: return none
+ Name{=base =length member=if e.kind==EK_FIELD: e.s else: ""}
+
+_replace(sm *Sema,r Ref) uses alloc mem:
+ name=r.name(sm.ctx) else return
+ id=r.id
+ if !r.compact:
+  if _shadowed(sm,r,name.base): return
+  leaf=if name.length: sm.ctx.exprs[id].a else: id
+  if leaf<sm.einfo.len&&!(sm.einfo[leaf].rk in RK_NONE,RK_CONST,RK_CONST_STR,RK_CONST_ARR): return
+ if !r.compact&&name.length&&name.member.len==0&&!imports.has_sym(sm,r.mi,name.base,imports.PK_ASSIGN):
+  if imports.imported(sm,r.mi,name.base,imports.PK_ASSIGN)==NO:
+   name.member="len";name.length=false
+ if r.compact&&(name.member in "size","align"): return
+ v=_private(sm,r.mi,name.base,name.member,name.length) else return
  with sm.ctx
+ if r.compact:
+  if !sm.is_int(v.ty): return
+  if v.untyped {
+   if !consts.exact_fits(v.mag,v.is_neg,v.ovf,64,false): return
+  } elif sm.is_signed(v.ty)&&(v.val as int)<0: return
+  tys[id]=TyExpr{kind=TE_ARRAY a=tys[id].a b=v.val}
+  return
  e=exprs[id]
- v=_leaf(sm,mi,id,fd) else return
  neg=false
  if v.ty==T_BOOL {e.kind=EK_BOOL;e.flag=v.val!=0}
  elif v.ty==T_STR {e.kind=EK_STR;e.s=v.ftxt}
@@ -62,9 +151,9 @@ _replace(sm *Sema,mi,id,fd uint) uses alloc mem:
   neg=text.len<v.ftxt.len
   e.kind=EK_FLOAT;e.s=text
  elif sm.is_int(v.ty):
-  neg=sm.is_signed(v.ty)&&(v.val as int)<0
+  neg=if v.untyped: v.is_neg else: sm.is_signed(v.ty)&&(v.val as int)<0
   e.kind=EK_INT
-  e.ival=if neg: 0-v.val else: v.val
+  e.ival=if v.untyped: v.mag elif neg: 0-v.val else: v.val
  else:
   ei=sm.enum_of(v.ty)
   if ei==NO||v.val>=sm.enums[ei].v_n: return
@@ -77,18 +166,18 @@ _replace(sm *Sema,mi,id,fd uint) uses alloc mem:
 
 // Walk only the expressions the declaration printer shows. A left-associated
 // chain may be much deeper than the parser stack.
-_expr(sm *Sema,mi,root uint,fd uint=NO) uses alloc mem:
- with sm.ctx
+Refs._expr(ctx const *Ctx,mi,root uint,fd uint=NO,post bool=false) uses alloc mem:
+ with ctx
  if root>=exprs.len: return
  use todo=Vec<uint>{}
  id=root
  while true:
   e=exprs[id]
   match e.kind:
-   EK_IDENT: _replace(sm,mi,id,fd)
+   EK_IDENT: _value(ctx,Ref{=mi =id =fd},post)
    EK_FIELD:
-    _replace(sm,mi,id,fd)
-    if exprs[id].kind==EK_FIELD&&exprs[e.a].kind!=EK_IDENT: todo.push(e.a)
+    _value(ctx,Ref{=mi =id =fd},post)
+    if exprs[e.a].kind!=EK_IDENT: todo.push(e.a)
    EK_UNARY,EK_CAST: todo.push(e.b)
    EK_GENERIC_REF,EK_TRY,EK_ADDROF,EK_DEREF: todo.push(e.a)
    EK_BINARY {todo.push(e.c);todo.push(e.b)}
@@ -102,7 +191,7 @@ _expr(sm *Sema,mi,root uint,fd uint=NO) uses alloc mem:
     todo.push(e.a)
     for i..e.c: todo.push(ids[e.b+i])
    EK_CALL:
-    for i..sm.ctx.explicit_args(&e): todo.push(cargs[e.d+i].val)
+    for i..ctx.explicit_args(&e): todo.push(cargs[e.d+i].val)
     if exprs[e.a].kind!=EK_IDENT: todo.push(e.a)
    EK_STRUCT:
     for i..e.c: todo.push(lfields[e.b+i].val)
@@ -110,60 +199,108 @@ _expr(sm *Sema,mi,root uint,fd uint=NO) uses alloc mem:
   id=todo.pop()??NO
   if id>=exprs.len: return
 
-_type(sm *Sema,mi,id uint) uses alloc mem:
- with sm.ctx
+Refs._type(ctx const *Ctx,mi,id uint,shell bool=false) uses alloc mem:
+ with ctx
  if id>=tys.len: return
  t=tys[id]
+ if types&&((t.kind==TE_NAMED&&scalar_by_name(t.s)==NO)||t.kind in TE_QUAL,TE_GENERIC):
+  items.push(Ref{=mi =id ty=true =shell})
  if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY:
-  _type(sm,mi,t.a)
+  _type(ctx,mi,t.a,shell||(t.kind in TE_PTR,TE_SLICE))
   if t.kind!=TE_ARRAY||!t.flag: return
-  if t.c!=0: return _expr(sm,mi,t.c-1)
-  c=if t.s2=="len": _private(sm,mi,t.s,"",true) else: _private(sm,mi,t.s,t.s2)
-  v=c else return
-  if sm.is_int(v.ty): tys[id]=TyExpr{kind=TE_ARRAY a=t.a b=v.val}
+  if t.c!=0: return _expr(ctx,mi,t.c-1)
+  items.push(Ref{=mi =id compact=true})
  elif t.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
-  for i..t.b: _type(sm,mi,ids[t.a+i])
-  if t.kind in TE_FNPTR,TE_CLOSURE: _type(sm,mi,t.c)
+  fixed=shell||(t.kind in TE_FNPTR,TE_CLOSURE)
+  for i..t.b: _type(ctx,mi,ids[t.a+i],fixed)
+  if t.kind in TE_FNPTR,TE_CLOSURE:
+   _type(ctx,mi,t.c,true)
+   if t.error_contract!=0:
+    e=callable_errors[(t.error_contract as uint)-1]
+    _payloads(ctx,mi,e.add_s,e.add_n,e.sub_s,e.sub_n,true)
 
-_signature(sm *Sema,mi,start,count,ret uint) uses alloc mem:
+Refs._payloads(ctx const *Ctx,mi,start,n,sub,k uint,shell bool=false) uses alloc mem:
+ if ctx.err_tys.len==0&&roots==0: return
+ for j..n+k:
+  i=if j<n: start+j else: sub+(j-n)
+  if j<n:
+   if item=err_syntax.lookup(ctx,i):
+    _type(ctx,mi,item.ty,shell)
+    continue
+  if roots!=0&&(mi>=roots||doc_sigs_errors.may_import(ctx,ctx.mods[mi],ctx.strs[i])):
+   items.push(Ref{=mi id=i err=true})
+
+// Imported aliases can refer to private aliases through nested callbacks.
+pkg Refs.alias(ctx const *Ctx,mi uint,d Decl) uses alloc mem:
+ _payloads(ctx,mi,d.a,d.b,d.c,d.d)
+
+Refs._signature(ctx const *Ctx,mi,start,count,ret uint) uses alloc mem:
  for j..count:
-  p=sm.ctx.params[start+j]
-  if p.def_e!=NO: _expr(sm,mi,p.def_e)
-  _type(sm,mi,p.ty)
- _type(sm,mi,ret)
+  p=ctx.params[start+j]
+  if p.def_e!=NO: _expr(ctx,mi,p.def_e)
+  _type(ctx,mi,p.ty)
+ _type(ctx,mi,ret)
 
-_contracts(sm *Sema,mi,rs,rn,es,en uint,fd uint=NO) uses alloc mem:
- for j..rn: _expr(sm,mi,sm.ctx.ids[rs+j],fd)
- for j..en: _expr(sm,mi,sm.ctx.ids[es+j],fd)
+Refs._contracts(ctx const *Ctx,mi,rs,rn,es,en,fd uint) uses alloc mem:
+ for j..rn: _expr(ctx,mi,ctx.ids[rs+j],fd)
+ for j..en: _expr(ctx,mi,ctx.ids[es+j],fd,true)
 
 // Resolve names in the declaring module before rendering aliases, reexports
 // or selected members. Call only on a tree owned by the renderer.
 pkg prepare(sm *Sema) uses alloc mem:
- with sm.ctx
+ use refs=signature_refs(sm.ctx)
+ refs.apply(sm)
+
+pkg Refs.apply(sm *Sema) uses alloc mem:
+ for r in items: if !r.ty&&!r.err: _replace(sm,r)
+
+Refs._fields(ctx const *Ctx,mi uint,d Decl) uses alloc mem:
+ with ctx
+ if d.kind==DK_STRUCT:
+  for j..d.d: _type(ctx,mi,fields[d.c+j].ty)
+ elif d.kind==DK_ENUM:
+  for j..d.d:
+   v=variants[d.c+j]
+   for k..v.f_n: _type(ctx,mi,fields[v.f_s+k].ty)
+
+pkg Refs.dependencies(ctx const *Ctx,mi uint,d Decl) uses alloc mem:
+ if d.kind==DK_CONST:
+  _expr(ctx,mi,d.val)
+  _type(ctx,mi,d.ty)
+ else: _fields(ctx,mi,d)
+
+pkg Refs.collect(ctx const *Ctx) uses alloc mem:
+ with ctx
  for mi..mods.len:
   m=mods[mi]
   for i in m.decl_s..m.decl_s+m.decl_n:
    d=decls[i]
+   // Public functions can expose the payload of a private error alias.
+   if d.kind==DK_ERRALIAS:
+    alias(ctx,mi,d)
+    continue
    if !doc.pub_decl(d): continue
    match d.kind:
     DK_FN:
      f=fndecls[d.a]
-     _signature(sm,mi,f.par_s,f.par_n,f.ret)
-     _contracts(sm,mi,f.req_s,f.req_n,f.ens_s,f.ens_n,d.a)
+     _signature(ctx,mi,f.par_s,f.par_n,f.ret)
+     _payloads(ctx,mi,f.ea_s,f.ea_n,f.es_s,f.es_n)
+     if f.req_n+f.ens_n!=0:
+      for j..f.par_n:
+       p=params[f.par_s+j]
+       if !p.use_fields: continue
+       id=if tys[p.ty].kind==TE_PTR: tys[p.ty].a else: p.ty
+       items.push(Ref{=mi =id ty=true shell=true})
+     _contracts(ctx,mi,f.req_s,f.req_n,f.ens_s,f.ens_n,i)
     DK_EXTERN:
-     _signature(sm,mi,d.a,d.b,d.ty)
+     _signature(ctx,mi,d.a,d.b,d.ty)
      if d.val<ext_clauses.len:
       c=ext_clauses[d.val]
-      _contracts(sm,mi,c.req_s,c.req_n,c.ens_s,c.ens_n)
+      _contracts(ctx,mi,c.req_s,c.req_n,c.ens_s,c.ens_n,i)
     DK_IFACE:
      for j..d.b:
       f=imethods[d.a+j]
-      _signature(sm,mi,f.par_s,f.par_n,f.ret)
-    DK_STRUCT:
-     for j..d.d: _type(sm,mi,fields[d.c+j].ty)
-    DK_ENUM:
-     for j..d.d:
-      v=variants[d.c+j]
-      for k..v.f_n: _type(sm,mi,fields[v.f_s+k].ty)
-    DK_CONST,DK_GLOBAL: _type(sm,mi,d.ty)
+      _signature(ctx,mi,f.par_s,f.par_n,f.ret)
+    DK_STRUCT,DK_ENUM: _fields(ctx,mi,d)
+    DK_CONST,DK_GLOBAL: _type(ctx,mi,d.ty)
     _: {}

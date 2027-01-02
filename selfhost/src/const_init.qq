@@ -21,9 +21,10 @@ pkg check_target(sm *Sema,name str,cv consts.CVal,cty,fi,ln,col uint) bool uses 
  if t.kind==K_ENUM&&cv.ty!=cty: return suggest.const_mismatch(sm,name,cv,cty,fi,ln,col)
  true
 
-pkg step_array(sm *Sema,mi uint,dl Decl,mk str,rep bool) bool uses alloc mem io:
+pkg step_array(sm *Sema,mi,idx uint,mk str,rep bool) bool uses alloc mem io:
  if !rep&&sm.const_arr_map.has(mk): return false
- ctx=sm.ctx;te=ctx.tys[dl.ty]
+ name=key_name(mk)
+ ctx=sm.ctx;dl=ctx.decls[idx];te=ctx.tys[dl.ty]
  et=mono.resolve_ty(sm,mi,te.a,0,0,dl.file,dl.line,dl.col,rep)
  if et==T_ERR: return false
  ety=sm.tys[et];ek=ety.kind
@@ -35,7 +36,7 @@ pkg step_array(sm *Sema,mi uint,dl Decl,mk str,rep bool) bool uses alloc mem io:
  vex=ctx.exprs[dl.val]
  if vex.kind!=EK_ARRAY:
   if rep: err_code(ctx,"E124",vex.file,vex.line,vex.col,
-   join3(&ctx.sp,"const array '",dl.name,"' initializer must be an array literal"))
+   join3(&ctx.sp,"const array '",name,"' initializer must be an array literal"))
   return false
  want=te.b
  if te.flag:
@@ -43,7 +44,7 @@ pkg step_array(sm *Sema,mi uint,dl Decl,mk str,rep bool) bool uses alloc mem io:
   else: want=layout.array_len(sm,mi,&te,0,0,dl.file,dl.line,dl.col,rep) else return false
  if vex.b!=want:
   if rep:
-   msg=f"const array '{dl.name}' length mismatch: expected {want}, got {vex.b}"
+   msg=f"const array '{name}' length mismatch: expected {want}, got {vex.b}"
    diag_buffer.emit(ctx,"E116",dl.file,dl.line,dl.col,&msg)
   return false
  // Inference needs the length. Delay emitting bytes until types and
@@ -75,7 +76,7 @@ pkg step_array(sm *Sema,mi uint,dl Decl,mk str,rep bool) bool uses alloc mem io:
   return false
  id=sm.const_arrs.len
  aty=sm.mk_array(et,want)
- sm.const_arrs.push(ConstArrInfo{module=mi name=dl.name ty=aty elem_ty=et len=want align=sm.ty_align(et)
-  byte_s=bs byte_n=bn is_priv=pool.is_priv(dl.name)})
+ sm.const_arrs.push(ConstArrInfo{module=mi name=name ty=aty elem_ty=et len=want align=sm.ty_align(et)
+  byte_s=bs byte_n=bn is_priv=pool.is_priv(name)})
  sm.const_arr_map.set(mk,id);imports.record_sym(sm,mi,mk,imports.SYM_CONST_ARR)
  true

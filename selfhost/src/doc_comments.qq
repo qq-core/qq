@@ -10,10 +10,12 @@ Index.close() uses alloc: spans.close()
 
 may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")||str.contains(src,"r#")
 
-Index._add(li const *sigs.LineIdx,s tok.LiteralSpan) uses alloc:
- if s.line<li.offs.len&&s.end>li.offs[s.line]: spans.push(Span{s.start s.end})
+Index._add(li ?const *sigs.LineIdx,s tok.LiteralSpan) uses alloc:
+ // Before line indexing, keep all literal ranges. A line can only start inside a multiline one.
+ if lines=li: if s.line>=lines.offs.len||s.end<=lines.offs[s.line]: return
+ spans.push(Span{s.start s.end})
 
-Index._collect(li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
+Index._collect(li ?const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
  for i..tokens.len:
   t=&tokens[i]
   if t.is_string(): _add(li,t.literal_span())
@@ -22,7 +24,7 @@ pkg Cache.seed_root(li const *sigs.LineIdx,literals const *Vec<tok.LiteralSpan>)
  root=at(0);root.ready=true
  for s in *literals: root._add(li,s)
 
-pkg Index.seed(src str,li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
+pkg Index.seed(src str,li ?const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
  if ready: return
  ready=true
  if may_need_literal_spans(src): _collect(li,tokens)

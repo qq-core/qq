@@ -323,20 +323,22 @@ step_consts(sm *Sema,dup const []bool,rep bool) bool uses alloc mem io:
   for di..m.decl_n:
    idx=m.decl_s+di
    if sm.ctx.decls[idx].kind!=DK_CONST||(idx < dup.len&&dup[idx]): continue
-   dl=sm.ctx.decls[idx]
-   if (if rep: layout.report_const(sm,mi,dl) else: step_const(sm,mi,dl,false)): chg=true
+   if (if rep: layout.report_const(sm,mi,idx) else: step_const(sm,mi,idx,false)): chg=true
  chg
 
-step_const(sm *Sema,mi uint,dl Decl,rep bool) bool uses alloc mem io:
+step_const(sm *Sema,mi,idx uint,rep bool) bool uses alloc mem io:
+ dl=sm.ctx.decls[idx]
  if dl.ty!=NO&&sm.ctx.tys[dl.ty].kind==TE_ARRAY:
-  return const_init.step_array(sm,mi,dl,key_mi(&sm.ctx.sp,mi,dl.name),rep)
+  return const_init.step_array(sm,mi,idx,key_mi(&sm.ctx.sp,mi,dl.name),rep)
  kb byte[128]
  cid=sm.const_map.get(key_mi_buf(kb,mi,dl.name,&sm.ctx.sp)) ??NO
  if cid==NO: return false
  prev_e=sm.ctx.errs
  has_ty=dl.ty!=NO
+ val=dl.val
  ct=if has_ty: mono.resolve_ty(sm,mi,dl.ty,0,0,dl.file,dl.line,dl.col,rep) else: NO
- cv=eval_const(sm,mi,dl.val,rep,ct)
+ cv=eval_const(sm,mi,val,rep,ct)
+ dl=sm.ctx.decls[idx]
  if !cv.ok:
   if rep&&sm.ctx.errs==prev_e:
    if sm.ctx.exprs[dl.val].kind==EK_ARRAY:
