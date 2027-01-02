@@ -95,6 +95,20 @@ main() int: score(41,"A\0")
   assert(reads==(n!=0) as uint&&tests==i)
   assert(block.term.kind==ir.JUMP&&block.term.yes.target==t.yes.target)
 
+test "MirV2 compares constant strings past the word dispatch limit":
+ src=r#"const KEY="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\0\xff"
+const OTHER="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\0\x7f"
+const ALIAS=KEY
+score() bool: (KEY!=OTHER)==(ALIAS in ("",OTHER,KEY))
+main() int: score() as int
+"#
+ use body=_score(src)
+ assert(body.blocks.len==1&&body.views.len==0&&body.byte_spans.len==0)
+ eq=body.code[body.blocks[0].term.value]
+ assert(eq.op==ir.EQ)
+ for id in [eq.x,eq.y]:
+  assert(body.code[id].op==ir.LIT&&body.code[id].x==1)
+
 test "MirV2 only compares shared bytes after equal lengths and a nonempty range":
  _compare(r#"score(k int,a,b str) int: k+((a==b) as int)
 main() int: score(41,"q","q")

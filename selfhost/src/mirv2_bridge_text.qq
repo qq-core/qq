@@ -143,8 +143,23 @@ _pair(b *Builder,left,right uint,neg bool,loc ir.SourceLoc) ?uint uses alloc mem
  no=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
  b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=result y=no =loc})
 
+// Compare the full strings before choosing a bounded word dispatch.
+// Every operand must be a constant with no pending actions.
+_constant(sm const *tys.Sema,ex const *ast.Expr) ?bool:
+ if ex.kind!=EK_IN:
+  a=index_data(sm,ex.b) else: return none
+  b=index_data(sm,ex.c) else: return none
+  return if ex.a==BO_NE: a!=b else: a==b
+ subject=index_data(sm,ex.a) else: return none
+ hit=false
+ for i in 0..ex.c:
+  key=index_data(sm,sm.ctx.ids[ex.b+i]) else: return none
+  hit=hit||subject==key
+ hit
+
 pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  ex=b.sm.ctx.exprs[eid]
+ if result=_constant(b.sm,&ex): return b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=result as uint =loc})
  member=ex.kind==EK_IN
  neg=!member&&ex.a==BO_NE
  subject=ex.a
