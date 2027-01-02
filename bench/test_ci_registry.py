@@ -61,6 +61,19 @@ class Discovery(unittest.TestCase):
 
 
 class Shards(unittest.TestCase):
+    def test_duration_balance_across_different_inventories(self):
+        # Four workers see different subsets, even among the longest jobs.
+        # Removing the optional suite before balancing would move common jobs.
+        times = dict(optional=10, a=9, b=8, c=7, d=6, e=5, f=4, g=3)
+        common = list("gfedcba")
+        with patch("ci_regressions.SUITE_SECONDS", times, create=True):
+            left = [list(select_shard(common + ["optional"], i, 4)) for i in range(1, 5)]
+            self.assertCountEqual([item for part in left for item in part], times)
+            self.assertEqual([sum(times[name] for name in part) for part in left], [13] * 4)
+            right = [list(select_shard(reversed(common), i, 4)) for i in range(1, 5)]
+            for full, reduced in zip(left, right):
+                self.assertEqual(reduced, [name for name in reversed(full) if name != "optional"])
+
     def test_different_runner_inventories(self):
         # A runner may discover extra tools or list the same suites in another order.
         jobs = {}

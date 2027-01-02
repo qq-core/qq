@@ -7,6 +7,7 @@ from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
 import hashlib
+from heapq import heapreplace
 import json
 import os
 from pathlib import Path
@@ -167,11 +168,61 @@ def parse_shard(value: str) -> tuple[int, int]:
     raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N")
 
 
+# Coarse Linux x64 wall times from the regression gate. Group long suites by
+# ten-second intervals. Use the family median for a new compiler batch.
+SUITE_SECONDS = {
+    "test_pkg_effects": 100, "test_shared_mirv2_bridge_float": 90, "test_shared_mirv2_bridge_formal": 90,
+    "test_shared_mirv2_bridge_loop": 90, "test_shared_mirv2_bridge_method": 90, "test_verify_programs": 90,
+    "check_core_slots": 80, "safety_cfg_parity": 80, "test_shared_mir_a64_compare": 80,
+    "test_shared_mir_a64_extract": 80, "test_shared_mir_bce_prefix": 80, "test_shared_mirv2_bridge_array": 80,
+    "test_shared_mirv2_bridge_boundary": 80, "test_shared_mirv2_bridge_mutable": 80,
+    "test_shared_mirv2_bridge_options": 80, "test_win_c11_process": 80, "test_scfg_cutover_c11": 70,
+    "test_scfg_cutover_imports": 70, "test_shared_a64_asm_range": 70, "test_shared_mir": 70,
+    "test_shared_mir_a64_complement": 70, "test_shared_mirv2_a64": 70, "test_shared_mirv2_a64_sources": 70,
+    "test_shared_mirv2_bridge_borrow": 70, "test_shared_mirv2_bridge_function": 70,
+    "test_shared_mirv2_bridge_match": 70, "test_verify_mc_thumb_stack": 70, "verify_output_a64": 70,
+    "test_err_alias_sites": 60, "test_mod_cache_bundle": 60, "test_mod_cache_reset": 60, "test_scfg_vector_index": 60,
+    "test_shared_mir_bce": 60, "test_shared_mir_typed_abi": 60, "verify_output_a64_dev": 60, "verify_output_x64": 60,
+    "verify_output_x64_dev": 60, "test_callable_contracts": 50, "test_compiler_drivers_0": 50,
+    "test_scfg_cutover_mir": 50, "test_scfg_scalar_fields": 50, "test_shared_mir_bce_registration": 50,
+    "test_tcp_deadline_window": 50, "verify_marks": 50, "fuzz_tier3_parsers": 40, "test_compiler_drivers_1": 40,
+    "test_qqlite_checkpoint": 40, "test_qqlite_durability": 40, "test_scfg_stdlib_cutover_1": 40,
+    "test_scfg_stdlib_cutover_2": 40, "test_scfg_stdlib_cutover_4": 40, "test_scoped_capture_cleanup": 40,
+    "test_win_c11_file_pos": 40, "test_win_c11_positioned_io": 40, "verify_output_rv64": 40,
+    "verify_output_rv64_dev": 40, "fuzz_soundness": 30, "test_compiler_drivers_2": 30, "test_compiler_drivers_4": 30,
+    "test_core_unsafe": 30, "test_diag_borrow_timeline": 30, "test_dx_send_fields": 30, "test_effect_guards": 30,
+    "test_mirv2_c11_arrays": 30, "test_mirv2_c11_arrays_release": 30, "test_mod_cache_bundle_build": 30,
+    "test_mod_cache_c_generated": 30, "test_pkg_mvs": 30, "test_qqlite_linux": 30, "test_reactor": 30,
+    "test_scfg_e132_fields": 30, "test_scfg_stdlib_cutover_3": 30, "test_stdlib_inline": 30, "test_thumbv7em_raw": 30,
+    "test_verify_stdlib": 30, "test_win_argv_dbcs": 30, "check_core_slots_qq": 20, "fuzz_wave2b_proto": 20,
+    "safety_matrix_owner_drops": 20, "test_compiler_drivers_3": 20, "test_diag_take_sdk": 20,
+    "test_e134_binding_diagnostics": 20, "test_fs_traversal": 20, "test_gzip_streaming_stage0": 20,
+    "test_hash_windows": 20, "test_http_tls_fixtures": 20, "test_issue52_opt_temp_drop": 20, "test_mir_abi": 20,
+    "test_mir_native_arg_homes": 20, "test_mod_cache_c_library": 20, "test_mod_cache_x64_image": 20,
+    "test_pkg_audit_completeness": 20, "test_poll_fds": 20, "test_qqlite_corruption": 20, "test_qqlite_pages": 20,
+    "test_scfg_temp_receiver": 20, "test_serde_binary_types": 20, "test_sqlite_binding": 20,
+    "test_tls_native_parity": 20, "test_win_c11_mkdir": 20, "test_win_extended_staging": 20,
+    "test_win_read_dir_dbcs": 20, "test_win_realpath_dbcs": 20,
+}
+
+
 def select_shard(names, index: int, count: int) -> deque[str]:
-    # Tool availability changes discovery. Inserting a suite on one runner
-    # must not shift other suites between runners.
-    return deque(name for name in names
-                 if int.from_bytes(hashlib.sha256(name.encode()).digest(), "big") % count == index - 1)
+    # Plan longest-first against the same table on every runner, including
+    # unavailable tools. Filtering before placement could move a suite between
+    # shards and skip it entirely. Short and new suites keep their stable hash.
+    loads = [(0, i) for i in range(1, count + 1)]
+    assigned = {}
+    for name in sorted(SUITE_SECONDS, key=lambda n: (-SUITE_SECONDS[n], n)):
+        load, shard = loads[0]
+        heapreplace(loads, (load + SUITE_SECONDS[name], shard))
+        assigned[name] = shard
+
+    def owner(name):
+        if name in assigned:
+            return assigned[name]
+        return 1 + int.from_bytes(hashlib.sha256(name.encode()).digest(), "big") % count
+
+    return deque(name for name in names if owner(name) == index)
 
 
 def main() -> int:
@@ -383,7 +434,8 @@ def main() -> int:
                 index, count = args.shard
                 if count > len(tasks):
                     parser.error(f"--shard count exceeds {len(tasks)} suites")
-                ready = select_shard(ready, index, count)
+                if count > 1:
+                    ready = select_shard(sorted(ready, key=lambda n: -SUITE_SECONDS.get(n, 0)), index, count)
                 if not ready:
                     parser.error(f"--shard {index}/{count} selects no suites")
                 print(f"Shard {index}/{count}: {len(ready)} of {len(tasks)} suites", flush=True)

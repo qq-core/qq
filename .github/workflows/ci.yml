@@ -282,74 +282,79 @@ jobs:
       - &linux-tools
         name: Ensure Linux build tools and emulators are installed
         run: |
-          has_llvm_objdump() {
-            for tool in llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18 llvm-objdump-17; do
-              if command -v "$tool" >/dev/null 2>&1; then
-                echo "$tool"
-                return 0
-              fi
-            done
-            return 1
+          set -euo pipefail
+          case "$GITHUB_JOB" in
+            linux-x64-bootstrap) tools=(clang lld gcc nodejs) ;;
+            linux-x64-rust|linux-x64-safety) tools=(clang gcc) ;;
+            linux-x64) tools=(file llvm) ;;
+            linux-x64-repro) tools=(clang gcc binutils) ;;
+            linux-x64-core) tools=(gcc) ;;
+            linux-x64-regressions)
+              tools=(clang lld llvm gcc file binutils strace pkg-config libsqlite3-dev nodejs
+                     qemu-user python3-unicorn qemu-system-arm qemu-system-misc) ;;
+            linux-x64-differential) tools=(clang gcc nodejs qemu-user) ;;
+            linux-x64-web) tools=(clang lld gcc nodejs npm qemu-user) ;;
+            *) echo "Missing Linux tool list for $GITHUB_JOB" >&2; exit 1 ;;
+          esac
+
+          version() {
+            local text
+            text=$("$1" --version) || return 1
+            printf '%s\n' "${text%%$'\n'*}"
           }
+          available() {
+            case "$1" in
+              clang) version clang && command -v clang++ ;;
+              gcc) command -v cc && command -v gcc ;;
+              lld) version ld.lld ;;
+              llvm)
+                local tool
+                for tool in llvm-objdump{,-20,-19,-18,-17}; do
+                  if command -v "$tool" >/dev/null; then version "$tool"; return; fi
+                done
+                return 1 ;;
+              binutils)
+                command -v ar && command -v nm && command -v strings &&
+                  command -v readelf && command -v addr2line ;;
+              libsqlite3-dev) pkg-config --exists sqlite3 ;;
+              nodejs) version node ;;
+              python3-unicorn) python3 -c 'import unicorn' ;;
+              qemu-user) version qemu-aarch64 && version qemu-riscv64 ;;
+              qemu-system-arm) version qemu-system-arm && version qemu-system-aarch64 ;;
+              qemu-system-misc) version qemu-system-riscv32 ;;
+              *) command -v "$1" ;;
+            esac
+          }
+
           need=()
-          command -v clang >/dev/null 2>&1 || need+=(clang)
-          command -v ld.lld >/dev/null 2>&1 || need+=(lld)
-          has_llvm_objdump >/dev/null || need+=(llvm)
-          command -v cc >/dev/null 2>&1 || need+=(gcc)
-          command -v file >/dev/null 2>&1 || need+=(file)
-          command -v ar >/dev/null 2>&1 || need+=(binutils)
-          command -v strace >/dev/null 2>&1 || need+=(strace)
-          command -v pkg-config >/dev/null 2>&1 || need+=(pkg-config)
-          pkg-config --exists sqlite3 2>/dev/null || need+=(libsqlite3-dev)
-          command -v npm >/dev/null 2>&1 || need+=(npm)
-          command -v node >/dev/null 2>&1 || need+=(nodejs)
-          emulators=()
-          if [ -n "${QQ_EMULATORS:-}" ]; then
-            emulators+=(qemu-aarch64 qemu-riscv64)
-            if ! command -v qemu-aarch64 >/dev/null 2>&1 || ! command -v qemu-riscv64 >/dev/null 2>&1; then
-              need+=(qemu-user)
-            fi
-            python3 -c 'import unicorn' >/dev/null 2>&1 || need+=(python3-unicorn)
-          fi
-          if [ "${QQ_EMULATORS:-}" = system ]; then
-            emulators+=(qemu-system-arm qemu-system-aarch64 qemu-system-riscv32)
-            if ! command -v qemu-system-arm >/dev/null 2>&1 || ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
-              need+=(qemu-system-arm)
-            fi
-            command -v qemu-system-riscv32 >/dev/null 2>&1 || need+=(qemu-system-misc)
-          fi
+          for tool in "${tools[@]}"; do
+            available "$tool" 2>/dev/null || need+=("$tool")
+          done
           if [ "${#need[@]}" -gt 0 ]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends "${need[@]}"
-          fi
-          clang --version
-          ld.lld --version
-          "$(has_llvm_objdump)" --version | head -n 1
-          node --version
-          for emulator in "${emulators[@]}"; do
-            version=$("$emulator" --version)
-            printf '%s\n' "${version%%$'\n'*}"
-          done
-          if [ -n "${QQ_EMULATORS:-}" ]; then
-            python3 -c 'import unicorn'
+            for tool in "${tools[@]}"; do
+              available "$tool" || { echo "Missing tool from $tool" >&2; exit 1; }
+            done
           fi
 
-      - name: Setup Rust stable + clippy
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
+      - name: Setup Rust stable
+        uses: &linux-rust dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
-      - name: Cache Cargo artifacts
+      - &linux-cache
+        name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Clippy, release build, and Rust test suite
-        run: |
-          set -euo pipefail
-          cargo clippy --release --all-targets -- -D warnings
-          cargo test --release --lib --test compiler
+      - name: Build both bootstrap binaries
+        run: cargo build --release --bins
 
       - name: Full 8/8 Linux x64 DDC self-host bootstrap
-        run: ./selfhost/bootstrap.sh --install
+        run: |
+          set -euo pipefail
+          ./selfhost/bootstrap.sh --install
+          for bin in bin/qq bin/qq-x64 target/release/qq target/release/qqc; do
+            test -x "$bin"
+          done
 
       - name: Upload verified Linux compilers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -363,6 +368,25 @@ jobs:
           retention-days: 1
           compression-level: 0
           if-no-files-found: error
+
+  linux-x64-rust:
+    name: Linux x64 (Clippy + Rust tests)
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - name: Setup Rust stable + clippy
+        uses: *linux-rust
+        with:
+          components: clippy
+      - *linux-cache
+
+      - name: Clippy and Rust test suite
+        run: |
+          set -euo pipefail
+          cargo clippy --release --all-targets -- -D warnings
+          cargo test --release --lib --test compiler
 
   linux-x64:
     name: Linux x64 (Cross)
@@ -432,8 +456,6 @@ jobs:
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
-    env:
-      QQ_EMULATORS: user
     steps:
       - *linux-checkout
       - *linux-tools
@@ -486,12 +508,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1/4, 2/4, 3/4, 4/4]
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
-    env:
-      QQ_EMULATORS: system
     steps:
       - *linux-checkout
       - *linux-tools
@@ -508,8 +528,6 @@ jobs:
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
-    env:
-      QQ_EMULATORS: user
     steps:
       - *linux-checkout
       - *linux-tools
@@ -527,8 +545,6 @@ jobs:
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
-    env:
-      QQ_EMULATORS: user
     steps:
       - *linux-checkout
       - *linux-tools
