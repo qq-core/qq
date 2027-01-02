@@ -70,6 +70,7 @@ pick(xs iter.Refs<Row>,ys iter.Flow<Row>,rows const []Box<Box<(Row,uint)>>) uint
 
 def check_callback_results(run, root, failures):
     check_cursor_types(run, root, failures)
+    check_vector_callbacks(run, root, failures)
     source = """import std/str
 struct Counter: n uint
 Counter.push(s str) uint: n+s.len
@@ -133,3 +134,49 @@ group(xs *vec.Vec<(uint,uint)>):
         if (not borrowed or ") bool { return earlier.First == later.Second" not in flat
                 or ") int { return int(first.First) - int(second.Second)" not in flat):
             failures.append(f"vector callback signatures with SDK {selected}\n{output}")
+
+
+def check_vector_callbacks(run, root, failures):
+    # A project import and the prelude can both supply Vec in one file.
+    project = root / "vector-project"
+    (project / "std").mkdir(parents=True)
+    (project / "std/vec.qq").write_text("""struct Vec<T>: item T
+new<T>() Vec<T>: Vec<T>{}
+struct Bag<T>: item T
+Bag<E>.push(x E): _=x
+filled<T>(n uint,x T) Bag<T>: Bag<T>{}
+Vec<E>.any(p Fn(E) uint) uint: 0
+Vec<E>.inspect(p Fn(const *E) bool) bool: true
+""", encoding="utf-8")
+    source = """import std/vec as rows
+read(ys Vec<(uint,uint)>) bool uses alloc:
+ xs=rows.new<(uint,uint)>()
+ xs.any(|a|a.0)>0&&xs.inspect(|c|c.1>0)&&ys.any(|b|b.1>0)
+"""
+    path = project / "values.qq"
+    path.write_text(source, encoding="utf-8")
+    run("check", "--no-cache", path.name, cwd=project)
+    for style in ("python", "js"):
+        output = run("view", "--style", style, path.name, cwd=project)
+        if not all(s in output for s in ("a[0]", "deref(c)[1]", "deref(b)[1]")) or "deref(a)" in output:
+            failures.append(f"vector callback arguments ({style})\n{output}")
+    # An unrelated missing import must leave the resolved signatures intact.
+    for prefix in ("", "import unfinished\n"):
+        path.write_text(prefix + source, encoding="utf-8")
+        output = run("view", "--style", "go", path.name, cwd=project)
+        flat = " ".join(output.split())
+        if not all(s in flat for s in ("func(a Tuple[uint, uint]) uint",
+                                       "func(c /* readonly */ *Tuple[uint, uint]) bool",
+                                       "func(b /* readonly */ *Tuple[uint, uint]) bool")):
+            failures.append(f"vector callback signatures\n{output}")
+    # A familiar factory name can return a different collection.
+    path.write_text("""import std/vec as rows
+read(v rows.Vec<uint>) uint:
+ xs=rows.filled<uint>(1,9)
+ xs.push(8)
+ v.any(|x|x)
+""", encoding="utf-8")
+    run("check", "--no-cache", path.name, cwd=project)
+    output = run("view", "--style", "python", path.name, cwd=project)
+    if "xs.push(8)" not in output:
+        failures.append(f"non-vector factory result\n{output}")

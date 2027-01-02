@@ -11,25 +11,79 @@ pkg bare_namespace(ctx const *Ctx,name str,allow str="") bool:
   for i..m.item_n: if ctx.imp_items[m.item_s+i].name==name: return false
  true
 
-// An unqualified Vec can come from the prelude. A local or imported type wins.
-pkg namespace(ctx const *Ctx,name str,write bool=false) bool:
- if name.len>0:
-  for m in ctx.imports: if import_alias(m)==name: return m.path=="std/vec"
-  // An implicit module could be a sibling file. Only infer types from its spelling.
-  if write||name!="vec": return false
-  for item in ctx.imp_items: if item.name==name: return false
-  for d in ctx.decls: if d.name==name&&d.kind in DK_CONST,DK_GLOBAL,DK_STRUCT,DK_ENUM: return false
-  return true
- bare_namespace(ctx,"Vec","std/vec")
+// An import of the module does not by itself replace the prelude type.
+_source(ctx const *Ctx,name str,explicit_only bool) uint:
+ if name.len!=0:
+  for m in ctx.imports if import_alias(m)==name:
+   return if m.path=="std/vec": IMPORTED_VECTOR else: 0
+  if explicit_only||name!="vec": return 0
+  for item in ctx.imp_items if item.name==name: return 0
+  for d in ctx.decls if d.name==name&&d.kind in DK_CONST,DK_GLOBAL,DK_STRUCT,DK_ENUM: return 0
+  return PRELUDE_VECTOR
+ if !bare_namespace(ctx,"Vec","std/vec"): return 0
+ for m in ctx.imports if m.path=="std/vec":
+  if m.kind==IK_ALL: return IMPORTED_VECTOR
+  for i..m.item_n if ctx.imp_items[m.item_s+i].name=="Vec": return IMPORTED_VECTOR
+ PRELUDE_VECTOR
 
-pkg factory(use v *View,e Expr,write bool=false) uint:
+pkg typed(ctx const *Ctx,id uint,write bool=false,explicit_only bool=false) Vector:
+ if id>=ctx.tys.len: return Vector{elem=NO}
+ t=ctx.tys[id]
+ if t.kind==TE_PTR&&!write:
+  if t.a>=ctx.tys.len: return Vector{elem=NO}
+  t=ctx.tys[t.a]
+ if t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1:
+  via=_source(ctx,t.s,write||explicit_only)
+  if via!=0: return Vector{ctx.ids[t.a] via}
+ Vector{elem=NO}
+
+pkg const TAKE=VECTOR_BUILDERS-1
+pkg builder(name str) uint:
+ match name:
+  "new": 0
+  "with_cap": 1
+  "zeros": 2
+  "filled": 3
+  "from": 4
+  _: NO
+
+// A selected module may reuse a familiar name for a different result.
+_preserves(use v const *View,slot,via uint) bool:
+ facts.vector_selected&via==0||facts.vector_builders[slot] as uint&via!=0
+
+_factory(use v *View,e Expr,write bool) Vector:
  with tree
- if e.kind!=EK_CALL||e.c!=1: return NO
+ if e.kind!=EK_CALL||e.c!=1: return Vector{elem=NO}
  callee=exprs[e.a]
- if callee.kind!=EK_FIELD||!(callee.s in "new","with_cap","zeros","filled","from"): return NO
+ if callee.kind!=EK_FIELD: return Vector{elem=NO}
+ slot=builder(callee.s)
+ if slot==NO: return Vector{elem=NO}
  module=exprs[callee.a]
- if module.kind!=EK_IDENT||v.known(module.s)||v.field(module.s)||!namespace(tree,module.s,write): return NO
- ids[e.b]
+ if module.kind!=EK_IDENT||v.known(module.s)||v.field(module.s): return Vector{elem=NO}
+ via=_source(tree,module.s,write)
+ if via!=0&&_preserves(v,slot,via): Vector{ids[e.b] via} else: Vector{elem=NO}
+
+pkg factory(use v *View,e Expr,write bool=false) uint: _factory(v,e,write).elem
+
+// Carry the source with the element through assignments and moves.
+pkg element(use v *View,id uint,explicit_only bool=true) Vector:
+ with tree
+ if id>=exprs.len: return Vector{elem=NO}
+ e=exprs[id]
+ if e.kind==EK_IDENT:
+  if b=v.binding(e.s):
+   known=typed(tree,b.ty,explicit_only=explicit_only)
+   if known.via!=0||b.written_type: return known
+   if b.vec_source!=0: return Vector{b.vec_elem b.vec_source}
+   if !explicit_only&&b.has_initial&&b.initial<id: return element(v,b.initial,false)
+ if e.kind==EK_CALL:
+  created=_factory(v,e,explicit_only)
+  if created.via!=0: return created
+  f=exprs[e.a]
+  if e.ival==0&&e.c==0&&f.kind==EK_FIELD&&f.s=="take"&&f.a<id:
+   base=element(v,f.a,explicit_only)
+   if base.via!=0&&_preserves(v,TAKE,base.via): return base
+ typed(tree,view_names.expr_type(v,id),explicit_only=explicit_only)
 
 pkg prelude_vec_type_element(use v *View,id uint) uint:
  with tree
@@ -83,7 +137,7 @@ _element(use v *View,id uint) uint:
  if base.kind==EK_IDENT:
   if b=v.binding(base.s):
    elem=view_names.go_vec_type_element(tree,b.ty,write=true)
-   if elem==NO&&b.has_initial&&b.has_vec_elem: return factory(v,exprs[b.initial],write=true)
+   if elem==NO&&b.has_initial&&b.vec_source!=0: return factory(v,exprs[b.initial],write=true)
    return elem
   if base.s=="self": return NO
   return _receiver_element(v,base.s)

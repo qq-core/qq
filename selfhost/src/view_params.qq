@@ -139,6 +139,14 @@ _field(ctx const *Ctx,e Expr,index,count uint) Callback:
   return c
  Callback{sig=NO elem=NO}
 
+_vector(ctx const *Ctx,data const *Facts,name str,via uint) VectorCallback:
+ if data.vector_selected&via==0:
+  width,result=view_sdk.vector_callback(name)
+  return VectorCallback{width=width result=tys.scalar_by_name(result)}
+ for form in data.vectors:
+  if form.via&via!=0&&ctx.exprs[form.site].s==name: return form
+ VectorCallback{}
+
 // Resolve a callable before considering a collection's item or comparison pair.
 pkg inputs(use v *View,call Expr,index,count uint) Callback:
  with tree
@@ -150,28 +158,39 @@ pkg inputs(use v *View,call Expr,index,count uint) Callback:
  callee=exprs[call.a]
  if callee.kind!=EK_FIELD||sig!=NO: return c
  owned=exprs[cargs[call.d+index].val].flag
- width,result=view_sdk.vector_callback(callee.s)
- predicate=count>0&&call.ival==1&&width==count
- if !owned&&!predicate: return c
- elem=view_names.go_vec_element_expr(v,callee.a)
+ if !owned&&(count==0||call.ival!=1): return c
+ vector=view_vec.element(v,callee.a)
+ elem=vector.elem
  // An owned closure can be stored in the vector, unlike a borrowed predicate.
  if owned&&elem<tys.len&&tys[elem].kind in TE_CLOSURE,TE_FNPTR:
   return signature(tree,elem,count)
- if predicate:
+ if count>0&&call.ival==1:
+  via=vector.via
   if elem!=NO: c.elem=elem
-  elif pair=view_loop.entry_pairs(v,callee.a): c.pair=pair
+  elif pair=view_loop.entry_pairs(v,callee.a):
+   c.pair=pair
+   via=PRELUDE_VECTOR
   else:
    // An implicit vec may be a sibling. Preserve named fields and infer
    // the scalar element only for a two-parameter callback.
-   hint=view_names.go_vec_element_expr(v,callee.a,false)
+   implicit=view_vec.element(v,callee.a,false)
+   hint=implicit.elem
+   via=implicit.via
    if hint<tys.len:
     t=tys[hint]
     if t.kind==TE_TUPLE: c.hint=hint
     elif lang==GO&&count==2:
      if t.kind==TE_NAMED&&pool.is_scalar_name(t.s)&&!view_names.type_parameter(v,t.s): c.elem=hint
   known=c.elem!=NO||c.pair!=none
-  if lang==GO&&known: c.vector_result=result
-  c.borrowed=(known||c.hint!=none)&&!owned
+  if !known&&c.hint==none: return c
+  if !facts.offline&&facts.vector_loaded&via==0:
+   c.vector_source=via
+   return c
+  form=_vector(tree,&facts,callee.s,via)
+  if form.width!=count: return Callback{sig=NO elem=NO}
+  if lang==GO&&known: c.vector_result=ty_text.scalar_name(form.result) ??""
+  c.by_value=form.by_value
+  c.borrowed=!form.by_value&&!owned
  c
 
 // A borrowed type parameter still selects fields on its concrete target.
@@ -210,6 +229,7 @@ pkg argument(use v *View,e Expr,i uint,tight bool) uses alloc:
  a=cargs[e.d+i];arg=exprs[a.val]
  if arg.kind==EK_LAMBDA:
   expected=inputs(v,e,i,arg.b)
+  sdk_lengths|=expected.vector_source
   return view_lit.selector(v,a.val,arg,0,expected)
  selector=arg.kind==EK_FIELD&&arg.s=="len"||check_calls&&arg.kind==EK_IDENT
  sig=if lang==GO||selector||view_names.contextual(tree,arg): view_names.parameter(v,e,i) else: NO

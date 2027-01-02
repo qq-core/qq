@@ -34,6 +34,7 @@ _sdk_layout(root const *Ctx,calls const []view_length.Target,sdk uint,data *Fact
  src=if both: "import std/str\nimport std/vec\n" elif text: "import std/str\n" else: "import std/vec\n"
  count=if both: 2 else: 1
  if !load.direct_import(&ctx,root.files[0].path,src,count=count): return false
+ if vector&&sdk&view_expr.VECTOR_CALLBACK!=0: view_vec_callback.collect(&ctx,root,count,data,sdk&view_expr.VECTOR_CALLBACK)
  if sdk&view_str.TEXT_OPS!=0: text_result(&ctx,1,data)
  if sdk&view_length.BUFFER!=0&&!_layout(&ctx,root,calls,view_length.BUFFER,data,go): return false
  !vector||_layout(&ctx,root,calls,view_length.VECTOR,data,go,count)
@@ -270,6 +271,8 @@ _sdk_fields(root const *Ctx,calls []view_length.Target,data *Facts,go bool,sdk u
  sdk_path=if peer: f"std/{mod}.qq" else: f"{mod}.qq"
  canonical=ctx.mods[1].is_std&&ctx.files[ctx.mods[1].file].sdk_name==sdk_path
  sibling=source_path.parent(ctx.files[0].path,win)==source_path.parent(ctx.files[1].path,win)
+ if sdk&view_expr.VECTOR_CALLBACK!=0&&!peer&&mod=="std/vec":
+  view_vec_callback.collect(&ctx,root,1,data,sdk&view_expr.VECTOR_CALLBACK)
  same_sdk=canonical||sibling
  for i..calls.len:
   target=calls[i]

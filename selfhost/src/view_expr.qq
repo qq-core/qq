@@ -5,22 +5,29 @@ const PY=1
 const JS=2
 const GO=3
 struct Entries: key,value uint,implicit bool
+struct Vector: elem,via uint
 struct Binding:
- name str,ty,iteration,initial,origin,vec_elem,guard_ty,display uint
+ name str,ty,iteration,initial,origin,vec_elem,vec_source,guard_ty,display uint
  cursor_elem,sdk,tuple_call,tuple_slot uint,cursor_kind byte,borrowed_item bool
- entry_key,entry_value uint,entry_pairs,implicit_tuple,has_initial,has_vec_elem,tuple_pair,written_type bool
+ entry_key,entry_value uint,entry_pairs,implicit_tuple,has_initial,tuple_pair,written_type bool
  guard_kind,guard_sdk byte,guard_start word
 // Catch temporaries live in names and optional loop temporaries in source_names.
 struct Replacement: id,slot uint,optional bool
 struct Destination: id,slot uint,direct bool
 struct Argument: call,index uint
 struct PyTask: id uint,name str,site ?Argument
-struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Args,borrowed bool,vector_result str
+struct Callback: sig,elem uint,pair ?Entries,hint ?uint,types view_specialize.Args,borrowed,by_value bool,vector_result str,vector_source uint
 struct Site: view,source,size,shown uint
 struct Namespace: name str,slot,pos,row,first_use uint,shadowed bool
+pkg const IMPORTED_VECTOR=32
+pkg const PRELUDE_VECTOR=64
+pkg const VECTOR_CALLBACK=IMPORTED_VECTOR|PRELUDE_VECTOR
+pkg const VECTOR_BUILDERS=6
+pkg struct VectorCallback: site,width,result,via uint,by_value bool
 pkg struct Facts:
  loops,items,calls,plain,selectors,guards,callable,parents,options,buffers,scalars map.U64Map
- offline bool,buffer_calls Vec<uint>,text_ops uint
+ offline bool,buffer_calls Vec<uint>,text_ops,vector_loaded,vector_selected uint,vectors Vec<VectorCallback>
+ vector_builders byte[VECTOR_BUILDERS]
 pkg empty_facts(offline bool=false) Facts:
  Facts{map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()
   map.u64_new_fast() map.u64_new_fast() map.u64_new_fast() map.u64_new_fast()

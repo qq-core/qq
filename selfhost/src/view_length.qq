@@ -389,7 +389,7 @@ _syntax(use v *View,access Expr) uint uses alloc:
    if b=view_names.alias_input(v,e,alias):
     if b.ty<tys.len: return _type(v,b.ty,sliced)
     // A vector factory in a later assignment can belong to another scope.
-    if b.has_vec_elem&&b.origin!=0&&b.initial==b.origin-1: return _CALL|_COUNT
+    if b.vec_source!=0&&b.origin!=0&&b.initial==b.origin-1: return _CALL|_COUNT
     // A string literal in an array has no type node. SDK results need a lookup.
     if b.iteration==view_loop.GO_TEXT&&!b.has_initial&&b.sdk==0: return _BYTES
     kind=_factory(b.sdk,facts.offline,sliced)

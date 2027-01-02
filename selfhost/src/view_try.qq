@@ -73,7 +73,7 @@ pkg sdk_receiver(use v *View,callee Expr) (str,str):
  elif base.kind==EK_IDENT:
   if b=v.binding(base.s):
    ty=b.ty
-   if b.has_vec_elem: return ("vec","Vec")
+   if b.vec_source!=0: return ("vec","Vec")
    if ty>=tys.len: return if facts.offline: view_sdk.receiver(b.sdk) else: ("","")
   else: ty=view_names.expr_type(v,callee.a)
  elif base.kind in EK_CALL,EK_TRY,EK_CATCH:

@@ -1,0 +1,147 @@
+/// Read vector callback signatures from the module that supplies the receiver.
+import ast.*
+
+import view_expr: Facts,VectorCallback,IMPORTED_VECTOR,PRELUDE_VECTOR
+
+_signature(ctx const *Ctx,m Mod,di,param uint) ?VectorCallback:
+ f=ctx.fndecls[di]
+ if f.par_n!=1||f.rtp_n>1||!doc.pub_fn(ctx,m,f): return none
+ ty=ctx.params[f.par_s].ty
+ if ty>=ctx.tys.len: return none
+ cb=ctx.tys[ty]
+ if !(cb.kind in TE_CLOSURE,TE_FNPTR)||cb.b==0: return none
+ elem=ctx.strs[if f.rtp_n==1: f.rtp_s else: param]
+ out=VectorCallback{width=cb.b}
+ for i..cb.b:
+  t=ctx.tys[ctx.ids[cb.a+i]]
+  value=t.kind==TE_NAMED
+  if !value:
+   if t.kind!=TE_PTR||!t.flag||t.a>=ctx.tys.len: return none
+   t=ctx.tys[t.a]
+  if t.kind!=TE_NAMED||t.s!=elem||i>0&&out.by_value!=value: return none
+  out.by_value=value
+ if cb.c<ctx.tys.len:
+  ret=ctx.tys[cb.c]
+  if ret.kind==TE_NAMED&&ret.s!=elem&&!view_names.signature_parameter(ctx,di,ret.s):
+   out.result=tys.scalar_by_name(ret.s)
+ out
+
+// Simple Python and JavaScript predicates print without the input type.
+// Tuple slots, lengths and arithmetic can depend on the selected signature.
+_plain_read(ctx const *Ctx,id uint) bool:
+ e=ctx.exprs[id]
+ if e.kind==EK_FIELD: return e.s!="len"&&e.s.len>0&&e.s[0]!='_'&&_plain_read(ctx,e.a)
+ if e.kind==EK_DEREF: return _plain_read(ctx,e.a)
+ if e.kind==EK_BINARY&&(is_cmp(e.a)||e.a in BO_LAND,BO_LOR):
+  return _plain_read(ctx,e.b)&&_plain_read(ctx,e.c)
+ e.kind in EK_IDENT,EK_NONE||view_lit.constant(ctx,id)
+
+pkg plain(ctx const *Ctx) bool:
+ // Factory results can also change how a later push is printed.
+ for e in ctx.exprs if e.kind==EK_FIELD&&(e.s=="take"||view_vec.builder(e.s)!=NO): return false
+ for arg in ctx.cargs:
+  e=ctx.exprs[arg.val]
+  if e.kind!=EK_LAMBDA||e.b==0: continue
+  if view_lit.callback_needs_name(ctx,e)||!_plain_read(ctx,ctx.stmts[ctx.ids[e.c]].a): return false
+ true
+
+// A guard can stop rendering before its initializer or the remaining calls.
+// Restrict the retry to lambda arguments with a possible vector source.
+pkg pending(ctx const *Ctx) uint:
+ if ctx.lam_params.len==0: return 0
+ for arg in ctx.cargs:
+  e=ctx.exprs[arg.val]
+  if e.kind!=EK_LAMBDA||e.b==0: continue
+  needed=0
+  for m in ctx.imports:
+   if m.path=="std/vec": needed|=IMPORTED_VECTOR
+   if m.path=="std/map": needed|=PRELUDE_VECTOR
+  for i..ctx.tys.len if ctx.tys[i].kind==TE_GENERIC: needed|=view_vec.typed(ctx,i).via
+  return needed
+ 0
+
+// Only Vec<T> carries the element of a factory or receiver unchanged.
+_preserves(ctx const *Ctx,m Mod,f FnDecl,param uint) bool:
+ if f.fallible||f.ret>=ctx.tys.len||!doc.pub_fn(ctx,m,f): return false
+ if f.recv.len==0:
+  if f.tp_n!=1: return false
+  param=f.tp_s
+ else:
+  if f.par_n!=0||f.tp_n!=0||f.rtp_n>1: return false
+  if f.rtp_n==1: param=f.rtp_s
+ t=ctx.tys[f.ret]
+ if t.kind!=TE_GENERIC||t.s!=""||t.s2!="Vec"||t.b!=1: return false
+ arg=ctx.tys[ctx.ids[t.a]]
+ arg.kind==TE_NAMED&&arg.s==ctx.strs[param]
+
+// A project import and the prelude can both be named std/vec.
+pkg collect(ctx,root const *Ctx,mi uint,data *Facts,via uint) uses alloc mem:
+ if mi>=ctx.mods.len: return
+ m=ctx.mods[mi]
+ sdk=m.is_std&&ctx.files[m.file].sdk_name=="std/vec.qq"
+ if sdk: via|=PRELUDE_VECTOR else: via&=IMPORTED_VECTOR
+ via&=~data.vector_loaded
+ if via==0: return
+ data.vector_loaded|=via
+ data.vector_selected|=via
+ use candidates=map.str_new_fast()
+ builders uint[view_expr.VECTOR_BUILDERS]
+ param=NO
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind==DK_STRUCT&&d.name=="Vec":
+   if param!=NO||d.b!=1||!doc.pub_decl(d): return
+   param=d.a
+  if d.kind!=DK_FN: continue
+  f=ctx.fndecls[d.a]
+  if f.recv.len==0||f.recv=="Vec"&&f.name=="take":
+   slot=if f.recv.len==0: view_vec.builder(f.name) else: view_vec.TAKE
+   if slot!=NO: builders[slot]=if builders[slot]==0: d.a+1 else: NO
+  if f.recv!="Vec": continue
+  at=if candidates.has(f.name): NO else: d.a
+  candidates.set(f.name,at)
+ if param==NO: return
+ for slot,di in builders if di!=0&&di!=NO&&_preserves(ctx,m,ctx.fndecls[di-1],param):
+  data.vector_builders[slot]|=via as byte
+ // Keep only expression IDs from the original file so the SDK parse can be discarded.
+ for i..root.exprs.len if root.exprs[i].kind==EK_FIELD:
+  e=root.exprs[i]
+  di=candidates.get(e.s) else continue
+  if di==NO: continue
+  _=candidates.remove(e.s)
+  if sig=_signature(ctx,m,di,param):
+   sig.site=i
+   sig.via=via
+   data.vectors.push(sig)
+
+pkg bound(ctx,root const *Ctx,data *Facts,need uint) uses alloc mem:
+ m=ctx.mods[0]
+ if need&IMPORTED_VECTOR!=0:
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   imp=ctx.imports[i]
+   if imp.path=="std/vec":
+    collect(ctx,root,imp.target,data,IMPORTED_VECTOR)
+    break
+ if need&~data.vector_loaded&PRELUDE_VECTOR!=0:
+  for mi,item in ctx.mods if item.is_std:
+   collect(ctx,root,mi,data,PRELUDE_VECTOR)
+   if data.vector_loaded&PRELUDE_VECTOR!=0: break
+
+// A failed unrelated import can stop the full loader before either vector source.
+pkg resolve(root const *Ctx,data *Facts,need uint) uses io alloc mem:
+ file=root.files[0]
+ // The caller is already parsed. Keep its path and editor limit for module lookup.
+ if need&~data.vector_loaded&IMPORTED_VECTOR!=0&&file.src.len<=load_overlay.EDITOR_MAX_FILE_BYTES:
+  for imp in root.imports if imp.path=="std/vec":
+   ctx=ctx_new()
+   defer cli_aux.close_ctx_srcs(&ctx)
+   ctx.quiet=true
+   if load.direct_import(&ctx,file.path,"import std/vec\n"): collect(&ctx,root,1,data,IMPORTED_VECTOR)
+   break
+ if need&~data.vector_loaded&PRELUDE_VECTOR!=0:
+  ctx=ctx_new()
+  defer cli_aux.close_ctx_srcs(&ctx)
+  ctx.quiet=true
+  if load.direct_import(&ctx,file.path,"struct Check: value Vec<uint>\n",true):
+   collect(&ctx,root,1,data,PRELUDE_VECTOR)
+ data.vector_loaded|=need

@@ -358,12 +358,8 @@ pkg go_callback_result(use v *View,lambda,call Expr,scalar *str) ?uint:
 pkg go_vector(ctx const *Ctx,id uint) bool:
  id<ctx.tys.len&&ctx.tys[id].kind==TE_GENERIC&&go_vec_type_element(ctx,id)!=NO
 
-go_vec_type_element(ctx const *Ctx,id uint,write bool=false,explicit_only bool=false) uint:
- if id>=ctx.tys.len: return NO
- t=ctx.tys[id]
- if t.kind==TE_PTR&&!write {id=t.a;if id>=ctx.tys.len: return NO;t=ctx.tys[id]}
- if t.kind==TE_GENERIC&&t.s2=="Vec"&&t.b==1&&view_vec.namespace(ctx,t.s,write||explicit_only): return ctx.ids[t.a]
- NO
+go_vec_type_element(ctx const *Ctx,id uint,write bool=false) uint:
+ view_vec.typed(ctx,id,write).elem
 
 // An imported record can share a name with a local declaration.
 pkg local_record(ctx const *Ctx,ty uint) uint:
@@ -464,23 +460,7 @@ pkg local_type(use v *View,st Stmt) uint:
  if st.b!=NO: return expr_type(v,st.b)
  st.a
 
-pkg go_vec_element_expr(use v *View,id uint,explicit_only bool=true) uint:
- with tree
- if id==NO||id>=exprs.len: return NO
- e=exprs[id]
- if e.kind==EK_IDENT:
-  if b=v.binding(e.s):
-   if b.has_vec_elem: return b.vec_elem
-   elem=go_vec_type_element(tree,b.ty,explicit_only=explicit_only)
-   if elem!=NO: return elem
-   if !explicit_only&&!b.written_type&&b.has_initial&&b.initial<id: return go_vec_element_expr(v,b.initial,false)
- if e.kind==EK_CALL:
-  elem=view_vec.factory(v,e,write=explicit_only)
-  if elem!=NO: return elem
-  f=exprs[e.a]
-  if e.ival==0&&f.kind==EK_FIELD&&f.s=="take"&&f.a<id: return go_vec_element_expr(v,f.a,explicit_only)
- ty=expr_type(v,id)
- go_vec_type_element(tree,ty,explicit_only=explicit_only)
+pkg go_vec_element_expr(use v *View,id uint) uint: view_vec.element(v,id).elem
 
 // A generated task name has no source token or keyword substitution.
 pkg put_task(use v *View,slot uint) uses alloc:

@@ -122,12 +122,12 @@ _local_type(use v *View,id uint) uint:
   di=view_names.declaration(v,e)
   if di!=NO: return if lang==PY: view_format.local_result(v,e,di) else: view_fn_result.method_type(tree,di)
  v.bound_type(e)
-_binding(v *View,name str,id,elem uint) Binding:
+_binding(v *View,name str,id uint,vector Vector) Binding:
  ty=_local_type(v,id)
  kind=view_loop.bound_iteration(v,id,ty)
  guard=if v.guard_facts: view_guard.local_guard(v,id) else: view_guard.Guard{}
  b=Binding{
-  =name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=elem has_vec_elem=elem!=NO
+  =name =ty iteration=kind initial=id origin=id+1 has_initial=true vec_elem=vector.elem vec_source=vector.via
   guard_ty=guard.ty guard_kind=guard.kind guard_sdk=guard.sdk
  }
  view_member.bind_entries(&b,view_loop.entry_pairs(v,id))
@@ -144,11 +144,11 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    v.line(seen);_assign(v,st,written,false)
    replacement=saved;return
   replacement=saved
- vec_elem=view_names.go_vec_element_expr(v,st.c)
+ vector=view_vec.element(v,st.c)
  fresh=false
  to=NO
  if st.b==AO_SET&&target.kind==EK_IDENT:
-  slot=view_place.update_local(v,target.s,st.c,vec_elem)
+  slot=view_place.update_local(v,target.s,st.c,vector)
   if slot!=NO:
    if names[slot].written_type||view_length.function(tree,names[slot].ty): to=names[slot].ty
   elif target.s!="_"&&!view_scope.implicit(v)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s):
@@ -156,7 +156,7 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
     return _let_else(v,Stmt{s=target.s b=st.c},written)
    fresh=true
    slot=names.len
-   names.push(_binding(v,target.s,st.c,vec_elem))
+   names.push(_binding(v,target.s,st.c,vector))
   if check_calls&&slot!=NO: view_length.assign(v,slot,e)
  if lang==GO&&st.b==AO_SET&&e.kind==EK_TRY&&view_try.assign(v,st.a,e,fresh,to): return
  if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_":
@@ -383,7 +383,7 @@ _let_else(use v *View,st Stmt,written bool):
  else {mark=sites.len;v.put(name);sites.truncate(mark)}
  v.put(v.style(" is None"," === null)"," == nil"));v.begin()
  _block(v,b.eb_s,b.eb_n);v.end_block()
- if !discard: names.push(view_guard.bind_option(_binding(v,name,st.b,NO),view_guard.sdk_option(v,b.cond),false))
+ if !discard: names.push(view_guard.bind_option(_binding(v,name,st.b,Vector{}),view_guard.sdk_option(v,b.cond),false))
 
 _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cleanup_mode uint=0,tuple ?_Tuple=none):
  with tree
@@ -477,7 +477,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cle
   elif k==SK_WITH: view_scope.open(v,st.a,i+1==count,&scope)
   elif k==SK_USE:
    view_cleanup.resource(v,&cleanup,id,start+i+1,count-i-1,cleanup_mode,written)
-   names.push(_binding(v,st.s,st.a,view_names.go_vec_element_expr(v,st.a)))
+   names.push(_binding(v,st.s,st.a,view_vec.element(v,st.a)))
   elif k==SK_GUARD:
    _unless(v,st.a);v.line(seen)
    if st.b==GK_RETURN&&lang==GO: view_go.success(v,st.c)

@@ -107,6 +107,16 @@ pkg Source.initial() Facts: view_expr.empty_facts()
 pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
  // Inferred callback arguments and guards can need checking even in a single file.
  if root.mods.len==0: return false
+ if retry.guards: retry.sdk|=view_vec_callback.pending(root)
+ vectors=retry.sdk&view_expr.VECTOR_CALLBACK
+ if vectors==0: return _collect(root,lang,data,retry)
+ if retry.sdk==vectors&&!retry.lengths&&!retry.other&&!retry.guards:
+  if lang!=GO&&view_vec_callback.plain(root): return false
+ else: _=_collect(root,lang,data,retry)
+ view_vec_callback.resolve(root,data,vectors)
+ true
+
+_collect(root const *Ctx,lang uint,data *Facts,retry view_render.Request) bool uses io alloc mem:
  text=retry.sdk&view_str.TEXT_OPS!=0
  if retry.sdk!=0&&!retry.lengths&&!retry.other&&!retry.guards:
   if view_length_sdk.resolve(root,retry.calls[..],retry.sdk,data,lang==GO):
@@ -122,6 +132,7 @@ pkg Source.collect(root const *Ctx,lang uint,data *Facts,retry view_render.Reque
  ctx.quiet=true
  if !_open(&ctx,root.files[0].path,root.files[0].src):
   return _partial(root,&retry,data,lang==GO,text)
+ if retry.sdk&view_expr.VECTOR_CALLBACK!=0: view_vec_callback.bound(&ctx,root,data,retry.sdk)
  if text||data.buffer_calls.len>0:
   m=ctx.mods[0]
   for i in m.imp_s..m.imp_s+m.imp_n:
