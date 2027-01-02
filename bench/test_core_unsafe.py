@@ -63,6 +63,21 @@ _check_capacity(overflow bool) uses alloc state:
  v.close()
  assert(retired==before+1)
 
+// Zero-sized elements let every append path reach the count limit without allocating.
+_check_append(mode str) uses alloc:
+ z Zero[1]
+ n=~0-4
+ v=vec.filled<Zero>(n,Zero{})
+ v.push(Zero{})
+ v.extend_from_within(n-1,n+1)
+ v.extend_slice(z)
+ v.extend_slice(z[..0])
+ v.extend_from_within(~0,~0)
+ assert(v.len==~0&&v.cap==~0)
+ if mode=="append": v.extend_slice(z)
+ if mode=="push": v.push(Zero{})
+ if mode=="within": v.extend_from_within(0,1)
+
 _permute_empty() uses state:
  z=[EmptyOwner{},EmptyOwner{},EmptyOwner{}]
  slot.swap_at(z,0,2)
@@ -92,6 +107,7 @@ main() uses io alloc mem panic state sync:
   elif arg(1)=="copy-empty": mem.copy_within(z,4,4,0)
   elif arg(1)=="replace": ownership_exchange.out_of_bounds()
   elif arg(1)=="capacity": _check_capacity(true)
+  elif arg(1)=="append"||arg(1)=="push"||arg(1)=="within": _check_append(arg(1))
   elif arg(1)=="enum-left"||arg(1)=="enum-right"||arg(1)=="enum-equal":
    v=vec.with_cap<Phase>(2)
    v.push(.Seed)
@@ -110,6 +126,7 @@ main() uses io alloc mem panic state sync:
  slot.retire(&unbacked,2,7)
  assert(retired==5&&(unbacked as uint)==0)
  _check_capacity(false)
+ _check_append("")
  v=vec.with_cap<Owner>(WIDTH)
  for i..WIDTH:
   x=Owner{id=i as byte}
@@ -552,10 +569,13 @@ def replay(tmp, compiler, target, expected, strict=False, clang=None, runner=Non
         raise ValueError("\n".join(diff_lines("model", str(program), expected, out)))
     for mode in INVALID:
         run([*program, mode], code=0x05, settings=settings)
-    run([*program, "capacity"], code=0x12, settings=settings)
+    overflow = ("capacity", "append", "push", "within")
+    for mode in overflow:
+        run([*program, mode], code=0x12, settings=settings)
     count = len(out.splitlines()) - 1
     lane = "C11 ASan+UBSan" if target == "c11" else target
-    print(f"PASS {compiler.name} {lane} {count} permutations and {len(INVALID)} bounds traps plus capacity overflow")
+    print(f"PASS {compiler.name} {lane} {count} permutations, "
+          f"{len(INVALID)} bounds traps, {len(overflow)} overflow traps")
 
 
 def main():
