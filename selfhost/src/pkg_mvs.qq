@@ -180,24 +180,7 @@ Plan.finish_probe(sp *Pool,err *str) bool uses io alloc mem state:
 Selection.pin_matches(reqs const *Vec<str>) bool uses alloc:
  pin.len>0&&pkg_semver.matches_all(pin,reqs)
 
-Selection.best(reqs const *Vec<str>) uint uses alloc:
- // An exact release can have at most one index row. Check all remaining
- // requirements against that row, retaining the build suffix in its identity.
- for req in *reqs:
-  if !pkg_lock.valid_semver(req): continue
-  for i..vers.len:
-   if !pkg_semver.same_release(vers[i].num,req): continue
-   return if reqs.len==1||pkg_semver.matches_all(vers[i].num,reqs): i else: ast.NO
-  return ast.NO
- latest=reqs.len==1&&reqs[0]=="latest"
- best=ast.NO
- for i..vers.len:
-  v=vers[i].num
-  if !pkg_semver.matches_all(v,reqs): continue
-  if best==ast.NO {best=i;continue}
-  cmp=pkg_semver.cmp(v,vers[best].num)
-  if (latest&&cmp>0)||(!latest&&cmp<0): best=i
- best
+Selection.best(reqs const *Vec<str>) uint: pkg_semver.best(&vers,reqs)
 
 // Settle previously selected parents before fetching newly discovered children.
 // Defer an empty intersection until no other selection can retire its edges.
