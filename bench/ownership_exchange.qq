@@ -393,19 +393,21 @@ _drain_optional() uses alloc state panic:
  _check(&prior,1,"next")
  _check(&last,2,"new")
 
-// A boxed owner fits in one word. Its destructor must observe the installed replacement.
+// Vec.set replaces a one-word box. Box.set replaces its contents. Both install the new owner before cleanup.
 struct _SetProbe: id uint
 mut _watched=vec.new<box.Box<_SetProbe>>()
 
 _SetProbe.close() uses state:
  _closed[id]++
- if id==1: assert(_watched[1].as_ref().id==2)
+ if id in 1,2: assert(_watched[1].as_ref().id==id+1)
 
 _set_box() uses alloc state panic:
  _watched.push(box.new(_SetProbe{0}))
  _watched.push(box.new(_SetProbe{1}))
  _watched.set(1,box.new(_SetProbe{2}))
  assert(_closed[0]==0&&_closed[1]==1&&_closed[2]==0)
+ _watched[1].set(_SetProbe{3})
+ assert(_closed[0]==0&&_closed[2]==1&&_closed[3]==0)
  _watched.close()
 
 _closed_once(n uint) uses state:
@@ -413,7 +415,7 @@ _closed_once(n uint) uses state:
 
 check() uses alloc state panic sync:
  _set_box()
- _closed_once(3)
+ _closed_once(4)
  _captured()
  _closed_once(3)
  _drain_optional()
