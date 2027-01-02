@@ -11,17 +11,14 @@ const _MAX_CERT_BYTES=1_048_576
 const MAX_CHAIN_DEPTH=16
 const _VERSION="\xa0\x03\x02\x01\x02"
 const _TRUE="\x01\x01\xff"
-const _OID_BASIC="\x55\x1d\x13"
-const _OID_KU="\x55\x1d\x0f"
-const _OID_EKU="\x55\x1d\x25"
-const _OID_SAN="\x55\x1d\x11"
-const _OID_NAME_CONSTRAINTS="\x55\x1d\x1e"
+// Final arcs of id-ce (2.5.29) extension identifiers.
+const _CE_BASIC=19
+const _CE_KU=15
+const _CE_EKU=37
+const _CE_SAN=17
+const _CE_NAME_CONSTRAINTS=30
 const _OID_TLS_FEATURE="\x2b\x06\x01\x05\x05\x07\x01\x18"
 const _OID_SERVER_AUTH="\x2b\x06\x01\x05\x05\x07\x03\x01"
-
-_need_tlv(s str,pos,limit uint) _tls_der.Tlv!bad_der:
- if t=_tls_der.read_tlv(s,pos,limit): return t
- fail bad_der
 
 /// Parsed certificate fields remain borrowed views into the input DER string.
 struct Certificate:
@@ -48,12 +45,12 @@ _parse_time(s str,t _tls_der.Tlv,anchor bool=false) ?int:
 // Charge the sequence and OID here. Parameters are an open type.
 _algorithm(s str,t _tls_der.Tlv,depth uint,nodes *uint) bool:
  if t.tag!=0x30: return false
- a=_need_tlv(s,t.head,t.end) !bad_der: return false
+ a=_tls_der.read_tlv(s,t.head,t.end) else return false
  if !_tls_der.valid_oid(s,a): return false
  if !_tls_der.count_nodes(nodes,2): return false
  p=a.end
  if p<t.end:
-  q=_need_tlv(s,p,t.end) !bad_der: return false
+  q=_tls_der.read_tlv(s,p,t.end) else return false
   if !_tls_der.valid_subtree(s,q,depth+1,nodes): return false
   p=q.end
  p==t.end
@@ -62,10 +59,7 @@ _general_name(s str,n _tls_der.Tlv) bool:
  if n.tag==0x82: return _tls_name.valid_dns(s[n.head..n.end],true)
  if n.tag==0x87: return n.end-n.head==4||n.end-n.head==16
  if n.tag==0x81: return _tls_name.mail_host(s[n.head..n.end])!=none
- if n.tag==0x86:
-  if n.head==n.end: return false
-  for i in n.head..n.end: if s[i]<0x21||s[i]>0x7e: return false
-  return true
+ if n.tag==0x86: return nc.valid_uri(s[n.head..n.end])
  if n.tag==0xa0:
   other=nc.other_name(s,n) else return false
   return _tls_der.valid_tree(s,other.1)
@@ -125,58 +119,58 @@ _eku(s str,t _tls_der.Tlv) ?bool:
 
 _extensions(s str,t _tls_der.Tlv,c *Certificate,nodes *uint) bool:
  if t.tag!=0xa3: return false
- seq=_need_tlv(s,t.head,t.end) !bad_der: return false
+ seq=_tls_der.read_tlv(s,t.head,t.end) else return false
  if seq.tag!=0x30||seq.end!=t.end: return false
- // Count the explicit wrapper and sequence. Each extension contributes
- // a sequence, an OID, an optional flag and one opaque OCTET STRING.
+ // Count the wrapper and sequence here, then each extension below.
  if !_tls_der.count_nodes(nodes,2): return false
- p=seq.head;count=0;seen str[64]
+ p=seq.head;count=0
+ common=0;other=0;seen str[64]
  while p<seq.end:
-  e=_need_tlv(s,p,seq.end) !bad_der: return false
+  e=_tls_der.read_tlv(s,p,seq.end) else return false
   if e.tag!=0x30||count>=64: return false
-  o=_need_tlv(s,e.head,e.end) !bad_der: return false
-  if !_tls_der.valid_oid(s,o): return false
+  o=_tls_der.read_tlv(s,e.head,e.end) else return false
+  if o.tag!=6: return false
   raw=s[o.head..o.end]
-  for i..count: if seen[i]==raw: return false
-  seen[count]=raw;count++
+  count++;id=64
+  // The prefix and final arc already form a canonical OID.
+  // Preserve exact DER comparison for every other identifier.
+  if raw.len==3&&raw[0]==0x55&&raw[1]==0x1d&&raw[2]<64:
+   id=raw[2] as uint
+   bit=1<<id
+   if common&bit!=0: return false
+   common|=bit
+  else:
+   if !_tls_der.valid_oid_contents(s,o.head,o.end): return false
+   for i..other: if seen[i]==raw: return false
+   seen[other]=raw;other++
   q=o.end;critical=false
   if q<e.end&&s[q]==1:
    if !str.starts_with(s[q..e.end],_TRUE): return false
    critical=true;q+=_TRUE.len
-  val=_need_tlv(s,q,e.end) !bad_der: return false
+  val=_tls_der.read_tlv(s,q,e.end) else return false
   if val.tag!=4||val.end!=e.end: return false
   if !_tls_der.count_nodes(nodes,3+(critical as uint)): return false
   inner=s[val.head..val.end]
-  if raw==_OID_BASIC:
-   it=_need_tlv(inner,0,inner.len) !bad_der: return false
+  if id in _CE_BASIC,_CE_KU,_CE_EKU,_CE_SAN:
+   it=_tls_der.read_tlv(inner,0,inner.len) else return false
    if it.end!=inner.len: return false
-   if x=_basic(inner,it):
-    c.has_basic_constraints=true
-    c.basic_critical=critical
-    c.is_ca=x.0
-    c.path_len=x.1
-   else: return false
-  elif raw==_OID_KU:
-   it=_need_tlv(inner,0,inner.len) !bad_der: return false
-   if it.end!=inner.len: return false
-   if x=_key_usage(inner,it):
+   if id==_CE_BASIC:
+    x=_basic(inner,it) else return false
+    c.has_basic_constraints=true;c.basic_critical=critical
+    c.is_ca=x.0;c.path_len=x.1
+   elif id==_CE_KU:
+    x=_key_usage(inner,it) else return false
     c.has_key_usage=true;c.digital_signature=x.0;c.key_cert_sign=x.1
-   else: return false
-  elif raw==_OID_EKU:
-   it=_need_tlv(inner,0,inner.len) !bad_der: return false
-   if it.end!=inner.len: return false
-   if server=_eku(inner,it):
+   elif id==_CE_EKU:
+    server=_eku(inner,it) else return false
     c.has_eku=true;c.server_auth=server
-   else: return false
-  elif raw==_OID_SAN:
-   san=_need_tlv(inner,0,inner.len) !bad_der: return false
-   if san.end!=inner.len||!_san(inner,san): return false
-   c.has_san=true;c.san_critical=critical;c.san=inner
-  elif raw==_OID_NAME_CONSTRAINTS:
+   else:
+    if !_san(inner,it): return false
+    c.has_san=true;c.san_critical=critical;c.san=inner
+  elif id==_CE_NAME_CONSTRAINTS:
    if !critical||!nc.valid(inner): return false
    c.constraints=inner
-  elif raw==_OID_TLS_FEATURE: return false
-  elif critical: return false
+  elif critical||raw==_OID_TLS_FEATURE: return false
   p=e.end
  count>0
 
@@ -277,10 +271,10 @@ Certificate.matches_dns(host str) bool:
  if !has_san||host.len==0: return false
  h=if host[host.len-1]=='.': host[..host.len-1] else: host
  if !_tls_name.valid_dns(h,false): return false
- seq=_need_tlv(san,0,san.len) !bad_der: return false
+ seq=_tls_der.read_tlv(san,0,san.len) else return false
  p=seq.head
  while p<seq.end:
-  n=_need_tlv(san,p,seq.end) !bad_der: return false
+  n=_tls_der.read_tlv(san,p,seq.end) else return false
   if n.tag==0x82&&_dns_match(san[n.head..n.end],h): return true
   p=n.end
  false
@@ -294,10 +288,10 @@ is_ip_host(host str) bool:
 
 Certificate._matches_ip_bytes(ip str) bool:
  if ip.len==0: return false
- seq=_need_tlv(san,0,san.len) !bad_der: return false
+ seq=_tls_der.read_tlv(san,0,san.len) else return false
  p=seq.head
  while p<seq.end:
-  x=_need_tlv(san,p,seq.end) !bad_der: return false
+  x=_tls_der.read_tlv(san,p,seq.end) else return false
   if x.tag==0x87&&san[x.head..x.end]==ip: return true
   p=x.end
  false
@@ -447,3 +441,11 @@ test "certificate fields and repeated open types share the DER node limit":
   root=_tls_der.read_tlv(raw,0,raw.len)?
   assert(_tls_der.valid_tree(raw,root)==(extra.len==0))
   assert((parse_cert(raw)!=none)==(extra.len==0))
+
+test "URI subject names require a scheme and validate authority and escapes":
+ for name in ["urn:example:unit","mailto:a@example.test","https://[2001:db8::1]:443/a","x://192.0.2.1","x://b%C3%BCcher.test",
+  "X+v://u%40:p@A.example.test.:/p%2F#x?y"]:
+  assert(_general_name(name,_tls_der.Tlv{tag=0x86 head=0 end=name.len}))
+ for name in ["//host.test/p","_x:p","x:","x:///p","x://a@b@host.test","x://[::1]p","x://host.test:no",
+  "x://host.test/a%2G","x://%2f.example","x://%c0%af.test","urn:a#b#c"]:
+  assert(!_general_name(name,_tls_der.Tlv{tag=0x86 head=0 end=name.len}))

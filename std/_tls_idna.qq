@@ -1,4 +1,4 @@
-/// IDNA2008 conversion of RFC 8398 mailbox domains. The wire form permits no character mappings.
+/// IDNA2008 conversion of certificate host names.
 import std/unicode
 import std/_tls_idna_data as prop
 
@@ -41,7 +41,7 @@ _Bidi.accept(points []uint,seen,last uint) bool:
 // RFC 3492 §6.3. Encode a U-label for comparison with the CA's A-label.
 // Both the number of scalars and the output are bounded by the DNS label limit.
 const _DIGITS="abcdefghijklmnopqrstuvwxyz0123456789"
-_alabel(label str,out bytes,bidi *_Bidi) ?uint:
+_alabel(label str,out bytes,bidi *_Bidi,uri bool) ?uint:
  if label.len==0||label[0]=='-'||label[label.len-1]=='-': return none
  points uint[63]
  i=0;count=0;basic=0
@@ -57,7 +57,8 @@ _alabel(label str,out bytes,bidi *_Bidi) ?uint:
   points[count]=cp
   count++
  // The reserved hyphens occupy the third and fourth scalar positions.
- if count>=4&&points[2]=='-'&&points[3]=='-': return none
+ if count>=4&&points[2]=='-'&&points[3]=='-':
+  if !uri||basic!=count||points[0]!='x'||points[1]!='n': return none
  if !bidi.accept(points[..count],seen,last): return none
  if seen&prop.CONTEXT!=0:
   for j..count:
@@ -98,17 +99,21 @@ _alabel(label str,out bytes,bidi *_Bidi) ?uint:
  used
 
 // RFC 8398 §§3–4 require NFC U-labels or lowercase NR-LDH labels.
-pkg to_ascii(s str,out bytes) ?uint uses alloc:
- bidi _Bidi
+pkg to_ascii(s str,out bytes,uri bool=false) ?uint uses alloc:
  if unicode.ascii_end(s,0)<s.len:
   use normalized=unicode.nfc(s) !badutf8: return none
   if normalized.as_str()!=s: return none
+ labels(s,out,uri)
+
+// A URI may mix ASCII A-labels and percent-encoded U-labels.
+pkg labels(s str,out bytes,uri bool) ?uint:
+ bidi _Bidi
  i=0;size=0
  while i<s.len:
   start=i
   while i<s.len&&s[i]!='.': i++
   limit=out.len-size;limit min=63
-  size+=_alabel(s[start..i],out[size..size+limit],&bidi)?
+  size+=_alabel(s[start..i],out[size..size+limit],&bidi,uri)?
   if i==s.len: return size
   if size==out.len: return none
   out[size]='.';size++;i++
