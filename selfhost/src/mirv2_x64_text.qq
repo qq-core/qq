@@ -48,9 +48,22 @@ _load(a *Asm,start,n uint) uses alloc:
  a.shl_i(RDX,off*8)
  a.or_(RAX,RDX)
 
-_compare(a *Asm,bits,prior uint) uses alloc:
+_compare(a *Asm,bits,prior,i,off,left uint,pool const []uint) uses alloc:
  if bits==0: a.test_(RAX,RAX)
  elif x64_rt_linux.x64_i32(bits as int): a.cmp_i(RAX,bits as int)
+ elif pool.len!=0&&left==8:
+  // cmp rax, [rsi + off] for the first key and [rip + disp32] for the rest.
+  // A separate fixup keeps the size independent of literal order.
+  a.u8(0x48)
+  a.u8(0x3b)
+  if i!=0:
+   a.u8(0x05)
+   pos=a.rel32_slot()
+   a.add_fix(FX_RO,pos,pool[i]+off)
+  elif off==0: a.u8(0x06)
+  else:
+   a.u8(0x46)
+   a.u8(off)
  else:
   if bits!=prior: a.mov_ri64(RDX,bits)
   a.cmp(RAX,RDX)
@@ -70,19 +83,20 @@ _next(d const *mir2_text.Dispatch,first,end,words uint) uint:
 
 // A length branch guards every load. Each descent removes just
 // the checked word, so a hit still requires the entire key.
-_group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool,prior uint=0) uses alloc:
+_group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,
+ share bool,pool []uint,prior uint=0) uses alloc:
  j=if share: _next(d,first,end,words) else: ctz(words)
  off=j*8
  left=d.keys[first].size-off
  if left>8: left=8
- // On the matching edge of a wide compare RDX still holds the parent word.
+ // Only a wide register compare can leave the parent word in RDX.
  // Other alternatives can arrive after a failed descendant that clobbered it.
- reuse=if left==8: prior else: 0
+ reuse=if left==8&&pool.len==0: prior else: 0
  rest=words^(1<<j)
  if rest==0:
   _load(a,off,left)
   for i in first..end:
-   _compare(a,d.word(i,j),reuse)
+   _compare(a,d.word(i,j),reuse,i,off,left,pool)
    reuse=0
    hits[i]=a.jcc_rel32(CC_E)
   return
@@ -94,13 +108,18 @@ _group(a *Asm,d *mir2_text.Dispatch,first,end,words uint,hits []uint,share bool,
   // before assigning any branches in this range.
   for k in i+1..end:
    if d.word(k,j)==bits:
-    if k!=last: d.keys.swap(k,last)
+    if k!=last:
+     d.keys.swap(k,last)
+     if pool.len!=0:
+      tmp=pool[k]
+      pool[k]=pool[last]
+      pool[last]=tmp
     last++
   _load(a,off,left)
-  _compare(a,bits,reuse)
+  _compare(a,bits,reuse,i,off,left,pool)
   reuse=0
   skip=a.jcc_rel32(CC_NE)
-  _group(a,d,i,last,rest,hits,share,bits)
+  _group(a,d,i,last,rest,hits,share,pool,bits)
   a.patch_here(skip)
   i=last
 
@@ -127,9 +146,29 @@ _calls(d const *mir2_text.Dispatch,start uint,text str,fixes const []Fix) bool:
   end=at+14
  true
 
+// Fixups follow source order. Grouping and duplicate removal can change key order.
+// Match every key against a complete, terminated literal before addressing its words.
+_pool(d *mir2_text.Dispatch,fid uint,text str,fixes const []Fix,ro str) ?Body uses alloc:
+ n=d.keys[0].size
+ if n<=x64_sroa.LITERAL_LIMIT||n!=d.keys[d.keys.len-1].size||n>=ro.len||fixes.len/2<d.keys.len: return none
+ pool uint[24]
+ for i..d.keys.len:
+  for j..fixes.len/2:
+   base=fixes[j*2].a
+   if base==0||base>=ro.len-n||ro[base+n]!=0: continue
+   k=0
+   while k<n/8&&bytes.read_u64_le(ro,base+k*8)==d.word(i,k): k++
+   if k!=n/8: continue
+   if n&7!=0&&mirv2_bridge_text.packed(ro,base+k*8,n&7)!=d.word(i,k): continue
+   pool[i]=base
+   break
+  if pool[i]==0: return none
+ _dispatch(d,fid,text,true,pool[..d.keys.len])
+
 // The plan groups equal lengths and retains the first result for each
 // distinct key. Branches with the same result share a single return.
-pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const []Fix) ?Body uses alloc:
+pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const []Fix,
+ ro str="") ?Body uses alloc:
  use plan=mir2_text.plan(m,t,fid) else: return none
  if plan.keys.len<2||plan.keys.len>24||!_calls(&plan,start,text,fixes): return none
  // Keep the early exits of a dispatch that already fits. If the
@@ -137,10 +176,12 @@ pkg emit(m const *ir.Mir,t const *Signatures,fid,start uint,text str,fixes const
  if body=_dispatch(&plan,fid,text,false): return body
  for i in 1..plan.keys.len:
   n=plan.keys[i].size
-  if n>8&&plan.keys[i-1].size==n: return _dispatch(&plan,fid,text,true)
+  if n>8&&plan.keys[i-1].size==n:
+   if body=_dispatch(&plan,fid,text,true): return body
+   return _pool(&plan,fid,text,fixes,ro)
  none
 
-_dispatch(plan *mir2_text.Dispatch,fid uint,text str,share bool) ?Body uses alloc:
+_dispatch(plan *mir2_text.Dispatch,fid uint,text str,share bool,pool []uint=[]) ?Body uses alloc:
  use a=Asm{}
  a.begin_fl()
  a.load(RCX,RDI,8,8)
@@ -159,7 +200,9 @@ _dispatch(plan *mir2_text.Dispatch,fid uint,text str,share bool) ?Body uses allo
   first=i
   while i<plan.keys.len&&plan.keys[i].size==size: i++
   words=(1<<((size+7)/8))-1
-  _group(&a,plan,first,i,words,hits[..],share)
+  // Grouping only moves later keys, so the first literal remains the base.
+  if pool.len!=0: x64_rt_linux.lea_ro(&a,RSI,pool[0])
+  _group(&a,plan,first,i,words,hits[..],share,pool)
   a.patch_here(next)
  for j in 0..plan.keys.len+1:
   if j>0&&hits[j-1]==0: continue

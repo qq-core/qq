@@ -46,7 +46,7 @@ _direct(text str,start uint,fixes const []Fix) bool:
  true
 
 pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
- positions bool=false) ?Body uses alloc mem:
+ positions bool=false,ro str="") ?Body uses alloc mem:
  if fixes.len>64||fid>=c.table.entries.len: return none
  if !c.table.entries[fid].present:
   if positions||fid>=c.pos.len: return none
@@ -67,7 +67,7 @@ pkg select(sm *Sema,c const *Candidates,fid uint,text str,fixes const []Fix,
  if !mirv2_bridge.lower_body(sm,fid,&c.table,&raw,&layouts): return none
  if literal||view==0&&fixes.len==0&&(raw.result in BOOL,U8):
   if fid>=c.pos.len: return none
-  return mirv2_x64_text.emit(&raw,&c.table,fid,c.pos[fid],text,fixes)
+  return mirv2_x64_text.emit(&raw,&c.table,fid,c.pos[fid],text,fixes,ro)
  if view==NO&&raw.calls.len!=fixes.len: return none
  if !positions&&view!=NO&&raw.blocks.len==1:
   if b=mirv2_x64_pack.select(&raw,&c.table,fid,view,text,fixes): return b

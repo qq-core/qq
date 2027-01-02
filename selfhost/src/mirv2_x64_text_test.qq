@@ -208,3 +208,15 @@ main() uses io:
  assert(id!=ast.NO)
  _reload(&sm,id,false)
  _reload(&sm,id,true)
+
+test "MirV2 reuses long literals across seven distinct suffix words and four different prefixes":
+ _=_layout(r#"code(s str) byte:
+ if s=="record-a01234567ABCDEFGHabcdefgh89abcdefIJKLMNOPijklmnopQRSTUVWX": return 9
+ if s in ("window-a01234567ABCDEFGHabcdefgh89abcdefIJKLMNOPijklmnopQRSTUVWX",
+          "import-a01234567ABCDEFGHabcdefgh89abcdefIJKLMNOPijklmnopQRSTUVWX",
+          "module-a01234567ABCDEFGHabcdefgh89abcdefIJKLMNOPijklmnopQRSTUVWX"): return 127
+ 42
+main() uses io:
+ f fn(str) byte=code
+ print_u(f(arg(1)) as uint)
+"#,1)

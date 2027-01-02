@@ -52,7 +52,7 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   elif t=mir_x64_transfer.select(g.sm,i,text.len,fixes): bodies.push(t)
   elif b=mir_bridge_cfg.select(g.sm,i,text,start,starts[i],fixes,g.compact,g.mir_sites[first..site],&g.elid):
    if mir_bridge.scalar(text,b.code.as_str()): bodies.push(b)
-  elif b=mirv2_x64.select(g.sm,&native,i,text,fixes):
+  elif b=mirv2_x64.select(g.sm,&native,i,text,fixes,ro=g.ro.as_str()):
    bodies.push(b)
   elif b=mirv2_x64_pair.select(g.sm,&native.table,i,start,
    g.a.code.as_str()[start..ends[i]],g.a.fixes[starts[i]..stops[i]]): bodies.push(b)
