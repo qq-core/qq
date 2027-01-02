@@ -1,0 +1,70 @@
+import ast
+import verify_x64_decode.*
+import x64_asm: CC_B,CC_BE
+
+// Follow the address passed to the indirect call in each linked program.
+_inspect(text str,cc uint):
+ pc=0
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0)
+  pc+=d.len
+  if d.kind!=XK_LEA_RIP: continue
+  start=((pc as int)+d.imm) as uint
+  if start>=text.len: continue
+  pc=start
+  reads=0
+  target=ast.NO
+  while pc<text.len:
+   ins=decode(text.ptr,pc,text.len)
+   assert(ins.ok&&ins.len!=0&&ins.kind!=XK_JMP)
+   if ins.mem_width!=0:
+    assert(!ins.mem_write&&ins.mem_width==8&&ins.imm==8)
+    reads++
+   if ins.kind==XK_JCC:
+    assert(ins.reg==cc&&target==ast.NO&&ins.imm>0)
+    target=pc+ins.len+(ins.imm as uint)
+   if ins.kind==XK_RET:
+    assert(reads==1&&target==(if cc==ast.NO: ast.NO else: pc))
+    return
+   pc+=ins.len
+ assert(false)
+
+_check(src str,cc uint) uses alloc io mem panic:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="range.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  data=out.data.as_str()
+  assert(out.ok&&count==1&&receipt.verify_bytes("x86_64-linux",data).ok)
+  sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+  base=read_u64(data.ptr,sh+24)
+  _inspect(data[base..base+read_u64(data.ptr,sh+32)],cc)
+
+test "a zero width can fit at the exact end":
+ src=r"fits(s str,o,n uint) bool: o<=s.len&&n<=s.len-o
+main() uses io:
+ f fn(str,uint,uint) bool=fits
+ print_u(f(arg(1),arg(2).len,arg(3).len) as uint)
+"
+ _check(src,CC_B)
+
+test "a strict offset excludes the end even at zero width":
+ src=r"fits(n uint,s const []byte,o uint) bool:
+ if s.len<=o: return false
+ s.len-o>=n
+main() uses io:
+ f fn(uint,const []byte,uint) bool=fits
+ print_u(f(arg(1).len,arg(2),arg(3).len) as uint)
+"
+ _check(src,CC_BE)
+
+test "an unguarded remainder may wrap":
+ src=r"fits(o,n uint,s str) bool: n<=s.len-o
+main() uses io:
+ f fn(uint,uint,str) bool=fits
+ print_u(f(arg(1).len,arg(2).len,arg(3)) as uint)
+"
+ _check(src,ast.NO)

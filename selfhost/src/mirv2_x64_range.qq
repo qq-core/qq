@@ -1,0 +1,116 @@
+/// Use the borrow and zero flags from length minus offset for a range test.
+import mir2/ir
+import mir2/types: BOOL,U64
+import mir2/signatures: Signatures
+import mir2/storage: Storage
+import x64_asm.*
+import std/mem
+
+// A Boolean is either known (0 or 1) or an unsigned condition code
+// for comparing the width and remainder in the indicated order.
+const REVERSE=16
+const OFFSET=32
+const WIDTH=33
+const VIEW=34
+const LENGTH=35
+const REMAINING=36
+
+struct Path:
+ m const *ir.Mir
+ view,order uint
+ values []uint
+
+Path.step(v ir.Inst) ?uint:
+ if v.op==ir.LIT&&v.ty==BOOL&&v.x<=1: return v.x
+ if v.op==ir.VIEW_ARG:
+  d=m.views[v.x]
+  if d.formal&&d.read_only&&d.root==view: return VIEW
+  return none
+ if v.x>=values.len: return none
+ x=values[v.x]
+ if v.op==ir.VIEW_LEN&&x==VIEW: return LENGTH
+ if v.y>=values.len: return none
+ y=values[v.y]
+ if v.op==ir.SUB&&x==LENGTH&&y==OFFSET: return REMAINING
+ cc=mirv2_x64_emit.condition(v.op,false) else: return none
+ if x==REMAINING&&y==WIDTH: return cc
+ if x==WIDTH&&y==REMAINING: return cc|REVERSE
+ // order is the relation of length to offset, less, equal or greater.
+ rel=order
+ if x==OFFSET&&y==LENGTH: rel=2-order
+ elif x!=LENGTH||y!=OFFSET: return none
+ match cc:
+  CC_E: (rel==1) as uint
+  CC_NE: (rel!=1) as uint
+  CC_B: (rel==0) as uint
+  CC_BE: (rel!=2) as uint
+  CC_A: (rel==2) as uint
+  CC_AE: (rel!=0) as uint
+  _: none
+
+// Only a relation on length and offset may decide a branch. Keep the
+// comparison against the width symbolic through block arguments.
+Path.run() ?uint:
+ id=0
+ while id<m.blocks.len:
+  b=m.blocks[id]
+  for i in b.first+b.params..b.end: values[i]=step(m.code[i]) else: return none
+  t=b.term
+  if t.kind==ir.RET: return values[t.value]
+  e=t.yes
+  if t.kind==ir.BRANCH:
+   if values[t.value]>1: return none
+   if values[t.value]==0: e=t.no
+  elif t.kind!=ir.JUMP: return none
+  // A forward edge writes fresh parameters, disjoint from every source.
+  if e.target<=id: return none
+  id=e.target
+  first=m.blocks[id].first
+  for j..e.count: values[first+j]=values[m.args[e.first+j]]
+ none
+
+_emit(m const *ir.Mir,view,index uint,values []uint) ?Buf uses alloc:
+ values[index]=OFFSET
+ values[1-index]=WIDTH
+ result uint[3]
+ for i..3:
+  p=Path{=m =view order=i =values}
+  result[i]=p.run() else: return none
+ // Never compare a wrapped remainder. At the exact end either apply
+ // the same comparison as inside the range or take the early return.
+ past,end,inside=(result[0],result[1],result[2])
+ if past>1||inside<=1||inside>=OFFSET||end!=inside&&end!=past: return none
+ src=x64_rt_linux.arg_reg(false,view)
+ off=x64_rt_linux.arg_reg(false,index+((index>=view) as uint))
+ n=x64_rt_linux.arg_reg(false,1-index+((1-index>=view) as uint))
+ use a=Asm{}
+ a.mov_ri64(RAX,past)
+ a.load(RCX,src,8,8)
+ a.sub(RCX,off)
+ a.jcc_rel8(if end==past: CC_BE else: CC_B,0)
+ start=a.pos()
+ if inside&REVERSE==0: a.cmp(RCX,n)
+ else: a.cmp(n,RCX)
+ a.setcc(inside&15,RAX)
+ a.code[start-1]=(a.pos()-start) as byte
+ a.ret_()
+ if a.overflow: return none
+ a.code.take()
+
+pkg prefer(sm *tys.Sema,t const *Signatures,b *mir_bridge.Body,view uint) uses alloc mem:
+ fid=b.fid
+ sig=t.entries[fid]
+ if sig.params.count!=3||sig.result!=BOOL||sig.fallible: return
+ for i..3:
+  if i!=view&&t.param_types[sig.params.first+i]!=U64: return
+ use raw=ir.Mir{}
+ use layouts=Storage{}
+ if !mirv2_bridge.lower_body(sm,fid,t,&raw,&layouts): return
+ use m=ir.Mir{}
+ if !mirv2_native_ssa.promote(&raw,t,fid,&m,layouts=&layouts,view=view): return
+ if m.blocks[0].params!=2: return
+ use values=vec.zeros<uint>(m.code.len)
+ for index..2:
+  use code=_emit(&m,view,index,values[..]) else: continue
+  if code.len<b.code.len: mem.swap(&b.code,&code)
+  return

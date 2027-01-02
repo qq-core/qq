@@ -50,7 +50,9 @@ pkg prefer(sm *tys.Sema,native const *mirv2_x64.Candidates,b *mir_bridge.Body,
  if b.fid>=native.table.entries.len||!native.table.entries[b.fid].present: return
  // Folded byte comparisons can read memory without a separate load.
  view=mirv2_x64_scan.argument(&native.table,b.fid) else: return
- if view!=NO: return
+ if view!=NO:
+  mirv2_x64_range.prefer(sm,&native.table,b,view)
+  return
  before=_cost(b.code.as_str(),initial=true) else: return
  use other=mirv2_x64.select(sm,native,b.fid,text,fixes) else: return
  if other.fixes.len!=0||other.code.len>=b.code.len: return
