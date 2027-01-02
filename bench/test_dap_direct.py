@@ -162,10 +162,11 @@ def standard_library(opts, folder):
         "import std/str\nmain() uses io:\n a=arg(0)\n assert(str.eq_ignore_ascii(a,a))\n",
         encoding="utf-8",
     )
-    decoy = folder / "std/str.qq"
-    decoy.parent.mkdir()
-    decoy.write_text("stale\n", encoding="utf-8")
-    step_into(opts, folder, source, "str.qq")
+    local = folder / "std"
+    local.mkdir()
+    for name in ("str.qq", "_str_tokens.qq"):
+        (local / name).write_text("stale\n", encoding="utf-8")
+    step_into(opts, folder, source, "_str_tokens.qq")
 
     # An actual project entry can have the same relative path as the
     # installed module it imports. Check both stack frames after the step.

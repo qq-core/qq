@@ -100,11 +100,16 @@ _location(sp *pool.Pool,path,selector str,symbol *Buf,direct,lldb bool) (str,uin
      f=ctx.fndecls[d.a]
      if f.recv.len!=0||f.tp_n!=0: continue
      file=if attempt==0: path else: pkg_cache.canon(sp,ctx.files[d.file].path)
-     by_name=direct&&(mi==0||!_ambiguous(&ctx,m.name)&&(!lldb||!str.contains(m.name,"\x60")))
+     // Direct symbols use the same source qualifiers as the ELF emitter.
+     module=m.name
+     if direct&&mi!=0:
+      use names=mono_name.profile_modules(&ctx,sp)
+      module=names[mi]
+     by_name=direct&&(mi==0||!_ambiguous(&ctx,module)&&(!lldb||!str.contains(module,"\x60")))
      pos=if by_name: d.line else: _first(&ctx,f.body_s,f.body_n,d.line)
      if by_name||!direct&&_shared(&ctx,m.decl_s+i,pos):
       if mi!=0:
-       if direct: trap_table.append_clean(symbol,m.name)
+       if direct: trap_table.append_clean(symbol,module)
        else: symbol.push(m.name)
        symbol.push_byte('.')
       symbol.push("main")
