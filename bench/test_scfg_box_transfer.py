@@ -15,7 +15,35 @@ from scfg_cutover_report import GateError, check_fixture_paths, check_report
 from scfg_test_args import parse_compilers
 
 
+def container_cleanup():
+    containers = (
+        ("vec", "vec", "vec.new<Item>()", "push(Item{&owner})"),
+        ("deque", "collections", "collections.deque_new<Item>()", "push_back(Item{&owner})"),
+        ("map", "map", "map.new<uint,Item>()", "set(1,Item{&owner})"),
+        ("owned", "owned_map", "owned_map.new<Item>()", 'set("key",Item{&owner})'),
+        ("nested", "vec", "vec.new<Wrapper>()", "push(Wrapper{Item{&owner}})"),
+    )
+    for name, module, constructor, insert in containers:
+        for effect, action in (("close", "loan.close()"), ("read", "_=loan.amount")):
+            closes = effect == "close"
+            yield Case(f"container_{name}_{effect}", "temporal", "check", "err:E123" if closes else "pass", f"""
+import std/{module}
+struct Owner: amount uint
+Owner.close(): amount=0
+struct Item: loan *Owner
+Item.close(): {action}
+struct Wrapper: item Item
+main() int uses alloc:
+ owner=Owner{{100}}
+ items={constructor}
+ items.{insert}
+ items.close()
+ return owner.amount as int
+""", must_contain=("borrowed owner 'owner'",) if closes else ())
+
+
 def cases():
+    yield from container_cleanup()
     for name, call in (("take", "take()"), ("replace", 'replace(str.buf_from("new"))')):
         yield Case("box_" + name, "temporal", "check", "pass", f"""import std/box
 import std/str

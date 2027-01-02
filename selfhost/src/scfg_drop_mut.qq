@@ -147,15 +147,16 @@ pkg generated_partial(
 
 pkg finish_close(w *SumWalk) uses alloc mem:
  w.cur.close_p|=1; w.cur.mut_p|=1; w.cur.mut_self_fmask|=1<<63
- // The boxed pointer owns its storage. Only the payload can close a borrowed field.
  sm=w.sm
- f=&sm.fns[w.fid]
- if f.recv>=sm.structs.len||sm.structs[f.recv].orig_mod!=f.module: return
- elem=safety_flags.box_payload(sm,f.recv)
- if elem==NO: return
- child=drop_plan.known_close_fn(sm,elem)
+ start,count=safety_flags.close_payloads(sm,w.fid)
+ if count==0: return
  w.has_calls=true
- w.cur.close_borrow=if child<w.sum.fns.len && w.sum.fns[child].close_borrow!=0: 1 else: 0
+ w.cur.close_borrow=0
+ for i..count:
+  child=drop_plan.known_close_fn(sm,sm.tids[start+i])
+  if child<w.sum.fns.len&&w.sum.fns[child].close_borrow!=0:
+   w.cur.close_borrow=1
+   break
 
 // Each owning child gets a bounded traversal. A type on the current
 // path has a slot but cannot prove a recursive visit to itself.

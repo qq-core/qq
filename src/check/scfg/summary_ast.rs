@@ -474,15 +474,11 @@ pub(super) fn scan_ast(c: &Checked, sum: &mut Summary, facts: &super::Facts, sig
         w.returned(m);
     }
     if super::summary::is_close(sig) {
-        // The boxed pointer owns its storage. Only the payload can close a borrowed field.
-        if let Some(sid) = sig.recv
-            && let Some((module, name, args)) = &c.types.structs[sid.0 as usize].generic_origin
-            && name == "Box" && *module == sig.module && crate::check::safety_util::std_short_name(&c.program.modules, *module) == Some("box")
-            && let [elem] = args.as_slice() {
+        if let Some(payloads) = crate::check::safety_util::sdk_types::close_payloads(&c.types, &c.program.modules, sig) {
             w.has_calls = true;
-            w.cur.close_borrow = if facts.cleanup.method(c, *elem).is_some_and(|f| w.sum.fns[f.0 as usize].close_borrow != 0) {
-                1
-            } else { 0 };
+            w.cur.close_borrow = u64::from(payloads.iter().any(|&ty| {
+                facts.cleanup.method(c, ty).is_some_and(|f| w.sum.fns[f.0 as usize].close_borrow != 0)
+            }));
         }
         w.cur.close_p |= 1;
         w.cur.mut_p |= 1;

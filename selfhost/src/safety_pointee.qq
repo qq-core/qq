@@ -84,7 +84,9 @@ _is_elem_ct(sm *Sema,ty uint) bool:
  if ty==NO||ty>=sm.tys.len: return false
  if sm.tys[ty].kind==K_SLICE||sm.vec_buf_elem(ty)!=NO: return true
  if sm.tys[ty].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[ty].a];if !si.is_mono: return false
+ owns_slots(sm,sm.tys[ty].a)
+pkg owns_slots(sm *Sema,sid uint) bool:
+ si=sm.structs[sid];if !si.is_mono: return false
  sn=safety_util.std_short_name(sm.ctx,si.orig_mod)
  ((sn=="box"&&si.orig_name=="Box")||(sn=="map"&&si.orig_name=="Map")||
   (sn=="owned_map"&&si.orig_name=="OwnedStrMap")||(sn=="collections"&&(si.orig_name in "Deque","Heap")))

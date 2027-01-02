@@ -429,14 +429,13 @@ impl Checker<'_> {
         }
         self.body_flow(arena, body, &mut fl, true, ens, Vec::new());
         if uninit_drop { fl.close &= !1; fl.ret_close &= !1; }
-        // Box owns its pointee. Only the element's cleanup can close a borrow.
-        if ic != 0 && fl.close_p & 1 != 0 && let Some(sid) = sig.recv
-            && let Some((module, name, args)) = &self.types.structs[sid.0 as usize].generic_origin
-            && name == "Box" && *module == sig.module && std_short_name(self.mod_meta(), *module) == Some("box")
-            && let [elem] = args.as_slice() && let Some(child) = self.known_close_fn(*elem)
-        {
-            rb.observe(child.0 as usize);
-            fl.close_p &= !1 | clp[child.0 as usize];
+        if ic != 0 && let Some(payloads) = sdk_types::close_payloads(&self.types, self.mod_meta(), sig) {
+            fl.close_p &= !1;
+            for &elem in payloads {
+                let Some(child) = self.known_close_fn(elem) else { continue };
+                rb.observe(child.0 as usize);
+                fl.close_p |= clp[child.0 as usize] & 1;
+            }
         }
         let cell_swap = self.cell_method_elem(sig.id, "Cell", "swap");
         let cell_elem = cell_swap.or_else(|| self.cell_method_elem(sig.id, "Cell", "set"))

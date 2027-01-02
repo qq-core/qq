@@ -249,8 +249,12 @@ impl Checker<'_> {
         if ty == NO_TY { return false; }
         if matches!(self.types.get(ty), Ty::Slice { .. }) || self.vec_buf_elem(ty).is_some() { return true; }
         let Ty::Struct(sid) = *self.types.get(ty) else { return false };
-        self.types.structs[sid.0 as usize].generic_origin.as_ref().is_some_and(|(om, name, _)| matches!(
-            (std_short_name(self.mod_meta(), *om), name.as_str()),
+        Self::owns_slots(&self.types, self.mod_meta(), sid)
+    }
+
+    pub(in crate::check) fn owns_slots(types: &TypeArena, modules: ModMeta<'_>, sid: StructId) -> bool {
+        types.structs[sid.0 as usize].generic_origin.as_ref().is_some_and(|(om, name, _)| matches!(
+            (std_short_name(modules, *om), name.as_str()),
             (Some("box"), "Box") | (Some("map"), "Map") | (Some("owned_map"), "OwnedStrMap")
             | (Some("collections"), "Deque" | "Heap")
         ))

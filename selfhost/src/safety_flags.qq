@@ -48,6 +48,19 @@ pkg box_payload(sm *Sema,sid uint) uint:
  si=sm.structs[sid]
  if si.is_mono && si.orig_n == 1 && si.orig_name == "Box" && safety_util.std_short_name(sm.ctx, si.orig_mod) == "box": sm.tids[si.orig_s] else: NO
 
+// Only a payload's cleanup can close a borrowed field in these owning containers.
+pkg close_payloads(sm *Sema,fid uint) (uint,uint):
+ f=&sm.fns[fid]
+ if f.recv>=sm.structs.len: return (0,0)
+ s=sm.structs[f.recv]
+ if !s.is_mono||s.module!=f.module||s.orig_mod!=f.module: return (0,0)
+ elem=sm.vec_buf_record(f.recv)
+ if elem!=NO:
+  if s.orig_n!=1||sm.tids[s.orig_s]!=elem: return (0,0)
+ elif !safety_pointee.owns_slots(sm,f.recv): return (0,0)
+ for i..s.orig_n: if sm.tids[s.orig_s+i] in NO,T_ERR: return (0,0)
+ (s.orig_s,s.orig_n)
+
 is_uninit_method(sm *Sema, fid uint, name str) bool:
  if fid >= sm.fns.len: return false
  f = sm.fns[fid]

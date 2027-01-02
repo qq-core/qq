@@ -43,3 +43,15 @@ pub(in crate::check) fn box_elem(types: &TypeArena, m: ModMeta<'_>, ty: TyId) ->
         (name == "Box" && args.len() == 1 && std_short_name(m, *orig_m) == Some("box")).then_some(args[0])
     })
 }
+
+// Only the element cleanup can close a borrow through owned slot storage.
+pub(in crate::check) fn close_payloads<'a>(types: &'a TypeArena, m: ModMeta<'_>, sig: &crate::check::FnSig) -> Option<&'a [TyId]> {
+    let sid = sig.recv?;
+    let si = types.structs.get(sid.0 as usize)?;
+    let (module, _, args) = si.generic_origin.as_ref()?;
+    if si.module != sig.module || *module != sig.module || args.iter().any(|&ty| ty == NO_TY || ty == types.error) { return None; }
+    if let Some(elem) = crate::check::vec_buf_record(types, sid, |i| &m[i].name, |i| m[i].is_std) {
+        return (args.as_slice() == [elem]).then_some(args);
+    }
+    crate::check::collect::Checker::owns_slots(types, m, sid).then_some(args)
+}

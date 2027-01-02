@@ -130,12 +130,12 @@ eval_fn(indirect_close bool, fl *FlowCtx, fi uint, is_esc bool, need_za, need_zd
   for d in 1..fl.store_n: fl.store[d] &= ~1
   for d in 1..fl.store_an: fl.store_a[d] &= ~1
  if uninit_drop { fl.close &= ~1; fl.ret_close &= ~1 }
- // Box owns its pointee. Only the element's cleanup can close a borrow.
- if ic != 0 && (fl.close_p & 1) != 0 && f_recv < ns && sm.structs[f_recv].module == sm.fns[fi].module:
-  rt = sm.recv_ty(f_recv)
-  elem = safety_flags.box_elem(sm, rt)
-  child = drop_plan.known_close_fn(sm, elem)
-  if child < fl.sum.closes_ptr.len: fl.close_p &= ~1 | fl.sum.closes_ptr[child]
+ if ic!=0:
+  start,count=safety_flags.close_payloads(sm,fi)
+  if count!=0: fl.close_p&=~1
+  for i..count:
+   child=drop_plan.known_close_fn(sm,sm.tids[start+i])
+   if child<fl.sum.closes_ptr.len: fl.close_p|=fl.sum.closes_ptr[child]&1
  csw = safety_flags.cell_method_elem(sm, fi, "Cell", "swap")
  cet = if csw != NO: csw elif safety_flags.is_cell_method(sm, fi, "set"): safety_flags.cell_method_elem(sm, fi, "Cell", "set") else: safety_flags.cell_method_elem(sm, fi, "Cell", "replace")
  if cet != NO:
@@ -178,6 +178,14 @@ compute_summaries_into(fc *chk.FnCtx,from uint,out *SafetySum) uses alloc mem io
  safety_flags.propagate(sm, &out.owning, &out.has_ar)
  owned_fields.materialize(fc,from,nf)
  sm=fc.sm
+ // A payload can be dropped through a storage helper. Revisit its container on a summary change.
+ for fi..nf:
+  f=&sm.fns[fi]
+  if f.recv==NO||f.par_n!=0||f.name!="close": continue
+  start,count=safety_flags.close_payloads(sm,fi)
+  for i..count:
+   child=drop_plan.known_close_fn(sm,sm.tids[start+i])
+   if child<nf: call_graph.record_edge(fc,fi,child,false,false,true)
  ord = vec.zeros<uint>(nf); todo = vec.zeros<byte>(nf)
  call_graph.topo_order(&fc.cg_head, &fc.cg_edges, &ord, &todo)
  use er = vec.with_cap<byte>(nf); use fpc = safety_arena.init_fnptr_cache(sm)
