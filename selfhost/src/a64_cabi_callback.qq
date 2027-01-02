@@ -1,4 +1,4 @@
-/// Marshal scalar C callbacks to the internal Arm64 calling convention.
+/// Marshal C callbacks to the internal Arm64 calling convention.
 import a64_asm.*
 import a64_gen.*
 import ast: NO
@@ -8,8 +8,9 @@ _arg_bridge(sm const *Sema,ty,pos uint,linux bool) bool:
  // Darwin places spilled narrow scalars in packed slots.
  sm.is_float(ty)||(!linux&&pos>=8&&sm.ty_size(ty)<8)
 
-pkg uses_c_abi(g const *AGen,t Ty) bool:
- if g.is_raw||g.sm.externs.len==0||!ffi_ty.scalar_callback(g.sm,t): return false
+pkg uses_c_abi(g *AGen,t Ty) bool:
+ if g.is_raw||g.sm.externs.len==0: return false
+ if !ffi_ty.scalar_callback(g.sm,t): return g.is_linux&&ffi_ty.linux_record(g.sm,t)
  if g.sm.is_float(t.c): return true
  for i..t.b:
   if _arg_bridge(g.sm,g.sm.tids[t.a+i],i,g.is_linux): return true
@@ -17,10 +18,10 @@ pkg uses_c_abi(g const *AGen,t Ty) bool:
 
 struct Incoming: ty,loc uint,spill bool
 
-_receive(g *AGen,rd uint,arg Incoming):
+_receive(g *AGen,rd uint,arg Incoming,frame uint=16):
  if arg.spill:
   size=g.sm.ty_size(arg.ty)
-  off=16+arg.loc
+  off=frame+arg.loc
   if off<=size*4095: g.a.ldr_uoff(rd,FP,size,off)
   else:
    g.a.add_sub_const(X16,FP,off,X16,false)
@@ -29,41 +30,118 @@ _receive(g *AGen,rd uint,arg Incoming):
  elif rd!=arg.loc: g.a.mov_reg(rd,arg.loc)
  a64_ext_call.norm_scalar(g,rd,arg.ty)
 
-_bridge_entry(g *AGen,fid uint,trace bool) uint:
- f=g.sm.fns[fid]
- at=g.a.pos()
- g.a.stp_pre(FP,LR,SP,-16)
+_store(g *AGen,rd,off uint):
+ if off<=32760: g.a.str_uoff(rd,SP,8,off)
+ else:
+  g.a.add_sub_const(X16,SP,off,X16,false)
+  g.a.str_uoff(rd,X16,8,0)
+
+// AAPCS64 passes a large non-HFA by address. Other records arrive on
+// the caller's stack or need a local slot for their register contents.
+_unpack(g *AGen,arg a64_ext_call.Arg,frame uint):
+ v=arg.v
+ if arg.spill:
+  g.a.add_sub_const(17,FP,frame+arg.loc,X16,false)
+  if v.indirect: g.a.ldr_uoff(17,17,8,0)
+ elif v.indirect: g.a.mov_reg(17,arg.loc)
+ else:
+  g.a.add_sub_const(17,SP,arg.slot,X16,false)
+  if v.fp_size!=0:
+   for i..v.size/v.fp_size:
+    g.a.fmov_from(v.fp_size==8,X15,arg.loc+i)
+    g.a.str_uoff(X15,17,v.fp_size,i*v.fp_size)
+  else:
+   g.a.str_uoff(arg.loc,17,8,0)
+   if v.size>8: g.a.str_uoff(arg.loc+1,17,8,8)
+
+// The trap walker crosses only the outgoing argument area below x29.
+// Keep the saved pair, staged registers and record storage in the frame.
+_enter(g *AGen,frame,extra uint):
+ g.a.stp_pre(FP,LR,SP,-(frame as int))
  g.a.mov_sp(FP,SP)
- regs=if f.par_n<8: f.par_n else: 8
- extra=pool.align_u((f.par_n-regs)*8,16)
  if extra!=0: reserve_stack(&g.a,extra,g.is_linux)
- layout=a64_ext_call.Layout{}
- use args=vec.with_cap<Incoming>(f.par_n)
+
+_record_args(g *AGen,fid uint,ret a64_ext_call.Value,layout *a64_ext_call.Layout) (uint,uint):
+ f=g.sm.fns[fid]
+ hidden=!ret.scalar
+ count=f.par_n+(hidden as uint)
+ regs=if count<8: count else: 8
+ stack=pool.align_u((count-regs)*8,16)
+ staged=stack+16
+ result_at=staged+regs*8
+ space=result_at
+ if hidden&&!ret.indirect: space+=pool.align_u(ret.size,8)
+ use args=vec.with_cap<a64_ext_call.Arg>(f.par_n)
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
-  loc,spill=layout.place(a64_ext_call.value(g.sm,ty),g.is_linux)
-  args.push(Incoming{=ty =loc =spill})
- // Fill the outgoing stack before any incoming register is overwritten.
- for i in regs..f.par_n:
-  _receive(g,17,args[i])
-  off=(i-regs)*8
-  if off<=32760: g.a.str_uoff(17,SP,8,off)
-  else:
-   g.a.add_sub_const(X16,SP,off,X16,false)
-   g.a.str_uoff(17,X16,8,0)
- // A C integer register index is at most its argument's qq index.
- i=regs
- while i>0:
-  i--
-  _receive(g,i,args[i])
+  v=a64_ext_call.value(g.sm,ty)
+  loc,spill=layout.place(v,true)
+  args.push(a64_ext_call.Arg{=v =ty slot=space =loc =spill})
+  if !v.scalar&&!v.indirect&&!spill: space+=pool.align_u(v.size,8)
+ // At most eight staged words, a four-lane result and two banks
+ // of eight incoming registers fit in the paired load and store offsets.
+ frame=pool.align_u(space-stack,16)
+ _enter(g,frame,stack)
+ // X8 is independent of the incoming argument registers. The internal
+ // result address occupies the first outgoing slot.
+ if ret.indirect: _store(g,8,staged)
+ elif hidden:
+  g.a.add_sub_const(17,SP,result_at,X16,false)
+  _store(g,17,staged)
+ for i..f.par_n:
+  arg=args[i]
+  if arg.v.scalar: _receive(g,17,Incoming{ty=arg.ty loc=arg.loc spill=arg.spill},frame)
+  else: _unpack(g,arg,frame)
+  index=i+(hidden as uint)
+  _store(g,17,if index<8: staged+index*8 else: (index-8)*8)
+ for i..regs: g.a.ldr_uoff(i,FP,8,16+i*8)
+ (result_at,frame)
+
+_record_return(g *AGen,v a64_ext_call.Value,slot uint):
+ g.a.add_sub_const(X16,SP,slot,X16,false)
+ if v.fp_size!=0:
+  for i..v.size/v.fp_size:
+   g.a.ldr_uoff(17,X16,v.fp_size,i*v.fp_size)
+   g.a.fmov_to(v.fp_size==8,i,17)
+ else:
+  g.a.ldr_uoff(0,X16,8,0)
+  if v.size>8: g.a.ldr_uoff(1,X16,8,8)
+
+_bridge_entry(g *AGen,fid uint,trace bool,record bool=false) uint:
+ f=g.sm.fns[fid]
+ at=g.a.pos()
+ frame=16
+ layout=a64_ext_call.Layout{}
+ ret=if record: a64_ext_call.value(g.sm,f.ret) else: a64_ext_call.Value{}
+ slot=0
+ if record: slot,frame=_record_args(g,fid,ret,&layout)
+ else:
+  regs=if f.par_n<8: f.par_n else: 8
+  extra=pool.align_u((f.par_n-regs)*8,16)
+  _enter(g,frame,extra)
+  use args=vec.with_cap<Incoming>(f.par_n)
+  for i..f.par_n:
+   ty=g.sm.fparams[f.par_s+i].ty
+   loc,spill=layout.place(a64_ext_call.value(g.sm,ty),g.is_linux)
+   args.push(Incoming{=ty =loc =spill})
+  // Fill the outgoing stack before any incoming register is overwritten.
+  for i in regs..f.par_n:
+   _receive(g,17,args[i])
+   _store(g,17,(i-regs)*8)
+  // A C integer register index is at most its argument's qq index.
+  i=regs
+  while i>0:
+   i--
+   _receive(g,i,args[i])
  // The adapter has no source frame. Stack arguments belong to the caller.
- if trace: a64_trap.note_adapter_call(&g.a,16+pool.align_u(layout.stack,16))
+ if trace: a64_trap.note_adapter_call(&g.a,frame+pool.align_u(layout.stack,16))
  g.a.bl_pos(g.fn_pos[fid])
- if g.sm.is_float(f.ret): g.a.fmov_to(f.ret==T_F64,0,0)
+ if record&&!ret.scalar&&!ret.indirect: _record_return(g,ret,slot)
+ elif g.sm.is_float(f.ret): g.a.fmov_to(f.ret==T_F64,0,0)
  g.a.mov_sp(SP,FP)
- g.a.ldp_post(FP,LR,SP,16)
+ g.a.ldp_post(FP,LR,SP,frame as int)
  g.a.ret()
- a64_cfi.callback(g,at,false)
+ a64_cfi.callback(g,at,false,frame)
  at
 
 _int_entry(g *AGen,fid uint) uint:
@@ -90,6 +168,10 @@ _int_entry(g *AGen,fid uint) uint:
  g.a.b((body as int)-(g.a.pos() as int))
  a64_cfi.callback(g,at,true)
  at
+
+pkg linux_entry(g *AGen,fid uint,normalize,trace bool) uint:
+ if ffi_ty.linux_record(g.sm,Ty{},fid): return _bridge_entry(g,fid,trace,true)
+ entry(g,fid,normalize,trace)
 
 pkg entry(g *AGen,fid uint,normalize,trace bool) uint:
  f=g.sm.fns[fid]

@@ -31,10 +31,13 @@ _integer(sm *Sema,id,off uint) uint:
  mask
 
 _shape(g *XGen,types *ffi_ty.Types,id uint,result bool=false) Shape:
- size=g.sm.ty_size(id)
+ if !types.direct(g.sm,id,result,true):
+  set_err(g,"x86_64-linux direct externs require plain C values or callbacks on plain C values")
+ value(g,id)
+
+pkg value(g *XGen,id uint) Shape:
  if id==T_VOID: return Shape{}
- if !types.direct(g.sm,id,result):
-  set_err(g,"x86_64-linux direct externs require plain C values or bool, integer, fieldless enum, pointer or float callbacks")
+ size=g.sm.ty_size(id)
  if size==0||size>0x7fff0000: set_err(g,"x86_64 extern value size out of range")
  if size>16: return Shape{=size}
  bits=_integer(g.sm,id,0)
@@ -112,9 +115,14 @@ _result(g *XGen,ty,dst,tmp uint,shape Shape):
 
 pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
  if g.is_win||g.is_raw {set_err(g,"x86_64 backend does not support extern calls");return}
- xe=g.sm.externs[xid]
+ _emit(g,ex,ei,g.sm.externs[xid],xid,0,dst)
+
+pkg indirect(g *XGen,ex ast.Expr,t Ty,callee,dst uint) uses alloc mem:
+ _emit(g,ex,ExprInfo{},ExtInfo{par_s=t.a par_n=t.b ret=t.c},ast.NO,callee,dst)
+
+_emit(g *XGen,ex ast.Expr,ei ExprInfo,xe ExtInfo,xid,callee,dst uint) uses alloc mem:
  use types=ffi_ty.Types{}
- result=_shape(g,&types,xe.ret,true)
+ result=if xid==ast.NO: value(g,xe.ret) else: _shape(g,&types,xe.ret,true)
  if g.err.len>0: return
  // Stage into private, rounded slots. Neither a partial eightbyte store
  // nor an indirect return may overwrite a caller argument or its neighbor.
@@ -124,7 +132,7 @@ pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
  use args=vec.with_cap<Arg>(xe.par_n)
  for pi..xe.par_n:
   ty=g.sm.tids[xe.par_s+pi]
-  shape=_shape(g,&types,ty)
+  shape=if xid==ast.NO: value(g,ty) else: _shape(g,&types,ty)
   if g.err.len>0: return
   arg=Arg{=shape}
   layout.place(&arg)
@@ -148,10 +156,14 @@ pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
   for arg in args {if arg.spilled: copy_stack(g,arg)}
  if hidden: fp_addr(g,RDI,tmp)
  for arg in args {if !arg.spilled: load_regs(g,arg)}
- site=g.a.call_rel32()
- g.a.mark_call(layout.gp,false)
- g.a.add_fix(FX_ELF_EXT,site,xid)
- if g.debug: x64_bt.note(g,site+3)
+ if xid==ast.NO:
+  ld64_fp(g,R11,callee)
+  call_indirect(g,R11)
+ else:
+  site=g.a.call_rel32()
+  g.a.mark_call(layout.gp,false)
+  g.a.add_fix(FX_ELF_EXT,site,xid)
+  if g.debug: x64_bt.note(g,site+3)
  if extra>0: g.a.add_i(RSP,extra as int)
  _result(g,xe.ret,dst,tmp,result)
 

@@ -126,10 +126,38 @@ Types._direct_plain(sm *Sema,id uint,result bool) bool uses alloc mem:
   if sm.tys[nid].kind==K_FNPTR: plain=false
  plain
 
-pkg Types.direct(sm *Sema,id uint,result bool) bool uses alloc mem:
+// A plain function address has the same representation on both sides of
+// a Linux call. The entry path has declarations and the call path has IDs.
+pkg linux_record(sm *Sema,t Ty,fid uint=NO) bool uses alloc mem:
+ start=t.a
+ count=t.b
+ ret=t.c
+ if fid!=NO:
+  f=sm.fns[fid]
+  if f.recv!=NO||f.fallible||f.cap_n!=0: return false
+  start=f.par_s
+  count=f.par_n
+  ret=f.ret
+ elif t.kind!=K_FNPTR||t.flag: return false
+ record=false
+ use types=Types{}
+ for i..count+1:
+  result=i==count
+  id=if result: ret elif fid==NO: sm.tids[start+i] else: sm.fparams[start+i].ty
+  if result&&id==T_VOID||callback_slot(sm,id): continue
+  if !(sm.tys[id].kind in K_STRUCT,K_SLICE,K_STR,K_BYTES): return false
+  types.seen.grow_zeros(sm.tys.len)
+  if !types.ok(sm,id,result): return false
+  for nested in types.todo:
+   if sm.tys[nested].kind==K_FNPTR: return false
+  record=true
+ record
+
+pkg Types.direct(sm *Sema,id uint,result bool,records bool=false) bool uses alloc mem:
  t=sm.tys[id]
  if t.kind!=K_FNPTR: return _direct_plain(sm,id,result)
- if !scalar_callback(sm,t)||!_direct_plain(sm,t.c,true): return false
+ if !scalar_callback(sm,t)&&!(records&&linux_record(sm,t)): return false
+ if !_direct_plain(sm,t.c,true): return false
  for i..t.b:
   if !_direct_plain(sm,sm.tids[t.a+i],false): return false
  true

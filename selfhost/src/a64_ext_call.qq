@@ -142,11 +142,11 @@ pkg emit(g *AGen,ex ast.Expr,ei ExprInfo,xid,dst uint):
  xe=g.sm.externs[xid]
  _emit(g,ex,ei,xe.par_s,xe.par_n,xe.ret,xid,0,dst)
 
-pkg emit_scalar_indirect(g *AGen,ex ast.Expr,t Ty):
+pkg indirect(g *AGen,ex ast.Expr,t Ty,dst uint):
  a64_expr.emit_val(g,ex.a,0)
  callee=alloc_tmp(g,8)
  st64_fp(g,0,callee)
- _emit(g,ex,ExprInfo{},t.a,t.b,t.c,ast.NO,callee,0)
+ _emit(g,ex,ExprInfo{},t.a,t.b,t.c,ast.NO,callee,dst)
 
 _test_gen(sm *Sema) AGen:
  AGen{=sm a=asm_with_cap(16) ro_map=map.str_new() frameless=true}

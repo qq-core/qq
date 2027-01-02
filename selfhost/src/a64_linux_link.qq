@@ -59,7 +59,7 @@ pkg finish(g *a64_gen.AGen,entry uint,is_test bool,opt trap_table.Options,libs c
  if g.has_err||g.a.overflow: return _error("aarch64: frame/branch out of range")
  if !a64_linux_callback.prepare(g,opt.detailed()):
   return _error(
-   "aarch64-linux direct externs require plain C values or bool, integer, fieldless enum, pointer or float callbacks")
+   "aarch64-linux direct externs require plain C values or callbacks on plain C values")
  start=_imports(g,libs)
  if g.dyn.data_name!=0: return LinkOut{buf=g.dyn.import_issue()}
  need_fmt=is_test||(entry!=NO&&g.sm.fns[entry].fallible)

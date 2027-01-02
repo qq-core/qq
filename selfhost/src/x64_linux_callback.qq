@@ -10,8 +10,9 @@ const FX_CALLBACK_RANGE=17
 pkg const FX_CALLBACK_FRAME=18
 pkg const TRACE_SKIP=0xffffffff
 
-pkg needs_adapter(g const *XGen,t Ty,entry bool=false) bool:
- if g.is_raw||g.sm.externs.len==0||!ffi_ty.scalar_callback(g.sm,t): return false
+pkg needs_adapter(g *XGen,t Ty,entry bool=false) bool uses alloc mem:
+ if g.is_raw||g.sm.externs.len==0: return false
+ if !ffi_ty.scalar_callback(g.sm,t): return !g.is_win&&ffi_ty.linux_record(g.sm,t)
  if g.sm.is_float(t.c): return true
  for i..t.b:
   ty=g.sm.tids[t.a+i]
@@ -20,41 +21,21 @@ pkg needs_adapter(g const *XGen,t Ty,entry bool=false) bool:
   if (!g.is_win||i<4)&&g.sm.is_float(ty): return true
  false
 
-pkg address(g *XGen,ty,fid uint) uses alloc:
+pkg address(g *XGen,ty,fid uint) uses alloc mem:
  p=g.a.lea_rip(RAX)
- g.a.add_fix(if needs_adapter(g,g.sm.tys[ty],true): FX_CALLBACK_ADDR else: FX_FNADDR,p,fid)
+ adapt=needs_adapter(g,g.sm.tys[ty],true)
+ g.a.add_fix(if adapt: FX_CALLBACK_ADDR else: FX_FNADDR,p,fid)
 
 _arg(sm const *Sema,ty uint) Arg:
  Arg{shape=Shape{size=sm.ty_size(ty) parts=1 sse=sm.is_float(ty) as uint}}
 
 // Marshal a typed pointer call using the same placement as an extern call.
-pkg call(g *XGen,ex Expr,t Ty) uses alloc mem:
+pkg call(g *XGen,ex Expr,t Ty,dst uint) uses alloc mem:
  x64_expr.emit_val(g,ex.a,0)
  callee=alloc_tmp(g,8,8)
  st64_fp(g,RAX,callee)
  if g.is_win {x64_win_ffi.indirect(g,ex,t,callee);return}
- layout=Layout{}
- use args=vec.with_cap<Arg>(t.b)
- for i..t.b:
-  ty=g.sm.tids[t.a+i]
-  arg=_arg(g.sm,ty)
-  layout.place(&arg)
-  arg.slot=alloc_tmp(g,8,8)
-  x64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+i].val,ty,0)
-  st64_fp(g,RAX,arg.slot)
-  args.push(arg)
- frame=pool.align_u(layout.stack,16)
- if frame>0:
-  x64_rt_linux.reserve_stack(&g.a,frame)
-  for arg in args:
-   if arg.spilled: x64_ext_call.copy_stack(g,arg)
- for arg in args:
-  if !arg.spilled: x64_ext_call.load_regs(g,arg)
- ld64_fp(g,R11,callee)
- call_indirect(g,R11)
- if frame>0: g.a.add_i(RSP,frame as int)
- if g.sm.is_float(t.c): g.a.mov_rx(t.c==T_F64,RAX,0)
- else: x64_ext_call.finish_indirect(g,t.kind,t.c,false,0)
+ x64_ext_call.indirect(g,ex,t,callee,dst)
 
 _receive(g *XGen,rd,ty uint,arg Arg) uses alloc:
  if arg.spilled: g.a.load(rd,RBP,(16+arg.stack) as int,arg.shape.size)
@@ -64,41 +45,118 @@ _receive(g *XGen,rd,ty uint,arg Arg) uses alloc:
   return
  norm_reg(g,rd,ty)
 
-_entry(g *XGen,fid uint) uint uses alloc:
+// Stage the internal argument slots before loading any of them. A C
+// record can use two integer registers but occupies one pointer in qq.
+_slot(index,stack uint) int: (if index<6: stack+index*8 else: (index-6)*8) as int
+
+_unpack(g *XGen,arg Arg):
+ if arg.spilled:
+  g.a.lea(R11,RBP,(16+arg.stack) as int)
+  return
+ gp=arg.gp
+ fp=arg.fp
+ for i..arg.shape.parts:
+  off=(arg.slot+i*8) as int
+  if (arg.shape.sse&(1<<i))!=0:
+   g.a.mov_rx(true,R11,fp)
+   g.a.store(RSP,off,R11,8)
+   fp++
+  else:
+   g.a.store(RSP,off,x64_rt_linux.arg_reg(false,gp),8)
+   gp++
+ g.a.lea(R11,RSP,arg.slot as int)
+
+_record_args(g *XGen,fid uint,result Shape) uint uses alloc:
+ f=g.sm.fns[fid]
+ hidden=!is_scalar(g.sm,f.ret)
+ memory=hidden&&result.parts==0
+ layout=Layout{gp=memory as uint}
+ count=f.par_n+(hidden as uint)
+ regs=if count<6: count else: 6
+ stack=(count-regs)*8
+ space=count*8
+ result_at=if memory: stack else: space
+ if hidden: space+=result.parts*8
+ use args=vec.with_cap<Arg>(f.par_n)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  arg=Arg{shape=x64_ext_call.value(g,ty)}
+  layout.place(&arg)
+  if !arg.spilled&&!is_scalar(g.sm,ty):
+   arg.slot=space
+   space+=8*arg.shape.parts
+  args.push(arg)
+ if space!=0: x64_rt_linux.reserve_stack(&g.a,pool.align_u(space,16))
+ if memory: g.a.store(RSP,stack as int,RDI,8)
+ elif hidden:
+  g.a.lea(R11,RSP,result_at as int)
+  g.a.store(RSP,stack as int,R11,8)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  if is_scalar(g.sm,ty): _receive(g,R11,ty,args[i])
+  else: _unpack(g,args[i])
+  g.a.store(RSP,_slot(i+(hidden as uint),stack),R11,8)
+ for i..regs: g.a.load(x64_rt_linux.arg_reg(false,i),RSP,(stack+i*8) as int,8)
+ result_at
+
+_record_return(g *XGen,result Shape,slot uint):
+ if result.parts==0:
+  g.a.load(RAX,RSP,slot as int,8)
+  return
+ gp=RAX
+ fp=0
+ for i..result.parts:
+  off=(slot+i*8) as int
+  if (result.sse&(1<<i))!=0:
+   g.a.load(R11,RSP,off,8)
+   g.a.mov_xr(true,fp,R11)
+   fp++
+  else:
+   g.a.load(gp,RSP,off,8)
+   gp=RDX
+
+_entry(g *XGen,fid uint) uint uses alloc mem:
+ record=ffi_ty.linux_record(g.sm,Ty{},fid)
  f=g.sm.fns[fid]
  p=g.a.pos()
  range=g.a.fixes.len
  if g.a.symbols: g.a.add_fix(FX_CALLBACK_RANGE,p,0)
- g.a.push(RBP);g.a.mov_rr(RBP,RSP)
- regs=if f.par_n<6: f.par_n else: 6
- space=pool.align_u((f.par_n-regs)*8,16)
- if space>0: x64_rt_linux.reserve_stack(&g.a,space)
- layout=Layout{}
- use args=vec.with_cap<Arg>(f.par_n)
- for i..f.par_n:
-  arg=_arg(g.sm,g.sm.fparams[f.par_s+i].ty)
-  layout.place(&arg)
-  args.push(arg)
- // Store outgoing stack slots before assigning any argument register.
- for i in regs..f.par_n:
-  _receive(g,R11,g.sm.fparams[f.par_s+i].ty,args[i])
-  g.a.store(RSP,((i-regs)*8) as int,R11,8)
- // The incoming integer index cannot exceed the positional qq index.
- i=regs
- while i>0:
-  i--
-  _receive(g,x64_rt_linux.arg_reg(false,i),g.sm.fparams[f.par_s+i].ty,args[i])
+ g.a.push(RBP)
+ g.a.mov_rr(RBP,RSP)
+ result=if record: x64_ext_call.value(g,f.ret) else: Shape{}
+ at=0
+ if record: at=_record_args(g,fid,result)
+ else:
+  regs=if f.par_n<6: f.par_n else: 6
+  space=pool.align_u((f.par_n-regs)*8,16)
+  if space>0: x64_rt_linux.reserve_stack(&g.a,space)
+  layout=Layout{}
+  use args=vec.with_cap<Arg>(f.par_n)
+  for i..f.par_n:
+   arg=_arg(g.sm,g.sm.fparams[f.par_s+i].ty)
+   layout.place(&arg)
+   args.push(arg)
+  // Store outgoing stack slots before assigning any argument register.
+  for i in regs..f.par_n:
+   _receive(g,R11,g.sm.fparams[f.par_s+i].ty,args[i])
+   g.a.store(RSP,((i-regs)*8) as int,R11,8)
+  // The incoming integer index cannot exceed the positional qq index.
+  i=regs
+  while i>0:
+   i--
+   _receive(g,x64_rt_linux.arg_reg(false,i),g.sm.fparams[f.par_s+i].ty,args[i])
  site=g.a.call_rel32()
  g.a.add_fix(FX_FN,site,fid)
  if g.debug: g.a.add_fix(FX_CALLBACK_FRAME,site+3,0)
- if g.sm.is_float(f.ret): g.a.mov_xr(f.ret==T_F64,0,RAX)
+ if record&&!is_scalar(g.sm,f.ret): _record_return(g,result,at)
+ elif g.sm.is_float(f.ret): g.a.mov_xr(f.ret==T_F64,0,RAX)
  g.a.leave_();g.a.ret_()
  if g.a.symbols: g.a.fixes[range].a=g.a.pos()-p
  p
 
 // Resolve after code folding. A function has one callback address even
 // when its ordinary body shares bytes with another function.
-pkg resolve(g *XGen) bool uses alloc:
+pkg resolve(g *XGen) bool uses alloc mem:
  if g.sm.externs.len==0: return true
  use entries=vec.new<uint>()
  for i..g.a.fixes.len:

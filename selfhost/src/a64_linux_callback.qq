@@ -19,9 +19,9 @@ pkg prepare(g *AGen,trace bool) bool uses alloc mem:
   seen[fx.a]=true
   has_extern=true
   xe=g.sm.externs[fx.a]
-  if !types.direct(g.sm,xe.ret,true): return false
+  if !types.direct(g.sm,xe.ret,true,true): return false
   for i..xe.par_n:
-   if !types.direct(g.sm,g.sm.tids[xe.par_s+i],false): return false
+   if !types.direct(g.sm,g.sm.tids[xe.par_s+i],false,true): return false
  // A C function can receive a callback through an untyped pointer.
  // Cache one adapter per function so repeated references compare equal.
  use targets=vec.new<uint>()
@@ -31,7 +31,7 @@ pkg prepare(g *AGen,trace bool) bool uses alloc mem:
   // X1 carries the closure entry, which has a separate environment argument.
   if fx.b==1: continue
   if targets.len==0: targets.grow_fill(g.sm.fns.len,NO)
-  if targets[fx.a]==NO: targets[fx.a]=a64_cabi_callback.entry(g,fx.a,has_extern,trace)
+  if targets[fx.a]==NO: targets[fx.a]=a64_cabi_callback.linux_entry(g,fx.a,has_extern,trace)
   at=targets[fx.a]
   if at!=g.fn_pos[fx.a]:
    g.a.fixups[i].kind=FX_TEXTADDR
