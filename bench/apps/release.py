@@ -3,11 +3,8 @@
 import platform
 
 from direct_host import matches_target
+from measure import GO_BUILD_OVERRIDES, GO_TARGET_DEFAULTS
 from verify_receipts import check_receipt_schema
-
-# An empty target setting selects the Go toolchain default for this host.
-GO_TARGET_DEFAULTS = dict(GOOS="", GOARCH="", GOAMD64="", GOARM64="", GOEXPERIMENT="")
-GO_BUILD_OVERRIDES = dict(GOENV="off", GOFLAGS="", GOWORK="off", **GO_TARGET_DEFAULTS)
 
 MAX_SOURCE_LINES = 500
 MAX_SOURCE_COLUMNS = 120

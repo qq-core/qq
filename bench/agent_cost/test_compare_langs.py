@@ -1,5 +1,6 @@
 """Offline comparison and renderer checks. Run with python3 bench/agent_cost/test_compare_langs.py."""
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -85,10 +86,13 @@ class ReportTests(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "stdout changed across runs"):
                 compare.timed_runs({"qq": ["fixture"]}, [("qq",), ("qq",)], warmup)
 
-    def run_with_tools(self, tools, *, runs=1, warmup=0, compile_runs=1, events=None, wrong=(), bad_first=None):
+    def run_with_tools(self, tools, *, runs=1, warmup=0, compile_runs=1, events=None,
+                       wrong=(), bad_first=None, launches=None):
         builds = {}
 
         def invoke(cmd, **kwargs):
+            if launches is not None:
+                launches.append((cmd, kwargs))
             if cmd[:3] == ["qq", "fmt", "--pretty"]:
                 return subprocess.CompletedProcess(cmd, 0, Path(cmd[3]).read_text(encoding="utf-8"))
             if "-o" in cmd:
@@ -121,6 +125,26 @@ class ReportTests(unittest.TestCase):
                 patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
                 patch("subprocess.run", side_effect=invoke):
             return compare.run_suite("qq", compile_runs=compile_runs, exec_runs=runs, warmup=warmup), builds
+
+    def test_go_build_and_runtime_defaults(self):
+        parent = dict(GOTOOLCHAIN="local", GOCACHE="cache", GOFLAGS="-ldflags=-s", GOWORK="work",
+                      GOARCH="386", GODEBUG="inittrace=1", GOGC="off", GOMAXPROCS="1", GOMEMLIMIT="32MiB")
+        launches = []
+        with patch.dict(os.environ, parent, clear=True):
+            result, _ = self.run_with_tools(["go"], compile_runs=2, warmup=1, launches=launches)
+            self.assertEqual(dict(os.environ), parent)
+        unset = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
+        pins = dict(GOFLAGS="", GOENV="off", GOWORK="off", GOOS="", GOARCH="",
+                    GOAMD64="", GOARM64="", GOEXPERIMENT="")
+        runtime = {k: v for k, v in parent.items() if k not in unset}
+        for cmd, kwargs in launches:
+            if cmd[0] == "go":
+                self.assertEqual(kwargs.get("env"), dict(runtime, **pins))
+                self.assertEqual(kwargs.get("cwd"), compare.ROOT)
+            elif not kwargs.get("text") and "-o" not in cmd:
+                self.assertEqual(kwargs.get("env"), runtime)
+        self.assertEqual(result["meta"]["go_runtime_unset"], unset)
+        self.assertEqual(result["meta"]["go_environment"], pins)
 
     def test_rounds_match_process_order_after_all_builds(self):
         exts = {"qq": "qq", "c": "c", "rust": "rs", "go": "go", "python": "py"}

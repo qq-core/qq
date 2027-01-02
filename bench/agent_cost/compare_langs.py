@@ -15,13 +15,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ == "bench.agent_cost":
-    from ..measure import round_orders
+    from ..measure import GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, go_build_env, go_runtime_env, round_orders
     from ..verify_receipts import unique_fields
     from .compare_report import render_markdown
 else:
     if not __package__:
         sys.path.insert(0, str(ROOT / "bench"))
-    from measure import round_orders
+    from measure import GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, go_build_env, go_runtime_env, round_orders
     from verify_receipts import unique_fields
     from agent_cost.compare_report import render_markdown
 
@@ -110,11 +110,12 @@ def timed_runs(commands, order, warmup):
     # Compare raw bytes, including warmups. Text mode would normalise CRLF.
     samples = {key: [] for key in commands}
     outputs = {}
+    child = go_runtime_env()
     for i, keys in enumerate(order):
         for key in keys:
             cmd = commands[key]
             start = time.perf_counter_ns()
-            result = subprocess.run(cmd, capture_output=True, check=True, timeout=60)
+            result = subprocess.run(cmd, env=child, capture_output=True, check=True, timeout=60)
             elapsed = time.perf_counter_ns() - start
             if i >= warmup:
                 samples[key].append(elapsed)
@@ -127,11 +128,12 @@ def timed_runs(commands, order, warmup):
 def timed_builds(builds, order, env):
     samples = {key: [] for key in builds}
     earlier = []
+    environments = {"qq": env, "go": go_build_env()}
     for number, keys in enumerate(order, 1):
         for key in keys:
             cmd, output = builds[key]
             output.unlink(missing_ok=True)
-            options = {"cwd": ROOT, "env": env} if key == "qq" else {}
+            options = {"cwd": ROOT, "env": environments[key]} if key in environments else {}
             start = time.perf_counter_ns()
             try:
                 subprocess.run(cmd, capture_output=True, check=True, timeout=60, **options)
@@ -150,10 +152,10 @@ def timed_builds(builds, order, env):
     return samples, earlier
 
 
-def tool_version(cmd, lines=1):
+def tool_version(cmd, lines=1, **options):
     if not shutil.which(cmd[0]) and not Path(cmd[0]).is_file():
         return None
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **options)
     txt = (r.stdout or r.stderr).strip().splitlines()
     return " ".join(line.strip() for line in txt[:lines]) if txt else "unknown"
 
@@ -183,7 +185,7 @@ def qq_build_receipt(cmd, out, env):
 
 
 def run_output(exe, args):
-    return subprocess.run([str(exe), *args], capture_output=True, check=True, timeout=60).stdout
+    return subprocess.run([str(exe), *args], env=go_runtime_env(), capture_output=True, check=True, timeout=60).stdout
 
 
 def check_answer(label, actual, expected):
@@ -407,13 +409,15 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
         "qq_build": "qq build --release",
         "clang": tool_version(["clang", "--version"]),
         "rustc": tool_version(["rustc", "--version"]),
-        "go": tool_version(["go", "version"]),
+        "go": tool_version(["go", "version"], cwd=ROOT, env=go_build_env()),
         "python3": tool_version(["python3", "--version"]),
         "tokenizer": "js-tiktoken (o200k_base, cl100k_base)" if toks else "unavailable",
         "compile_runs": compile_runs,
         "exec_runs": exec_runs,
         "warmup": warmup,
     }
+    if has_go:
+        meta.update(go_environment=GO_BUILD_OVERRIDES.copy(), go_runtime_unset=GO_RUNTIME_UNSET)
     if strip_tool:
         meta["strip_tool"] = tool_version([strip_tool, "--version"], lines=2) or Path(strip_tool).name
     return {"meta": meta, "tot_calibration": cal_rows, "tasks": results}

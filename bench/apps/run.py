@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
-from measure import ROOT, RUN_A64, require_tools, round_orders, run
+from measure import GO_RUNTIME_UNSET, ROOT, RUN_A64, go_build_env, go_runtime_env, require_tools, round_orders, run
 from apps import fixtures
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
@@ -27,7 +27,6 @@ LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
 # Ignore user site packages and Python startup settings such as allocation tracing.
 PYTHON_FLAGS = ("-I",)
-GO_RUNTIME_UNSET = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
 
 
 def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
@@ -35,7 +34,7 @@ def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
     tmp = Path(tmp).resolve()
     qq_exe, rust_exe, go_exe = (tmp / name for name in ("qq", "rust", "go"))
     if go_env is None:
-        go_env = dict(os.environ, **GO_BUILD_OVERRIDES)
+        go_env = go_build_env()
     builds = {
         "qq": [qq, "build", "--release", "--receipt", tmp / "qq.json", src["qq"], "-o", qq_exe],
         # Keep the checkout location out of source paths embedded in release binaries.
@@ -59,16 +58,8 @@ def parse_links(data, lang):
         raise RuntimeError(f"Invalid links JSON from {lang} ({exc})") from exc
 
 
-def runtime_env():
-    # Use Go's default runtime settings and pass the same environment to every program.
-    child = os.environ.copy()
-    for key in GO_RUNTIME_UNSET:
-        child.pop(key, None)
-    return child
-
-
 def measure(commands, path, expected, orders):
-    child = runtime_env()
+    child = go_runtime_env()
     samples = {lang: [] for lang in commands}
     outputs = dict.fromkeys(commands, expected)
     for i, order in enumerate(orders):
@@ -167,7 +158,7 @@ def peak_kib(command, path, expected):
     result = path.with_name("peak.txt")
     result.unlink(missing_ok=True)
     proc = subprocess.run(["time", "-o", result, "-f", "%M", "--", *command, path], cwd=ROOT,
-                          stdout=subprocess.PIPE, timeout=60, check=True, env=runtime_env())
+                          stdout=subprocess.PIPE, timeout=60, check=True, env=go_runtime_env())
     if proc.stdout != expected:
         raise RuntimeError(f"RSS run produced different output for {path.name}")
     peak = int(result.read_text().strip())
@@ -184,7 +175,7 @@ def benchmark(names, runs=12, rss=False):
     # The downloadable benchmark archive uses the caller’s SDK.
     std = Path(ROOT) / "std"
     env = dict(os.environ, QQ_STD=str(std)) if std.is_dir() else None
-    go_env = dict(os.environ, **GO_BUILD_OVERRIDES)
+    go_env = go_build_env()
     versions = {"qq": run([qq, "--version"], env=env).stdout.strip(),
                 "Rust": run(["rustc", "-V"]).stdout.split(" (")[0],
                 "Go": run(["go", "version"], env=go_env).stdout.split()[2],

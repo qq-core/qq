@@ -23,6 +23,27 @@ RUST_OPT = ("rustc", "-C", "opt-level=3")
 RUN_A64 = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
+# An empty target setting selects the Go toolchain default for this host.
+GO_TARGET_DEFAULTS = dict(GOOS="", GOARCH="", GOAMD64="", GOARM64="", GOEXPERIMENT="")
+GO_BUILD_OVERRIDES = dict(GOENV="off", GOFLAGS="", GOWORK="off", **GO_TARGET_DEFAULTS)
+GO_RUNTIME_UNSET = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
+
+
+def go_runtime_env():
+    # Use Go's default runtime settings and pass the same environment to every program.
+    child = os.environ.copy()
+    for key in GO_RUNTIME_UNSET:
+        child.pop(key, None)
+    return child
+
+
+def go_build_env():
+    # The Go tool itself is a Go program. Keep its selected toolchain and cache.
+    child = go_runtime_env()
+    child.update(GO_BUILD_OVERRIDES)
+    return child
+
+
 def host():
     cpu = platform.machine()
     system = f"{platform.system()} {platform.release()}"
