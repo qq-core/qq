@@ -1,8 +1,43 @@
 use super::*;
+use crate::ast::visit::Visit;
 
 pub(in crate::check) fn param_type<'a>(params: &'a [Param], arg: &CallArg, i: usize) -> Option<&'a TypeExpr> {
     let slot = arg.name.as_ref().and_then(|n| params.iter().position(|p| p.name == *n)).unwrap_or(i);
     Some(&params.get(slot)?.ty)
+}
+
+pub(super) fn input_type<'a>(pt: &'a TypeExpr, expr: &Expr) -> &'a TypeExpr {
+    if let (TypeExpr::Opt(t), Expr::Int(_)) = (pt, expr) { t } else { pt }
+}
+
+fn none_tail(a: &Arena, body: &[StmtId]) -> bool {
+    let [s] = body else { return false };
+    matches!(a.get_stmt(*s).0, Stmt::Expr(id) | Stmt::Return(Some(id)) if matches!(a.get_expr(*id).0, Expr::None))
+}
+
+// A return nested in an initializer also belongs to this callback. A
+// nested lambda has its own result and must not constrain the outer one.
+struct Prefix<'a> { arena: &'a Arena, locals: Vec<&'a str>, exits: bool }
+
+impl<'a> Visit<'a> for Prefix<'a> {
+    fn arena(&self) -> &'a Arena { self.arena }
+    fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
+    fn assign(&mut self, _: &'a str) {}
+    fn bind_typed(&mut self, _: &'a str, _: Option<&'a TypeExpr>) {}
+    fn expr(&mut self, id: ExprId) {
+        match self.arena.get_expr(id).0 {
+            Expr::Lambda { .. } => {}
+            Expr::Try(_) => self.exits = true,
+            expr if !self.exits => self.children(expr),
+            _ => {}
+        }
+    }
+    fn block(&mut self, body: &[StmtId]) {
+        self.exits |= body.iter().any(|&s| matches!(self.arena.get_stmt(s).0,
+            Stmt::Return(_) | Stmt::Fail(_) | Stmt::UseBind { .. } | Stmt::With(_) | Stmt::Defer(_)
+            | Stmt::Guard { action: GuardAction::Return(_) | GuardAction::Fail(_), .. }));
+        if !self.exits { self.walk_block(body); }
+    }
 }
 
 pub(super) fn named_payload_pattern(ty: &TypeExpr) -> Option<&ErrSetExpr> {
@@ -13,26 +48,132 @@ pub(super) fn named_payload_pattern(ty: &TypeExpr) -> Option<&ErrSetExpr> {
     }
 }
 
-// Even a generic call like id(-0) can still take a contextual uint.
-fn fixed_signed_result(arena: &Arena, body: &[StmtId]) -> bool {
-    let [id] = body else { return false };
-    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = *arena.get_stmt(*id).0 else { return false };
-    matches!(arena.get_expr(e).0, Expr::Cast { .. }) || numeric::negative_integer_literal(arena, e)
-}
-
 impl Checker<'_> {
+    fn integer_literal(arena: &Arena, id: ExprId) -> Option<u64> {
+        match arena.get_expr(id).0 {
+            Expr::Int(n) => Some(*n),
+            Expr::Unary { op: UnOp::Neg, inner } if matches!(arena.get_expr(*inner).0, Expr::Int(0)) => Some(0),
+            _ => None,
+        }
+    }
+
+    // Input magnitudes bound a returned parameter. A default or computation can require a wider type.
+    pub(super) fn literal_call(call: &CallSite<'_>, f: &FnDecl, name: &str) -> Option<u64> {
+        if call.args.len() != f.params.len() || !f.reqs.is_empty() || !f.ens.is_empty() { return None; }
+        let [stmt] = f.body.as_slice() else { return None };
+        let (Stmt::Expr(id) | Stmt::Return(Some(id))) = call.arena.get_stmt(*stmt).0 else { return None };
+        let Expr::Ident(v) = call.arena.get_expr(*id).0 else { return None };
+        if !f.params.iter().any(|p| &p.name == v && matches!(&p.ty, TypeExpr::Named(n) if n == name)) { return None; }
+        let mut max = None;
+        for (i, a) in call.args.iter().enumerate() {
+            let pt = param_type(&f.params, a, i)?;
+            if !super::super::mono::mentions(pt, name) { continue; }
+            // A nested call or structured input binds the slot before a result hint reaches it.
+            if !matches!(pt, TypeExpr::Named(_)) { return None; }
+            max = Some(Self::integer_literal(call.arena, a.value)?.max(max.unwrap_or(0)));
+        }
+        max
+    }
+
+    // Track all nonnegative leaves so a peer can supply a type only when each value fits.
+    fn literal_tail(&self, arena: &Arena, body: &[StmtId], depth: u8, tail: bool) -> Option<u64> {
+        if depth > 32 || tail && body.is_empty() { return None; }
+        let mut prefix = Prefix { arena, locals: Vec::new(), exits: false };
+        let mut max = 0;
+        for (i, &s) in body.iter().enumerate() {
+            let result = tail && i + 1 == body.len();
+            let literal = |b: &[StmtId]| self.literal_tail(arena, b, depth + 1, result);
+            match arena.get_stmt(s).0 {
+                Stmt::Expr(e) if result => return Some(max.max(self.literal_value(arena, *e, depth)?)),
+                Stmt::Return(Some(e)) => max = max.max(self.literal_value(arena, *e, depth)?),
+                Stmt::Match { scrut, arms } => {
+                    prefix.expr(*scrut);
+                    for a in arms { max = max.max(literal(&a.body)?); }
+                }
+                Stmt::If { cond, then_body, elifs, else_body, .. } => {
+                    prefix.expr(*cond);
+                    max = max.max(literal(then_body)?).max(literal(else_body)?);
+                    for (_, e, b) in elifs { prefix.expr(*e); max = max.max(literal(b)?); }
+                }
+                _ if result => return None,
+                _ => prefix.block(&[s]),
+            }
+            if prefix.exits { return None; }
+        }
+        Some(max)
+    }
+
+    // Only bare literals take an operand hint throughout a sum. The total
+    // bounds every intermediate value, unlike a quotient or a masked result.
+    fn literal_sum(arena: &Arena, id: ExprId, depth: u8) -> Option<u64> {
+        if depth > 32 { return None; }
+        match arena.get_expr(id).0 {
+            Expr::Int(n) => Some(*n),
+            Expr::Binary { op: BinOp::Add, lhs, rhs } =>
+                Self::literal_sum(arena, *lhs, depth + 1)?.checked_add(Self::literal_sum(arena, *rhs, depth + 1)?),
+            _ => None,
+        }
+    }
+
+    fn literal_value(&self, arena: &Arena, id: ExprId, depth: u8) -> Option<u64> {
+        if depth > 32 { return None; }
+        let literal = |b: &[StmtId]| self.literal_tail(arena, b, depth + 1, true);
+        let falls_through = |e| {
+            let mut prefix = Prefix { arena, locals: Vec::new(), exits: false };
+            prefix.expr(e);
+            (!prefix.exits).then_some(())
+        };
+        match arena.get_expr(id).0 {
+            Expr::Call { .. } => {
+                let &max = self.callbacks.contextual_calls.get(&id)?;
+                falls_through(id)?;
+                Some(max)
+            }
+            Expr::Binary { op: BinOp::Add, .. } if self.expr_ty[id.0 as usize] == self.types.u64_ => Self::literal_sum(arena, id, depth),
+            Expr::MatchExpr { scrut, arms } => {
+                falls_through(*scrut)?;
+                arms.iter().try_fold(0, |m, a| Some(literal(&a.body)?.max(m)))
+            }
+            Expr::IfExpr { cond, then_body, elifs, else_body, .. } => {
+                falls_through(*cond)?;
+                let max = literal(then_body)?.max(literal(else_body)?);
+                elifs.iter().try_fold(max, |m, (_, e, b)| {
+                    falls_through(*e)?;
+                    Some(literal(b)?.max(m))
+                })
+            }
+            _ => Self::integer_literal(arena, id),
+        }
+    }
+
     pub(super) fn match_type_expr(
         &self, tparams: &[String], pat: &TypeExpr, actual: TyId, out: &mut FxMap<String, TyId>,
     ) {
+        self.match_pattern(tparams, pat, actual, None, out);
+    }
+
+    pub(super) fn match_pattern(
+        &self, tparams: &[String], pat: &TypeExpr, actual: TyId, probe: Option<(&Arena, &Expr)>, out: &mut FxMap<String, TyId>,
+    ) {
         if actual == NO_TY || actual == self.types.error { return; }
+        // Inferred parameters repeat the input hint. Only annotations constrain the call.
+        let lambda = probe.and_then(|(a, expr)| match expr {
+            Expr::Lambda { params, body, .. } => Some((a, params, body)),
+            _ => None,
+        });
+        let explicit = |i: usize| lambda.is_none_or(|(_, ps, _)| ps.get(i).is_some_and(|p| p.ty.is_some()));
+        let defer = |p: &TypeExpr, ty| ty != NO_TY && lambda.is_some_and(|(a, _, b)| self.types.is_int(ty)
+            || matches!(p, TypeExpr::Opt(_)) && self.types.is_opt(ty) && none_tail(a, b));
         let concrete = actual;
         let actual = if let TypeExpr::Closure { owned: true, params, ret, err_set, .. } = pat {
             if let Some(sig) = self.types.erased_signature(actual) { sig } else {
                 let Ty::Struct(sid) = *self.types.get(actual) else { return };
                 let Some(id) = self.types.owned_invoke(sid) else { return };
                 let f = &self.fns[id.0 as usize];
-                for (p, &(_, t, _)) in params.iter().zip(&f.params) { self.match_type_expr(tparams, p, t, out); }
-                if let Some(r) = ret && f.ret != self.types.void { self.match_type_expr(tparams, r, f.ret, out); }
+                for (i, (p, &(_, t, _))) in params.iter().zip(&f.params).enumerate() {
+                    if explicit(i) { self.match_type_expr(tparams, p, t, out); }
+                }
+                if let Some(r) = ret && f.ret != self.types.void && !defer(r, f.ret) { self.match_type_expr(tparams, r, f.ret, out); }
                 if let Some(pattern) = err_set { self.match_error_payloads(tparams, pattern, &f.errs, out); }
                 return;
             }
@@ -61,8 +202,10 @@ impl Checker<'_> {
             (TypeExpr::FnPtr { params, ret, err_set, .. }, Ty::FnPtr { params: pp, ret: r, .. })
             | (TypeExpr::Closure { params, ret, err_set, .. }, Ty::Closure { params: pp, ret: r, .. })
             | (TypeExpr::Closure { params, ret, err_set, owned: false, .. }, Ty::FnPtr { params: pp, ret: r, .. }) => {
-                for (p, &a) in params.iter().zip(pp) { self.match_type_expr(tparams, p, a, out); }
-                if let Some(p) = ret { self.match_type_expr(tparams, p, *r, out); }
+                for (i, (p, &a)) in params.iter().zip(pp).enumerate() {
+                    if explicit(i) { self.match_type_expr(tparams, p, a, out); }
+                }
+                if let Some(p) = ret && !defer(p, *r) { self.match_type_expr(tparams, p, *r, out); }
                 let owned = || self.types.erased_errors(concrete)?.closed_tags();
                 if let Some(pattern) = err_set && let Some(errors) = self.callback_tags(concrete).or_else(owned) {
                     self.match_error_payloads(tparams, pattern, errors, out);
@@ -80,34 +223,129 @@ impl Checker<'_> {
         }
     }
 
-    // A lambda literal can wrap a plain result in an optional. Use a common
-    // result only after exact bindings and omitted arguments.
-    pub(super) fn optional_result(&self, inp: &InferInput<'_>, name: &str) -> Option<TyId> {
-        let mut candidate = None;
+    // A lambda can widen integers or wrap a result in an optional. Collect
+    // peers only after exact constraints, independently of argument order.
+    fn infer_callback_result(&self, inp: &InferInput<'_>, name: &str, hints: bool) -> Option<(TyId, bool)> {
+        let (mut candidate, mut unsigned, mut literal) = (None, None, None);
+        let (mut max, mut direct) = (0, false);
         for (i, (arg, &ty)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
-            let Expr::Lambda { body, move_captures, .. } = inp.arena.get_expr(arg.value).0 else { continue };
+            let expr = inp.arena.get_expr(arg.value).0;
             let Some(pt) = param_type(inp.params, arg, i) else { continue };
-            let (result, got) = match (pt, self.types.get(ty)) {
-                (TypeExpr::FnPtr { ret: Some(r), .. }, Ty::FnPtr { ret, .. })
-                | (TypeExpr::Closure { owned: false, ret: Some(r), .. }, Ty::Closure { ret, .. }) => (r, *ret),
-                (TypeExpr::Closure { owned: true, ret: Some(r), .. }, Ty::Struct(sid)) if *move_captures => {
-                    let Some(invoke) = self.types.owned_invoke(*sid) else { continue };
-                    (r, self.fns[invoke.0 as usize].ret)
+            if let Expr::Int(n) = expr && matches!(input_type(pt, expr), TypeExpr::Named(t) if t == name) { max = max.max(*n); }
+            let got = if !matches!(expr, Expr::Int(_)) && let TypeExpr::Opt(inner) = pt
+                && matches!(inner.as_ref(), TypeExpr::Named(n) if n == name) && self.types.is_int(ty)
+            {
+                if let Some(n) = self.literal_value(inp.arena, arg.value, 0) {
+                    max = max.max(n);
+                    if literal != Some(self.types.i64_) { literal = Some(ty); }
+                    continue;
                 }
-                _ => continue,
+                ty
+            } else {
+                let Expr::Lambda { body, move_captures, .. } = expr else { continue };
+                let (result, got, body) = match (pt, self.types.get(ty)) {
+                    (TypeExpr::FnPtr { ret: Some(r), .. }, Ty::FnPtr { ret, .. })
+                    | (TypeExpr::Closure { owned: false, ret: Some(r), .. }, Ty::FnPtr { ret, .. })
+                    | (TypeExpr::Closure { owned: false, ret: Some(r), .. }, Ty::Closure { ret, .. }) => (r, *ret, body),
+                    (TypeExpr::Closure { owned: true, ret: Some(r), .. }, Ty::Struct(sid)) if *move_captures => {
+                        let Some(invoke) = self.types.owned_invoke(*sid) else { continue };
+                        let fi = invoke.0 as usize;
+                        (r, self.fns[fi].ret, &self.fn_bodies[fi].4)
+                    }
+                    _ => continue,
+                };
+                let (inner, wrap) = match result.as_ref() {
+                    TypeExpr::Opt(t) => (t.as_ref(), true),
+                    t => (t, false),
+                };
+                if !matches!(inner, TypeExpr::Named(n) if n == name) { continue; }
+                if got == NO_TY || got == self.types.error || got == self.types.void { continue; }
+                if self.types.is_opt(got) && wrap && none_tail(inp.arena, body) { continue; }
+                if self.types.is_opt(got) { return None; }
+                if (got == self.types.i64_ || got == self.types.u64_) && let Some(n) = self.literal_tail(inp.arena, body, 0, true) {
+                    max = max.max(n);
+                    if literal != Some(self.types.i64_) { literal = Some(got); }
+                    continue;
+                }
+                direct |= !wrap && !hints;
+                got
             };
-            let TypeExpr::Opt(inner) = result.as_ref() else { continue };
-            if !matches!(inner.as_ref(), TypeExpr::Named(n) if n == name) { continue; }
-            if got == NO_TY || got == self.types.error || got == self.types.void || self.types.is_opt(got) { return None; }
-            if self.types.is_int(got) && !(self.types.is_signed(got) && fixed_signed_result(inp.arena, body)) { return None; }
+            // A later, wider signed type can accept both earlier candidates.
+            if self.types.is_int(got) && !self.types.is_signed(got) {
+                unsigned = Some(unsigned.map_or(got, |t| self.unify_ty(t, got)));
+                continue;
+            }
             candidate = Some(match candidate {
                 Some(t) if self.types.is_float(t) && self.types.is_float(got)
                     || self.types.is_signed(t) && self.types.is_signed(got) => self.unify_ty(t, got),
+                Some(t) if self.types.is_float(t) && self.types.is_int(got) => t,
+                Some(t) if self.types.is_float(got) && self.types.is_int(t) => got,
                 Some(t) if t != got => return None,
                 _ => got,
             });
         }
-        candidate
+        // Literal peers can supply a missing parameter hint without fixing the result.
+        let Some(mut ty) = candidate.or(unsigned) else { return literal.filter(|_| hints).map(|t| (t, false)) };
+        if unsigned.is_some() && !self.types.is_int(ty) && !self.types.is_float(ty) { return None; }
+        // Keep the width of an unbounded call even when its peer supplies the sign.
+        if unsigned == Some(self.types.u64_) && self.types.is_signed(ty) { ty = self.types.i64_; }
+        if self.integer_max(ty).is_some_and(|limit| max > limit) {
+            let wide = if self.types.is_signed(ty) { self.types.i64_ } else { self.types.u64_ };
+            if max <= self.integer_max(wide)? { ty = wide; }
+        }
+        // Final argument checking rejects an incompatible typed value.
+        Some((ty, direct))
+    }
+
+    pub(super) fn provisional_inputs(&self, inp: &InferInput<'_>, inputs: &mut FxMap<String, TyId>) {
+        for name in inp.tparams {
+            if let Some((ty, _)) = self.infer_callback_result(inp, name, true) { inputs.insert(name.clone(), ty); }
+        }
+    }
+
+    pub(super) fn infer_type_args(
+        &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
+        literal_hint: bool, named_fns: &[Option<FnId>], has_lambda: bool,
+    ) -> FxMap<String, TyId> {
+        // Literal inputs can supply missing parameter types without fixing a callback's result.
+        let mut inputs = self.infer_bindings(ctx, inp, out, literal_hint, named_fns);
+        if !has_lambda { return inputs; }
+        for name in inp.tparams {
+            if out.contains_key(name) { continue; }
+            let Some((ty, direct)) = self.infer_callback_result(inp, name, false) else { continue };
+            if direct { out.insert(name.clone(), ty); }
+            else { inputs.insert(name.clone(), ty); }
+        }
+        inputs
+    }
+
+    // Keep an already compatible default. Otherwise let typed arguments bind
+    // the slot before using the destination for a literal or closure.
+    pub(super) fn infer_hint(&self, inp: &InferInput<'_>, pt: &TypeExpr, at: TyId, out: &mut FxMap<String, TyId>, apply: bool) -> bool {
+        let Some((ret, exp)) = inp.ret_exp else { return false };
+        let (pt, raw) = match (pt, self.types.get(at)) {
+            (TypeExpr::Opt(p), Ty::Opt(t)) => (p.as_ref(), *t),
+            _ => (pt, at),
+        };
+        let TypeExpr::Named(name) = pt else { return false };
+        if out.contains_key(name) || !inp.tparams.contains(name) { return false; }
+        let hint = if let TypeExpr::Named(n) = ret {
+            if n != name || self.types.can_widen(raw, exp) { return false; }
+            if self.types.is_opt(at) { exp } else { self.types.unwrap_opts(exp) }
+        } else {
+            let mut hints = FxMap::default();
+            self.match_type_expr(inp.tparams, ret, exp, &mut hints);
+            let Some(&t) = hints.get(name) else { return false };
+            t
+        };
+        let inner = self.types.unwrap_opts(hint);
+        let fits = if matches!(self.types.get(raw), Ty::Closure { .. }) {
+            matches!(ret, TypeExpr::Generic { .. }) && matches!(self.types.get(hint), Ty::Closure { .. }) && self.types.can_widen(raw, hint)
+        } else if self.types.is_opt(at) { !self.types.is_opt(raw) || self.types.is_opt(hint) }
+            else { self.types.is_float(inner) || (self.types.is_int(inner) && self.types.is_int(raw)) };
+        if !fits || hint == raw || hint == self.types.void || hint == self.types.error { return false; }
+        if apply { out.insert(name.clone(), hint); }
+        true
     }
 
     pub(super) fn match_error_payloads(

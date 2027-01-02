@@ -196,9 +196,18 @@ pkg register(fc *FnCtx,id uint,ex Expr,name str,ptys const []uint,er uint=NO,rec
  sm=fc.sm;fid=sm.fns.len;ps=sm.fparams.len
  body=ex.c
  if recv==NO:
+  // A later probe may default none to ?uint again. The registered body
+  // must retain its resolved optional type for lowering.
+  prior=sm.einfo[id].ty;separate=false
+  if er!=NO&&sm.is_opt(er)&&prior!=NO:
+   probe=sm.tys[prior]
+   if probe.kind in K_FNPTR,K_CLOSURE:
+    raw=clos_ret(probe)
+    separate=raw!=NO&&raw!=er&&sm.is_opt(raw)
   if active=sm.lam_map.get(id):
    sm.lam_alt.set(id,active)
-   // The two entries need independent expression and statement metadata.
+   separate=true
+  if separate:
    body=clone.clone_stmts(sm.ctx,ex.c,ex.d)
    sm.sync_tables()
  if env!=NO: sm.fparams.push(FnParam{name="__env" ty=env})

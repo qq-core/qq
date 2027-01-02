@@ -24,6 +24,7 @@ pub(super) struct Callbacks {
     named_arg: Option<(ExprId, Option<FnId>)>,
     globals: FxSet<(usize, usize)>,
     lambda_inputs: lambda_inputs::LambdaInputs,
+    contextual_calls: FxMap<ExprId, u64>,
 }
 
 impl Callbacks {
@@ -226,12 +227,12 @@ impl Checker<'_> {
         let mut arg_tys = vec![self.types.error; call.args.len()];
         let mut named_fns = Vec::new();
         let mut named_wait = Vec::new();
-        let (mut has_lam, mut has_deferred, mut pending) = (false, false, false);
+        let (mut has_inputs, mut has_deferred, mut pending) = (false, false, false);
         // Explicit move parameters can constrain peers. With no parameters, wait for a result hint.
         let deferred = |id| matches!(call.arena.get_expr(id).0, Expr::Lambda { move_captures, params, .. }
             if !*move_captures || params.is_empty() || params.iter().any(|p| p.ty.is_none()));
         for (i, a) in call.args.iter().enumerate() {
-            has_lam |= matches!(call.arena.get_expr(a.value).0, Expr::Lambda { .. });
+            has_inputs |= matches!(call.arena.get_expr(a.value).0, Expr::Lambda { params, .. } if !params.is_empty());
             if deferred(a.value) { has_deferred = true; }
             else {
                 // Keep the source schema separate from the provisional pointer type.
@@ -254,14 +255,24 @@ impl Checker<'_> {
         let ret = template.and_then(|t| t.ret.as_ref());
         let errors = template.and_then(|t| t.err_set.as_ref());
         let ret_exp = self.result_shape(ret, call.expected);
+        // Record the resolved template. A local function value may shadow a generic name.
+        if (sp || !sr) && let Some(TypeExpr::Named(n)) = ret && tparams.contains(n)
+            && let Some(max) = template.and_then(|f| Self::literal_call(call, f, n))
+        {
+            self.callbacks.contextual_calls.insert(call.id, max);
+        }
         if has_deferred && !pending {
             let inp = InferInput {
                 arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
             };
-            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
+            let mut inputs = self.infer_bindings(ctx, &inp, preset, call.literal_hint, &named_fns);
+            if has_inputs { self.provisional_inputs(&inp, &mut inputs); }
+            if !inputs.is_empty() { inputs.extend(preset.clone()); }
+            let hints = if inputs.is_empty() { &*preset } else { &inputs };
             for (i, a) in call.args.iter().enumerate() {
                 if !deferred(a.value) { continue; }
-                let hint = param_type(params, a, i).and_then(|ty| self.resolve_fnptr_hint(call.arena, (module, tparams), ty, preset, call.span));
+                let hint = param_type(params, a, i).and_then(|ty|
+                    self.resolve_fnptr_hint(call.arena, (module, tparams), ty, (hints, preset), call.span));
                 arg_tys[i] = self.check_expr(call.arena, ctx, a.value, hint);
                 pending |= self.contains_void(arg_tys[i]);
             }
@@ -284,9 +295,9 @@ impl Checker<'_> {
         let inp = InferInput {
             arena: call.arena, tparams, params, args: call.args, arg_tys: &arg_tys, ret_exp,
         };
-        if !pending || !named_wait.is_empty() {
-            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns);
-        }
+        let defaults = if !pending || !named_wait.is_empty() {
+            self.infer_type_args(ctx, &inp, preset, call.literal_hint, &named_fns, has_inputs || has_deferred)
+        } else { FxMap::default() };
         if let Some(partial) = named::missing_payload(&named_wait, tparams, preset)
             .or_else(|| self.missing_named_args(&inp, preset))
         {
@@ -314,7 +325,7 @@ impl Checker<'_> {
         let args: Vec<_> = tparams.iter().map(|tp| {
             preset.get(tp).copied()
                 .or_else(|| self.slot_default(&inp, module, tp))
-                .or_else(|| has_lam.then(|| self.optional_result(&inp, tp)).flatten())
+                .or_else(|| defaults.get(tp).copied())
                 .unwrap_or(self.types.u64_)
         }).collect();
         // A later argument can change this result default. Only the call checked
@@ -432,16 +443,19 @@ impl Checker<'_> {
         Some((ret, exp))
     }
 
-    fn infer_type_args(
+    fn infer_bindings(
         &self, ctx: &FnCtx, inp: &InferInput<'_>, out: &mut FxMap<String, TyId>,
         literal_hint: bool, named_fns: &[Option<FnId>],
-    ) {
+    ) -> FxMap<String, TyId> {
         let context = literal_hint && inp.ret_exp.is_some();
+        let mut inputs = FxMap::default();
+        let mut callbacks = false;
         let mut delayed = false;
         for literals in [false, true] {
             if literals && !delayed { break; }
             for (i, (a, &at)) in inp.args.iter().zip(inp.arg_tys).enumerate() {
                 let expr = inp.arena.get_expr(a.value).0;
+                callbacks |= matches!(expr, Expr::Lambda { .. });
                 let lit = matches!(expr, Expr::Int(_) | Expr::Float(_) | Expr::None);
                 if lit && !literals { delayed = true; continue; }
                 let hintable = context && (matches!(self.types.get(at), Ty::Closure { .. })
@@ -457,7 +471,13 @@ impl Checker<'_> {
                     delayed = true;
                 } else if lit == literals {
                     let named = named_fns.get(i).copied().flatten();
-                    if !self.contains_void(at) { self.match_type_expr(inp.tparams, pt, at, out); }
+                    // A bare T must include the optional when its argument is none.
+                    let payload = matches!(expr, Expr::None) && matches!(pt, TypeExpr::Opt(_));
+                    if callbacks && (payload || matches!(expr, Expr::Int(_))) {
+                        self.match_type_expr(inp.tparams, unify::input_type(pt, expr), at, &mut inputs);
+                    } else if !self.contains_void(at) {
+                        self.match_pattern(inp.tparams, pt, at, Some((inp.arena, expr)), out);
+                    }
                     if let Some(fid) = named && let Some(pat) = unify::named_payload_pattern(pt) {
                         self.match_error_payloads(inp.tparams, pat, &self.fns[fid.0 as usize].errs, out);
                     }
@@ -465,35 +485,7 @@ impl Checker<'_> {
             }
         }
         if let Some((rte, exp)) = inp.ret_exp { self.match_type_expr(inp.tparams, rte, exp, out); }
-    }
-
-    // Keep an already compatible default. Otherwise let typed arguments bind
-    // the slot before using the destination for a literal or closure.
-    fn infer_hint(&self, inp: &InferInput<'_>, pt: &TypeExpr, at: TyId, out: &mut FxMap<String, TyId>, apply: bool) -> bool {
-        let Some((ret, exp)) = inp.ret_exp else { return false };
-        let (pt, raw) = match (pt, self.types.get(at)) {
-            (TypeExpr::Opt(p), Ty::Opt(t)) => (p.as_ref(), *t),
-            _ => (pt, at),
-        };
-        let TypeExpr::Named(name) = pt else { return false };
-        if out.contains_key(name) || !inp.tparams.contains(name) { return false; }
-        let hint = if let TypeExpr::Named(n) = ret {
-            if n != name || self.types.can_widen(raw, exp) { return false; }
-            if self.types.is_opt(at) { exp } else { self.types.unwrap_opts(exp) }
-        } else {
-            let mut hints = FxMap::default();
-            self.match_type_expr(inp.tparams, ret, exp, &mut hints);
-            let Some(&t) = hints.get(name) else { return false };
-            t
-        };
-        let inner = self.types.unwrap_opts(hint);
-        let fits = if matches!(self.types.get(raw), Ty::Closure { .. }) {
-            matches!(ret, TypeExpr::Generic { .. }) && matches!(self.types.get(hint), Ty::Closure { .. }) && self.types.can_widen(raw, hint)
-        } else if self.types.is_opt(at) { !self.types.is_opt(raw) || self.types.is_opt(hint) }
-            else { self.types.is_float(inner) || (self.types.is_int(inner) && self.types.is_int(raw)) };
-        if !fits || hint == raw || hint == self.types.void || hint == self.types.error { return false; }
-        if apply { out.insert(name.clone(), hint); }
-        true
+        inputs
     }
 }
 

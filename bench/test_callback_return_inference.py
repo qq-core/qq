@@ -103,7 +103,86 @@ main() uint uses alloc:
  if !(inferred ?? false): return 19
  if mixed(move || { -200 }, || 2 as i8) != int.size: return 20
  if mixed(b=|| 2 as i8, a=move || { -200 }) != int.size: return 21
+ if context(|| { x = 0; return identity(-0) }) != 2: return 22
+ if context(|| { match true { true: -0, _: -0 } }) != 2: return 23
+ if context(|| { x = 1 + 2; if x == 0 { return identity(-0) }; return -0 }) != 2: return 24
  drive(|| leaf()?)
+"""
+
+
+DEFERRED_CALLBACKS = """seed<T>(x T, f Fn(T) T) T: f(x)
+size<T>(x T, f fn() T) uint: T.size
+pair<T>(a fn() T, b fn() T) uint: T.size
+mixed<T>(a OwnedFn(uint) T, b fn() T) uint uses alloc: T.size
+maybe<T>(x ?T, f fn() ?T) ?T: f()
+scoped<T>(f Fn() ?T) ?T: f()
+owned<T>(f OwnedFn() ?T) ?T uses alloc: f()
+options<T>(a fn() ?T, b fn() ?T) uint: T.size
+chain<T>(a OwnedFn(uint) ?T, b Fn(T) ?T) uint uses alloc: T.size
+fallback<T>(a OwnedFn(uint) ?T, b Fn(T) ?T, d T = 1.5) uint uses alloc: T.size
+defaulted<T>(x ?T, f Fn(T) ?T, d T = 1.5) T: d
+combine<T>(a ?T, b ?T, f Fn(T) T) uint: f(b ?? (0 as T)) as uint
+produced<T>(a OwnedFn(uint) T, b OwnedFn(uint) T, f Fn(T) T) uint uses alloc: T.size
+double<T>(x T) T: x + x
+first<T>(a fn() T, b fn() T) uint: a() as uint
+pick<T>(x T, y T = 256) T: y
+keep<T>(x T, flag bool) T: x
+tiny() i8: -2
+small() byte: 1
+identity<T>(x T) T: x
+signed(x int) int: x - 1
+main() uint uses alloc:
+ x = tiny()
+ if (scoped(|| x) ?? 0) != -2: return 1
+ if (owned(move || { x + x }) ?? 0) != -4: return 2
+ if (maybe(none, || { v = tiny(); return v }) ?? 0) != -2: return 3
+ if (maybe(none, || "ok") ?? "") != "ok": return 4
+ if (scoped(|| { if true { return signed(0) }; return 0 }) ?? 0) >= 0: return 5
+ if seed(1, |v| tiny()) >= 0: return 6
+ if seed(f=|v i8| v - 2, x=1) >= 0: return 7
+ if size(127, || tiny()) != i8.size || size(128, || tiny()) != int.size: return 8
+ if size(255, || small()) != byte.size || size(f=|| small(), x=256) != uint.size: return 9
+ if pair(|| 1, || tiny()) != i8.size || pair(|| tiny(), || 1) != i8.size: return 10
+ if pair(|| small(), || identity(256)) != uint.size: return 11
+ if options(|| 256, || small()) != uint.size || options(|| small(), || 256) != uint.size: return 12
+ if mixed(move |v uint| { 1 }, || tiny()) != i8.size: return 13
+ if mixed(b=|| tiny(), a=move |v uint| { 1 }) != i8.size: return 14
+ if (seed(none, |v| small()) ?? 0) != 1: return 15
+ if (maybe(256, || small()) ?? 0) != 1: return 16
+ if options(|| tiny(), || none) != i8.size || options(|| none, || tiny()) != i8.size: return 17
+ if pair(|| tiny(), || 1 + 1) != i8.size || pair(|| 1 + 1, || tiny()) != i8.size: return 18
+ if (maybe(tiny(), || -0) ?? 1) != 0: return 19
+ if chain(move |i uint| { identity(-0) }, |v| tiny()) != i8.size: return 20
+ if pair(|| identity(256), || 1 as u16) != u16.size: return 21
+ if pair(|| identity(identity(256)), || 1 as u16) != uint.size: return 22
+ if options(|| 1 as u16, || identity(identity(256))) != uint.size: return 23
+ if pair(|| pick(1), || small()) != uint.size: return 24
+ if first(|| double(128), || small()) != 256: return 25
+ if first(b=|| small(), a=|| double(128)) != 256: return 26
+ if pair(|| double(128), || tiny()) != int.size: return 27
+ if first(|| double(128), || tiny()) != 256: return 28
+ identity = signed
+ if (scoped(|| identity(-0)) ?? 0) != -1: return 29
+ if first(|| (128 + 128) / 2, || small()) != 128: return 30
+ if first(b=|| small(), a=|| 1024 / 32) != 32: return 31
+ if first(|| (255 + 1) % 255, || small()) != 1: return 32
+ if options(|| (1 << 8) / 2, || small()) != uint.size: return 33
+ if pair(|| 64 + 62 + 1, || tiny()) != i8.size: return 34
+ if pair(|| 64 + 63 + 1, || tiny()) != int.size: return 35
+ if options(|| identity(120) + identity(12), || small()) != uint.size: return 36
+ if pair(b=|| small(), a=|| { return if (if true { return 1024 } else { true }) { 1 } else { 2 } }) != uint.size: return 37
+ if pair(|| { return match (if true { return 1024 } else { true }) { true: 1, _: 2 } }, || small()) != uint.size: return 38
+ if pair(|| keep(1, if true { return 1024 } else { true }), || small()) != uint.size: return 39
+ if fallback(move |i uint| { 1 }, |v| 2) != f64.size: return 40
+ if fallback(b=|v| 2, a=move |i uint| { 1 }) != f64.size: return 41
+ if combine(a=1 + 1, b=128 as byte, f=|v| v + v) != 0: return 42
+ if combine(b=128 as byte, a=1 + 1, f=|v| v + v) != 0: return 43
+ if produced(a=move |i uint| { 1 }, b=move |i uint| { 2 as byte }, f=|v| v) != byte.size: return 44
+ if produced(b=move |i uint| { 2 as byte }, a=move |i uint| { 1 }, f=|v| v) != byte.size: return 45
+ value = defaulted(4, |v| 1)
+ empty = defaulted(f=|v| 1, x=none)
+ if value != 1.5 || empty != 1.5: return 46
+ 0
 """
 
 
@@ -260,6 +339,27 @@ def untyped_generic_argument(compilers, source):
         require((result.returncode, result.stdout, result.stderr) == (0, "", ""), result)
 
 
+def incompatible_peers(compilers, source):
+    source.write_text("""maybe<T>(x ?T, f fn() ?T) ?T: f()
+fallback<T>(a OwnedFn(uint) ?T, b Fn(T) ?T, d T = 1.5) uint uses alloc: T.size
+tiny() i8: -2
+main() uses alloc:
+ _ = maybe(x=tiny(), f=|| "ok")
+ _ = maybe(f=|| "ok", x=tiny())
+ _ = maybe(x=1 as byte, f=|| "ok")
+ _ = maybe(f=|| "ok", x=1 as byte)
+ _ = fallback(a=move |i uint| { tiny() }, b=|v| "ok")
+ _ = fallback(b=|v| "ok", a=move |i uint| { tiny() })
+""", encoding="utf-8")
+    errors = tuple((line, "E116") for line in (5, 6, 5, 6, 7, 8, 9, 10, 9, 10))
+    for exe in compilers:
+        for mode in ((), ("--safety-cfg-cutover",)):
+            report = check(exe, source, errors, mode)
+            for row in report["errors"]:
+                expected = "?uint" if row["line"] < 9 else "?f64"
+                require(expected in row["msg"], row)
+
+
 def callback_hints(source):
     (source.parent / "values.qq").write_text("""struct Item: v int
 apply<T,U>(x T, f Fn(Item,T) U) U: f(Item{10},x)
@@ -321,9 +421,20 @@ def main():
             report = check(exe, source, ((3, "E110"),))
             require("cannot call value of type 'void'" in report["errors"][0]["msg"], report)
         compilers = args.qqc.resolve(), args.qq.resolve()
-        for program in (OPTIONAL_TAIL, OPTIONAL_RESULT):
+        for program in (OPTIONAL_TAIL, OPTIONAL_RESULT, DEFERRED_CALLBACKS):
             source.write_text(program, encoding="utf-8")
             check_and_run(compilers, source)
+        source.write_text("""seed<T>(x T, f Fn(T) T) T: f(x)
+tiny() i8: -2
+main():
+ _ = seed<byte>(256, |v| v)
+ _ = seed(f=|v byte| v, x=256)
+ _ = seed(9223372036854775808, |v| tiny())
+ _ = seed(1 as uint, |v| tiny())
+""", encoding="utf-8")
+        for exe in compilers:
+            check(exe, source, tuple((line, "E116") for line in range(4, 8)))
+        incompatible_peers(compilers, source)
         callback_hints(source)
         check_and_run(compilers, source)
         for call in ('|| "ok", |b| b.val', 'map=|b| b.val, make=|| "ok"'):

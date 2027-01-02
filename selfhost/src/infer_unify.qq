@@ -1,6 +1,12 @@
 import ast.*;import chk.*;import tys.*
 
-pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
+// Inferred parameters repeat the input hint. Only annotations constrain the call.
+_explicit(ctx const *Ctx,lam,i uint) bool:
+ if lam==NO: return true
+ e=ctx.exprs[lam]
+ i<e.b&&ctx.lam_params[e.a+i].ty!=NO
+
+pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>,lam uint=NO):
  if at==NO||at==T_ERR: return
  te=sm.ctx.tys[te_id];ty=sm.tys[at]
  if te.kind==TE_CLOSURE&&te.flag:
@@ -12,8 +18,9 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
    f=sm.fns[fid]
    for i..te.b:
     if i>=f.par_n: break
+    if !_explicit(sm.ctx,lam,i): continue
     unify_type(sm,sm.ctx.ids[te.a+i],sm.fparams[f.par_s+i].ty,tp_s,tp_n,out)
-   if te.c!=NO&&f.ret!=T_VOID: unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
+   if te.c!=NO&&f.ret!=T_VOID&&!_defer_result(sm,lam,te.c,f.ret): unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
    if te.error_contract!=0: unify_named_errors(sm,te.error_contract,fid,tp_s,tp_n,out)
    return
   ty=sm.tys[sig]
@@ -28,8 +35,10 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
  elif te.kind==TE_ARRAY&&ty.kind==K_ARRAY: unify_type(sm,te.a,ty.a,tp_s,tp_n,out)
  elif (te.kind==TE_FNPTR&&ty.kind==K_FNPTR)||(te.kind==TE_CLOSURE&&(ty.kind==K_CLOSURE||(!te.flag&&ty.kind==K_FNPTR))):
   n=if te.b < ty.b: te.b else: ty.b
-  for i..n: unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[ty.a+i],tp_s,tp_n,out)
-  if te.c!=NO: unify_type(sm,te.c,if ty.kind==K_CLOSURE: clos_ret(ty) else: ty.c,tp_s,tp_n,out)
+  for i..n:
+   if _explicit(sm.ctx,lam,i): unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[ty.a+i],tp_s,tp_n,out)
+  rt=if ty.kind==K_CLOSURE: clos_ret(ty) else: ty.c
+  if te.c!=NO&&!_defer_result(sm,lam,te.c,rt): unify_type(sm,te.c,rt,tp_s,tp_n,out)
   if te.error_contract!=0: _unify_callable_errors(sm,te.error_contract,at,tp_s,tp_n,out)
  elif te.kind==TE_GENERIC&&ty.kind==K_STRUCT:
   si=sm.structs[ty.a]
@@ -46,43 +55,193 @@ pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
   if str.starts_with(si.name,"__tup$")&&te.b==si.f_n:
    for i..te.b: unify_type(sm,sm.ctx.ids[te.a+i],sm.sfields[si.f_s+i].ty,tp_s,tp_n,out)
 
-// Even a generic call like id(-0) can still take a contextual uint.
-_fixed_signed_result(ctx const *Ctx,lam Expr) bool:
- if lam.d!=1: return false
- st=ctx.stmts[ctx.ids[lam.c]]
- if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return false
- ctx.exprs[st.a].kind==EK_CAST||numeric.negative_integer_literal(ctx,st.a)
+_none_tail(ctx const *Ctx,lam uint) bool:
+ e=ctx.exprs[lam]
+ if e.d!=1: return false
+ st=ctx.stmts[ctx.ids[e.c]]
+ (st.kind in SK_EXPR,SK_RETURN)&&st.a!=NO&&ctx.exprs[st.a].kind==EK_NONE
 
-// A literal can wrap its result in an optional. Use a shared result only
-// after exact bindings and omitted arguments.
-pkg optional_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant bool) uint:
- ctx=sm.ctx;candidate=NO
+_defer_result(sm *Sema,lam,ret,ty uint) bool:
+ if lam==NO||ty==NO: return false
+ sm.is_int(ty)||sm.ctx.tys[ret].kind==TE_OPT&&sm.is_opt(ty)&&_none_tail(sm.ctx,lam)
+
+pkg input_type(ctx const *Ctx,pt,k uint) uint:
+ if k==EK_INT&&ctx.tys[pt].kind==TE_OPT: ctx.tys[pt].a else: pt
+
+// Track all nonnegative leaves so a peer can supply a type only when each value fits.
+_literal_tail(sm *Sema,start,n,depth uint,tail bool=true) ?uint:
+ if tail&&n==0||depth>32: return none
+ ctx=sm.ctx;limit=0;walk=ast_control.Walk{ctx scope=.body}
+ for i..n:
+  st=ctx.stmts[ctx.ids[start+i]];result=tail&&i+1==n
+  if st.kind==SK_IF:
+   v=_literal_arms(sm,st.a,depth+1,result) else return none
+   if v>limit: limit=v
+  elif st.kind==SK_MATCH:
+   v=_literal_match(sm,st.a,st.b,st.c,depth+1,result) else return none
+   if v>limit: limit=v
+  elif (result&&st.kind==SK_EXPR||st.kind==SK_RETURN)&&st.a!=NO:
+   v=_literal_value(sm,st.a,depth) else return none
+   if v>limit: limit=v
+  elif result||walk.block(start+i,1)&ast_control.FUNCTION!=0: return none
+ limit
+
+_literal_match(sm *Sema,id,s,n,depth uint,tail bool=true) ?uint:
+ walk=ast_control.Walk{ctx=sm.ctx scope=.body}
+ if walk.expr(id)&ast_control.FUNCTION!=0: return none
+ limit=0
+ for i..n:
+  arm=sm.ctx.arms[s+i]
+  v=_literal_tail(sm,arm.b_s,arm.b_n,depth,tail) else return none
+  if v>limit: limit=v
+ limit
+
+_literal_arms(sm *Sema,id,depth uint,tail bool=true) ?uint:
+ d=sm.ctx.ifs[id];walk=ast_control.Walk{ctx=sm.ctx scope=.body}
+ if walk.expr(d.cond)&ast_control.FUNCTION!=0: return none
+ limit=_literal_tail(sm,d.th_s,d.th_n,depth,tail) else return none
+ other=_literal_tail(sm,d.eb_s,d.eb_n,depth,tail) else return none
+ if other>limit: limit=other
+ for i..d.el_n:
+  el=sm.ctx.elifs[d.el_s+i]
+  if walk.expr(el.cond)&ast_control.FUNCTION!=0: return none
+  v=_literal_tail(sm,el.b_s,el.b_n,depth,tail) else return none
+  if v>limit: limit=v
+ limit
+
+_integer_literal(ctx const *Ctx,id uint) ?uint:
+ e=ctx.exprs[id]
+ if e.kind==EK_INT: return e.ival
+ if e.kind==EK_UNARY&&e.a==UO_NEG&&ctx.exprs[e.b].kind==EK_INT&&ctx.exprs[e.b].ival==0: return 0
+ none
+
+// Only bare literals take an operand hint throughout a sum. The total bounds every intermediate value.
+_literal_sum(ctx const *Ctx,id,depth uint) ?uint:
+ if depth>32: return none
+ e=ctx.exprs[id]
+ if e.kind==EK_INT: return e.ival
+ if e.kind!=EK_BINARY||e.a!=BO_ADD: return none
+ a=_literal_sum(ctx,e.b,depth+1) else return none
+ b=_literal_sum(ctx,e.c,depth+1) else return none
+ if b>0xffff_ffff_ffff_ffff-a: return none
+ a+b
+
+_literal_value(sm *Sema,id,depth uint) ?uint:
+ if depth>32: return none
+ ctx=sm.ctx;e=ctx.exprs[id]
+ if e.kind==EK_BINARY&&e.a==BO_ADD&&sm.einfo[id].ty==T_U64: return _literal_sum(ctx,id,depth)
+ if e.kind==EK_IF: return _literal_arms(sm,e.a,depth+1)
+ if e.kind==EK_MATCH: return _literal_match(sm,e.a,e.b,e.c,depth+1)
+ if e.kind==EK_CALL:
+  if e.c!=0||e.ival==0: return none
+  callee=sm.einfo[e.a]
+  if !(callee.rk in RK_FN,RK_METHOD)||!sm.fns[callee.r1].is_mono: return none
+  index=sm.fns[callee.r1].decl
+  if index==0: return none
+  fd=ctx.fndecls[(index as uint)-1]
+  if fd.ret==NO||ctx.tys[fd.ret].kind!=TE_NAMED: return none
+  // Input magnitudes bound a returned parameter. A default or computation can require a wider type.
+  if fd.par_n!=e.ival||fd.body_n!=1||fd.req_n!=0||fd.ens_n!=0: return none
+  st=ctx.stmts[ctx.ids[fd.body_s]]
+  if !(st.kind in SK_RETURN,SK_EXPR)||st.a==NO||ctx.exprs[st.a].kind!=EK_IDENT: return none
+  bound=false
+  for i..fd.tp_n: if ctx.strs[fd.tp_s+i]==ctx.tys[fd.ret].s: bound=true
+  if !bound: return none
+  returns_param=false
+  for i..fd.par_n:
+   p=ctx.params[fd.par_s+i]
+   if p.name==ctx.exprs[st.a].s&&ctx.tys[p.ty].kind==TE_NAMED&&ctx.tys[p.ty].s==ctx.tys[fd.ret].s: returns_param=true
+  if !returns_param: return none
+  limit=0;found=false
+  for i..e.ival:
+   ca=ctx.cargs[e.d+i];pt=infer.param_type(ctx,&fd,ca,i,false)
+   if !mono_closure.mentions(ctx,pt,ctx.tys[fd.ret].s): continue
+   // A nested call or structured input binds the slot before a result hint reaches it.
+   if ctx.tys[pt].kind!=TE_NAMED: return none
+   v=_integer_literal(ctx,ca.val) else return none
+   found=true
+   if v>limit: limit=v
+  walk=ast_control.Walk{ctx scope=.body}
+  if found&&walk.expr(id)&ast_control.FUNCTION==0: return limit
+ _integer_literal(ctx,id)
+
+// A lambda can widen integers or wrap a result in an optional. Collect
+// peers only after exact constraints, independently of argument order.
+_callback_result(sm *Sema,ex *Expr,fd *FnDecl,slot,narg uint,variant,hints bool) (uint,bool):
+ ctx=sm.ctx;name=ctx.strs[fd.tp_s+slot]
+ candidate=NO;unsigned=NO;literal=NO
+ limit=0;direct=false
  for i..narg:
-  ca=ctx.cargs[ex.d+i]
-  if ctx.exprs[ca.val].kind!=EK_LAMBDA: continue
+  ca=ctx.cargs[ex.d+i];e=ctx.exprs[ca.val]
   pt=infer.param_type(ctx,fd,ca,i,variant);at=sm.einfo[ca.val].ty
-  if pt==NO||at==NO||at==T_ERR: continue
+  if pt==NO: continue
+  if e.kind==EK_INT:
+   input=ctx.tys[input_type(ctx,pt,e.kind)]
+   if input.kind==TE_NAMED&&input.s==name&&e.ival>limit: limit=e.ival
+   continue
+  if at==NO||at==T_ERR: continue
   te=ctx.tys[pt];ty=sm.tys[at]
-  if !(te.kind in TE_FNPTR,TE_CLOSURE): continue
-  if te.c==NO||ctx.tys[te.c].kind!=TE_OPT: continue
-  inner=ctx.tys[ctx.tys[te.c].a]
-  if inner.kind!=TE_NAMED||inner.s!=ctx.strs[fd.tp_s+slot]: continue
   got=NO
-  if te.kind==TE_FNPTR&&ty.kind==K_FNPTR: got=ty.c
-  elif te.kind==TE_CLOSURE&&!te.flag&&ty.kind==K_CLOSURE: got=clos_ret(ty)
-  elif te.kind==TE_CLOSURE&&te.flag&&ty.kind==K_STRUCT&&ctx.exprs[ca.val].flag:
-   fid=owned.invoke(sm,ty.a)
-   if fid==NO: continue
-   got=sm.fns[fid].ret
-  else: continue
-  if got in NO,T_ERR,T_VOID: return T_U64
-  if sm.is_opt(got): return T_U64
-  if sm.is_int(got)&&!(sm.is_signed(got)&&_fixed_signed_result(ctx,ctx.exprs[ca.val])): return T_U64
+  if te.kind==TE_OPT&&ctx.tys[te.a].kind==TE_NAMED&&ctx.tys[te.a].s==name&&sm.is_int(at):
+   if value=_literal_value(sm,ca.val,0):
+    if value>limit: limit=value
+    if literal!=T_I64: literal=at
+    continue
+   got=at
+  else:
+   if e.kind!=EK_LAMBDA||hints&&infer.defer_lambda(ctx,ca.val): continue
+   if !(te.kind in TE_FNPTR,TE_CLOSURE): continue
+   if te.c==NO: continue
+   inner=ctx.tys[te.c];wrap=inner.kind==TE_OPT
+   if wrap: inner=ctx.tys[inner.a]
+   if inner.kind!=TE_NAMED||inner.s!=name: continue
+   if (te.kind==TE_FNPTR||!te.flag)&&ty.kind==K_FNPTR: got=ty.c
+   elif te.kind==TE_CLOSURE&&!te.flag&&ty.kind==K_CLOSURE: got=clos_ret(ty)
+   elif te.kind==TE_CLOSURE&&te.flag&&ty.kind==K_STRUCT&&ctx.exprs[ca.val].flag:
+    fid=owned.invoke(sm,ty.a)
+    if fid==NO: continue
+    f=sm.fns[fid]
+    got=f.ret;e.c=f.body_s;e.d=f.body_n
+   else: continue
+   if got in NO,T_ERR,T_VOID: continue
+   if sm.is_opt(got)&&wrap&&_none_tail(ctx,ca.val): continue
+   if sm.is_opt(got): return (NO,false)
+   if got in T_I64,T_U64:
+    if value=_literal_tail(sm,e.c,e.d,0):
+     if value>limit: limit=value
+     if literal!=T_I64: literal=got
+     continue
+   if !wrap&&!hints: direct=true
+  // A later, wider signed type can accept both earlier candidates.
+  if sm.is_int(got)&&!sm.is_signed(got):
+   unsigned=if unsigned==NO: got else: sm.unify(unsigned,got)
+   continue
   if candidate==NO: candidate=got
   elif (sm.is_float(candidate)&&sm.is_float(got))||(sm.is_signed(candidate)&&sm.is_signed(got)):
    candidate=sm.unify(candidate,got)
-  elif candidate!=got: return T_U64
- if candidate==NO: T_U64 else: candidate
+  elif sm.is_float(candidate)&&sm.is_int(got): continue
+  elif sm.is_float(got)&&sm.is_int(candidate): candidate=got
+  elif candidate!=got: return (NO,false)
+ if candidate==NO: candidate=unsigned
+ elif unsigned!=NO&&!sm.is_int(candidate)&&!sm.is_float(candidate): return (NO,false)
+ // Literal peers can supply a missing parameter hint without fixing the result.
+ if candidate==NO: return (if hints: literal else: NO,false)
+ // Keep the width of an unbounded call even when its peer supplies the sign.
+ if unsigned==T_U64&&sm.is_signed(candidate): candidate=T_I64
+ if sm.is_int(candidate)&&limit>numeric.integer_max(sm.tys[candidate]):
+  wide=if sm.is_signed(candidate): T_I64 else: T_U64
+  if limit<=numeric.integer_max(sm.tys[wide]): candidate=wide
+ // Final argument checking rejects an incompatible typed value.
+ (candidate,direct)
+
+pkg bind_results(sm *Sema,ex *Expr,fd *FnDecl,narg uint,variant bool,targs,inputs *Vec<uint>,hints bool=false) uses alloc:
+ for i..fd.tp_n:
+  if targs[i]!=NO: continue
+  ty,direct=_callback_result(sm,ex,fd,i,narg,variant,hints)
+  if direct: targs[i]=ty
+  elif ty!=NO:
+   inputs.grow_fill(fd.tp_n,NO)
+   inputs[i]=ty
 
 // A bare T can bind an optional. A structured result can widen into one.
 pkg result_shape(sm *Sema,ret,exp uint) (uint,uint):
@@ -239,13 +398,17 @@ _try_subst_hint(sm *Sema,te_id uint,h *_CallbackHint,args const *Vec<uint>) uint
   h.sn=args.len+h.rn
  mono.resolve_ty(sm,h.module,te_id,h.ss,h.sn,h.at.file,h.at.line,h.at.col,false)
 
-pkg callable_hint(sm *Sema,mi,te_id,tp_s uint,args const *Vec<uint>,rs,rn uint,at SourceLoc) uint uses alloc mem io:
+pkg callable_hint(sm *Sema,mi,te_id,tp_s uint,args const *Vec<uint>,rs,rn uint,at SourceLoc,
+ inputs const *Vec<uint>) uint uses alloc mem io:
  te=sm.ctx.tys[te_id]
  if te.kind!=TE_FNPTR&&te.kind!=TE_CLOSURE: return NO
  ef=if te.kind==TE_CLOSURE: closure.parse_eff_str(te.s,sm.ctx,at.file,at.line,at.col,false) else: 0
  h=_CallbackHint{mi tp_s rs rn NO 0 at}
  ps=vec.with_cap<uint>(te.b)
- for i..te.b: ps.push(_try_subst_hint(sm,sm.ctx.ids[te.a+i],&h,args))
+ for i..te.b: ps.push(_try_subst_hint(sm,sm.ctx.ids[te.a+i],&h,if inputs.len!=0: inputs else: args))
+ if inputs.len!=0&&h.ss!=NO:
+  if sm.substs.len==h.ss+h.sn: sm.substs.len=h.ss
+  h.ss=NO
  p_s=sm.push_tids(&ps);p_n=ps.len;ps.close()
  rt=if te.c==NO: T_VOID else: _try_subst_hint(sm,te.c,&h,args)
  // Keep substitutions appended for any new nested specialization.

@@ -164,7 +164,7 @@ _pending(fc *FnCtx,ex *Expr,result uint=T_VOID) uint:
    ca=fc.sm.ctx.cargs[ex.d+i]
    if ca.is_def: break
    a=ca.val
-   if !_defer_lambda(fc.sm.ctx,a): _=cexpr.check_expr(fc,a,NO)
+   if !defer_lambda(fc.sm.ctx,a): _=cexpr.check_expr(fc,a,NO)
    elif fid=fc.sm.lam_map.get(a): fc.record_caller(fid)
  if result!=T_VOID: return result
  value_error(fc,ex.a)
@@ -245,7 +245,7 @@ _slot_default(sm *Sema,ex *Expr,fd *FnDecl,mi,slot,narg uint) uint uses alloc me
   if ty!=NO: return ty
  NO
 
-_defer_lambda(ctx const *Ctx,id uint) bool:
+pkg defer_lambda(ctx const *Ctx,id uint) bool:
  e=&ctx.exprs[id]
  if e.kind!=EK_LAMBDA: return false
  if !e.flag||e.b==0: return true
@@ -264,15 +264,16 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
  seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
  ret,want=infer_unify.result_shape(fc.sm,fd.ret,exp)
  context=literal_hint&&ret!=NO
- has_lambda=false
+ use inputs=Vec<uint>{}
+ has_inputs=false
  fc.report=false;fc.in_probe=true;lambdas=0;delayed=false;pending=false
  for pass..2:
   lit_pass=pass==1
   if lit_pass&&!delayed: break
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i];k=ctx.exprs[ca.val].kind
-   if k==EK_LAMBDA: has_lambda=true
-   if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {if !lit_pass {lambdas+=1};continue}
+   if k==EK_LAMBDA&&ctx.exprs[ca.val].b!=0: has_inputs=true
+   if k==EK_LAMBDA&&defer_lambda(ctx,ca.val) {if !lit_pass {lambdas+=1};continue}
    lit=k in EK_INT,EK_FLOAT,EK_NONE
    if lit&&!lit_pass {delayed=true;continue}
    pt=param_type(ctx,fd,ca,i,variant)
@@ -304,22 +305,30 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
    if pt==NO: continue
    if !lit_pass&&infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
    if context&&(lit||hintable)&&_infer_hint(fc.sm,fd,pt,at,ret,want,&targs,lit_pass): delayed=true
+   // A bare T must include the optional when its argument is none.
+   elif (has_inputs||lambdas!=0)&&(k==EK_INT||k==EK_NONE&&fc.sm.ctx.tys[pt].kind==TE_OPT):
+    inputs.grow_fill(tn,NO)
+    unify_type(fc.sm,infer_unify.input_type(fc.sm.ctx,pt,k),at,ts,tn,&inputs)
    elif lit==lit_pass:
-    unify_type(fc.sm,pt,at,ts,tn,&targs)
+    unify_type(fc.sm,pt,at,ts,tn,&targs,if k==EK_LAMBDA: ca.val else: NO)
     if named!=NO: unify_named_errors(fc.sm,pattern,named,ts,tn,&targs)
  if ret!=NO: unify_type(fc.sm,ret,want,ts,tn,&targs)
  if lambdas!=0&&!pending:
-  // Deferred callbacks all see the bindings from ordinary arguments and the result.
+  // A parameter hint must not survive as the result of an inconclusive probe.
+  use hints=vec.from<uint>(inputs[..])
+  if has_inputs: infer_unify.bind_results(fc.sm,ex,fd,narg,variant,&targs,&hints,true)
+  for i..hints.len: if targs[i]!=NO: hints[i]=targs[i]
   use preset=if lambdas>1: vec.from<uint>(targs[..]) else: Vec<uint>{}
   loc=SourceLoc{ex.file ex.line ex.col}
   for i..narg:
    ctx=fc.sm.ctx;ca=ctx.cargs[ex.d+i]
-   if !_defer_lambda(ctx,ca.val): continue
+   if !defer_lambda(ctx,ca.val): continue
    pt=param_type(ctx,fd,ca,i,variant)
-   hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc) else: NO
+   hint=if pt!=NO: callable_hint(fc.sm,mi,pt,ts,if lambdas==1: &targs else: &preset,rs,rn,loc,&hints) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
    if at==T_VOID||infer_unify.pending_owned(fc,pt,at,&waiting) {pending=true;continue}
-   if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs)
+   if pt!=NO: unify_type(fc.sm,pt,at,ts,tn,&targs,ca.val)
+ if (has_inputs||lambdas!=0)&&(!pending||waiting.len!=0): infer_unify.bind_results(fc.sm,ex,fd,narg,variant,&targs,&inputs)
  fc.report=sr;fc.in_probe=sp;fc.eff=se;fc.raised.len=srl
  fc.lambda_probe_errors=probe_errors
  if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id]=seh
@@ -346,7 +355,8 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
   if targs[i]!=NO: continue
   if !variant&&narg<fd.par_n: targs[i]=_slot_default(sm,ex,fd,mi,i,narg)
   if targs[i]!=NO: continue
-  targs[i]=if !has_lambda: T_U64 else: infer_unify.optional_result(sm,ex,fd,i,narg,variant)
+  if inputs.len!=0: targs[i]=inputs[i]
+  if targs[i]==NO: targs[i]=T_U64
  // A later hint can replace the default. Recover the inferred error set
  // from the call checked with that hint, without caching a guessed signature.
  if tentative:

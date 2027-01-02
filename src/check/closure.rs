@@ -413,7 +413,10 @@ impl Checker<'_> {
         self.closure_bounds.bind(src, dst, *effects);
     }
 
-    pub(super) fn resolve_fnptr_hint(&mut self, arena: &Arena, ctx: (usize, &[String]), pat: &crate::ast::TypeExpr, subst: &super::fx::FxMap<String, TyId>, span: Span) -> Option<TyId> {
+    pub(super) fn resolve_fnptr_hint(
+        &mut self, arena: &Arena, ctx: (usize, &[String]), pat: &crate::ast::TypeExpr,
+        (inputs, subst): (&super::fx::FxMap<String, TyId>, &super::fx::FxMap<String, TyId>), span: Span,
+    ) -> Option<TyId> {
         use crate::ast::TypeExpr;
         let (params, ret, effs) = match pat {
             TypeExpr::FnPtr { params, ret, .. } => (params, ret, None),
@@ -421,7 +424,7 @@ impl Checker<'_> {
             _ => return None,
         };
         let mut ps = Vec::with_capacity(params.len());
-        for p in params { ps.push(self.try_subst_hint(arena, ctx, p, subst, span)); }
+        for p in params { ps.push(self.try_subst_hint(arena, ctx, p, inputs, span)); }
         let r = ret.as_ref().map_or(self.types.void, |rt| self.try_subst_hint(arena, ctx, rt, subst, span));
         if let Some(es) = effs {
             let mut ef = Effects::EMPTY;
