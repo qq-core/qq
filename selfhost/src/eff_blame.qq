@@ -300,19 +300,19 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
  _Hit{}
 
 _drop_hit(sc _Scan, cf uint, in_trust bool, loc SourceLoc, kind str="implicit cleanup") _Hit uses alloc mem:
- sm = sc.sm
- if !eff_cleanup_origin.requires(sm,cf,sc.bit,in_trust): return _Hit{}
- ty = drop_plan.helper_ty(sm, cf)
- label=eff_cleanup_origin.label(sm,sc.from_mod,cf,ty)
- effects=fmt_eff(&sm.ctx.sp,fn_eff(sm.fns[cf]) & sc.missing)
+ with sc
+ if !cleanup_requires(sm,cf,bit,in_trust): return _Hit{}
+ ty=drop_plan.helper_ty(sm,cf)
+ label=cleanup_label(sm,from_mod,cf,ty)
+ effects=fmt_eff(&sm.ctx.sp,fn_eff(sm.fns[cf]) & missing)
  msg=if ty!=NO: f"{kind} of '{label}' requires {effects}"
  else: f"{kind} calling '{label}' requires {effects}"
- _Hit{true, loc, sm.ctx.sp.take(&msg)}
+ _Hit{true,loc,sc.sm.ctx.sp.take(&msg)}
 
 _drop_trigger(sc _Scan, fi uint, cutover bool) _Hit uses alloc mem:
  sm = sc.sm
  if sc.plain || !drop_plan.fn_has_drops(sm, fi): return _Hit{}
- cf,loc=eff_cleanup_origin.first(sm,fi,sc.bit,cutover)
+ cf,loc=first_cleanup(sm,fi,sc.bit,cutover)
  if cf!=NO: return _drop_hit(sc,cf,false,loc)
  for ri..sm.drops.rep_acts.len:
   ra = sm.drops.rep_acts[ri]
