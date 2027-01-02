@@ -32,13 +32,13 @@ pkg Writer.emit(m const *Mir,out *Mir,v Inst) uint uses alloc:
 
 pkg Writer.transfer(m const *Mir,out *Mir,e Edge,target uint,keep const []bool=[],
  extra const []uint=[],first ?uint=none) Edge uses alloc:
- args.clear()
- if value=first: args.push(value)
+ start=out.args.len
+ if value=first: out.args.push(value)
  base=m.blocks[e.target].first
  for i in 0..e.count:
-  if keep.len==0||keep[base+i]: args.push(ids[m.args[e.first+i]])
- args.extend_slice(extra)
- out.edge(target,args[..])
+  if keep.len==0||keep[base+i]: out.args.push(ids[m.args[e.first+i]])
+ out.args.extend_slice(extra)
+ Edge{=target first=start count=out.args.len-start}
 
 // Give the instruction selector a right-hand literal for either operand
 // order. Powers above two can use a shift, including the sign bit.

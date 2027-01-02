@@ -5,6 +5,7 @@ import types.*
 import verify
 import signatures: Signatures
 import mir2_opt
+import mir2_rewrite
 import std/vec
 
 pkg struct Observed: value,calls,trap,line uint
@@ -92,6 +93,24 @@ pkg check(m *Mir,table const *Signatures) uses alloc panic:
  assert(verify.check_body(m,table,0)==none)
  assert(mir2_opt.optimize(m,table,0))
  assert(verify.check_body(m,table,0)==none)
+
+test "two transfers from one call span write independent edges without scratch space":
+ use m=Mir{}
+ _=m.start([U64,U64])
+ _=m.call(1,U64,[1,0,1],SourceLoc{})
+ _=m.start([U64,U64,U64])
+ span=m.calls[0].args
+ edge=Edge{target=1 first=span.first count=span.count}
+ use out=Mir{}
+ use w=mir2_rewrite.writer(&m,&out)
+ w.ids[0]=1
+ w.ids[1]=0
+ keep=[false,false,false,true,false,true]
+ a=w.transfer(&m,&out,edge,2,keep[..],first=3,extra=[2])
+ b=w.transfer(&m,&out,edge,1)
+ assert(a==Edge{target=2 count=4}&&b==Edge{target=1 first=4 count=3})
+ for i,id in [3,0,0,2,0,1,0]: assert(out.args[i]==id)
+ assert(w.args.cap==0)
 
 test "unused integer division remains between the original two effects":
  use table=signatures.new(2)
