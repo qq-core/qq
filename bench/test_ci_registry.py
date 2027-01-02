@@ -1,0 +1,63 @@
+"""Check that test-local registrations use the same rules as explicit CI jobs."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import ci_registry
+
+CI_SUITE = ()
+
+
+class Discovery(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.bench = Path(tmp.name)
+        directory = self.bench / "ci_registry"
+        directory.mkdir()
+        self.enterContext(patch.object(ci_registry, "__file__", str(directory / "__init__.py")))
+        self.enterContext(patch.dict(ci_registry._MIN_SUITES, {}, clear=True))
+        self.registry = ci_registry.Registry("shell driver", "seed driver", self.bench)
+        self.jobs = {"test_sdk_catalog_path": [], "test_sdk_configured_path": []}
+
+    def write(self, stem, source):
+        (self.bench / f"{stem}.py").write_text(source, encoding="utf-8")
+
+    def test_literal_commands_without_imports(self):
+        self.write("test_noise", '# CI_SUITE = "sh"\ntext = "CI_SUITE = unknown"')
+        self.write("other", 'CI_SUITE = "sh"')
+        self.write("test_z", 'CI_SUITE: str = "pair"\nraise RuntimeError()')
+        self.write("test_a", 'CI_SUITE = ("both", "--std", "two words")\nimport unavailable')
+        self.write("test_none", 'CI_SUITE = ()')
+        self.write("test_seed", 'CI_SUITE = "qqc"')
+        self.registry.discover(self.jobs)
+        self.assertEqual(list(self.jobs)[2:], ["test_a", "test_none", "test_seed", "test_z"])
+        self.assertEqual(self.jobs["test_a"], [sys.executable, "bench/test_a.py", "--qq", "shell driver",
+                                              "--qqc", "seed driver", "--std", "two words"])
+        self.assertEqual(self.jobs["test_z"][2:], ["--stage0", "seed driver", "--selfhost", "shell driver"])
+        self.assertEqual(self.jobs["test_none"][2:], [])
+        self.assertEqual(self.jobs["test_seed"][2:], ["--qqc", "seed driver"])
+
+    def test_ambiguous_declarations(self):
+        for source in ('CI_SUITE = "typo"', 'CI_SUITE = "sh"\nCI_SUITE = ()', 'CI_SUITE = other = "pair"',
+                       'if flag: CI_SUITE = "both"', 'CI_SUITE = ("sh", call())', 'CI_SUITE = ["qqc"]',
+                       'CI_SUITE = opt()', 'CI_SUITE: str', 'CI_SUITE = ("pair", 1)'):
+            with self.subTest(source=source):
+                self.write("test_bad", source)
+                with self.assertRaisesRegex(ValueError, "test_bad.py: .*CI_SUITE"):
+                    self.registry.discover(self.jobs)
+
+    def test_existing_jobs_and_duplicate_compilers(self):
+        self.write("test_one", 'CI_SUITE = ("sh", "shell driver")')
+        with self.assertRaisesRegex(ValueError, "repeated compiler"):
+            self.registry.discover(self.jobs)
+        self.write("test_one", 'CI_SUITE = "sh"')
+        self.jobs["test_one"] = []
+        with self.assertRaisesRegex(ValueError, "duplicate suite test_one"):
+            self.registry.discover(self.jobs)
+
+
+if __name__ == "__main__":
+    unittest.main()
