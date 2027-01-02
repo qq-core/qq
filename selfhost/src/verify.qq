@@ -16,7 +16,7 @@ import verify_eval: eval_ex,eval_cond
 import verify_exec: exec_blk
 
 struct VerOpts:
- brief,no_tests,json,counts_only bool
+ brief,no_tests,json,counts_only,snapshot bool
  smt_dir str
  collect_root_sites bool
 
@@ -415,45 +415,27 @@ compute_elidable_ex(ctx const *Ctx,sm const *Sema,fn_live *Vec<bool>,div_only,as
 
 run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
  report_files ?const *Vec<bool> =none) VerRes uses alloc mem io:
- ctx=sm.ctx
- use names=vec.new<str>()
- v=_ver_new(ctx,sm,opts,true,false)
+ v=_ver_new(sm.ctx,sm,opts,true,false)
  if rootmods=roots:
   v.root_mods=vec.new<bool>()
   for root in *rootmods: v.root_mods.push(root)
  v.assume_req=true
- h=crypto.sha256_init()
- // Keep extern name IDs after all expression owners.
- if !opts.counts_only:
-  names.grow_fill(sm.fns.len,"")
-  for g in sm.globals:
-   names.push(g.name)
-   if g.val!=NO: cert_hash_glob(&h,ctx,g)
+ // Extern obligations precede function bodies and use the final name table.
+ name_id=sm.fns.len+sm.globals.len
  for xi..sm.externs.len:
   ex=sm.externs[xi]
   if ex.req_n==0&&ex.ens_n==0: continue
-  if opts.counts_only {v.assumed+=ex.req_n+ex.ens_n;continue}
-  cert_hash_ext(&h,ctx,ex)
-  name_id=names.len
-  names.push(ex.name)
+  v.assumed+=ex.req_n+ex.ens_n
+  if opts.counts_only: continue
   for j..ex.req_n:
-   re=ctx.ids[ex.req_s+j]
-   v.obs.push(Ob{=name_id file=ctx.exprs[re].file line=ctx.exprs[re].line
+   re=sm.ctx.ids[ex.req_s+j]
+   v.obs.push(Ob{=name_id file=sm.ctx.exprs[re].file line=sm.ctx.exprs[re].line
     kind=OK_FFI status=ST_ASSUMED detail="extern req"})
-   v.assumed++
   for j..ex.ens_n:
-   ee=ctx.ids[ex.ens_s+j]
-   v.obs.push(Ob{=name_id file=ctx.exprs[ee].file line=ctx.exprs[ee].line
+   ee=sm.ctx.ids[ex.ens_s+j]
+   v.obs.push(Ob{=name_id file=sm.ctx.exprs[ee].file line=sm.ctx.exprs[ee].line
     kind=OK_FFI status=ST_ASSUMED detail="extern ens"})
-   v.assumed++
- if !opts.counts_only:
-  for fid..sm.fns.len:
-   f=sm.fns[fid]
-   name=if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test)&&f.recv!=NO:
-    pool.join3(&ctx.sp,sm.recv_name(f.recv),".",f.name)
-   else: f.name
-   names[fid]=name
-   if !drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test): cert_hash_fn(&h,ctx,f,name)
+  name_id++
  use live=vec.new<bool>()
  ip_exec(&v,&live,opts.no_tests)
  // Initializers use the final return summaries without contributing to function elision.
@@ -468,15 +450,33 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
   root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown
   root_sites=v.root_sites.take()}
  if opts.counts_only: return res
- if v.smt_q.len > 0:
-  dir=opts.smt_dir
-  use facts=vec.new<SmtFact>()
-  for i..v.smt_q.len:
-   p=v.paths[i]
-
-   path=smt_emit(ctx,sm,v.smt_q[i],&v.smt_trail,p.live,p.steps,p.head,&facts,dir,&names,
-    if p.prior < i: &v.smt_q[p.prior] else: none)
-   if path.len>0 {res.smt_failed_path=path;return res}
+ // Collect names after evaluation. Keep the certificate order of globals, externs and functions.
+ ctx=sm.ctx
+ h=crypto.sha256_init()
+ names=vec.with_cap<str>(name_id)
+ names.grow_fill(sm.fns.len,"")
+ for g in sm.globals:
+  names.push(g.name)
+  if !opts.snapshot&&g.val!=NO: cert_hash_glob(&h,ctx,g)
+ for ex in sm.externs:
+  if ex.req_n==0&&ex.ens_n==0: continue
+  names.push(ex.name)
+  if !opts.snapshot: cert_hash_ext(&h,ctx,ex)
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  included=!drop_plan.is_helper(sm,fid)&&!(opts.no_tests&&f.is_test)
+  name=if included&&f.recv!=NO:
+   pool.join3(&ctx.sp,sm.recv_name(f.recv),".",f.name)
+  else: f.name
+  names[fid]=name
+  if included&&!opts.snapshot: cert_hash_fn(&h,ctx,f,name)
+ if v.smt_q.len>0:
+  if path=verify_smt_emit.emit(&v,&names):
+   res.smt_failed_path=ctx.sp.take(&path)
+   return res
+ if opts.snapshot:
+  res.text=verify_snapshot.format(&v.obs,v.sm,&names,report_files,opts.no_tests)
+  return res
  cert_sources(&h,sm,opts.no_tests)
  cert=cert_finish(&h,&v.obs,&ctx.sp,names[..])
  st=RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed

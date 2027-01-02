@@ -1,0 +1,156 @@
+/// Group obligations by source identity and retain their order within a kind.
+import ast.*
+import std/sort
+import tys: Sema
+import pool.*
+import verify_smt.*
+
+struct _Site: file,name,kind str,ordinal,status uint
+
+_path(sp *Pool,f File,cwd str) str uses io alloc mem:
+ if str.starts_with(f.sdk_name,"std/"): return f.sdk_name
+ real=pkg_cache.canon(sp,f.path)
+ path=if cwd.len>0&&real.len>0: pkg_paths.relative(sp,cwd,real) else: f.path
+ if str.starts_with(path,"std/"): join2(sp,"./",path) else: path
+
+_compare(a,b _Site) int:
+ key=verify_baseline.order(&a,&b)
+ if key!=0: return key
+ if a.ordinal<b.ordinal: -1 elif a.ordinal>b.ordinal: 1 else: 0
+
+_group(out *Buf,sites const []_Site,start uint) uint uses alloc:
+ head=sites[start]
+ proved=0
+ end=start
+ while end<sites.len&&verify_baseline.order(&head,&sites[end])==0:
+  if sites[end].status==ST_PROVED: proved++
+  end++
+ if start!=0: out.push_byte(',')
+ out.push("{\"file\":")
+ sigs.push_jstr(out,head.file)
+ out.push(",\"fn\":")
+ sigs.push_jstr(out,head.name)
+ out.push(",\"kind\":")
+ sigs.push_jstr(out,head.kind)
+ out.push(",\"proved\":")
+ out.push_u64(proved)
+ out.push(",\"statuses\":[")
+ for i in start..end:
+  if i!=start: out.push_byte(',')
+  sigs.push_jstr(out,status_name(sites[i].status))
+ out.push("]}")
+ end
+
+// Test titles can be empty or repeated. Quote them to keep a suffix distinct
+// from a title that contains the same text.
+_test(sp *Pool,name str,ordinal uint) str uses alloc:
+ buf=str.buf_new()
+ buf.push("test ")
+ sigs.push_jstr(&buf,name)
+ if ordinal>0:
+  buf.push_byte('#')
+  buf.push_u64(ordinal)
+ sp.take(&buf)
+
+// Each lambda has one source position, shared by all its specializations.
+// Use it to assign an ordinal, keeping the position out of the snapshot.
+_labels(sm const *Sema,sp *Pool,hidden []bool) Vec<str> uses alloc mem:
+ labels=vec.filled<str>(sm.fns.len,"")
+ use tests=map.u64_new_fast()
+ use titles=map.str_new()
+ for fid..sm.fns.len:
+  f=&sm.fns[fid]
+  if !f.is_test: continue
+  key=key_mi(sp,f.file,f.name)
+  n=titles.get(key) ??0
+  titles.set(key,n+1)
+  labels[fid]=_test(sp,f.name,n)
+  if hidden.len>0: hidden[fid]=true
+  if index=lambda_decl(sm,f): tests.set(index,fid)
+ use sites=map.str_new()
+ use counts=map.u64_new_fast()
+ for fid..sm.fns.len:
+  f=&sm.fns[fid]
+  if !mono_name.profile_lambda(f): continue
+  index=lambda_decl(sm,f) else:
+   labels[fid]=sp.dup(f.name)
+   continue
+  d=&sm.ctx.decls[index]
+  if d.kind==DK_TEST&&hidden.len>0: hidden[fid]=true
+  key=f"{index}:{f.line}:{f.col}"
+  if old=sites.get(key.as_str()):
+   labels[fid]=labels[old]
+   key.close()
+   continue
+  sites.set(sp.take(&key),fid)
+  owner=d.name
+  if d.kind==DK_TEST:
+   if tid=tests.get(index): owner=labels[tid]
+  elif d.kind==DK_FN:
+   recv=sm.ctx.fndecls[d.a].recv
+   if recv.len!=0: owner=join3(sp,recv,".",owner)
+  ordinal=counts.get(index) ??0
+  counts.set(index,ordinal+1)
+  label=f"{owner}.<lambda#{ordinal}>"
+  labels[fid]=sp.take(&label)
+ labels
+
+_owners(sm const *Sema,sp *Pool,names *Vec<str>,hidden []bool) uses alloc mem:
+ use labels=_labels(sm,sp,hidden)
+ use args=vec.new<uint>()
+ use modules=mono_name.profile_modules(sm.ctx,sp)
+ for fid..sm.fns.len:
+  f=&sm.fns[fid]
+  callback=mono_name.profile_lambda(f)
+  if f.is_test||callback:
+   if f.is_test||f.sub_n==0:
+    (*names)[fid]=labels[fid]
+    continue
+  elif !f.is_mono||f.decl==0||f.erased_helper: continue
+  args.clear()
+  for i..f.sub_n: args.push(sm.substs[f.sub_s+i].ty)
+  buf=str.buf_new()
+  if callback:
+   label=labels[fid]
+   mono_name.symbol(sm,label,args[..],&buf,&modules,&labels)
+  else:
+   fd=&sm.ctx.fndecls[f.decl-1]
+   n=f.sub_n-fd.tp_n
+   if fd.recv.len!=0:
+    mono_name.symbol(sm,fd.recv,args[..n],&buf,&modules,&labels)
+    buf.push_byte('.')
+   mono_name.symbol(sm,fd.name,args[n..],&buf,&modules,&labels)
+  (*names)[fid]=sp.take(&buf)
+
+pkg format(obs const *Vec<Ob>,sm const *Sema,base const *Vec<str>,
+ files ?const *Vec<bool>,no_tests bool) str uses io alloc mem:
+ use names=vec.from((*base)[..])
+ ctx=sm.ctx
+ // Even a hidden test can provide the type argument to a visible generic instance.
+ use hidden=vec.zeros<bool>(if no_tests: sm.fns.len else: 0)
+ _owners(sm,&ctx.sp,&names,hidden[..])
+ cwd=pkg_cache.canon(&ctx.sp,".")
+ use paths=vec.filled<str>(ctx.files.len,"")
+ use sites=vec.with_cap<_Site>(obs.len)
+ for i..obs.len:
+  o=obs[i]
+  if o.name_id<hidden.len&&hidden[o.name_id]: continue
+  file="<input>"
+  if o.file<paths.len:
+   if selected=files: if o.file<selected.len&&!(*selected)[o.file]: continue
+   if paths[o.file].len==0: paths[o.file]=_path(&ctx.sp,ctx.files[o.file],cwd)
+   file=paths[o.file]
+  sites.push(_Site{file names[o.name_id] kind_name(o.kind) i o.status})
+ sort.sort_by(sites[..],_compare)
+ out=str.buf_new()
+ out.push("{\"format\":")
+ sigs.push_jstr(&out,verify_baseline.VERSION)
+ out.push(",\"groups\":[")
+ i=0
+ while i<sites.len:
+  i=_group(&out,sites[..],i)
+  if out.len>verify_baseline.MAX_SNAPSHOT-3:
+   out.close()
+   return ""
+ out.push("]}\n")
+ ctx.sp.take(&out)

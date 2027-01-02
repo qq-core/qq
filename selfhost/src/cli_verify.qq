@@ -4,6 +4,7 @@ import cli_aux.*; import pool.*
 pkg run(st,n uint,brief bool) int uses io alloc mem:
  opts=verify.VerOpts{=brief}; timings=false; root_only=false
  positional=false
+ baseline=""
  use fsp=pool_new();use files=vec.new<str>();use given=vec.new<str>()
  i = st
  while i < n:
@@ -15,6 +16,14 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
   elif a == "--no-tests": opts.no_tests = true
   elif a == "--json": opts.json = true
   elif a == "--timings": timings = true
+  elif a=="--snapshot"||a=="--baseline":
+   if opts.snapshot: return check_usage(st,n,"qq verify: choose --snapshot or --baseline once")
+   opts.snapshot=true
+   if a=="--baseline":
+    i++
+    if i<n: baseline=os.argv(i)
+    if baseline.len==0||str.starts_with(baseline,"--")||baseline=="-b":
+     return check_usage(st,n,"qq verify: missing file for --baseline")
   elif a == "--smt-dir":
    if i + 1 >= n: return check_usage(st,n,"qq verify: missing value for --smt-dir")
    i++; opts.smt_dir = os.argv(i)
@@ -46,6 +55,10 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
   ast.err_code(sm.ctx,"E001",ast.NO,1,1,msg)
   return check_failed(sm.ctx)
  t3 = os.now_ns()
- io.print(res.text)
+ if opts.snapshot&&res.text.len==0:
+  ast.err_code(sm.ctx,"E001",ast.NO,1,1,"verify snapshot exceeds 16 MiB")
+  return check_failed(sm.ctx)
+ if !opts.snapshot||baseline.len==0: io.print(res.text)
  if timings: print_timings(t1 - t0, t2 - t1, "verify", t3 - t2, t3 - t0)
- if res.disproved > 0: 1 else: 0
+ if baseline.len>0: return verify_baseline.compare(baseline,res.text,opts.json)
+ if !opts.snapshot&&res.disproved>0: 1 else: 0

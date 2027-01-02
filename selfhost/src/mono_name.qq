@@ -52,6 +52,8 @@ struct _Hash:
  sum crypto.Sha256
  sites ?*map.U64Map
 
+struct _Names: modules,labels ?const *Vec<str>
+
 _hash_num(h *_Hash,v uint):
  b byte[8]
  for i..8: b[i]=((v>>(i*8))&255) as byte
@@ -174,7 +176,7 @@ _file(sm const *Sema,f const *FnInfo) str:
 // Concrete move closures use expression numbers within one build. In a
 // profile, identify the site and enclosing substitutions. Number sites in
 // visit order so repeated type arguments expand each closure only once.
-_site(sm const *Sema,fid uint,h *_Hash,modules ?const *Vec<str>) bool uses alloc:
+_site(sm const *Sema,fid uint,h *_Hash,names const *_Names) bool uses alloc:
  sites=h.sites else return false
  if old=sites.get(fid):
   _hash_tag(h,22)
@@ -183,20 +185,23 @@ _site(sm const *Sema,fid uint,h *_Hash,modules ?const *Vec<str>) bool uses alloc
  sites.set(fid,sites.len)
  f=&sm.fns[fid]
  _hash_tag(h,if f.decl==0: 21 else: 23)
- _hash_str(h,_module(sm,f.module,modules))
+ _hash_str(h,_module(sm,f.module,names.modules))
  if f.decl==0:
-  _hash_str(h,_file(sm,f))
-  _hash_num(h,f.line)
-  _hash_num(h,f.col)
+  if labels=names.labels:
+   _hash_str(h,labels[fid])
+  else:
+   _hash_str(h,_file(sm,f))
+   _hash_num(h,f.line)
+   _hash_num(h,f.col)
  else:
   fd=&sm.ctx.fndecls[(f.decl as uint)-1]
   _hash_str(h,fd.recv)
   _hash_str(h,fd.name)
  _hash_num(h,f.sub_n)
- for i..f.sub_n: _hash_ty(sm,sm.substs[f.sub_s+i].ty,h,modules)
+ for i..f.sub_n: _hash_ty(sm,sm.substs[f.sub_s+i].ty,h,names)
  true
 
-_hash_ty(sm const *Sema,id uint,h *_Hash,modules ?const *Vec<str>) uses alloc:
+_hash_ty(sm const *Sema,id uint,h *_Hash,names const *_Names) uses alloc:
  if id==T_ERR { _hash_tag(h,0); return }
  if id==T_VOID { _hash_tag(h,1); return }
  if id==T_BOOL { _hash_tag(h,2); return }
@@ -208,12 +213,12 @@ _hash_ty(sm const *Sema,id uint,h *_Hash,modules ?const *Vec<str>) uses alloc:
  if t.kind==K_PTR||t.kind==K_SLICE:
   _hash_tag(h,if t.kind==K_PTR: 7 else: 8)
   _hash_tag(h,t.flag as byte)
-  _hash_ty(sm,t.a,h,modules)
+  _hash_ty(sm,t.a,h,names)
   return
  if t.kind in K_ARRAY,K_OPT:
   _hash_tag(h,if t.kind==K_ARRAY: 9 else: 10)
   if t.kind==K_ARRAY: _hash_num(h,t.b)
-  _hash_ty(sm,t.a,h,modules)
+  _hash_ty(sm,t.a,h,names)
   return
  if t.kind==K_STRUCT:
   si=sm.structs[t.a]
@@ -221,63 +226,64 @@ _hash_ty(sm const *Sema,id uint,h *_Hash,modules ?const *Vec<str>) uses alloc:
   if sig!=NO:
    ec=erased.contract(sm,id)
    _hash_tag(h,if ec!=none: 18 else: 17)
-   _hash_ty(sm,sig,h,modules)
-   if c=ec: _hash_callable_errors(sm,c,h,modules)
-  elif si.invoke_plus_one!=0&&_site(sm,si.invoke_plus_one-1,h,modules): return
+   _hash_ty(sm,sig,h,names)
+   if c=ec: _hash_callable_errors(sm,c,h,names)
+  elif si.invoke_plus_one!=0&&_site(sm,si.invoke_plus_one-1,h,names): return
   elif str.starts_with(si.name,"__tup$"):
    _hash_tag(h,16)
    _hash_num(h,si.f_n)
-   for i..si.f_n: _hash_ty(sm,sm.sfields[si.f_s+i].ty,h,modules)
+   for i..si.f_n: _hash_ty(sm,sm.sfields[si.f_s+i].ty,h,names)
   else:
    _hash_tag(h,11)
    _hash_tag(h,si.is_mono as byte)
-   _hash_str(h,_module(sm,if si.is_mono: si.orig_mod else: si.module,modules))
+   _hash_str(h,_module(sm,if si.is_mono: si.orig_mod else: si.module,names.modules))
    _hash_str(h,if si.is_mono: si.orig_name else: si.name)
    _hash_num(h,if si.is_mono: si.orig_n else: 0)
-   if si.is_mono: for i..si.orig_n: _hash_ty(sm,sm.tids[si.orig_s+i],h,modules)
+   if si.is_mono: for i..si.orig_n: _hash_ty(sm,sm.tids[si.orig_s+i],h,names)
   return
  if t.kind==K_ENUM:
   ei=sm.enums[t.a]
   _hash_tag(h,12)
   _hash_tag(h,ei.is_mono as byte)
-  _hash_str(h,_module(sm,if ei.is_mono: ei.orig_mod else: ei.module,modules))
+  _hash_str(h,_module(sm,if ei.is_mono: ei.orig_mod else: ei.module,names.modules))
   _hash_str(h,if ei.is_mono: ei.orig_name else: ei.name)
   _hash_num(h,if ei.is_mono: ei.orig_n else: 0)
-  if ei.is_mono: for i..ei.orig_n: _hash_ty(sm,sm.tids[ei.orig_s+i],h,modules)
+  if ei.is_mono: for i..ei.orig_n: _hash_ty(sm,sm.tids[ei.orig_s+i],h,names)
   return
  if t.kind==K_IFACE:
   ii=sm.ifaces[t.a]
   _hash_tag(h,13)
-  _hash_str(h,_module(sm,ii.module,modules))
+  _hash_str(h,_module(sm,ii.module,names.modules))
   _hash_str(h,ii.name)
   return
  if t.kind in K_FNPTR,K_CLOSURE:
   closure=t.kind==K_CLOSURE
   if ec=borrowed_call.contract(sm,id):
    _hash_tag(h,if closure: 19 else: 20)
-   _hash_callable_errors(sm,ec,h,modules)
+   _hash_callable_errors(sm,ec,h,names)
   else: _hash_tag(h,if closure: 15 else: 14)
   if closure: _hash_num(h,clos_eff(t))
   _hash_num(h,t.b)
-  for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h,modules)
-  _hash_ty(sm,if closure: clos_ret(t) else: t.c,h,modules)
+  for i..t.b: _hash_ty(sm,sm.tids[t.a+i],h,names)
+  _hash_ty(sm,if closure: clos_ret(t) else: t.c,h,names)
 
-_hash_callable_errors(sm const *Sema,ec erased.Contract,h *_Hash,modules ?const *Vec<str>) uses alloc:
+_hash_callable_errors(sm const *Sema,ec erased.Contract,h *_Hash,names const *_Names) uses alloc:
  if !ec.closed { _hash_tag(h,0); return }
  _hash_tag(h,1); _hash_num(h,ec.n)
  for i..ec.n:
   slot=ec.start+i; ty=err_payload.ty(sm,slot)
   _hash_str(h,sm.strs[slot]); _hash_tag(h,if ty==NO: 0 else: 1)
-  if ty!=NO: _hash_ty(sm,ty,h,modules)
+  if ty!=NO: _hash_ty(sm,ty,h,names)
 
 _identity(sm const *Sema,base str,args const []uint,out *str.Buf,sites ?*map.U64Map=none,
- modules ?const *Vec<str>=none,target uint=NO) uses alloc:
+ modules ?const *Vec<str> =none,target uint=NO,labels ?const *Vec<str> =none) uses alloc:
  h=_Hash{sum=crypto.sha256_init() =sites}
+ names=_Names{=modules labels}
  h.sum.update_str("qq-mono-name-v1")
  _hash_str(&h,base)
  _hash_num(&h,args.len)
- if target!=NO: _=_site(sm,target,&h,modules)
- for arg in args: _hash_ty(sm,arg,&h,modules)
+ if target!=NO: _=_site(sm,target,&h,&names)
+ for arg in args: _hash_ty(sm,arg,&h,&names)
  dig=h.sum.finish_bytes()
  out.push("$h")
  hex="0123456789abcdef"
@@ -287,7 +293,8 @@ _identity(sm const *Sema,base str,args const []uint,out *str.Buf,sites ?*map.U64
 
 // Include the declaring module even if the build uses only one Item.
 // Composites can contain local tuple numbers. Use their structural identity.
-_symbol_ty(sm const *Sema,id uint,out *str.Buf,modules ?const *Vec<str>=none) bool uses alloc:
+_symbol_ty(sm const *Sema,id uint,out *str.Buf,modules ?const *Vec<str> =none,
+ labels ?const *Vec<str> =none) bool uses alloc:
  if id<=T_BYTES:
   _mangle_ty(sm,id,out)
   return true
@@ -297,6 +304,7 @@ _symbol_ty(sm const *Sema,id uint,out *str.Buf,modules ?const *Vec<str>=none) bo
   s=&sm.structs[t.a]
   if s.is_mono||str.starts_with(s.name,"__tup$")||signature(sm,id)!=NO: return false
   if s.invoke_plus_one!=0:
+   if labels!=none: return false
    f=&sm.fns[s.invoke_plus_one-1]
    if f.sub_n!=0||f.module>=sm.ctx.mods.len: return false
    file=_file(sm,f)
@@ -319,9 +327,9 @@ _symbol_ty(sm const *Sema,id uint,out *str.Buf,modules ?const *Vec<str>=none) bo
  true
 
 _profile_hash(sm const *Sema,base str,args const []uint,out *str.Buf,modules ?const *Vec<str>=none,
- target uint=NO) uses alloc:
+ target uint=NO,labels ?const *Vec<str> =none) uses alloc:
  use sites=map.u64_new_fast()
- _identity(sm,base,args,out,&sites,modules,target)
+ _identity(sm,base,args,out,&sites,modules,target,labels)
 
 // The backend numbers bridges by signature or function index. Share one
 // source-based key per group of helpers in both symbols and counters.
@@ -366,14 +374,16 @@ pkg move_label(sm const *Sema,id uint,out *str.Buf) uses alloc:
  out.push("move")
  _profile_hash(sm,"move",[id],out)
 
-pkg symbol(sm const *Sema,base str,args const []uint,out *str.Buf,modules const *Vec<str>) uses alloc:
+// Proof snapshots pass declaration-relative labels for move closures. Profilers use source coordinates.
+pkg symbol(sm const *Sema,base str,args const []uint,out *str.Buf,modules const *Vec<str>,
+ labels ?const *Vec<str> =none) uses alloc:
  out.push(base)
  start=out.len
  for arg in args:
   out.push_byte('$')
-  if !_symbol_ty(sm,arg,out,modules)||out.len>4096:
+  if !_symbol_ty(sm,arg,out,modules,labels)||out.len>4096:
    out.truncate(start)
-   _profile_hash(sm,base,args,out,modules)
+   _profile_hash(sm,base,args,out,modules,labels=labels)
    return
 
 compact(sm const *Sema,base str,args const []uint) str uses alloc mem:

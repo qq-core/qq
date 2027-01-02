@@ -198,6 +198,7 @@ def suites(c):
         ("test_verify_realpath", c.sh),
         ("test_verify_root_report", [*c.sh, "--std", "std"]),
         ("test_verify_signed_division", c.sh),
+        ("test_verify_snapshot", c.sh),
         ("test_verify_stdlib_wasm_sort", c.sh),
         ("test_verify_web_apps", c.sh),
         ("test_void_error_payload", c.both),

@@ -5,8 +5,8 @@ import verify_smt.*
 import verify_smt_path.*
 
 struct Smt:
- ctx *Ctx
- sm *Sema
+ ctx const *Ctx
+ sm const *Sema
  trail const *SmtTrail
  point SmtPoint
  high Vec<uint>
@@ -409,9 +409,9 @@ _emit_inv(e *Smt,facts *Vec<SmtFact>,at,steps,head,id uint) uses alloc:
  e.out.push("))\n")
 _mk_dir_ok(d str) uses io {fs.make_dir(d) !_: return}
 // Return the path of the first goal that could not be published.
-smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at,steps,head uint,facts *Vec<SmtFact>,
+_emit(ctx const *Ctx,sm const *Sema,g SmtGoal,trail const *SmtTrail,at,steps,head uint,facts *Vec<SmtFact>,
  dir str,names const *Vec<str>,
- earlier ?const *SmtGoal=none) str uses alloc io:
+ earlier ?const *SmtGoal=none) ?Buf uses alloc io:
  if g.idx==0 {_mk_dir_ok(dir)}
  fn_name=names[g.fid]
  trail.collect(at,facts)
@@ -439,8 +439,18 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at,steps,head uint,fa
  _san(&full,fn_name)
  full.push(f" {kind_name(g.kind)}\n{em.decls.as_str()}")
  full.push(f"{em.out.as_str()}(check-sat)\n(exit)\n")
- use pb=str.buf_with_cap(dir.len+96);pb.push(dir)
+ pb=str.buf_with_cap(dir.len+96)
+ pb.push(dir)
  if dir.len > 0&&dir[dir.len - 1]!='/' {pb.push_byte('/')}
  _san(&pb,fn_name);pb.push(f"_{kind_name(g.kind)}_s{g.idx}.smt2")
- fs.write_atomic_ex(pb.as_str(),full.as_str(),0o644,false,true) !_: return ctx.sp.dup(pb.as_str())
- ""
+ fs.write_atomic_ex(pb.as_str(),full.as_str(),0o644,false,true) !_: return pb
+ pb.close()
+ none
+
+pkg emit(v const *verify.Ver,names const *Vec<str>) ?Buf uses alloc io:
+ use facts=vec.new<SmtFact>()
+ for i..v.smt_q.len:
+  p=v.paths[i]
+  if path=_emit(v.ctx,v.sm,v.smt_q[i],&v.smt_trail,p.live,p.steps,p.head,&facts,v.opts.smt_dir,names,
+   if p.prior<i: &v.smt_q[p.prior] else: none): return path
+ none

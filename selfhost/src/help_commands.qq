@@ -50,11 +50,11 @@ pkg requested(cmd str,start,end uint) bool uses io:
   elif cmd=="build"&&(arg in "--header","--receipt"): i++
   elif tests&&(arg in "-k","--filter"): i++
   elif cmd=="dap"&&(arg in "--adapter","--formatters"): i++
-  elif cmd=="api-check"&&arg=="--baseline":
+  elif (cmd in "api-check","verify","v")&&arg=="--baseline":
    i++
    if i>=end: return false
    baseline=os.argv(i)
-   if baseline.len==0||str.starts_with(baseline,"--"): return false
+   if baseline.len==0||str.starts_with(baseline,"--")||cmd!="api-check"&&baseline=="-b": return false
   i++
  false
 
@@ -104,10 +104,14 @@ Definition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-l
 "}
  elif cmd in "verify","v": Entry{_verify,
   r"usage: qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]   v=--brief
+       qq verify (--snapshot | --baseline file) [--root-only] [--no-tests] [--json] [files...]
 Verify req/ens contracts and bounds/division obligations.
 Exit 0 can include unknown or assumed obligations. Check both totals.
---root-only shows obligations from selected files while keeping global totals and exit status.
-  qq verify --json --root-only src/main.qq
+--root-only selects obligations from the files you name. The ordinary report still counts all files.
+--snapshot writes selected obligations as JSON, including existing disproofs. Use the same directory and filters.
+--baseline exits 1 for a proof regression or a failed check and 2 for invalid input. Use --json for the diff.
+  qq verify --snapshot src/main.qq > proofs.json
+  qq verify --baseline proofs.json --json src/main.qq
 "}
  elif cmd=="sym": Entry{cmd_sym,
   r"usage: qq sym <Name> [--dense] [--json] [files...]
