@@ -98,3 +98,33 @@ test "a64 immediate widths follow the vector arrangement":
  assert(verify_a64_decode.valid(0x6f406400))
  assert(verify_a64_decode.valid(0x2e003800))
  assert(!verify_a64_decode.valid(0x2e004000))
+
+test "wide transfers require an allocated group and result field":
+ for first ..32:
+  aligned=(first & 1)==0&&first <=22
+  for kind in [9,10,11,13]:
+   word=0xf8200000|(kind<<12)|first
+   assert(verify_a64_decode.valid(word|(31<<16))==aligned)
+   assert(verify_a64_decode.valid(word|(1<<16))==(aligned&&(kind==10||kind==11)))
+   assert(!verify_a64_decode.valid(word|(31<<16)|(1<<22)))
+   assert(!verify_a64_decode.valid((word|(31<<16))&~(1<<30)))
+ for kind in [14,15]: assert(!verify_a64_decode.valid(0xf83f0000|(kind<<12)))
+ assert(verify_a64_decode.valid(0x38208001))
+ assert(verify_a64_decode.valid(0x38bfc001))
+ assert(!verify_a64_decode.valid(0x383fc001))
+ assert(!verify_a64_decode.valid(0x38a1c001))
+
+test "vector groups require matching element size and lane fields":
+ for kind ..16:
+  word=0x0c400000|(kind<<12)
+  assert(verify_a64_decode.valid(word)==(kind in 0,2,4,6,7,8,10))
+  assert(verify_a64_decode.valid(word|0xc00)==(kind in 2,6,7,10))
+  assert(verify_a64_decode.valid(word|0x40000c00)==(kind in 0,2,4,6,7,8,10))
+ assert(verify_a64_decode.valid(0x0d404800))
+ assert(!verify_a64_decode.valid(0x0d404400))
+ assert(verify_a64_decode.valid(0x0d408400))
+ assert(!verify_a64_decode.valid(0x0d409400))
+ assert(!verify_a64_decode.valid(0x0d408800))
+ assert(verify_a64_decode.valid(0x0d40ec00))
+ assert(!verify_a64_decode.valid(0x0d40fc00))
+ assert(!verify_a64_decode.valid(0x0d00ec00))

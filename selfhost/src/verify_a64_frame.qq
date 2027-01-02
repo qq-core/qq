@@ -4,16 +4,17 @@ import verify_mc_a64_state: Frame
 
 pkg struct FrameAccess:
  width,addr int
- count,mode uint
- vector,reading,pair,scaled,structure,partial bool
+ count,mode,result uint
+ vector,reading,pair,scaled,group,partial bool
 
-// Whole structures use one to four vectors. Lane transfers use one element per vector.
+// Interleaved or lane transfers cannot represent contiguous register saves.
 _structure(w uint,a *FrameAccess):
- a.structure=true
+ a.vector=true
  if ((w>>24) & 1)==0:
   kind=(w>>12) & 15
   a.width=if w>>30==0: 8 else: 16
   a.partial=kind==0||kind==4||kind==8
+  if a.partial&&a.width==8&&((w>>10) & 3)==3: return
   if kind==7: a.count=1
   elif kind==8||kind==10: a.count=2
   elif kind==4||kind==6: a.count=3
@@ -21,12 +22,47 @@ _structure(w uint,a *FrameAccess):
   return
  a.partial=true
  // The decoder admits the one- and three-register lane forms.
- a.count=1+((w>>12) & 2)
  scale=(w>>14) & 3
  size=(w>>10) & 3
- if scale==3: scale=size
- elif scale==2: scale+=size & 1
+ if scale==3:
+  if !a.reading||((w>>12) & 1)!=0: return
+  scale=size
+ elif scale==2:
+  if size>1||(size==1&&((w>>12) & 1)!=0): return
+  scale+=size
+ elif scale==1&&(size & 1)!=0: return
+ a.count=1+((w>>12) & 2)
  a.width=(1<<scale) as int
+
+// A zero count denotes an unsupported form. Only base-only vector addressing is supported.
+pkg group_access(w uint) FrameAccess:
+ a=FrameAccess{}
+ a.group=true
+ if (w & 0xbebf0000)==0x0c000000:
+  a.reading=((w>>22) & 1)!=0
+  _structure(w,&a)
+  return a
+ if (w & 0x3f200c00)!=0x38200000: return a
+ kind=(w>>12) & 15
+ order=(w>>22) & 3
+ result=(w>>16) & 31
+ if kind <=8||kind==12:
+  if kind==12&&(order!=2||result!=31): return a
+  a.count=1
+  a.width=1<<((w>>30) as int)
+  a.reading=true
+  a.partial=true
+  return a
+ if (w>>30)!=3||order!=0||(w & 1)!=0||(w & 31)>22: return a
+ if kind==10||kind==11:
+  // ST64BV0 and ST64BV report completion in the result register.
+  a.result=result
+  a.partial=true
+ elif (kind!=9&&kind!=13)||result!=31: return a
+ a.count=8
+ a.width=8
+ a.reading=kind==13
+ a
 
 pkg frame_access(w uint) FrameAccess:
  a=FrameAccess{}
@@ -47,8 +83,7 @@ pkg frame_access(w uint) FrameAccess:
   a.count=1
   a.scaled=((w>>24) & 1)!=0
   if !a.scaled: a.mode=(w>>10) & 3
- elif (w & 0xbfbf0000)==0x0c000000||(w & 0xbfbf0000)==0x0d000000:
-  _structure(w,&a)
+ else: return group_access(w)
  a
 
 // Match the frame limit used by the x86-64 and RISC-V backends.

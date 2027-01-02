@@ -138,3 +138,54 @@ test "indexed frame offsets check both the address and the writeback":
  st.sp=-32
  a.mode=3;a.width=16;a.reading=false
  assert(place_access(&st,&a,SP,16)!=""&&st.sp==-32&&a.addr==bottom)
+
+test "wide reads account for the last register and stores write only their result":
+ for first in [0,10,12,14,16,18,20,22]:
+  assert(_fits(0xf83fd000|first,16)==(first<12))
+  assert(_fits(0xf83f9000|first,16))
+  for kind in [10,11]:
+   for result in [1,18,19,28,29,30,31]:
+    assert(_fits(0xf8200000|(kind<<12)|(result<<16)|first,16)==(result<19||result==31))
+
+test "only an unconditional wide store establishes a register save":
+ // ST64B, ST64BV0 and ST64BV store the same eight registers from X18.
+ for store in [0xf83f93f2,0xf820a3f2,0xf820b3f2]:
+  use a=asm_with_cap(6)
+  a.sub_imm(SP,SP,64)
+  a.emit(store)
+  a.movz(19,1,0)
+  a.emit(0xf83fd3f2) // LD64B
+  a.add_imm(SP,SP,64)
+  a.ret()
+  assert(_ok(&a)==(store==0xf83f93f2))
+  assert(_fits(store,64)==(store!=0xf83f93f2))
+
+test "vector groups account for every destination and wrap at the register limit":
+ for first ..32:
+  for form in [0x0c407000,0x4c40a000,0x0d40e000,0x4c402000]:
+   count=if form==0x0c407000: 1 elif form==0x4c40a000: 2 elif form==0x0d40e000: 3 else: 4
+   assert(_fits(form|first,16)==(first>=16||first+count <=8))
+  assert(_fits(0x4c000000|first,16))
+  assert(_fits(0x0d40c000|first,16)==(first<8||first>=16))
+  assert(_fits(0x0d402000|first,16)==(first<6||first>=16))
+
+test "frame bounds use the complete group size":
+ for depth in [16,32,48,64]:
+  assert(_fits(0xf83fd3e0,depth)==(depth==64))
+  assert(_fits(0xf83f93e0,depth)==(depth==64))
+  assert(_fits(0x4c4063e0,depth)==(depth>=48))
+  assert(_fits(0x4d40efe0,depth)==(depth>=32))
+  assert(!_fits(0xf83da3e0,depth))
+
+test "wide results invalidate a saved adjustment value":
+ use step=asm_with_cap(3)
+ step.add_sub_const(SP,SP,(1<<24)+16,16,true)
+ adjust=step.words[step.words.len-1] as uint
+ for word in [0xf83fd008,0xf83fd00a,0xf83f9010,0xf830a000,0xf831b000]:
+  use a=asm_with_cap(5)
+  a.movz(16,16,0)
+  a.emit(word)
+  a.emit(adjust)
+  a.add_imm(SP,SP,16)
+  a.ret()
+  assert(_ok(&a)==(word in 0xf83fd008,0xf83f9010,0xf831b000))

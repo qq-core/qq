@@ -1,3 +1,5 @@
+import verify_a64_frame
+
 /// Instruction encodings accepted by the AArch64 output verifier.
 
 _immediate(w uint) bool:
@@ -40,8 +42,7 @@ _load_store(w uint) bool:
  if (w&0x3b000000)==0x39000000: return true
  if (w&0x3b200000)==0x38000000: return ((w>>10)&3)!=2
  if (w&0x3b200c00)==0x38200800: return ((w>>13)&7) in 2,3,6,7
- if (w&0x3f200c00)==0x38200000: return true
- (w&0xbfbf0000) in 0x0c000000,0x0d000000
+ verify_a64_frame.group_access(w).count!=0
 
 _register(w uint) bool:
  if (w&0x1f000000) in 0x0a000000,0x1b000000: return true
