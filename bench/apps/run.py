@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from agent_cost.compare_langs import split_qq_tests, tokenize_batch
+from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
 from measure import ROOT, RUN_A64, require_tools, round_orders, run
 from apps import fixtures
@@ -142,9 +142,10 @@ def source_metrics(paths, qq, env):
     items = text.copy()
     for files in paths.values():
         src = files["qq"]
-        items[src.name + ".prod"], items[src.name + ".tests"] = split_qq_tests(text[src.name])
-        pretty = run([qq, "fmt", "--pretty", src], env=env).stdout
-        items[src.name + ".pretty"] = split_qq_tests(pretty)[0]
+        parts = qq_sources(qq, src, text[src.name], env)
+        items[src.name + ".prod"] = parts["qq_code"]
+        items[src.name + ".tests"] = parts["qq_tests"]
+        items[src.name + ".pretty"] = parts["qq_pretty"]
     tokens = tokenize_batch(items)
     rows = {}
     for name, src in text.items():

@@ -106,6 +106,23 @@ class LinksOutputTest(unittest.TestCase):
             self.measure(other, self.expected)
 
 
+class SourceCostTest(unittest.TestCase):
+    def test_partial_formatter_output_never_reaches_token_counts(self):
+        code = "answer() uint: 42\n"
+        first = 'test "first":\n assert(answer()==42)\n'
+        second = 'test "second":\n assert(answer()>0)\n'
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "example.qq"
+            path.write_text(code + first + second, encoding="utf-8")
+            for pretty in ("", first + second, code, code + first, code + second + second):
+                result = subprocess.CompletedProcess([], 0, pretty)
+                with self.subTest(pretty=pretty), patch.object(subprocess, "run", return_value=result), \
+                        patch.object(runner, "tokenize_batch") as tokenize:
+                    with self.assertRaisesRegex(ValueError, "fmt"):
+                        runner.source_metrics({"example": {"qq": path}}, "qq", {})
+                    tokenize.assert_not_called()
+
+
 class ComparisonScheduleTest(unittest.TestCase):
     def run_cli(self, *args):
         def verified(names, rounds, rss):

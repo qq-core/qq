@@ -225,11 +225,14 @@ def split_qq_tests(src):
 
 
 def qq_sources(qq_bin, path, source, env):
+    def headers(blocks):
+        return [line.removeprefix("test").strip() for line in blocks.splitlines() if line.startswith("test")]
+
     code, tests = split_qq_tests(source)
     pretty = subprocess.run([str(qq_bin), "fmt", "--pretty", str(path)], cwd=ROOT, env=env,
                             capture_output=True, text=True, check=True, timeout=30).stdout
     formatted, formatted_tests = split_qq_tests(pretty)
-    if not formatted.strip() or bool(tests) != bool(formatted_tests):
+    if not code.strip() or not formatted.strip() or headers(tests) != headers(formatted_tests):
         raise ValueError(f"qq fmt --pretty did not preserve the benchmark layout in {path}")
     return {"qq_code": code, "qq_tests": tests, "qq_pretty": formatted}
 

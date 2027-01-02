@@ -43,7 +43,7 @@ class ReferenceEnvironmentTest(unittest.TestCase):
             elif name == "rustc" and action == "-V":
                 stdout = "rustc test (fake build)\n"
             elif action == "fmt":
-                stdout = cmd[-1].read_text(encoding="utf-8")
+                stdout = Path(cmd[-1]).read_text(encoding="utf-8")
             elif action == "build" or name == "rustc":
                 build_calls[os.fspath(name)] = list(map(os.fspath, cmd))
                 artifact = cmd[cmd.index("-o") + 1]
@@ -62,7 +62,7 @@ class ReferenceEnvironmentTest(unittest.TestCase):
                 stdout = ""
             else:
                 self.fail(f"Unexpected command {cmd}")
-            return SimpleNamespace(stdout=stdout)
+            return SimpleNamespace(stdout=stdout, returncode=0)
 
         def fixture(path):
             path.write_bytes(b"fixture")
@@ -85,7 +85,9 @@ class ReferenceEnvironmentTest(unittest.TestCase):
                     patch.object(runner, "RUN_A64", False), patch.object(runner, "require_tools"), \
                     patch("platform.system", return_value="Linux"), \
                     patch("platform.machine", return_value=machine), \
-                    patch.object(runner, "TASKS", {"reports": fixture}), patch.object(runner, "run", tool), \
+                    patch("platform.processor", return_value=machine), \
+                    patch.object(runner, "TASKS", {"reports": fixture}), \
+                    patch.object(runner.subprocess, "run", tool), \
                     patch.object(runner, "tokenize_batch", return_value=None), \
                     patch.object(runner, "check_app", return_value={}), \
                     patch.object(runner, "measure", samples), redirect_stdout(output):
