@@ -40,10 +40,11 @@ pkg brace_error(sm *Sema,e Expr,st,mode uint) bool uses alloc mem io:
 
 pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint,site cexpr.CallSite) uint uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx;fallback_mode=mode|BRACED_FALLBACK
- literal_none=ctx.exprs[ex.a].kind==EK_NONE
+ lhs=ctx.exprs[ex.a]
+ literal_none=lhs.kind==EK_NONE
  if literal_none&&exp==NO:
   fallback=cexpr.check_expr_m(fc,ex.b,NO,fallback_mode)
-  want=sm.mk_opt(fallback)
+  want=tuple_chk.checked_opt(fc.sm,fallback,lhs.file,lhs.line,lhs.col,fc.report)
   _=cexpr.check_expr(fc,ex.a,want)
   return fallback
  optional_context=exp!=NO&&sm.is_opt(exp)
@@ -59,6 +60,8 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint,site cexpr.CallSite) uint uses al
  left=cexpr.check_expr_m(fc,ex.a,hint,peer,site)
  inner=sm.unwrap_opt(left)
  has_payload=sm.is_opt(left)
+ // A hint only needs a layout if the left operand actually uses it.
+ if has_payload&&hint==left: _=tuple_chk.checked_expr(fc,left,ex.a)
  if !contextual: fallback=cexpr.check_expr_m(fc,ex.b,inner,if has_payload: fallback_mode else: mode)
  if fc.report&&!has_payload:
   if left!=T_ERR&&left!=NO:

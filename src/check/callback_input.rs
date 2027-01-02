@@ -24,7 +24,7 @@ impl Checker<'_> {
         let (params, ret, fallible, err_set) = match te {
             TypeExpr::Opt(inner) => {
                 let (it, bad) = self.parameter_type(arena, mi, inner, span, subst, mode, track);
-                return (self.types.opt(it), bad);
+                return (self.checked_opt(it, span, report), bad);
             }
             TypeExpr::FnPtr { params, ret, fallible, err_set }
             | TypeExpr::Closure { params, ret, fallible, err_set, .. } => (params, ret, fallible, err_set),
@@ -63,6 +63,7 @@ impl Checker<'_> {
         } else if *fallible {
             self.borrowed_type(sig, errors, span, report)
         } else { sig };
+        if report && *fallible && ty != self.types.error { self.check_callback_result(ty, rt, span); }
         let direct = ty == self.types.error || !diagnosed.is_empty();
         if track && (direct || child.is_some()) {
             let (Ty::FnPtr { params, .. } | Ty::Closure { params, .. }) = self.types.get(sig) else { unreachable!() };

@@ -216,7 +216,8 @@ impl Checker<'_> {
             for cap in caps { self.fn_values.retire(cap.3); }
             self.owned.literals.push((id, sid));
         }
-        self.layout_inline_record(sid)
+        let ty = self.layout_inline_record(sid);
+        self.checked_inline(ty, span, ctx.report)
     }
 
     pub(super) fn owned_inference_shape(&self, fi: usize) -> Option<(ExprId, StructId)> {

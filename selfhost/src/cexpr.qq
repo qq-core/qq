@@ -42,7 +42,11 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
  if k == EK_STR { ty = if ein == T_BYTES && (fc.in_trust || (fc.decl_eff & EFF_MEM) != 0): T_BYTES else: T_STR; fc.sm.einfo[id].ty = ty; return ty }
  if k == EK_FLOAT { ty = if ein != NO && fc.sm.is_float(ein): ein else: T_F64; fc.sm.einfo[id].ty = ty; return ty }
  if k == EK_CHAR { if fc.report && ctx.exprs[id].ival > 255 { err_code(ctx, "E116", ctx.exprs[id].file, ctx.exprs[id].line, ctx.exprs[id].col, "character literal out of byte range") }; fc.sm.einfo[id].ty = T_U8; return T_U8 }
- if k == EK_NONE { fc.sm.einfo[id].rk = RK_OPT_NONE; ty = if exp != NO && fc.sm.is_opt(exp): exp else: fc.sm.mk_opt(T_U64); fc.sm.einfo[id].ty = ty; return ty }
+ if k==EK_NONE:
+  fc.sm.einfo[id].rk=RK_OPT_NONE
+  ty=if exp==T_ERR||exp!=NO&&fc.sm.is_opt(exp): exp else: fc.sm.mk_opt(T_U64)
+  fc.sm.einfo[id].ty=ty
+  return ty
  as_cal = (mode & 1) != 0; allow_err = (mode & 6) != 0
  ex = ctx.exprs[id]; ty = T_ERR
  if k == EK_DOTIDENT: ty = _check_dot_ident(fc, id, ex, ein, as_cal)
@@ -113,7 +117,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   else: _=check_expr(fc, ex.b, NO)
   if et == NO { if fc.report && bt != T_ERR { suggest.typed(fc.sm, "E116", ex.file, ex.line, ex.col, "cannot index value of type", bt, diag_hints.index_hint(fc.sm, bt)) }; et = infer.projection(fc,bt) }
   et = ffi_ty.value_type(fc.sm,et,ex.file,ex.line,ex.col,fc.report)
-  ty = if ex.flag && !(et in T_VOID,T_ERR): fc.sm.mk_opt(et) else: et
+  ty=if ex.flag&&!(et in T_VOID,T_ERR): tuple_chk.checked_opt(fc.sm,et,ex.file,ex.line,ex.col,fc.report) else: et
  elif k == EK_SLICE:
   bt = check_expr(fc, ex.a, NO); vbe = fc.sm.vec_buf_elem(bt)
   if vbe == NO && fc.sm.is_ptr(bt): fc.eff |= EFF_MEM
@@ -150,7 +154,9 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
   elif k == EK_TRUST:
    ty = check_trust(fc, ex.a, ex.b, exp, ex.flag)
    af = safety_chk.block_arr_flags(fc.sm, ex.a, ex.b, fc.report && fc.sm.is_slice_like(fc.sm.unwrap_opts(ty))); fc.sm.einfo[id].arr_flags |= af
-  else: ty = _check_catch(fc, id, ex, exp, mode)
+  else:
+   ty=_check_catch(fc,id,ex,exp,mode)
+   if (mode&MODE_BIND)!=0&&ty!=fc.sm.einfo[ex.a].ty: ty=tuple_chk.checked_expr(fc,ty,id)
   if fc.report && !fc.discard_tail && ctx.errs == before && !safety_util.expr_exits(fc.sm, id, true) && safety_chk.zero_closes(fc.sm, ty):
    result_diag.missing_owner_result(fc.sm,id)
   if fc.sm.tys[ty].kind==K_CLOSURE: closure.save_value(fc,id,ty)

@@ -101,7 +101,7 @@ check_if_ranked(fc *FnCtx, id, ct, best uint, rc, sv bool) uint uses alloc mem i
   ebt=res.check_block(fc,d.eb_s,d.eb_n,eexp);fc.pop_scope()
   cex=fc.sm.ctx.exprs[d.cond]
   res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex.file,cex.line,cex.col)
- optional_branch.finish_if(fc.sm,res,d)
+ optional_branch.finish_if(fc,res,d)
 
 arm_binds(ctx *Ctx, ar MatchArm) bool:
  for j..ar.p_n:

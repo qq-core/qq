@@ -241,6 +241,8 @@ impl Checker<'_> {
 
     pub(super) fn check_opt_try(&mut self, ctx: &mut FnCtx, id: ExprId, it: TyId, span: Span) -> TyId {
         let Ty::Opt(inner_ty) = *self.types.get(it) else { return it };
+        // An inferred branch can supply an optional that has no type annotation of its own.
+        self.checked_inline(it, span, ctx.report);
         if self.post_return(ctx, span, "optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback") {
             return inner_ty;
         }

@@ -3,6 +3,29 @@ use crate::check::fx::{BindingKind, FxSet};
 use crate::check::safety_state::SCtx;
 
 impl Checker<'_> {
+    // Forward references can change the size after interning. Check the resolved use, including cache hits.
+    pub(in crate::check) fn checked_inline(&mut self, ty: TyId, span: Span, report: bool) -> TyId {
+        if !report || self.types.layout(ty).size <= MAX_TYPE_BYTES { return ty; }
+        self.inline_limit_error(span, self.types.is_opt(ty));
+        self.types.error
+    }
+
+    pub(in crate::check) fn inline_limit_error(&mut self, span: Span, optional: bool) {
+        let msg = if optional { "optional exceeds maximum size of 1 GiB" }
+            else { "inline record exceeds maximum size of 1 GiB" };
+        self.diags.error("E117", span, msg);
+    }
+
+    pub(in crate::check) fn checked_opt(&mut self, inner: TyId, span: Span, report: bool) -> TyId {
+        let ty = self.types.opt(inner);
+        self.checked_inline(ty, span, report)
+    }
+
+    pub(in crate::check) fn checked_tuple(&mut self, elems: &[TyId], span: Span, report: bool) -> TyId {
+        let ty = self.intern_tuple(elems, span);
+        self.checked_inline(ty, span, report)
+    }
+
     pub(in crate::check) fn intern_tuple(&mut self, elems: &[TyId], span: Span) -> TyId {
         let sid = if let Some(&id) = self.tuple_map.get(elems) {
             id
@@ -26,17 +49,13 @@ impl Checker<'_> {
 
     // A forward-declared element can change layout while retaining its type ID.
     pub(in crate::check) fn layout_inline_record(&mut self, sid: StructId) -> TyId {
-        let (mut off, mut max_al) = (0u64, 1u64);
+        let mut layout = Layout { size: 0, align: 1 };
         for i in 0..self.types.structs[sid.0 as usize].fields.len() {
             let ty = self.types.structs[sid.0 as usize].fields[i].ty;
-            let lay = self.types.layout(ty);
-            let al = lay.align.max(1);
-            off = align_up(off, al);
-            self.types.structs[sid.0 as usize].fields[i].offset = off;
-            off = off.saturating_add(lay.size);
-            max_al = max_al.max(al);
+            let offset = layout.push_field(self.types.layout(ty));
+            self.types.structs[sid.0 as usize].fields[i].offset = offset;
         }
-        self.types.structs[sid.0 as usize].layout = Layout { size: align_up(off, max_al), align: max_al };
+        self.types.structs[sid.0 as usize].layout = layout.padded();
         self.types.intern(Ty::Struct(sid))
     }
 

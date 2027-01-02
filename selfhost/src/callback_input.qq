@@ -7,7 +7,7 @@ pkg parameter(sm *Sema,mi,id,ss,sn,fi,ln,col uint,rep,recover bool,slot ?*uint=n
  te=sm.ctx.tys[id];k=te.kind
  if k==TE_OPT:
   it=parameter(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover,slot)
-  return sm.mk_opt(it)
+  return tuple_chk.checked_opt(sm,it,fi,ln,col,rep)
  if !(k in TE_FNPTR,TE_CLOSURE): return mono.resolve_ty(sm,mi,id,ss,sn,fi,ln,col,rep,recover)
  use ps=vec.with_cap<uint>(te.b)
  use errors=Vec<uint>{}
@@ -27,6 +27,7 @@ pkg parameter(sm *Sema,mi,id,ss,sn,fi,ln,col uint,rep,recover bool,slot ?*uint=n
   if te.error_contract!=0: sig=mono_closure.resolve(sm,mi,id,ss,sn,p_s,p_n,rt,ef,SourceLoc{fi ln col},rep)
   elif te.flag: sig=erased.intern(sm,p_s,p_n,rt,ef,fi,ln,col,rep)
   else: sig=sm.mk_closure(p_s,p_n,rt,ef)
+ if rep&&te.error_contract!=0&&sig!=T_ERR: borrowed_call.check_result(sm,sig,rt,SourceLoc{fi ln col})
  // A return or error contract can erase the signature even when every input is known.
  direct=sig==T_ERR||errors.len!=0
  if rep&&(direct||child!=NO)&&slot!=none:

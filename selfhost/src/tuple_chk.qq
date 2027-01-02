@@ -2,6 +2,25 @@
 
 import ast.*; import chk.*; import tys.*
 
+// Check resolved uses, including tuples interned before a field type had a layout.
+pkg checked_inline(sm *Sema,ty,fi,ln,col uint,rep bool) uint uses alloc mem io:
+ if !rep||sm.ty_size(ty)<=safety_util.MAX_TY_BYTES: return ty
+ inline_limit_error(sm,sm.is_opt(ty),SourceLoc{fi ln col})
+ T_ERR
+
+pkg inline_limit_error(sm *Sema,optional bool,at SourceLoc) uses alloc mem io:
+ msg=if optional: "optional exceeds maximum size of 1 GiB" else: "inline record exceeds maximum size of 1 GiB"
+ err_code(sm.ctx,"E117",at.file,at.line,at.col,msg)
+
+pkg checked_expr(fc *FnCtx,ty,id uint) uint uses alloc mem io:
+ if !fc.report: return ty
+ ex=&fc.sm.ctx.exprs[id]
+ checked_inline(fc.sm,ty,ex.file,ex.line,ex.col,true)
+
+pkg checked_opt(sm *Sema,inner,fi,ln,col uint,rep bool) uint uses alloc mem io:
+ ty=sm.mk_opt(inner)
+ checked_inline(sm,ty,fi,ln,col,rep)
+
 pkg intern_tuple(sm *Sema, elems_in Vec<uint>) uint uses alloc mem:
  use elems = elems_in
  use sb = str.buf_new(); sb.push("__tup$")
@@ -20,14 +39,13 @@ pkg intern_tuple(sm *Sema, elems_in Vec<uint>) uint uses alloc mem:
 
 pkg layout_record(sm *Sema, sid uint):
  // A forward-declared element can change layout while retaining its type ID.
- si = sm.structs[sid]; off = 0; mal = 1
+ si=sm.structs[sid]
+ r=layout.Record{alignment=1}
  for i in si.f_s..si.f_s+si.f_n:
-  et = sm.sfields[i].ty; fa = sm.ty_align(et)
-  if fa > mal: mal = fa
-  off = pool.align_u(off, fa)
-  sm.sfields[i].off = off
-  off = safety_util.sat_add_sz(off, sm.ty_size(et))
- sm.structs[sid].size = pool.align_u(off, mal); sm.structs[sid].align = mal
+  ty=sm.sfields[i].ty
+  sm.sfields[i].off=r.push_field(sm.ty_size(ty),sm.ty_align(ty))
+ sm.structs[sid].size=r.padded()
+ sm.structs[sid].align=r.alignment
 
 pkg tuple_sid(sm const *Sema, ty uint) uint:
  if ty == NO || sm.tys[ty].kind != K_STRUCT: return NO
@@ -52,7 +70,7 @@ pkg check_tuple_lit(fc *FnCtx, id uint, ex Expr, ein uint) uint uses alloc mem i
  os = sm.tids.len
  for i..ex.c: sm.tids.push(i)
  sm.einfo[id].ord_s = os; sm.einfo[id].ord_n = ex.c
- st
+ checked_expr(fc,st,id)
 
 _receiver(fc *FnCtx, nm str, shadow bool) bool:
  if shadow || nm != "self": return false
@@ -152,6 +170,7 @@ pkg post_return(fc *FnCtx,at SourceLoc,msg str) bool uses alloc mem io:
 
 pkg check_opt_try(fc *FnCtx, id uint, at SourceLoc, it uint) uint uses alloc mem io:
  sm = fc.sm
+ _=checked_inline(sm,it,at.file,at.line,at.col,fc.report)
  if post_return(fc,at,"optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback"): return sm.unwrap_opt(it)
  note_return(fc)
  is_test = fc.fn_id != NO && sm.fns[fc.fn_id].is_test

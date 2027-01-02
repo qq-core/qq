@@ -1,6 +1,28 @@
 /// Resolve dependent layouts and reject recursive by-value types.
 import ast.*; import tys.*
 
+pkg optional_align(inner uint) uint: if inner>8: inner else: 8
+
+// Arrays preserve alignment. Nested optionals all use the same minimum of eight bytes.
+pkg optional_size(sm const *Sema,inner,outer uint) uint:
+ a=if outer==0: optional_align(sm.ty_align(inner)) else: outer
+ n=pool.align_u(sm.inline_size(inner,a)+1,a)
+ if n<16: 16 else: n
+
+pkg struct Record: size,alignment uint
+
+pkg Record.push_field(n,a uint) uint:
+ off=pool.align_u(size,a)
+ size=safety_util.sat_add_sz(off,n)
+ if a>alignment: alignment=a
+ off
+
+pkg Record.push_optional(sm const *Sema,ty uint):
+ a=optional_align(sm.ty_align(ty))
+ _=push_field(optional_size(sm,ty,a),a)
+
+pkg Record.padded() uint: pool.align_u(size,alignment)
+
 _int_len(sm *Sema,cv consts.CVal,site,size_site SourceLoc,rep bool) ?uint uses io alloc mem:
  invalid=if cv.untyped: !consts.exact_fits(cv.mag,cv.is_neg,cv.ovf,64,false) else: sm.is_signed(cv.ty)&&(cv.val as int)<0
  if invalid:

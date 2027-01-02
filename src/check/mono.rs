@@ -157,6 +157,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn form_type_mode(&mut self, arena: &Arena, mi: usize, te: &TypeExpr, span: Span, subst: Option<&FxMap<String, TyId>>, (report, recover): (bool, bool)) -> TyId {
+        let mut resolve = |e: &TypeExpr| self.resolve_type_mode(arena, mi, e, span, subst, (report, recover));
         match te {
             TypeExpr::Void => self.types.void,
             TypeExpr::Named(n) => self.resolve_named_type(mi, n, span, subst, (report, recover)),
@@ -193,10 +194,10 @@ impl Checker<'_> {
                 }
             }
             TypeExpr::Ptr { is_const, inner } => { let it = self.form_type_mode(arena, mi, inner, span, subst, (report, recover)); self.types.ptr(*is_const, it) }
-            TypeExpr::Slice { is_const, inner } => { let it = self.resolve_type_mode(arena, mi, inner, span, subst, (report, recover)); self.types.slice(*is_const, it) }
-            TypeExpr::Opt(inner) => { let it = self.resolve_type_mode(arena, mi, inner, span, subst, (report, recover)); self.types.opt(it) }
+            TypeExpr::Slice { is_const, inner } => { let it = resolve(inner); self.types.slice(*is_const, it) }
+            TypeExpr::Opt(inner) => { let it = resolve(inner); self.checked_opt(it, span, report) }
             TypeExpr::Array { inner, len } => {
-                let it = self.resolve_type_mode(arena, mi, inner, span, subst, (report, recover));
+                let it = resolve(inner);
                 let n = self.resolve_array_len(arena, mi, len, span, subst, report).unwrap_or(0);
                 let esz = self.types.layout(it).size;
                 if it != self.types.error && (n > MAX_TYPE_BYTES || esz.checked_mul(n).is_none_or(|s| s > MAX_TYPE_BYTES)) {
@@ -207,7 +208,10 @@ impl Checker<'_> {
             }
             TypeExpr::FnPtr { .. } | TypeExpr::Closure { .. } =>
                 self.parameter_type(arena, mi, te, span, subst, (report, recover), false).0,
-            TypeExpr::Tuple(elems) => { let es: Vec<TyId> = elems.iter().map(|e| self.resolve_type_mode(arena, mi, e, span, subst, (report, recover))).collect(); self.intern_tuple(&es, span) }
+            TypeExpr::Tuple(elems) => {
+                let es: Vec<_> = elems.iter().map(resolve).collect();
+                self.checked_tuple(&es, span, report)
+            }
         }
     }
 

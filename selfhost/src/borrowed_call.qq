@@ -111,6 +111,20 @@ pkg same_signature(sm const *Sema,fr,to uint) bool:
 pkg fits(sm const *Sema,fr,to uint) bool:
  (clos_eff(sm.tys[fr]) & ~clos_eff(sm.tys[to]) & EFF_ENF)==0&&same_signature(sm,fr,to)
 
+// Measure the resolved result without interning its adapter types before lowering.
+pkg check_result(sm *Sema,ty,ret uint,at SourceLoc) uses alloc mem io:
+ errors=if sm.tys[ty].kind==K_STRUCT: erased.contract(sm,ty) else: contract(sm,ty)
+ c=errors else return
+ if !c.closed||c.n==0: return
+ r=layout.Record{alignment=1}
+ if ret!=T_VOID: r.push_optional(sm,ret)
+ _=r.push_field(sm.ty_size(T_U64),sm.ty_align(T_U64))
+ if sm.err_schema.len!=0:
+  for i..c.n:
+   t=err_payload.slot_type(sm,c.start+i)
+   if t!=NO: r.push_optional(sm,t)
+ if r.padded()>safety_util.MAX_TY_BYTES: tuple_chk.inline_limit_error(sm,false,at)
+
 pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem io:
  sm=fc.sm;f=sm.fns[fid];ty=NO
  if f.recv!=NO: return NO
@@ -134,8 +148,10 @@ pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem io:
   if sig==T_VOID: return T_VOID
   sm=fc.sm
   ex=sm.ctx.exprs[id]
-  ty=_inferred_type(sm,sig,fid,SourceLoc{ex.file ex.line ex.col},fc.report)
+  at=SourceLoc{ex.file ex.line ex.col}
+  ty=_inferred_type(sm,sig,fid,at,fc.report)
   if ty==T_ERR||ty==sig: return ty
+  if fc.report&&!fc.in_probe: check_result(sm,ty,f.ret,at)
  if fc.report&&!fc.in_probe:
   fc.sm.set_callback(id,RK_FNVAL,fid)
   ex=fc.sm.ctx.exprs[id]

@@ -42,7 +42,7 @@ impl Checker<'_> {
             Expr::StructLit { ty: Some(TypeExpr::Tuple(marker)), fields } if marker.is_empty() && fields.len() > 1 => {
                 let elems = fields.iter().map(|f| resolve(self, f.value)).collect::<Option<Vec<_>>>()?;
                 let valid = elems.iter().all(|&ty| ty != self.types.error && self.require_value_layout(ty, span, report));
-                Some(if valid { self.intern_tuple(&elems, span) } else { self.types.error })
+                Some(if valid { self.checked_tuple(&elems, span, report) } else { self.types.error })
             }
             _ => None,
         }

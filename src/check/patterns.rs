@@ -165,7 +165,7 @@ impl Checker<'_> {
                 ctx.pop_scope();
                 res = res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1);
             }
-            return res.finish(self, arena, if_bodies(p));
+            return res.finish(self, arena, ctx, p.cond, if_bodies(p));
         }
         ctx.push_scope();
         if let Some(bn) = p.cond_bind {
@@ -213,7 +213,7 @@ impl Checker<'_> {
             let et = res.check_block(self, arena, ctx, p.else_body, exp);
             ctx.pop_scope();
             res.include(self, arena, ctx, et, p.else_body, (req_c, strict_void), arena.get_expr(p.cond).1)
-                .finish(self, arena, if_bodies(p))
+                .finish(self, arena, ctx, p.cond, if_bodies(p))
         }
     }
 
@@ -283,7 +283,7 @@ impl Checker<'_> {
             res = res.include(self, arena, ctx, at, &arm.body, (req_c, strict_void), arm.span);
             leading_exits &= res.div;
         }
-        let res = res.finish(self, arena, arms.iter().map(|arm| arm.body.as_slice()));
+        let res = res.finish(self, arena, ctx, scrut, arms.iter().map(|arm| arm.body.as_slice()));
         if !ctx.report { return res; }
         let diags = &mut self.diags.items[before..];
         if diags.iter().any(|d| d.level == Level::Error) {

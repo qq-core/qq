@@ -487,7 +487,7 @@ check_if(fc *FnCtx, id uint, tail_exp uint, is_expr bool) uint uses alloc mem io
  ebt=res.check_block(fc,d.eb_s,d.eb_n,eexp);fc.pop_scope()
  cex0=fc.sm.ctx.exprs[d.cond]
  res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex0.file,cex0.line,cex0.col)
- optional_branch.finish_if(fc.sm,res,d)
+ optional_branch.finish_if(fc,res,d)
 
 check_match(fc *FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uint uses alloc mem io:
  patterns.check_match(fc, scrut, a_s, a_n, tail_exp, is_expr)

@@ -9,7 +9,7 @@ impl Checker<'_> {
         let literal_none = matches!(arena.get_expr(lhs).0, Expr::None);
         let ty = if literal_none && expected.is_none() {
             let fallback = self.check_expr_inner(arena, ctx, rhs, None, fallback_mode);
-            let optional = self.types.opt(fallback);
+            let optional = self.checked_opt(fallback, arena.get_expr(lhs).1, ctx.report);
             self.check_expr(arena, ctx, lhs, Some(optional));
             fallback
         } else {
@@ -25,6 +25,10 @@ impl Checker<'_> {
             let usage = ResultUse::Coalesce(expected, arena.get_expr(rhs).0, &result);
             let left = self.check_operand(arena, ctx, lhs, hint, peer, usage);
             let inner = self.types.unwrap_opt(left);
+            // A hint only needs a layout if the left operand actually uses it.
+            if inner.is_some() && hint == Some(left) {
+                self.checked_inline(left, arena.get_expr(lhs).1, ctx.report);
+            }
             let ty = inner.unwrap_or(left);
             let rhs_mode = if inner.is_some() { fallback_mode } else { mode };
             let fallback = fallback.unwrap_or_else(|| self.check_expr_inner(arena, ctx, rhs, Some(ty), rhs_mode));

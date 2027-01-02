@@ -108,6 +108,37 @@ main():
 """,
         selfhost_strict=True,
     ),
+    # Resolve Block after the first use. A pointer can name a large type without storing it.
+    *[
+        Case("layout_1gib_" + name, "arith", "check", expected,
+             f"{decl}\nstruct Block: data byte[{(1 << 30) - spare}]\n",
+             must_contain=("1 GiB",) if expected != "pass" else (), selfhost_strict=True)
+        for name, decl, spare, expected in [
+            ("tuple_exact", "struct Ref: p *(Block,byte)", 1, "pass"),
+            ("tuple_over", "struct Ref: p *(Block,byte)", 0, "err:E117"),
+            ("tuple_padding", "struct Ref: p *(byte,uint,Block)", 15, "err:E117"),
+            ("optional_exact", "struct Ref: p *?Block", 1, "pass"),
+            ("optional_over", "struct Ref: p *?Block", 0, "err:E117"),
+            ("index", "f(s []Block): _=s?[0]", 0, "err:E117"),
+            ("branch", "f(x bool,p *Block): _=(if x: none else: *p)", 0, "err:E117"),
+            ("inferred", "f(x bool,p *Block): match x { true: *p, false: none }", 0, "err:E117"),
+            ("else_binding", "f(p *Block) Block:\n v Block=none else return *p\n v", 0, "err:E117"),
+            ("propagate", "f(x bool,p *Block) ?uint:\n v Block=(if x: none else: *p)?\n _=v\n 0", 0, "err:E117"),
+            ("fallback", "f(p *Block): _=(none ?? *p)", 0, "err:E117"),
+            ("catch", "work() Block!a|b: fail a\nf():\n if v=work() !a: none !b: none: _=v", 0, "err:E117"),
+            ("dead", "f(x bool,p *Block) Block:\n if x: *p\n else:\n  return *p\n  none", 0, "pass"),
+            ("capture", "f(v Block,x byte) (OwnedFn() byte) uses alloc: move || { v.data[0]+x }", 0, "err:E117"),
+            ("callback", "struct Ref: cb *fn() Block!bad", 8, "err:E117"),
+            ("inferred_callback", "work() Block!bad: fail bad\nf(): _=work", 8, "err:E117"),
+            ("payload", "struct Ref: cb *OwnedFn() !bad(Block)", 8, "err:E117"),
+            ("shared_payload", "f(cb Fn() !a(Block)|b(Block)): _=cb", 9, "pass"),
+            ("success_slot", "f(cb fn() Block!a(Block)): _=cb", 536870920, "err:E117"),
+        ]
+    ],
+    # Early passes see an empty Pad. Only the final callback result needs to fit.
+    Case("layout_1gib_provisional", "arith", "check", "pass",
+         "struct Ref: cb *OwnedFn() byte[1073741824-sizeof(Pad)]!bad\nstruct Pad: data byte[16]\n",
+         selfhost_strict=True),
     Case(
         "sl_shallow_err", "arith", "check", "err:E136",
         """main() uint { a = 1; b = 2; c = 3; a + b + c }

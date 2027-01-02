@@ -54,6 +54,24 @@ pub struct Layout {
     pub align: u64,
 }
 
+impl Layout {
+    pub(crate) fn optional(self) -> Self {
+        let align = self.align.max(8);
+        Self { size: align_up(self.size.saturating_add(1), align).max(16), align }
+    }
+
+    pub(crate) fn push_field(&mut self, field: Self) -> u64 {
+        let offset = align_up(self.size, field.align);
+        self.size = offset.saturating_add(field.size);
+        self.align = self.align.max(field.align);
+        offset
+    }
+
+    pub(crate) fn padded(self) -> Self {
+        Self { size: align_up(self.size, self.align), ..self }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StructFieldInfo {
     pub name: String,
@@ -433,12 +451,7 @@ impl TypeArena {
             Ty::Ptr { .. } | Ty::FnPtr { .. } => Layout { size: 8, align: 8 },
             Ty::Enum(eid) => self.enums[eid.0 as usize].layout,
             Ty::Str | Ty::Bytes | Ty::Slice { .. } | Ty::Iface(_) | Ty::Closure { .. } => Layout { size: 16, align: 8 },
-            Ty::Opt(inner) => {
-                let il = self.layout(inner);
-                let align = il.align.max(8);
-                let size = align_up(il.size.saturating_add(1), align).max(16);
-                Layout { size, align }
-            }
+            Ty::Opt(inner) => self.layout(inner).optional(),
             Ty::Array { inner, len } => {
                 let il = self.layout(inner);
                 Layout {

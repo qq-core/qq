@@ -404,7 +404,7 @@ impl Checker<'_> {
             self.closure_store(arena, ctx, lf.value, fty);
             tys.push(fty);
         }
-        self.intern_tuple(&tys, span)
+        self.checked_tuple(&tys, span, ctx.report)
     }
 
     pub(in crate::check) fn check_trust_block(&mut self, arena: &Arena, ctx: &mut FnCtx, is_arena: bool, body: &[StmtId], tail_exp: Option<TyId>) -> TyId {

@@ -113,9 +113,11 @@ pkg include(fc *chk.FnCtx,result Join,arm_ty,bs,bn uint,rc,sv bool,fi,ln,col uin
  if !prior_void&&_live_void(j.arm): j.void_tail=tail
  j
 
-_result(sm *Sema,j Join) uint uses alloc:
+_result(fc *chk.FnCtx,j Join,at uint) uint uses alloc mem io:
  ty=j.arm.ty
- if j.mode==LIFT&&ty!=T_VOID&&ty!=T_ERR&&!sm.is_opt(ty): sm.mk_opt(ty) else: ty
+ if j.mode!=LIFT||ty in T_VOID,T_ERR||fc.sm.is_opt(ty): return ty
+ ex=fc.sm.ctx.exprs[at]
+ tuple_chk.checked_opt(fc.sm,ty,ex.file,ex.line,ex.col,fc.report)
 
 _retag(sm *Sema,bs,bn,ty uint):
  id=_bare_none(sm.ctx,bs,bn)
@@ -127,8 +129,9 @@ pkg finish_partial_if(fc *chk.FnCtx,cond,ty uint,is_expr bool) uint uses alloc m
   err_code(fc.sm.ctx,"E116",ex.file,ex.line,ex.col,"missing 'else' branch producing non-null type")
  T_VOID
 
-pkg finish_if(sm *Sema,j Join,d IfData) uint uses alloc:
- ty=_result(sm,j)
+pkg finish_if(fc *chk.FnCtx,j Join,d IfData) uint uses alloc mem io:
+ ty=_result(fc,j,d.cond)
+ sm=fc.sm
  if j.mode in DISABLED,TRACK||!sm.is_opt(ty): return ty
  // A widened nested option still interprets a bare none as absent at the outer level.
  _retag(sm,d.th_s,d.th_n,ty)
@@ -138,8 +141,9 @@ pkg finish_if(sm *Sema,j Join,d IfData) uint uses alloc:
  _retag(sm,d.eb_s,d.eb_n,ty)
  ty
 
-pkg finish_match(sm *Sema,j Join,a_s,a_n uint) uint uses alloc:
- ty=_result(sm,j)
+pkg finish_match(fc *chk.FnCtx,j Join,scrut,a_s,a_n uint) uint uses alloc mem io:
+ ty=_result(fc,j,scrut)
+ sm=fc.sm
  if j.mode in DISABLED,TRACK||!sm.is_opt(ty): return ty
  for i..a_n:
   arm=sm.ctx.arms[a_s+i]

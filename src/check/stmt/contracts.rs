@@ -117,6 +117,8 @@ impl Checker<'_> {
             _ => self.check_expr(arena, ctx, id, None),
         };
         if !ctx.report || t == self.types.error { return t; }
+        // A typed 'else' binding may supply the only optional type in the expression.
+        if hint == Some(t) { self.checked_inline(t, arena.get_expr(id).1, true); }
         if bind == Some("$v") && self.types.is_opt(t) && self.expr_has_err[id.0 as usize] {
             let (e, span) = arena.get_expr(id);
             self.emit_e112(e, span, id, ctx, false);

@@ -153,7 +153,8 @@ impl Join {
     }
 
     pub(super) fn finish<'a>(
-        self, check: &mut Checker<'_>, arena: &Arena, bodies: impl Iterator<Item = &'a [StmtId]>,
+        self, check: &mut Checker<'_>, arena: &Arena, ctx: &FnCtx, at: ExprId,
+        bodies: impl Iterator<Item = &'a [StmtId]>,
     ) -> TyId {
         if matches!(self.none, NoneArms::Disabled | NoneArms::Track)
             || [check.types.void, check.types.error].contains(&self.ty)
@@ -161,8 +162,9 @@ impl Join {
             return self.ty;
         }
         let ty = if check.types.is_opt(self.ty) { self.ty }
-            else if self.none == NoneArms::Lift { check.types.opt(self.ty) }
+            else if self.none == NoneArms::Lift { check.checked_opt(self.ty, arena.get_expr(at).1, ctx.report) }
             else { return self.ty };
+        if ty == check.types.error { return ty; }
         // A widened nested option still interprets a bare none as absent at the outer level.
         for id in bodies.filter_map(|body| bare_none(arena, body)) {
             check.expr_ty[id.0 as usize] = ty;

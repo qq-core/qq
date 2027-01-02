@@ -365,15 +365,15 @@ Sema.vec_buf_elem(bt uint) uint:
  if sid<vec_elem.len {cached=vec_elem[sid];if cached!=NO-1: return cached}
  vec_buf_record(sid)
 
-Sema.ty_size(id uint) uint:
+Sema.ty_size(id uint) uint: inline_size(id,0)
+pkg Sema.inline_size(id,outer uint) uint:
  if id <= T_BYTES: return _SCALAR_SZ[id] as uint
  t = &tys[id]
  match t.kind {
   K_ERR | K_VOID: 0, K_BOOL: 1, K_INT | K_FLOAT: t.a >> 3, K_PTR | K_FNPTR: 8,
   K_STR | K_BYTES | K_SLICE | K_IFACE | K_CLOSURE: 16, K_ENUM: enums[t.a].size, K_STRUCT: structs[t.a].size,
-  K_ARRAY: safety_util.sat_mul_sz(ty_size(t.a), t.b),
-  K_OPT: { ial = ty_align(t.a); al = if ial > 8: ial else: 8; sz = pool.align_u(ty_size(t.a) + 1, al); if sz < 16: 16 else: sz },
-  _: 0
+  K_ARRAY: safety_util.sat_mul_sz(inline_size(t.a,outer),t.b),
+  K_OPT: layout.optional_size(self,t.a,outer),_: 0
  }
 
 Sema.ty_align(id uint) uint:
@@ -382,7 +382,7 @@ Sema.ty_align(id uint) uint:
  match t.kind {
   K_INT | K_FLOAT: t.a >> 3, K_PTR | K_FNPTR | K_STR | K_BYTES | K_SLICE | K_IFACE | K_CLOSURE: 8,
   K_ENUM: enums[t.a].align, K_STRUCT: structs[t.a].align, K_ARRAY: ty_align(t.a),
-  K_OPT: { ial = ty_align(t.a); if ial > 8: ial else: 8 }, _: 1
+  K_OPT: layout.optional_align(ty_align(t.a)),_: 1
  }
 
 Sema.can_widen(fr uint, to uint) bool:

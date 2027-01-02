@@ -138,7 +138,8 @@ resolve_ty(sm *Sema,mi,te_id,ss,sn,fi,ln,col uint,rep bool,
  if k==TE_SLICE:
   it=resolve_ty(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover);return sm.mk_slice(it,te.flag)
  if k==TE_OPT:
-  it=resolve_ty(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover);return sm.mk_opt(it)
+  it=resolve_ty(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover)
+  return tuple_chk.checked_opt(sm,it,fi,ln,col,rep)
  if k==TE_ARRAY:
   it=resolve_ty(sm,mi,te.a,ss,sn,fi,ln,col,rep,recover)
   n=if te.flag: layout.array_len(sm,mi,&te,ss,sn,fi,ln,col,rep) ??0 else: te.b
@@ -149,7 +150,8 @@ resolve_ty(sm *Sema,mi,te_id,ss,sn,fi,ln,col uint,rep bool,
   ps=vec.with_cap<uint>(te.b)
   for i..te.b:
    ps.push(resolve_ty(sm,mi,sm.ctx.ids[te.a+i],ss,sn,fi,ln,col,rep,recover))
-  return tuple_chk.intern_tuple(sm,ps)
+  ty=tuple_chk.intern_tuple(sm,ps)
+  return tuple_chk.checked_inline(sm,ty,fi,ln,col,rep)
  T_ERR
 
 _bad_arity(sm *Sema,nm str,want,got,fi,ln,col uint,rep bool):

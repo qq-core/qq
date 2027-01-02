@@ -66,7 +66,10 @@ impl Checker<'_> {
             Expr::FStr(parts) => self.check_fstr(arena, ctx, id, parts, span),
             Expr::None => {
                 if ctx.report { self.expr_res.insert(id, ExprRes::None); }
-                expected.filter(|&t| self.types.is_opt(t)).unwrap_or_else(|| self.types.opt(self.types.u64_))
+                match expected {
+                    Some(t) if t == self.types.error || self.types.is_opt(t) => t,
+                    _ => self.types.opt(self.types.u64_),
+                }
             }
             Expr::DotIdent(vname) => self.check_dot_ident(ctx, id, vname, exp_in, as_callee, span),
             Expr::Ident(name) => self.check_ident(arena, ctx, id, name, (exp_in, mode), span),
@@ -132,7 +135,9 @@ impl Checker<'_> {
                     self.failed_projection(ctx, bt)
                 });
                 if !self.require_value_layout(et, span, ctx.report) { self.types.error }
-                else if *checked && et != self.types.void && et != self.types.error { self.types.opt(et) } else { et }
+                else if *checked && et != self.types.void && et != self.types.error {
+                    self.checked_opt(et, span, ctx.report)
+                } else { et }
             }
             Expr::Slice { base, start, end } => {
                 let bt = self.check_expr(arena, ctx, *base, None);
@@ -265,7 +270,7 @@ impl Checker<'_> {
                 }
                 if fl & 1 != 0 { self.const_arr_exprs.insert(id); }
                 if fl & 2 != 0 { self.packed_arr_exprs.insert(id); }
-                let it = lifted.unwrap_or(it);
+                let it = lifted.map_or(it, |ty| self.checked_inline(ty, span, ctx.report));
                 if *propagate && (unknown || !rem.is_empty()) && ctx.in_defer && ctx.report {
                     self.diags.error("E116", span, "'?' cannot exit a 'defer' block");
                 }

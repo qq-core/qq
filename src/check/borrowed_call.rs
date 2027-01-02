@@ -50,6 +50,16 @@ impl Checker<'_> {
         if errs.has_payloads() { self.inferred_type(sig, errs, span, false) } else { sig }
     }
 
+    // Measure the resolved result without interning its adapter types before lowering.
+    pub(super) fn check_callback_result(&mut self, ty: TyId, ret: TyId, span: Span) {
+        let Some(tags) = self.callback_tags(ty).or_else(|| self.invoke_errors(ty)) else { return };
+        let mut layout = Layout { size: 0, align: 1 };
+        if ret != self.types.void { layout.push_field(self.types.layout(ret).optional()); }
+        layout.push_field(self.types.layout(self.types.u64_));
+        for payload in tags.payload_types() { layout.push_field(self.types.layout(payload).optional()); }
+        if layout.padded().size > MAX_TYPE_BYTES { self.inline_limit_error(span, false); }
+    }
+
     // The caller and every adapter use the slot's schema. A narrower source
     // can have different tag positions and a different set of payload types.
     pub(super) fn callback_result(&mut self, ret: TyId, errors: &ErrSet, span: Span) -> TyId {
@@ -90,6 +100,7 @@ impl Checker<'_> {
             if sig == self.types.void { return Some(sig); }
             let to = self.inferred_type(sig, errs, span, ctx.report);
             if to == self.types.error || to == sig { return Some(to); }
+            if ctx.report && !ctx.in_probe { self.check_callback_result(to, self.fns[fid.0 as usize].ret, span); }
             to
         };
         if ctx.report && !ctx.in_probe {

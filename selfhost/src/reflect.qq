@@ -71,7 +71,8 @@ pkg composite_type(op TypeOperand,id uint,lim ?*reflect_exp.RfLim=none) uint use
   if ty==T_ERR:
    parts.close()
    return T_ERR
- tuple_chk.intern_tuple(op.sm,parts)
+ ty=tuple_chk.intern_tuple(op.sm,parts)
+ tuple_chk.checked_inline(op.sm,ty,site.file,site.line,site.col,report)
 
 // All parameter types see the enclosing scope. Only the body sees the names.
 pkg bind_lambda(scope *Vec<str>,ctx *Ctx,s,n uint) uses alloc:

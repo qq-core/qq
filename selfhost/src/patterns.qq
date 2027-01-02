@@ -126,7 +126,7 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
    file = fc.sm.ctx.exprs[scrut].file
    res=optional_branch.include(fc,res,at,ar.b_s,ar.b_n,rc,sv,file,ar.line,ar.col)
   leading_exits=leading_exits&&res.arm.div
- result=optional_branch.finish_match(fc.sm,res,a_s,a_n)
+ result=optional_branch.finish_match(fc,res,scrut,a_s,a_n)
  if fc.report:
   if ctx.errs==before:
    rt=if tail_exp==NO||(infer&&fc.sm.is_opt(result)): result else: tail_exp
