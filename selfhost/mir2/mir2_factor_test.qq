@@ -6,7 +6,7 @@ import mir2_flow
 import mir2_licm
 import mir2_opt_test: check,run
 
-struct Shape: swap,shared,different,double,divide bool
+struct Shape: swap,shared,different,double,divide,cheap bool,terms byte
 
 // Recompute the varying expression in the opposite order. Share one
 // product with a call, exchange both coefficients or vary a second input.
@@ -27,10 +27,18 @@ _loop(ty byte,s Shape) Mir uses alloc:
  x=m.add(Inst{op=BIT_XOR =ty x=p y=p+3})
  y=m.add(Inst{op=BIT_XOR =ty x=p+3 y=if s.different: p+1 else: p})
  a=if s.divide: m.add(Inst{op=DIV =ty x=x y=p+1 loc=SourceLoc{line=15 col=8}}) else: x
- left=m.add(Inst{op=MUL =ty x=p+2 y=a})
- right=if s.double: left else: m.add(Inst{op=MUL =ty x=y y=p+1})
+ terms=(s.terms in ADD,SUB)
+ k=if terms: m.add(Inst{op=LIT =ty x=23}) else: p+2
+ j=if terms: m.add(Inst{op=LIT =ty x=if s.cheap: 3 else: 11}) else: p+1
+ left=m.add(Inst{op=MUL =ty x=k y=a})
+ right=if s.double: left else: m.add(Inst{op=MUL =ty x=y y=j})
  if s.shared: _=m.call(1,ty,[left],SourceLoc{line=17 col=3})
- pair=m.add(Inst{op=ADD =ty x=left y=right})
+ if terms:
+  l=m.add(Inst{op=LIT =ty x=59})
+  r=m.add(Inst{op=LIT =ty x=if s.cheap: 5 else: 13})
+  left=m.add(Inst{op=MUL =ty x=left y=l})
+  right=m.add(Inst{op=MUL =ty x=r y=right})
+ pair=m.add(Inst{op=if terms: s.terms else: ADD, =ty x=left y=right})
  third=m.add(Inst{op=MUL =ty x=x y=p+1})
  diff=m.add(Inst{op=SUB =ty x=pair y=third})
  sum=m.add(Inst{op=ADD =ty x=p+3 y=diff})
@@ -78,6 +86,14 @@ test "two uses by the same sum may share one product":
 test "leave distinct operands, a changing coefficient and shared products in place":
  for s in [Shape{swap=true},Shape{shared=true},Shape{different=true},Shape{divide=true}]:
   _exercise(I64,s,false)
+
+test "combine literal products before subtracting an invariant coefficient":
+ for ty in [I64,U64]:
+  for op in [ADD,SUB]: _exercise(ty,Shape{terms=op},true)
+ for s in [Shape{terms=ADD shared=true},Shape{terms=SUB different=true},Shape{terms=ADD divide=true}]:
+  _exercise(I64,s,false)
+ _exercise(I64,Shape{terms=ADD cheap=true},false)
+ _exercise(U32,Shape{terms=ADD},false)
 
 struct Chain:
  reverse,flip,checked bool

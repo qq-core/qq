@@ -2,6 +2,7 @@
 /// Fixed-width integer addition, subtraction and multiplication all wrap
 /// at the same width. A fixed left shift scales an entire word.
 import ir.*
+import types: I64,U64
 import mir2_flow: Flow,word,supported
 import mir2_gvn
 import std/vec
@@ -9,7 +10,10 @@ import std/mem
 
 struct Product:
  varying,coefficient uint
- nested bool
+ nested,literal bool
+
+// A folded coefficient gets its own preheader definition at the sum.
+Product.input(id uint) uint: if literal: id else: coefficient
 
 pkg struct Factors:
  products Vec<Product>
@@ -70,6 +74,23 @@ Factors.same(m const *Mir,g const *Flow,x,y uint) bool uses alloc:
   mem.swap(&numbers,&fresh)
  numbers.local[x]==numbers.local[y]
 
+// Follow unshared products of word literals. Stop at a shared prefix
+// so its other readers still use the same computation. Each inner
+// product can belong to only one such walk.
+Factors.term(m const *Mir,id uint) ?Product:
+ base=id
+ k=1 as uint
+ multiply=false
+ while m.code[base].op==MUL&&readers[base]==1:
+  c=constant(m,&m.code[base]) else: break
+  scale=m.code[c.literal].x
+  // A shift or scaled add may already suffice for a sparse literal.
+  if popcnt(scale)>2: multiply=true
+  k*=scale
+  base=c.base
+ if !multiply||popcnt(k)<=1: return none
+ Product{varying=base coefficient=k literal=true}
+
 Factors.collect(m const *Mir,g const *Flow,b Block,origin const []uint) bool uses alloc:
  if !count(m,b,readers[..]): return false
  found=false
@@ -88,16 +109,26 @@ Factors.collect(m const *Mir,g const *Flow,b Block,origin const []uint) bool use
   // A shared child would still need its original computation in the loop.
   limit=if v.x==v.y: 2 else: 1
   if readers[v.x]!=limit||readers[v.y]!=limit: continue
-  if !same(m,g,x,y): continue
+  pair=Product{varying=x coefficient=i}
+  if !same(m,g,x,y):
+   if !(v.ty in I64,U64): continue
+   left=term(m,v.x) else: continue
+   right=term(m,v.y) else: continue
+   if !same(m,g,left.varying,right.varying): continue
+   k=left.coefficient+(if v.op==ADD: right.coefficient else: 0-right.coefficient)
+   // Keep a compact coefficient even when the loop is empty.
+   if k+0x8000_0000>0xffff_ffff: continue
+   pair=Product{varying=left.varying coefficient=k literal=true}
   products[v.x].nested=true
   products[v.y].nested=true
-  products[i]=Product{varying=x coefficient=i}
+  products[i]=pair
   found=true
  found
 
 pkg Factors.coefficient(id uint,v Inst) ?Inst:
  if !(v.op in ADD,SUB)||products[id].varying==~0: return none
- Inst{op=v.op ty=v.ty x=products[v.x].coefficient y=products[v.y].coefficient loc=v.loc}
+ if products[id].literal: return Inst{op=LIT ty=v.ty x=products[id].coefficient loc=v.loc}
+ Inst{op=v.op ty=v.ty x=products[v.x].input(v.x) y=products[v.y].input(v.y) loc=v.loc}
 
 pkg Factors.root(id uint) bool:
  products.len!=0&&products[id].varying!=~0&&!products[id].nested
