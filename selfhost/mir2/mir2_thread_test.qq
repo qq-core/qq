@@ -1,6 +1,8 @@
 import ir.*
 import types: BOOL,U64
 import signatures
+import mir2_thread
+import verify
 import mir2_opt_test: check,run
 
 // The dispatcher either consumes a literal flag or the predicate that
@@ -181,3 +183,19 @@ test "an empty exit forwards parallel copies but a checked remainder stays on it
    for b in [0,5,~0]:
     for bit in [0,1]:
      assert(run(&m,[a,b,bit])==run(&original,[a,b,bit]))
+
+test "one shared span feeds a swapped jump and a direct exit in the surviving blocks":
+ use table=signatures.new(1)
+ table.define(0,[U64,U64,BOOL],U64)
+ use m=_exit(false)
+ t=m.blocks[0].term
+ t.no.first=t.yes.first
+ m.blocks[0].term=t
+ assert(verify.check_body(&m,&table,0)==none)
+ use out=Mir{}
+ assert(mir2_thread.thread(&m,&out))
+ assert(verify.check_body(&out,&table,0)==none)
+ assert(out.blocks.len==2&&out.args.len==4)
+ for i,id in [1,0,0,1]: assert(out.args[i]==id)
+ for bit in [0,1]: assert(run(&out,[3,5,bit])==run(&m,[3,5,bit]))
+ assert(out.blocks.cap==out.blocks.len)

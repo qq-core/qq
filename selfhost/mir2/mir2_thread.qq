@@ -4,6 +4,7 @@ import ir.*
 import types: BOOL
 import mir2_rewrite: Writer,writer,incoming
 import std/vec
+import std/mem
 
 // A bare parameter or a comparison with a boolean literal. Even an
 // unused instruction in this block could call or trap, so match it all.
@@ -59,12 +60,12 @@ Plan.compose(m const *Mir,e Edge,arm uint) Edge uses alloc:
   args.push(m.args[e.first+(id-b.first)])
  Edge{target=next.target =first count=next.count}
 
-Plan.forward(w *Writer,m const *Mir,out *Mir,blocks const []uint,e,next Edge) Edge uses alloc:
- target=blocks[next.target]
- if next.target==e.target: return w.transfer(m,out,e,target)
- w.args.clear()
- for id in args[next.first..next.first+next.count]: w.args.push(w.ids[id])
- out.edge(target,w.args[..])
+Plan.forward(w const *Writer,m const *Mir,out *Mir,blocks const []uint,original uint,e Edge) Edge uses alloc:
+ // Only a changed destination refers to the plan's argument table.
+ source=if e.target==original: m.args[..] else: args[..]
+ first=out.args.len
+ for id in source[e.first..e.first+e.count]: out.args.push(w.ids[id])
+ Edge{target=blocks[e.target] =first count=e.count}
 
 // Place the latch before a run of tests with a common exit. Enter at
 // the first test. A successful final test then branches back to the
@@ -179,6 +180,7 @@ pkg thread(m const *Mir,out *Mir) bool uses alloc:
    if e.target<=pos: continue
    side=_arm(m,t,arm,e) else: continue
    if p.terms.len==0:
+    p.terms=vec.with_cap<Term>(m.blocks.len)
     for original in m.blocks: p.terms.push(original.term)
    next=p.compose(m,e,side)
    if arm==0: p.terms[pos].yes=next
@@ -186,6 +188,8 @@ pkg thread(m const *Mir,out *Mir) bool uses alloc:
  if p.terms.len==0: return false
  use blocks=incoming(m,p.terms[..])
  use order=_order(m,p.terms[..],blocks[..])
+ use storage=vec.with_cap<Block>(order.len)
+ mem.swap(&out.blocks,&storage)
  use w=writer(m,out)
  for i in order:
   b=m.blocks[i]
@@ -196,7 +200,7 @@ pkg thread(m const *Mir,out *Mir) bool uses alloc:
    w.ids[id]=value
   t=p.terms[i]
   if t.kind in RET,BRANCH: t.value=w.ids[t.value]
-  if t.kind in JUMP,BRANCH: t.yes=p.forward(&w,m,out,blocks[..],b.term.yes,t.yes)
-  if t.kind==BRANCH: t.no=p.forward(&w,m,out,blocks[..],b.term.no,t.no)
+  if t.kind in JUMP,BRANCH: t.yes=p.forward(&w,m,out,blocks[..],b.term.yes.target,t.yes)
+  if t.kind==BRANCH: t.no=p.forward(&w,m,out,blocks[..],b.term.no.target,t.no)
   out.finish(block,t)
  true
