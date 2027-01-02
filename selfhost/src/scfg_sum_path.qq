@@ -385,7 +385,9 @@ _sibling_source(w *SumWalk, slot, dst_path, lhs uint, inherited bool, rhs, rhs_s
  sm=w.sm
  if dst_path==NO||dst_path==0||parent_tag(dst_path)==0||rhs==NO: return false
  if !inherited:
-  if lhs==NO || lhs>=sm.ctx.exprs.len || sm.ctx.exprs[lhs].kind!=EK_FIELD: return false
+  // A helper storing through its argument receives the field's address.
+  if lhs<sm.ctx.exprs.len&&sm.ctx.exprs[lhs].kind==EK_ADDROF: lhs=sm.ctx.exprs[lhs].a
+  if lhs>=sm.ctx.exprs.len||sm.ctx.exprs[lhs].kind!=EK_FIELD: return false
   lb=sm.ctx.exprs[lhs].a
   if lb>=sm.einfo.len || sm.einfo[lb].ty>=sm.tys.len || sm.tys[sm.einfo[lb].ty].kind!=K_PTR: return false
  rex=sm.ctx.exprs[rhs]; src=rhs; brw=rhs_borrow

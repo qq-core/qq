@@ -173,6 +173,29 @@ fn receiver_sources_keep_their_borrow_kind() {
 }
 
 #[test]
+fn addressed_sibling_destination() {
+    let (c, sum) = summaries(concat!(
+        "struct Line: value str\n",
+        "struct Record: target *Line, source str\n",
+        "struct Pair: target Line, source str\n",
+        "assign(out *str, item str): *out=item\n",
+        "direct(r *Record): r.target.value=r.source\n",
+        "forwarded(r *Record): assign(&r.target.value,r.source)\n",
+        "inline_field(p *Pair): assign(&p.target.value,p.source)\n",
+    ));
+    let stores = |name| {
+        let id = fid(&c, name);
+        sum.stores.iter().filter(|e| e.fid == id)
+            .map(|e| (e.dst_slot, e.src_slot, e.dst_path, e.src_path, e.borrow_src))
+            .collect::<Vec<_>>()
+    };
+    let direct = stores("direct");
+    assert_eq!(direct, [(1, 1, store::compose_path(1, 1), 2, false)]);
+    assert_eq!(stores("forwarded"), direct);
+    assert!(stores("inline_field").is_empty());
+}
+
+#[test]
 fn retained_store_edges_propagate_receiver_and_global_destinations() {
     let (c, sum) = summaries(concat!(
         "struct Buf: out *str\n",

@@ -96,7 +96,10 @@ impl Walk<'_> {
                       rhs: Option<(ExprId, u32, bool)>) -> Option<(u32, bool)> {
         if dst_path == SC_NO || dst_path <= 31 { return None; }
         if !inherited {
-            let Expr::Field { base, .. } = self.c.program.arena.get_expr(lhs?).0 else { return None };
+            // A helper storing through its argument receives the field's address.
+            let mut place = self.c.program.arena.get_expr(lhs?).0;
+            if let Expr::AddrOf(inner) = place { place = self.c.program.arena.get_expr(*inner).0; }
+            let Expr::Field { base, .. } = place else { return None };
             if !matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }) { return None; }
         }
         let (id, suffix, borrow) = rhs?;
