@@ -22,6 +22,9 @@ _missing(path str) bool uses io alloc:
 main() int uses io alloc:
  if !_missing("missing")||!_missing("data/file-雪")||!_missing("")||!_missing("data\0extra"): return 11
  if raw=sys_read_dir("data",3): return 12
+ walked=fs.walk_dir("C:") !io: return 31
+ if walked.len()!=2||walked.name(0)!="C:/sub"||walked.kind(0)!=fs.PK_DIR: return 32
+ if walked.relative(1)!="sub/back\\slash"||walked.kind(1)!=fs.PK_FILE: return 33
  first=fs.list_dir("data-link") !io: return 13
  first.sort_names()
  for i..24:
@@ -73,6 +76,10 @@ def directory(root):
     data = root / "data"
     data.mkdir()
     (root / "empty").mkdir()
+    # The guest treats the colon and backslash as ordinary filename bytes.
+    child = root / "C:" / "sub"
+    child.mkdir(parents=True)
+    (child / r"back\slash").touch()
     (root / "data-link").symlink_to("data")
     names = {"..a": 1, ".dot": 1, "file-雪": 1, "a\nname": 1, "雪" * 85: 1}
     names.update({f"entry-{i:03}-" + "雪" * 32: 1 for i in range(64)})
@@ -91,8 +98,8 @@ def check(qq, root, release, wasmtime, node):
     listing, _ = build_wasi(qq, root, "listing", LIST, release)
     absent, _ = build_wasi(qq, root, "no_preopen", NO_PREOPEN, release)
     need = {"path_open", "fd_readdir", "fd_close", "fd_write", "proc_exit"}
-    for image in (listing, absent):
-        require(imports(image.read_bytes()) == need, image.name)
+    require(imports(listing.read_bytes()) == need | {"fd_fdstat_get", "path_filestat_get"}, listing.name)
+    require(imports(absent.read_bytes()) == need, absent.name)
     if wasmtime:
         execute_wasi(wasmtime, listing, stdout=want, directory=root)
         execute_wasi(wasmtime, absent, stdout=b"")

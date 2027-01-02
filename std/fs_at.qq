@@ -5,6 +5,9 @@ pkg platform() int uses io: sys_fs_at(-1,0,"","")
 pkg supported() bool uses io: platform()==0
 pkg windows() bool uses io: platform()==2
 
+// Node can use Windows paths without Windows file identities. The ABI query carries the OS above bit 15.
+pkg windows_paths() bool uses io: windows()||(sys_fs_at(-1,0x100,"","") as uint)>>16==3
+
 // Non-Windows hosts keep the lexical separator behavior.
 pkg win_prefix_decodes(p str) bool uses io: p.len<=0x7fff_ffff&&sys_fs_at(-1,13,p,"")!=0
 

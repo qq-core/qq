@@ -36,7 +36,7 @@ pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses all
 // Pending siblings share an open parent, so the handle count scales with depth.
 _walk(root str,limit,mode uint,sink _Sink) uint!io uses io alloc:
  at=fs_at.supported()
- win=!at&&(ops.windows_path(root) !io: false)
+ win=!at&&fs_at.windows_paths()
  trimmed=ops.trim_slash(root)
  r=if win&&trimmed.len==2&&trimmed[1]==':'&&root.len>2: root[..3] else: trimmed
  namespace=win&&path.win_namespace(r)
