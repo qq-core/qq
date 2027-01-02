@@ -4,7 +4,7 @@ import ast: NO
 import std/mem
 import verify_x64_decode: decode,XK_JMP,XK_JCC,XK_MUL,XK_PUSH
 
-struct _Cost: span,steps,products,saves uint,loop bool
+struct _Cost: span,steps,products,saves,whole uint,loop bool
 
 // Measure the whole straight-line leaf or a single loop iteration.
 // An intervening branch would make the instruction count path dependent.
@@ -13,9 +13,11 @@ _cost(code str,initial bool=false) ?_Cost:
  end=0
  span=0
  saves=0
+ whole=0
  while pc<code.len:
   d=decode(code.ptr,pc,code.len)
   if !d.ok||d.len==0||d.kind==XK_MUL||d.xmask!=0: return none
+  whole++
   if d.kind==XK_PUSH: saves++
   pc+=d.len
   if !(d.kind in XK_JMP,XK_JCC)||d.imm>=0: continue
@@ -30,7 +32,7 @@ _cost(code str,initial bool=false) ?_Cost:
   span=code.len
   end=code.len
  pc=end-span
- cost=_Cost{=span =loop =saves}
+ cost=_Cost{=span =loop =saves =whole}
  while pc<end:
   d=decode(code.ptr,pc,end)
   if !d.ok||d.len==0||d.mem_width!=0: return none
@@ -53,6 +55,11 @@ pkg prefer(sm *tys.Sema,native const *mirv2_x64.Candidates,b *mir_bridge.Body,
  use other=mirv2_x64.select(sm,native,b.fid,text,fixes) else: return
  if other.fixes.len!=0||other.code.len>=b.code.len: return
  after=_cost(other.code.as_str()) else: return
- if after.loop!=before.loop||!before.loop&&after.saves>=before.saves: return
+ // A closed form runs once. Compare it to one traversal including
+ // setup and return, charging two extra steps per integer multiply.
+ if before.loop&&!after.loop:
+  if after.saves==0&&after.steps+2*after.products<before.whole+2*before.products: mem.swap(b,&other)
+  return
+ if !before.loop&&(after.loop||after.saves>=before.saves): return
  if after.span<=before.span&&after.steps<before.steps&&after.products<=before.products:
   mem.swap(b,&other)
