@@ -15,20 +15,48 @@ _restore(a *Asm,track bool=false,early bool=false):
  a64_cfi.leave(a,true,track,early)
  a.ret()
 
-pkg emit_stat(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
- p = _save(a); a.sub_imm(SP, SP, STAT_SZ); a.mov_reg(19, 1)
- fd = a.reserve()
- a.ldp_off(0, 1, 0, 0); a.bl_pos(cstr_pos); a.mov_reg(20, 0)
- a.mov_reg(1, 0); a.movn(0, AT_FDCWD_INV, 0); a.mov_sp(2, SP); a.mov_reg(3, 31)
- svc(a, SYS_NEWFSTATAT); a.mov_reg(21, 0)
- a.mov_reg(0, 20); a.bl_pos(free_pos); a.mov_reg(0, 21); checked = a.reserve()
- a.patch_cbz_here(fd, 2); a.lsr_imm(9, 0, 31); fd_bad = a.reserve(); a.mov_sp(1, SP); svc(a, SYS_FSTAT)
- a.patch_b_here(checked); err = a.reserve()
- a.ldr_uoff(1, SP, 8, STAT_SIZE_OFF); bad = a.reserve()
- a.ldr_uoff(2, SP, 8, STAT_MTIME_OFF); a.stp_off(1, 2, 19, 0)
- a.ldr_uoff(1, SP, 4, STAT_MODE_OFF); a.str_uoff(1, 19, 8, 16); done = a.reserve()
- a.patch_cbnz_here(fd_bad, 9); a.patch_cbnz_here(err, 0); a.patch_tbnz_here(bad, 1, 63); a.movn(0, 0, 0)
- a.patch_b_here(done); a.add_imm(SP, SP, STAT_SZ); _restore(a)
+// The stat buffer starts at the caller's SP, just above the path page.
+_stat_path(a *Asm,flags uint) uses alloc:
+ // Touch the stat buffer before probing another full page.
+ a.ldr_uoff(31,SP,8,0)
+ too_long=_stack_path(a)
+ a.add_imm_lsl12(2,SP,1)
+ a.movz(3,flags,0)
+ svc(a,SYS_NEWFSTATAT)
+ a.b(2)
+ a.patch_cc_here(too_long,CC_HI)
+ a.movn(0,0,0)
+ a.add_imm_lsl12(SP,SP,1)
+
+pkg emit_stat(a *Asm) uint uses alloc:
+ p=_save(a)
+ a.sub_imm(SP,SP,STAT_SZ)
+ a.mov_reg(20,1)
+ fd=a.reserve()
+ a.ldp_off(0,1,0,0)
+ _stat_path(a,0)
+ checked=a.reserve()
+ a.patch_cbz_here(fd,2)
+ a.lsr_imm(9,0,31)
+ fd_bad=a.reserve()
+ a.mov_sp(1,SP)
+ svc(a,SYS_FSTAT)
+ a.patch_b_here(checked)
+ err=a.reserve()
+ a.ldr_uoff(1,SP,8,STAT_SIZE_OFF)
+ bad=a.reserve()
+ a.ldr_uoff(2,SP,8,STAT_MTIME_OFF)
+ a.stp_off(1,2,20,0)
+ a.ldr_uoff(1,SP,4,STAT_MODE_OFF)
+ a.str_uoff(1,20,8,16)
+ done=a.reserve()
+ a.patch_cbnz_here(fd_bad,9)
+ a.patch_cbnz_here(err,0)
+ a.patch_tbnz_here(bad,1,63)
+ a.movn(0,0,0)
+ a.patch_b_here(done)
+ a.add_imm(SP,SP,STAT_SZ)
+ _restore(a)
  p
 
 pkg emit_rename(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
@@ -52,6 +80,31 @@ _stack_path(a *Asm) uint uses alloc:
  a.movn(0,AT_FDCWD_INV,0)
  a.mov_reg(1,19)
  too_long
+
+// Pass the operation in X8 and the mode or flags in X2. The copy preserves both.
+pkg emit_at(a *Asm,body *uint,nr uint,arg2 uint=0) uint uses alloc:
+ p=a.pos()
+ a.movz(8,nr,0)
+ a.movz(2,arg2,0)
+ if *body!=ast.NO:
+  a.b((*body as int) - (a.pos() as int))
+  return p
+ *body=a.pos()
+ a.stp_pre(19,LR,SP,-16)
+ too_long=_stack_path(a)
+ svc_reg(a)
+ a.b(2)
+ a.patch_cc_here(too_long,CC_HI)
+ a.movn(0,0,0)
+ a.asr_imm(0,0,63)
+ // Only file_exists converts zero and -1 into true and false.
+ a.cmp_imm(8,SYS_FACCESSAT)
+ a.b_cc(CC_NE,2)
+ a.add_imm(0,0,1)
+ a.add_imm_lsl12(SP,SP,1)
+ a.ldp_post(19,LR,SP,16)
+ a.ret()
+ p
 
 pkg emit_open_fd(a *Asm) uint uses alloc:
  p=a.pos()
@@ -80,19 +133,20 @@ pkg emit_open_fd(a *Asm) uint uses alloc:
  _restore(a,true)
  a.bt.heap.add(elf64.OPEN,p,a.pos())
 
-pkg emit_path_kind(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
+pkg emit_path_kind(a *Asm) uint uses alloc:
  p=_save(a,true)
- a.bl_pos(cstr_pos); a.mov_reg(19, 0); a.sub_imm(SP, SP, STAT_SZ)
- a.movn(0, AT_FDCWD_INV, 0); a.mov_reg(1, 19); a.mov_sp(2, SP)
- a.movz(3, 0x100, 0); svc(a, SYS_NEWFSTATAT) // AT_SYMLINK_NOFOLLOW
- a.mov_reg(20, 0); a.mov_reg(0, 19); a.bl_pos(free_pos)
- a.movn(0, 0, 0); missing = a.reserve()
- // The high nibble of the low 16 bits of st_mode is the file type.
- a.ldr_uoff(9, SP, 2, STAT_MODE_OFF); a.lsr_imm(9, 9, 12)
- a.cmp_imm(9, 8); a.cset(0, CC_EQ) // regular file, otherwise PK_OTHER
- a.cmp_imm(9, 4); a.b_cc(CC_NE, 2); a.movz(0, 2, 0)
- a.cmp_imm(9, 10); a.b_cc(CC_NE, 2); a.movz(0, 3, 0)
- a.patch_cbnz_here(missing, 20)
+ a.sub_imm(SP,SP,STAT_SZ)
+ _stat_path(a,AT_SYMLINK_NOFOLLOW)
+ missing=a.reserve()
+ a.ldr_uoff(9,SP,2,STAT_MODE_OFF)
+ a.lsr_imm(9,9,12)
+ for i..PATH_TYPES.len:
+  a.cmp_imm(9,PATH_TYPES[i])
+  a.b_cc(CC_NE,2)
+  a.movz(0,i+1,0)
+ a.b(2)
+ a.patch_cbnz_here(missing,0)
+ a.movn(0,0,0)
  a.add_imm(SP,SP,STAT_SZ)
  _restore(a,true)
  a.bt.heap.add(elf64.PATH_KIND,p,a.pos())

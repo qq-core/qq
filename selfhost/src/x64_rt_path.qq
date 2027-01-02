@@ -1,5 +1,11 @@
 import x64_asm.*
-import x64_rt_linux: prolog,epilog
+import x64_rt_linux: prolog,epilog,sys,reserve_stack,AT_FDCWD,U64_MAX
+import linux_abi: PATH_MAX,PATH_TYPES,AT_SYMLINK_NOFOLLOW,STAT_SIZE_OFF,STAT_MTIME_OFF
+
+_SYS_FSTAT=5
+_SYS_NEWFSTATAT=262
+_STAT_SZ=144
+_STAT_MODE_OFF=24
 
 pkg emit_cstr(a *Asm,a0,a1,alloc_pos,trap_pos,shadow uint) uint uses alloc:
  p=prolog(a,2,R12,R13,0,shadow)
@@ -15,13 +21,28 @@ pkg emit_cstr(a *Asm,a0,a1,alloc_pos,trap_pos,shadow uint) uint uses alloc:
  a.jmp_pos(trap_pos)
  p
 
-// Copy to RAX and terminate the string. Clobbers RCX, RDX and R8.
+// Copy to RAX and terminate the string. Clobbers RCX, RDX, R8, R11, XMM0 and XMM1.
 // An embedded zero clears the first byte so the file call rejects the whole path.
 pkg copy_path(a *Asm,src,n uint) uses alloc:
  a.xor32(RCX,RCX)
  a.mov_rr(R8,RAX)
- a.test_(n,n)
- empty=a.jcc_rel32(CC_E)
+ a.cmp_i(n,16)
+ short=a.jcc_rel32(CC_B)
+ a.xorp(false,1,1)
+ a.lea(RDX,n,-16)
+ blocks=a.pos()
+ x64_simd_enc.ld_ups_idx(a,0,src,RCX,0,0)
+ x64_simd_enc.st_ups_idx(a,RAX,RCX,0,0,0)
+ x64_vec.pcmpeqb(a,0,1)
+ x64_vec.pmovmskb(a,R11,0)
+ a.test_(R11,R11)
+ zeros=a.jcc_rel32(CC_NE)
+ a.add_i(RCX,16)
+ a.cmp(RCX,RDX)
+ a.jcc_pos(CC_BE,blocks)
+ a.patch_here(short)
+ a.cmp(RCX,n)
+ done=a.jcc_rel32(CC_E)
  lp=a.pos()
  a.load_idx(RDX,src,RCX,0,0,1)
  a.test_(RDX,RDX)
@@ -30,8 +51,113 @@ pkg copy_path(a *Asm,src,n uint) uses alloc:
  a.add_i(RCX,1)
  a.cmp(RCX,n)
  a.jcc_pos(CC_B,lp)
+ a.patch_here(done)
  a.lea_idx(R8,RAX,n,0,0)
- a.patch_here(empty)
+ a.patch_here(zeros)
  a.patch_here(nul)
  a.xor32(RDX,RDX)
  a.store(R8,0,RDX,1)
+
+// The caller has checked RSI and reserved a full page. Return the name in RAX.
+pkg stack_path(a *Asm,above uint=0) uses alloc:
+ a.lea(RAX,RBP,-((above+1) as int))
+ a.sub(RAX,RSI)
+ copy_path(a,RDI,RSI)
+
+// Keep the kernel output above the path page. The descriptor branch never reserves that page.
+_stat_path(a *Asm,flags uint) uint uses alloc:
+ a.cmp_i(RSI,PATH_MAX-1)
+ too_long=a.jcc_rel32(CC_A)
+ // Touch the stat buffer before probing another full page.
+ a.load(RAX,RSP,0,8)
+ reserve_stack(a,PATH_MAX)
+ stack_path(a,_STAT_SZ)
+ a.mov_ri64(RDI,AT_FDCWD)
+ a.mov_rr(RSI,RAX)
+ a.lea(RDX,RSP,PATH_MAX)
+ a.mov_ri64(R10,flags)
+ sys(a,_SYS_NEWFSTATAT)
+ a.add_i(RSP,PATH_MAX)
+ too_long
+
+pkg emit_stat(a *Asm) uint uses alloc:
+ p=prolog(a,0,0,0,0,_STAT_SZ)
+ a.mov_rr(R9,RSI)
+ a.test_(RDX,RDX)
+ fd=a.jcc_rel32(CC_E)
+ a.load(RSI,RDI,8,8)
+ a.load(RDI,RDI,0,8)
+ too_long=_stat_path(a,0)
+ checked=a.jmp_rel32()
+ a.patch_here(fd)
+ a.cmp_i(RDI,0x7fffffff)
+ fd_bad=a.jcc_rel32(CC_A)
+ a.mov_rr(RSI,RSP)
+ sys(a,_SYS_FSTAT)
+ a.patch_here(checked)
+ a.test_(RAX,RAX)
+ err=a.jcc_rel32(CC_NE)
+ a.load(RDX,RSP,STAT_SIZE_OFF as int,8)
+ a.test_(RDX,RDX)
+ bad=a.jcc_rel32(CC_S)
+ a.store(R9,0,RDX,8)
+ a.load(RDX,RSP,STAT_MTIME_OFF as int,8)
+ a.store(R9,8,RDX,8)
+ a.load(RDX,RSP,_STAT_MODE_OFF,4)
+ a.store(R9,16,RDX,8)
+ done=a.jmp_rel32()
+ a.patch_here(too_long)
+ a.patch_here(fd_bad)
+ a.patch_here(err)
+ a.patch_here(bad)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done)
+ epilog(a,0,0,0,0)
+ p
+
+pkg emit_path_kind(a *Asm) uint uses alloc:
+ p=prolog(a,0,0,0,0,_STAT_SZ)
+ too_long=_stat_path(a,AT_SYMLINK_NOFOLLOW)
+ a.test_(RAX,RAX)
+ err=a.jcc_rel32(CC_NE)
+ // A successful stat leaves zero in RAX for other file types.
+ a.load(RDX,RSP,_STAT_MODE_OFF,2)
+ a.shr_i(RDX,12)
+ for i..PATH_TYPES.len:
+  a.cmp_i(RDX,PATH_TYPES[i] as int)
+  next=a.jcc_rel32(CC_NE)
+  a.mov_ri64(RAX,i+1)
+  a.patch_here(next)
+ done=a.jmp_rel32()
+ a.patch_here(too_long)
+ a.patch_here(err)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done)
+ epilog(a,0,0,0,0)
+ p
+
+pkg emit_file_size(a *Asm) uint uses alloc:
+ p=a.pos()
+ a.cmp_i(RDI,0x7fffffff)
+ ok=a.jcc_rel32(CC_BE)
+ a.mov_ri64(RAX,U64_MAX)
+ a.ret_()
+ a.patch_here(ok)
+ a.sub_i(RSP,_STAT_SZ)
+ a.mov_rr(RSI,RSP)
+ sys(a,_SYS_FSTAT)
+ a.test_(RAX,RAX)
+ err=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,_STAT_MODE_OFF,2)
+ a.shr_i(RAX,12)
+ a.cmp_i(RAX,PATH_TYPES[0] as int)
+ other=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,STAT_SIZE_OFF as int,8)
+ done=a.jmp_rel32()
+ a.patch_here(err)
+ a.patch_here(other)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done)
+ a.add_i(RSP,_STAT_SZ)
+ a.ret_()
+ p

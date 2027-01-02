@@ -15,7 +15,10 @@ pkg has_rt(mask, id uint) bool: id < 64 && (mask & (1 << id)) != 0
 pkg launches(a const *Asm,used uint,cap bool) bool:
  cap||has_rt(used,RT_RUN_PROC)||(a.child_ops as uint&(child_proc_abi.SPAWN|child_proc_abi.AUX))!=0
 
-pkg svc(a *Asm, nr uint) uses alloc { a.movz(_X8, nr, 0); a.emit(0xd4000001) } // svc #0
+pkg svc_reg(a *Asm) uses alloc: a.emit(0xd4000001) // svc #0
+pkg svc(a *Asm,nr uint) uses alloc:
+ a.movz(_X8,nr,0)
+ svc_reg(a)
 /// Converts Linux `-errno` (`-4095..=-1`) in X0 into `-1`.
 pkg norm_err(a *Asm) uses alloc { a.adds_imm(31, 0, 4095); a.movn(9, 0, 0); a.csel(0, 9, 0, CC_HS) }
 _rt_err(msg str) LinuxRtOut: LinuxRtOut{ok=false err=msg rt=RtOut{argc_off=0 data_sz=0 fmt_pos=NO trap_pos=NO init_hwc_pos=NO rt_pos=vec.new<uint>() rt_imp=vec.new<uint>()}}
@@ -33,9 +36,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  heap_base=if need_hs: hs_off+32 else: extra
  rpos = vec.filled<uint>(RT_COUNT + 1, NO)
  rimp = vec.new<uint>()
- need_cstr=has_rt(used,RT_STAT)||has_rt(used,RT_FILE_EXISTS)||has_rt(used,RT_REMOVE_FILE)
- need_cstr=need_cstr||has_rt(used,RT_MKDIR)||has_rt(used,RT_CHMOD_EXEC)
- need_cstr = need_cstr || has_rt(used, RT_RENAME) || has_rt(used, RT_RMDIR) || has_rt(used, RT_PATH_KIND)
+ need_cstr=has_rt(used,RT_CHMOD_EXEC)||has_rt(used,RT_RENAME)
  path_buf = need_cstr || has_rt(used, RT_REALPATH) || has_rt(used, RT_READ_DIR)
  need_realloc = need_cap || has_rt(used, RT_REALLOC) || has_rt(used, RT_READ_DIR)
  need_mm=need_realloc||has_rt(used,RT_REALPATH)||has_rt(used,RT_CHMOD_EXEC)||has_rt(used,RT_MEMMOVE)
@@ -79,15 +80,16 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_SEEK): rpos[RT_SEEK] = _emit_sys_leaf(a, SYS_LSEEK)
  if has_rt(used, RT_PREAD): rpos[RT_PREAD] = _emit_sys_leaf(a, SYS_PREAD64)
  if has_rt(used, RT_PWRITE): rpos[RT_PWRITE] = _emit_sys_leaf(a, SYS_PWRITE64)
- if has_rt(used, RT_STAT): rpos[RT_STAT] = a64_linux_fs.emit_stat(a, cstr_pos, free_pos)
+ if has_rt(used,RT_STAT): rpos[RT_STAT]=a64_linux_fs.emit_stat(a)
  if has_rt(used, RT_FILE_SIZE): rpos[RT_FILE_SIZE] = _emit_file_size(a)
- if has_rt(used, RT_FILE_EXISTS): rpos[RT_FILE_EXISTS] = _emit_at_call(a, cstr_pos, free_pos, SYS_FACCESSAT, 0, true)
- if has_rt(used, RT_REMOVE_FILE): rpos[RT_REMOVE_FILE] = _emit_at_call(a, cstr_pos, free_pos, SYS_UNLINKAT, 0, false)
- if has_rt(used, RT_RMDIR): rpos[RT_RMDIR] = _emit_at_call(a, cstr_pos, free_pos, SYS_UNLINKAT, 0x200, false)
- if has_rt(used, RT_MKDIR): rpos[RT_MKDIR] = _emit_at_call(a, cstr_pos, free_pos, SYS_MKDIRAT, 0o700, false)
+ at_body=NO
+ if has_rt(used,RT_FILE_EXISTS): rpos[RT_FILE_EXISTS]=a64_linux_fs.emit_at(a,&at_body,SYS_FACCESSAT)
+ if has_rt(used,RT_REMOVE_FILE): rpos[RT_REMOVE_FILE]=a64_linux_fs.emit_at(a,&at_body,SYS_UNLINKAT)
+ if has_rt(used,RT_RMDIR): rpos[RT_RMDIR]=a64_linux_fs.emit_at(a,&at_body,SYS_UNLINKAT,0x200)
+ if has_rt(used,RT_MKDIR): rpos[RT_MKDIR]=a64_linux_fs.emit_at(a,&at_body,SYS_MKDIRAT,0o700)
  if has_rt(used, RT_CHMOD_EXEC): rpos[RT_CHMOD_EXEC] = a64_linux_cap.emit_chmod_exec(a, ro, cstr_pos, free_pos, mm_pos, fmt_pos)
  if has_rt(used, RT_RENAME): rpos[RT_RENAME] = a64_linux_fs.emit_rename(a, cstr_pos, free_pos)
- if has_rt(used, RT_PATH_KIND): rpos[RT_PATH_KIND] = a64_linux_fs.emit_path_kind(a, cstr_pos, free_pos)
+ if has_rt(used,RT_PATH_KIND): rpos[RT_PATH_KIND]=a64_linux_fs.emit_path_kind(a)
  if has_rt(used, RT_REALPATH): rpos[RT_REALPATH] = a64_linux_fs.emit_realpath(a, ro, alloc_pos, free_pos, mm_pos, fmt_pos)
  if has_rt(used,RT_READ_DIR): rpos[RT_READ_DIR]=a64_linux_fs.emit_read_dir(a,rpos[RT_REALLOC],free_pos)
  if has_rt(used, RT_GETPID): rpos[RT_GETPID] = _emit_sys_leaf(a, SYS_GETPID)
@@ -179,17 +181,6 @@ _emit_sys_random(a *Asm) uint:
 _emit_trap(a *Asm) uint:
  p = emit_trap_prep(a); svc(a, SYS_WRITE)
  a.movz(0, 1, 0); svc(a, SYS_EXIT_GROUP); a.brk(0)
- p
-
-_emit_at_call(a *Asm, cstr_pos, free_pos, nr, arg2 uint, eq0 bool) uint:
- p = a.pos()
- a.stp_pre(29, 30, 31, -32); a.stp_off(19, 20, 31, 16)
- a.bl_pos(cstr_pos); a.mov_reg(19, 0)
- a.movn(0, AT_FDCWD_INV, 0); a.mov_reg(1, 19); a.movz(2, arg2, 0); a.movz(3, 0, 0)
- svc(a, nr)
- if eq0 { a.cmp_imm(0, 0); a.cset(20, CC_EQ) } else { norm_err(a); a.mov_reg(20, 0) }
- a.mov_reg(0, 19); a.bl_pos(free_pos); a.mov_reg(0, 20)
- a.ldp_off(19, 20, 31, 16); a.ldp_post(29, 30, 31, 32); a.ret()
  p
 
 _emit_file_size(a *Asm) uint:

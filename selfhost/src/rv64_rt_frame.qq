@@ -1,28 +1,29 @@
 /// Register saves and unwind ranges for RV64 Linux path runtime calls.
 import rv_common.*
 
-pkg enum Kind: path_cstr,file_exists,remove_file,rmdir,mkdir
+pkg enum Kind: path_copy,path_cstr,file_exists,remove_file,rmdir,mkdir
 
 pkg struct Range:
- start,end,restore,size,count uint
+ start,end,restore,size,count,page uint
  kind Kind
 
-// One path conversion and at most four syscall wrappers, in emission order.
+// Two path helpers and at most four syscall wrappers, in emission order.
 pkg struct Ranges:
- entries Range[5]
+ entries Range[6]
  len uint
 
-pkg record(a *Asm,kind Kind,start,restore,size,count uint) uint:
+pkg record(a *Asm,kind Kind,start,restore,size,count uint,page uint=0) uint:
  if a.bt.symbols:
   end=a.words.len
   frames=&a.bt.frames
-  frames.entries[frames.len]=Range{start*4,end*4,restore*4,size,count,kind}
+  frames.entries[frames.len]=Range{start*4,end*4,restore*4,size,count,page*4,kind}
   frames.len++
  start
 
 // Resolve names only when exporting symbols so the assembler holds no string views.
 _name(kind Kind) str:
- if kind==.path_cstr: "__qq_rt$path_cstr"
+ if kind==.path_copy: "__qq_rt$path_copy"
+ elif kind==.path_cstr: "__qq_rt$path_cstr"
  elif kind==.file_exists: "__qq_rt$file_exists"
  elif kind==.remove_file: "__qq_rt$remove_file"
  elif kind==.rmdir: "__qq_rt$rmdir"
@@ -47,11 +48,17 @@ pkg rest_s(a *Asm,size,count uint):
  a.ret()
 
 pkg unwind(w *eh_frame.Writer,s Range) uses alloc:
+ if s.kind==.path_copy: return
  w.at(s.start+4)
  w.cfa(SP,s.size)
  for i..s.count+1:
   w.at(s.start+(i+2)*4)
   w.save(_reg(i),8+i*8)
+ if s.page!=0:
+  w.at(s.page)
+  w.cfa(SP,s.size+linux_abi.PATH_MAX)
+  w.at(s.restore)
+  w.cfa(SP,s.size)
  // The overflow branch in path conversion reaches the tail before any restore.
  after=s.restore+(s.count+3)*4
  if after<s.end:

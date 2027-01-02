@@ -1,13 +1,13 @@
 /// Zero-libc Linux x86-64 syscall runtime thunks + `_start` and shared x86-64 helpers.
 
 import x64_asm.*
-_SYS_READ = 0; SYS_WRITE = 1; _SYS_CLOSE = 3; _SYS_FSTAT = 5
+_SYS_READ=0;SYS_WRITE=1;_SYS_CLOSE=3
 _SYS_LSEEK = 8; _SYS_PREAD64 = 17; _SYS_PWRITE64 = 18; _SYS_FSYNC = 74; _SYS_FDATASYNC = 75; _SYS_FTRUNCATE = 77
 _SYS_ACCESS = 21; _SYS_NANOSLEEP = 35; _SYS_GETPID = 39
 pkg const SYS_CLOCK_GETTIME=228;SYS_EXIT_GROUP=231;_SYS_OPENAT=257
-_SYS_MKDIRAT = 258; _SYS_NEWFSTATAT = 262; _SYS_UNLINKAT = 263; _SYS_RENAMEAT = 264; _SYS_FCHMODAT = 268; _SYS_GETRANDOM = 318
+_SYS_MKDIRAT=258;_SYS_UNLINKAT=263;_SYS_RENAMEAT=264;_SYS_GETRANDOM=318
 pkg const SYS_RT_SIGACTION = 13
-_AT_FDCWD = 0xffffffffffffff9c // -100
+pkg const AT_FDCWD=-100 as uint
 U64_MAX = 0xffffffffffffffff
 
 struct RtOut:
@@ -167,9 +167,7 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  sha_off=if need_hs: hs_off+32 else: extra
  crc_off = if need_sha: sha_off + 8 else: sha_off
  heap_base = if need_crc_str: crc_off + 8 else: crc_off
- need_cstr=rt_bit(used,RT_STAT)||rt_bit(used,RT_FILE_EXISTS)||rt_bit(used,RT_REMOVE_FILE)||rt_bit(used,RT_MKDIR)
- need_cstr=need_cstr||rt_bit(used,RT_CHMOD_EXEC)||rt_bit(used,RT_PATH_KIND)||rt_bit(used,RT_RENAME)
- need_cstr=need_cstr||rt_bit(used,RT_REMOVE_DIR)||rt_bit(used,RT_READ_DIR)||rt_bit(used,RT_REALPATH)
+ need_cstr=rt_bit(used,RT_CHMOD_EXEC)||rt_bit(used,RT_RENAME)||rt_bit(used,RT_READ_DIR)||rt_bit(used,RT_REALPATH)
  need_realloc = need_cap || rt_bit(used, RT_REALLOC) || rt_bit(used, RT_READ_DIR)
  need_alloc = need_cap || rt_bit(used, RT_RUN_PROC) || rt_bit(used, RT_POLL) || need_cstr || rt_bit(used, RT_ALLOC) || need_realloc || rt_bit(used, RT_MU_NEW) || rt_bit(used, RT_CV_NEW)
  need_free = need_cap || rt_bit(used, RT_RUN_PROC) || rt_bit(used, RT_POLL) || need_cstr || rt_bit(used, RT_FREE) || need_realloc || rt_bit(used, RT_MU_FREE) || rt_bit(used, RT_CV_FREE)
@@ -233,15 +231,16 @@ emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str boo
  if rt_bit(used, RT_SEEK): rpos[RT_SEEK] = _leaf_sys(a, _SYS_LSEEK)
  if rt_bit(used, RT_PREAD): rpos[RT_PREAD] = _leaf_sys(a, _SYS_PREAD64)
  if rt_bit(used, RT_PWRITE): rpos[RT_PWRITE] = _leaf_sys(a, _SYS_PWRITE64)
- if rt_bit(used, RT_STAT): rpos[RT_STAT] = _emit_stat(a, cstr_pos, free_pos)
- if rt_bit(used, RT_FILE_SIZE): rpos[RT_FILE_SIZE] = _emit_file_size(a)
- if rt_bit(used, RT_FILE_EXISTS): rpos[RT_FILE_EXISTS] = _emit_access(a, cstr_pos, free_pos)
- if rt_bit(used, RT_REMOVE_FILE): rpos[RT_REMOVE_FILE] = _emit_at(a, cstr_pos, free_pos, _SYS_UNLINKAT, 0, false)
- if rt_bit(used, RT_MKDIR): rpos[RT_MKDIR] = _emit_at(a, cstr_pos, free_pos, _SYS_MKDIRAT, 0o700, false)
+ if rt_bit(used,RT_STAT): rpos[RT_STAT]=x64_rt_path.emit_stat(a)
+ if rt_bit(used,RT_FILE_SIZE): rpos[RT_FILE_SIZE]=x64_rt_path.emit_file_size(a)
+ at_body=ast.NO
+ if rt_bit(used,RT_FILE_EXISTS): rpos[RT_FILE_EXISTS]=_emit_at(a,&at_body,_SYS_ACCESS)
+ if rt_bit(used,RT_REMOVE_FILE): rpos[RT_REMOVE_FILE]=_emit_at(a,&at_body,_SYS_UNLINKAT)
+ if rt_bit(used,RT_MKDIR): rpos[RT_MKDIR]=_emit_at(a,&at_body,_SYS_MKDIRAT,0o700)
  if rt_bit(used, RT_CHMOD_EXEC): rpos[RT_CHMOD_EXEC] = x64_linux_cap.emit_chmod_exec(a, ro, cstr_pos, free_pos, fmt_pos)
- if rt_bit(used, RT_REMOVE_DIR): rpos[RT_REMOVE_DIR] = _emit_at(a, cstr_pos, free_pos, _SYS_UNLINKAT, 0x200, false)
+ if rt_bit(used,RT_REMOVE_DIR): rpos[RT_REMOVE_DIR]=_emit_at(a,&at_body,_SYS_UNLINKAT,0x200)
  if rt_bit(used,RT_PATH_KIND):
-  p=_emit_path_kind(a,cstr_pos,free_pos)
+  p=x64_rt_path.emit_path_kind(a)
   if a.symbols: heap.path(elf64.PATH_KIND,p,a.pos(),p)
   rpos[RT_PATH_KIND]=p
  if rt_bit(used, RT_RENAME): rpos[RT_RENAME] = _emit_rename(a, cstr_pos, free_pos)
@@ -296,9 +295,7 @@ _emit_open_fd(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  frame=prolog(a,0,0,0,0,linux_abi.PATH_MAX)
  a.mov_rr(R9,RDX)
  a.mov_rr(R10,RCX)
- a.lea(RAX,RBP,-1)
- a.sub(RAX,RSI)
- x64_rt_path.copy_path(a,RDI,RSI)
+ x64_rt_path.stack_path(a)
  a.mov_rr(RSI,RAX)
  a.mov_ri64(RDX,linux_abi.O_CLOEXEC)
  a.test_(R9,R9)
@@ -313,57 +310,45 @@ _emit_open_fd(a *Asm,h *x64_heap_frames.Heap) uint uses alloc:
  supplied=a.jcc_rel32(CC_NE)
  a.mov_ri64(R10,0o644)
  a.patch_here(supplied)
- a.mov_ri64(RDI,_AT_FDCWD)
+ a.mov_ri64(RDI,AT_FDCWD)
  sys(a,_SYS_OPENAT)
  norm_sys(a,false)
  epilog(a,0,0,0,0)
  if a.symbols: h.path(elf64.OPEN,p,a.pos(),frame)
  p
 
-_emit_access(a *Asm, cstr_pos, free_pos uint) uint:
- p = prolog(a, 2, R12, R13, 0, 0)
- a.call_pos(cstr_pos); a.mov_rr(R12, RAX); a.mov_rr(RDI, RAX)
- a.mov_ri64(RSI, 0); sys(a, _SYS_ACCESS)
- a.test_(RAX, RAX); a.setcc(CC_E, R13); a.movzx8(R13, R13)
- a.mov_rr(RDI, R12); a.call_pos(free_pos); a.mov_rr(RAX, R13)
- epilog(a, 2, R12, R13, 0)
- p
-
-_emit_at(a *Asm, cstr_pos, free_pos, num, a2 uint, zero_r10 bool) uint:
- p = prolog(a, 2, R12, R13, 0, 0)
- a.call_pos(cstr_pos); a.mov_rr(R12, RAX)
- a.mov_ri64(RDI, _AT_FDCWD); a.mov_rr(RSI, RAX); a.mov_ri64(RDX, a2)
- if zero_r10: a.mov_ri64(R10, 0)
- sys(a, num); norm_sys(a, false); a.mov_rr(R13, RAX)
- a.mov_rr(RDI, R12); a.call_pos(free_pos); a.mov_rr(RAX, R13)
- epilog(a, 2, R12, R13, 0)
- p
-
-_emit_stat(a *Asm, cstr_pos, free_pos uint) uint:
- p = prolog(a, 3, R12, R13, R14, 144)
- a.mov_rr(R12, RSI); a.test_(RDX, RDX); fd = a.jcc_rel32(CC_E)
- a.load(RSI, RDI, 8, 8); a.load(RDI, RDI, 0, 8); a.call_pos(cstr_pos); a.mov_rr(R13, RAX)
- a.mov_ri64(RDI, _AT_FDCWD); a.mov_rr(RSI, RAX); a.mov_rr(RDX, RSP); a.xor32(R10, R10)
- sys(a, _SYS_NEWFSTATAT); a.mov_rr(R14, RAX)
- a.mov_rr(RDI, R13); a.call_pos(free_pos); a.mov_rr(RAX, R14); checked = a.jmp_rel32()
- a.patch_here(fd); a.cmp_i(RDI, 0x7fffffff); fd_bad = a.jcc_rel32(CC_A); a.mov_rr(RSI, RSP); sys(a, _SYS_FSTAT)
- a.patch_here(checked); a.test_(RAX, RAX); err = a.jcc_rel32(CC_NE)
- a.load(RDX, RSP, 48, 8); a.test_(RDX, RDX); bad = a.jcc_rel32(CC_S)
- a.store(R12, 0, RDX, 8)
- a.load(RDX, RSP, 88, 8); a.store(R12, 8, RDX, 8)
- a.load(RDX, RSP, 24, 4); a.store(R12, 16, RDX, 8)
- done = a.jmp_rel32()
- a.patch_here(fd_bad); a.patch_here(err); a.patch_here(bad); a.mov_ri64(RAX, U64_MAX)
- a.patch_here(done); epilog(a, 3, R12, R13, R14)
- p
-
-_emit_file_size(a *Asm) uint:
- p = a.pos(); a.cmp_i(RDI, 0x7fffffff); ok = a.jcc_rel32(CC_BE); a.mov_ri64(RAX, U64_MAX); a.ret_(); a.patch_here(ok)
- a.sub_i(RSP, 144); a.mov_rr(RSI, RSP); sys(a, _SYS_FSTAT)
- a.cmp_i(RAX, -4095); je = a.jcc_rel32(CC_AE)
- a.load(RAX, RSP, 24, 4); a.and_i(RAX, 0xf000); a.cmp_i(RAX, 0x8000); jnr = a.jcc_rel32(CC_NE)
- a.load(RAX, RSP, 48, 8); a.add_i(RSP, 144); a.ret_()
- a.patch_here(je); a.patch_here(jnr); a.mov_ri64(RAX, U64_MAX); a.add_i(RSP, 144); a.ret_()
+// R9 and R10 carry the operation and third argument across the shared copy.
+_emit_at(a *Asm,body *uint,nr uint,arg2 uint=0) uint uses alloc:
+ p=a.pos()
+ a.mov_ri64(R9,nr)
+ a.mov_ri64(R10,arg2)
+ if *body!=ast.NO:
+  a.jmp_pos(*body)
+  return p
+ *body=a.pos()
+ _=prolog(a,0,0,0,0,linux_abi.PATH_MAX)
+ a.cmp_i(RSI,linux_abi.PATH_MAX-1)
+ too_long=a.jcc_rel32(CC_A)
+ x64_rt_path.stack_path(a)
+ // access(path,0) takes the path in RDI. The other calls take AT_FDCWD first.
+ a.mov_ri64(RDI,AT_FDCWD)
+ a.mov_rr(RSI,RAX)
+ a.mov_rr(RDX,R10)
+ a.cmp_i(R9,_SYS_ACCESS)
+ a.cmovcc(CC_E,RDI,RAX)
+ a.cmovcc(CC_E,RSI,R10)
+ a.mov_rr(RAX,R9)
+ a.syscall_()
+ done=a.jmp_rel32()
+ a.patch_here(too_long)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done)
+ a.sar_i(RAX,63)
+ a.cmp_i(R9,_SYS_ACCESS)
+ status=a.jcc_rel32(CC_NE)
+ a.add_i(RAX,1)
+ a.patch_here(status)
+ epilog(a,0,0,0,0)
  p
 
 // RAX keeps the syscall error. RCX returns zero on failure so poll can keep its timeout in RDX.
@@ -472,25 +457,11 @@ ret_cstr(a *Asm) uses alloc:
  a.add_i(RDX, 1); a.jmp_pos(lp)
  a.patch_here(jd); a.mov_rr(RAX, RCX); a.ret_()
 
-_emit_path_kind(a *Asm, cstr_pos, free_pos uint) uint:
- p = prolog(a, 2, R12, R13, 0, 144)
- a.call_pos(cstr_pos); a.mov_rr(R12, RAX)
- a.mov_ri64(RDI, _AT_FDCWD); a.mov_rr(RSI, R12); a.mov_rr(RDX, RSP); a.mov_ri64(R10, 0x100)
- sys(a, _SYS_NEWFSTATAT); a.cmp_i(RAX, -4095); je = a.jcc_rel32(CC_AE)
- a.load(RAX, RSP, 24, 4); a.and_i(RAX, 0xf000); a.mov_ri64(R13, 0)
- a.cmp_i(RAX, 0x8000); j1 = a.jcc_rel32(CC_NE); a.mov_ri64(R13, 1); a.patch_here(j1)
- a.cmp_i(RAX, 0x4000); j2 = a.jcc_rel32(CC_NE); a.mov_ri64(R13, 2); a.patch_here(j2)
- a.cmp_i(RAX, 0xa000); j3 = a.jcc_rel32(CC_NE); a.mov_ri64(R13, 3); a.patch_here(j3)
- jd = a.jmp_rel32(); a.patch_here(je); a.mov_ri64(R13, U64_MAX); a.patch_here(jd)
- a.mov_rr(RDI, R12); a.call_pos(free_pos); a.mov_rr(RAX, R13)
- epilog(a, 2, R12, R13, 0)
- p
-
 _emit_rename(a *Asm, cstr_pos, free_pos uint) uint:
  p = prolog(a, 3, RBX, R12, R13, 0)
  a.mov_rr(R12, RDX); a.mov_rr(R13, RCX); a.call_pos(cstr_pos); a.mov_rr(RBX, RAX)
  a.mov_rr(RDI, R12); a.mov_rr(RSI, R13); a.call_pos(cstr_pos); a.mov_rr(R12, RAX)
- a.mov_ri64(RDI, _AT_FDCWD); a.mov_rr(RSI, RBX); a.mov_ri64(RDX, _AT_FDCWD); a.mov_rr(R10, R12)
+ a.mov_ri64(RDI,AT_FDCWD);a.mov_rr(RSI,RBX);a.mov_ri64(RDX,AT_FDCWD);a.mov_rr(R10,R12)
  sys(a, _SYS_RENAMEAT); norm_sys(a, false); a.mov_rr(R13, RAX)
  a.mov_rr(RDI, RBX); a.call_pos(free_pos); a.mov_rr(RDI, R12); a.call_pos(free_pos)
  a.mov_rr(RAX, R13); epilog(a, 3, RBX, R12, R13)

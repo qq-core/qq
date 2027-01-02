@@ -1,43 +1,83 @@
 /// Heap and stack path copies for the Linux RV64 runtime.
 import rv_common.*
-import linux_abi: O_CLOEXEC,SYS_OPENAT,OPEN_FLAGS,PATH_MAX
+import linux_abi.*
+import rv64_asm: lwu
+import rv64_rt_frame: save_s,rest_s
 import rv64_rt: syscall
 
-// Validate the owned copy, including stack paths. Keep the aligned bulk move.
-pkg end_path(a *Asm,start,end uint):
- a.sb(ZERO,end,0)
- a.mv(T1,start)
- scan=a.pos()
- a.lbu(T2,T1,0)
+// A0 is the source, S1 the destination and T0 the terminator slot.
+// Copy and check each byte once. An interior zero makes the path empty.
+pkg emit_copy(a *Asm) uint uses alloc:
+ p=a.pos()
+ a.mv(T1,S1)
+ // Four unsigned bytes multiply without overflow. Check them in one branch
+ // while keeping each load and store valid at any alignment.
+ a.addi(T2,T0,-3)
+ short=a.b_fwd(BR_GEU,T1,T2)
+ block=a.pos()
+ for i..4: a.lbu(T3+i,A0,i as int)
+ for i..4: a.sb(T3+i,T1,i as int)
+ a.mul(T3,T3,T4)
+ a.mul(T5,T5,T6)
+ a.mul(T3,T3,T5)
+ zero=a.b_fwd(BR_EQ,T3,ZERO)
+ a.addi(T1,T1,4)
+ a.addi(A0,A0,4)
+ a.b_pos(BR_LTU,T1,T2,block)
+ a.patch_j_here(short)
+ empty=a.b_fwd(BR_EQ,T1,T0)
+ loop=a.pos()
+ a.lbu(T2,A0,0)
+ nul=a.b_fwd(BR_EQ,T2,ZERO)
+ a.sb(T2,T1,0)
  a.addi(T1,T1,1)
- a.b_pos(BR_NE,T2,ZERO,scan)
- a.addi(T1,T1,-1)
- a.bcc(BR_EQ,T1,end,2)
- a.sb(ZERO,start,0)
-
-// Linux counts the terminator in PATH_MAX. Keep one checked copy alive
-// through openat, even for a slice ending inside a longer name.
-_stack_path(a *Asm,mm_pos uint) uint uses alloc:
- rv64_gen.reserve_stack(a,PATH_MAX)
- a.li(T0,PATH_MAX)
- too_big=a.b_fwd(BR_GEU,A1,T0)
- a.add_imm(S1,SP,PATH_MAX-1)
- a.sub(S1,S1,A1)
- a.mv(A2,A1)
- a.mv(A1,A0)
- a.mv(A0,S1)
- a.call_pos(mm_pos)
- a.add_imm(T0,SP,PATH_MAX-1)
- end_path(a,S1,T0)
+ a.addi(A0,A0,1)
+ a.b_pos(BR_NE,T1,T0,loop)
+ a.patch_j_here(empty)
+ a.sb(ZERO,T0,0)
+ a.bcc(BR_EQ,ZERO,ZERO,2)
+ a.patch_j_here(zero)
+ a.patch_j_here(nul)
+ a.sb(ZERO,S1,0)
  a.li(A0,-100 as uint) // AT_FDCWD
  a.mv(A1,S1)
- too_big
+ a.ret()
+ rv64_rt_frame.record(a,.path_copy,p,0,0,0)
+
+_stack_path(a *Asm,copy_pos uint) (uint,uint) uses alloc:
+ rv64_gen.reserve_stack(a,PATH_MAX)
+ page=a.pos()
+ a.li(T0,PATH_MAX)
+ too_big=a.b_fwd(BR_GEU,A1,T0)
+ a.add(T0,SP,T0)
+ a.addi(T0,T0,-1)
+ a.sub(S1,T0,A1)
+ a.call_pos(copy_pos)
+ (too_big,page)
+
+pkg emit_at(a *Asm,copy_pos uint,kind rv64_rt_frame.Kind,nr uint,arg2 uint=0) uint uses alloc:
+ p=a.pos()
+ save_s(a,16,1)
+ too_big,page=_stack_path(a,copy_pos)
+ a.li(A2,arg2)
+ syscall(a,nr)
+ done=a.j_fwd()
+ a.patch_j_here(too_big)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(done)
+ if nr==SYS_FACCESSAT: a.seqz(A0,A0) else: a.srai(A0,A0,63)
+ a.add_imm(SP,SP,PATH_MAX)
+ rest=a.pos()
+ rest_s(a,16,1)
+ rv64_rt_frame.record(a,kind,p,rest,16,1,page)
 
 // Shared prologue. S1 points at the path in the first stack page, S3 holds the fd.
-pkg open_path(a *Asm,flags,mm_pos uint) uint uses alloc:
+pkg open_path(a *Asm,flags,copy_pos uint) uint uses alloc:
  p=a.pos()
- rv64_rt_frame.save_s(a,64,3)
- too_big=_stack_path(a,mm_pos)
+ save_s(a,64,3)
+ // The 32 bytes below the saved registers have not been touched yet.
+ a.ld(ZERO,SP,0)
+ too_big,_=_stack_path(a,copy_pos)
  a.li(A2,flags|O_CLOEXEC)
  syscall(a,SYS_OPENAT)
  opened=a.b_fwd(BR_GE,A0,ZERO)
@@ -45,19 +85,19 @@ pkg open_path(a *Asm,flags,mm_pos uint) uint uses alloc:
  a.li(A0,0)
  a.li(A1,0)
  a.add_imm(SP,SP,PATH_MAX)
- rv64_rt_frame.rest_s(a,64,3)
+ rest_s(a,64,3)
  a.patch_j_here(opened)
  a.mv(S3,A0)
  p
 
-pkg emit_open_fd(a *Asm,mm_pos uint) uint uses alloc:
+pkg emit_open_fd(a *Asm,copy_pos uint) uint uses alloc:
  p=a.pos()
  a.li(T0,OPEN_FLAGS.len)
  bad=a.b_fwd(BR_LTU,T0,A2)
- rv64_rt_frame.save_s(a,32,3)
+ save_s(a,32,3)
  a.mv(S2,A2)
  a.mv(S3,A3)
- too_big=_stack_path(a,mm_pos)
+ too_big,_=_stack_path(a,copy_pos)
  a.li(A2,O_CLOEXEC)
  read_only=a.b_fwd(BR_EQ,S2,ZERO)
  for i..OPEN_FLAGS.len:
@@ -75,8 +115,71 @@ pkg emit_open_fd(a *Asm,mm_pos uint) uint uses alloc:
  a.li(A0,-1 as uint)
  a.patch_j_here(opened)
  a.add_imm(SP,SP,PATH_MAX)
- rv64_rt_frame.rest_s(a,32,3)
+ rest_s(a,32,3)
  a.patch_j_here(bad)
  a.li(A0,-1 as uint)
  a.ret()
+ p
+
+// Keep the stat buffer above the path page and return with SP back at the buffer.
+_stat_path(a *Asm,copy_pos,flags uint) uses alloc:
+ // Touch the stat buffer before probing another full page.
+ a.ld(ZERO,SP,0)
+ too_big,_=_stack_path(a,copy_pos)
+ a.add_imm(A2,SP,PATH_MAX)
+ a.li(A3,flags)
+ syscall(a,SYS_NEWFSTATAT)
+ done=a.j_fwd()
+ a.patch_j_here(too_big)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(done)
+ a.add_imm(SP,SP,PATH_MAX)
+
+pkg emit_stat(a *Asm,copy_pos uint) uint uses alloc:
+ p=a.pos()
+ save_s(a,STAT_SZ+32,2)
+ a.mv(S2,A1)
+ fd=a.b_fwd(BR_EQ,A2,ZERO)
+ ld_fat_pair(a,A0,A1,A0)
+ _stat_path(a,copy_pos,0)
+ checked=a.j_fwd()
+ a.patch_j_here(fd)
+ a.srli(T0,A0,31)
+ fd_bad=a.b_fwd(BR_NE,T0,ZERO)
+ a.mv(A1,SP)
+ syscall(a,SYS_FSTAT)
+ a.patch_j_here(checked)
+ err=a.b_fwd(BR_NE,A0,ZERO)
+ a.ld(T0,SP,STAT_SIZE_OFF as int)
+ bad=a.b_fwd(BR_LT,T0,ZERO)
+ a.sd(T0,S2,0)
+ a.ld(T0,SP,STAT_MTIME_OFF as int)
+ a.sd(T0,S2,8)
+ lwu(a,T0,SP,STAT_MODE_OFF as int)
+ a.sd(T0,S2,16)
+ done=a.j_fwd()
+ a.patch_j_here(fd_bad)
+ a.patch_j_here(err)
+ a.patch_j_here(bad)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(done)
+ rest_s(a,STAT_SZ+32,2)
+ p
+
+pkg emit_path_kind(a *Asm,copy_pos uint) uint uses alloc:
+ p=a.pos()
+ save_s(a,STAT_SZ+16,1)
+ _stat_path(a,copy_pos,AT_SYMLINK_NOFOLLOW)
+ err=a.b_fwd(BR_NE,A0,ZERO)
+ a.lhu(T1,SP,STAT_MODE_OFF as int)
+ a.srli(T1,T1,12)
+ for i..PATH_TYPES.len:
+  a.li(T2,PATH_TYPES[i])
+  a.bcc(BR_NE,T1,T2,2)
+  a.li(A0,i+1)
+ done=a.j_fwd()
+ a.patch_j_here(err)
+ a.li(A0,-1 as uint)
+ a.patch_j_here(done)
+ rest_s(a,STAT_SZ+16,1)
  p

@@ -368,6 +368,8 @@ def check_fd_leaves(qq, root, target, runner):
 import std/io
 import std/time
 main() int uses io alloc:
+ // Exercise the pair of C string copies used by rename.
+ if sys_rename("relay.qq","relay.qq")!=0: return 8
  if fs.path_kind("relay.qq")!=fs.PK_FILE: return 5
  use path=fs.real_path("relay.qq") !_: return 6
  use f=fs.open(path.as_str()) !_: return 7

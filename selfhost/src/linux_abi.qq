@@ -150,6 +150,9 @@ pkg const SIG_SLAB_SIZE = 8192
 pkg argc_offset(globals uint, launches bool) uint:
  pool.align_u(globals, 16) + (if launches: SIGACT_SLOT else: 0)
 
+pkg const AT_SYMLINK_NOFOLLOW=0x100
+// st_mode bits 12..15 for regular files, directories and symbolic links, in path_kind order.
+pkg const PATH_TYPES uint[3]=[8,4,10]
 pkg const STAT_SZ = 128
 pkg const STAT_MODE_OFF = 16
 pkg const STAT_SIZE_OFF = 48

@@ -11,8 +11,12 @@ from test_profile_elf import ROOT, check_index, run
 
 
 def check_rv64_path_rows(name, start, stop, lines):
+    if name == "__qq_rt$path_copy":
+        if any(line.strip() for line in lines):
+            raise AssertionError((name, lines))
+        return
     tail = name == "__qq_rt$path_cstr"
-    regs = ("ra", "s1", "s2", "s3") if tail else ("ra", "s1", "s2")
+    regs = ("ra", "s1", "s2", "s3") if tail else ("ra", "s1")
     if not lines or lines[0].split() != ["LOC", "CFA", *regs]:
         raise AssertionError((name, lines))
     rows = []
@@ -26,11 +30,16 @@ def check_rv64_path_rows(name, start, stop, lines):
     saved = tuple(f"c-{8 * n}" for n in range(1, len(regs) + 1))
     bare = ("sp+0", *initial)
     expected = [(start, bare)]
+    base = "sp+32" if tail else "sp+16"
     for n in range(len(regs) + 1):
-        expected.append((start + 4 * (n + 1), ("sp+32", *saved[:n], *initial[n:])))
+        expected.append((start + 4 * (n + 1), (base, *saved[:n], *initial[n:])))
     ret = stop - (8 if tail else 4)
+    if not tail:
+        # Two probe instructions, then load the page size and adjust SP.
+        expected.append((start + 28, ("sp+4112", *saved)))
+        expected.append((ret - 12, (base, *saved)))
     for n in reversed(range(len(regs))):
-        expected.append((ret - 4 * (n + 1), ("sp+32", *saved[:n], *initial[n:])))
+        expected.append((ret - 4 * (n + 1), (base, *saved[:n], *initial[n:])))
     expected.append((ret, bare))
     if tail:
         # The overflow guard bypasses the epilogue and jumps with the full frame live.
@@ -40,7 +49,8 @@ def check_rv64_path_rows(name, start, stop, lines):
 
 
 def inspect_rv64_path_runtime(exe):
-    names = {f"__qq_rt${suffix}" for suffix in ("path_cstr", "file_exists", "remove_file", "rmdir", "mkdir")}
+    suffixes = ("path_copy", "path_cstr", "file_exists", "remove_file", "rmdir", "mkdir")
+    names = {f"__qq_rt${suffix}" for suffix in suffixes}
     symbols = {}
     for line in run("readelf", "-Ws", exe).stdout.splitlines():
         row = line.split()
@@ -72,6 +82,7 @@ def check_rv64_path_runtime(qq, directory):
     source.write_text("""main() int uses io:
  dir=arg(1)
  file=arg(2)
+ if sys_rename(file,file)!=0: return 6
  if mkdir(dir)!=0: return 1
  if !file_exists(dir): return 2
  if remove_file(file)!=0: return 3
@@ -94,7 +105,7 @@ def check_rv64_path_runtime(qq, directory):
         result = run(*runner, exe, folder, file)
         if result.stderr or file.exists() or folder.exists():
             raise AssertionError(result)
-    print("PASS", target, "five framed path runtime unwind ranges and register rules")
+    print("PASS", target, "path copy leaf and five framed path runtime unwind ranges")
 
 
 def main():
