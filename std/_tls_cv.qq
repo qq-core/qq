@@ -1,6 +1,6 @@
 /// RFC 8446 §4.4.3 server CertificateVerify framing shared across signature schemes.
 
-import std/bytes: read_u16_be,read_u24_be
+import std/bytes: read_u16_be,read_u24_be,copy_slice
 
 pkg const CONTEXT="TLS 1.3, server CertificateVerify"
 pkg const RSA_PSS half=0x0804
@@ -18,13 +18,17 @@ pkg signature_input(transcript_hash str,out []byte) bool:
  if transcript_hash.len!=32&&transcript_hash.len!=48: return false
  if out.len<98+transcript_hash.len: return false
  for i..64: out[i]=0x20
- for i..CONTEXT.len: out[64+i]=CONTEXT[i]
+ _=copy_slice(out[64..97],CONTEXT)
  out[97]=0
  for i..transcript_hash.len: out[98+i]=transcript_hash[i]
  true
 
-pkg prepare(msg,transcript_hash str,out []byte) ?uint:
+pkg scheme(msg str) ?uint:
  if msg.len<8||msg[0]!=0x0f||read_u24_be(msg,1)!=msg.len-4: return none
  if read_u16_be(msg,6)!=msg.len-8: return none
- if !signature_input(transcript_hash,out): return none
  read_u16_be(msg,4)
+
+pkg prepare(msg,transcript_hash str,out []byte) ?uint:
+ alg=scheme(msg)?
+ if !signature_input(transcript_hash,out): return none
+ alg

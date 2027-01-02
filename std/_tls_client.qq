@@ -51,12 +51,14 @@ SystemRoots.certificate(msg str,spki *str.Buf)!badcert|badcompression uses io al
 
 const _SECP256R1 half=tls.GRP_P256
 
+const _SCHEMES half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
+ cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
+
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
 client_hello_config(sni str,group half,webpki bool=false,alpn str="") tls.TlsConfig uses alloc:
  cfg=tls.client_config(sni,group,webpki)
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
- sa half[9]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519,
-  cv.RSA_PSS_PSS_256,cv.RSA_PSS_PSS_384,cv.RSA_PSS_PSS_512]
+ sa half[9]=_SCHEMES
  es half[8]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE,tls.EXT_CERT_COMP,tls.EXT_ALPN]
  if webpki:
   algorithms half[1]=[_tls_cert.ZLIB]
@@ -122,9 +124,20 @@ pkg struct ServerFlight<R>:
 
 pkg ServerFlight<R>.complete() bool: stage==4
 
+const _DECRYPT_ERROR byte=51
+
+// RFC 9846 §§4.5.2 and 6 distinguish malformed vectors, incompatible
+// algorithms and invalid signatures. Classify only failed verifications.
+_verify_alert(msg str,webpki bool) byte:
+ alg=cv.scheme(msg) else return tls_hs.ALERT_DECODE_ERROR
+ if webpki||alg==cv.ED25519:
+  for offered in _SCHEMES:
+   if offered==alg: return _DECRYPT_ERROR
+ tls_hs.ALERT_ILLEGAL_PARAMETER
+
 // Return the consumed prefix. The caller keeps any partial message for the next record.
 pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteState,
- spki *str.Buf) uint!badtls|badcert|badcompression|badfin|badlen uses io alloc:
+ spki *str.Buf,zlib bool=false) uint!badtls|badcert|badcompression|badfin|badlen uses io alloc:
  off=0
  while off<s.len&&s.len-off>=4:
   kind=s[off];size=read_u24_be(s,off+1);if size>s.len-off-4: break
@@ -138,27 +151,46 @@ pkg ServerFlight<R>.consume(s str,tr *tls13.Transcript,suite *_tls_suite.SuiteSt
    if alert!=0: fail badtls
    requested=true
   elif stage==1:
+   if kind==pinned.HS_CERTIFICATE:
+    if msg.len<=8:
+     alert=tls_hs.ALERT_DECODE_ERROR;fail badcert
+   elif !webpki||!zlib||kind!=_tls_cert.COMPRESSED:
+    alert=tls_hs.ALERT_UNEXPECTED_MESSAGE;fail badcert
    if webpki: roots.certificate(msg,spki)?
    else: pinned.verify_certificate(msg,server_pk)?
    stage=2
   elif stage==2:
-   if kind!=pinned.HS_CERT_VERIFY: fail badcert
+   if kind!=pinned.HS_CERT_VERIFY:
+    alert=tls_hs.ALERT_UNEXPECTED_MESSAGE;fail badcert
    cv_hash_len=suite.hash_bytes();tr_cert byte[48];suite.hash_transcript(tr,tr_cert[..cv_hash_len])?
-   if !webpki: pinned.verify_cert_verify(msg,server_pk,tr_cert[..cv_hash_len] as str)?
+   if !webpki:
+    pinned.verify_cert_verify(msg,server_pk,tr_cert[..cv_hash_len] as str) !badcert {
+     alert=_verify_alert(msg,false);fail badcert
+    }
    elif !_tls_verify.verify_certificate_verify_spki(spki.as_str(),msg,tr_cert[..cv_hash_len] as str):
-    fail badcert
+    alert=_verify_alert(msg,true);fail badcert
    stage=3
   elif stage==3:
+   if kind!=tls13.HS_FINISHED:
+    alert=tls_hs.ALERT_UNEXPECTED_MESSAGE;fail badtls
    hash_len=suite.hash_bytes()
-   if kind!=tls13.HS_FINISHED||size!=hash_len: fail badtls
+   if size!=hash_len:
+    alert=tls_hs.ALERT_DECODE_ERROR;fail badtls
    tr_pre byte[48];suite.hash_transcript(tr,tr_pre[..hash_len])?;exp_sf byte[48]
    defer crypto.ct_zero_slice(exp_sf[..])
    suite.finished(true,tr_pre[..hash_len] as str,exp_sf[..hash_len])?
-   if !crypto.ct_eq_str(exp_sf[..hash_len] as str,msg[4..]): fail badfin
+   valid=crypto.ct_eq_str(exp_sf[..hash_len] as str,msg[4..])
+   // A key change must end a record. Preserve the local verification error.
+   if off!=s.len:
+    alert=tls_hs.ALERT_UNEXPECTED_MESSAGE
+    if !valid: fail badfin
+    fail badtls
+   if !valid:
+    alert=_DECRYPT_ERROR;fail badfin
    stage=4
-  else: fail badtls
+  else:
+   alert=tls_hs.ALERT_UNEXPECTED_MESSAGE;fail badtls
   suite.record(tr,msg)
- if complete()&&off<s.len: fail badtls
  off
 
 // RFC 9846 §5.1 allows certificate messages and requests across records.
@@ -246,6 +278,55 @@ test "A rejected request leaves the certificate stage and transcript intact":
   assert(n==if accepted: msg.len else: 0)
   assert(f.alert==if accepted: 0 else: 47)
   assert(f.stage==1&&f.requested==accepted&&tr.buf.len==n)
+
+test "Server authentication failures leave the failing message outside the transcript":
+ for web in [false,true]:
+  for phase in [1,2,3]:
+   f=ServerFlight<PemRoots>{webpki=web stage=phase as byte}
+   tr=tls13.transcript_new();suite=_tls_suite.new(tls13.CS_AES_128_GCM_SHA256)?
+   defer suite.clear()
+   spki=str.buf_new()
+   if phase==1:
+    // Split handshakes do not offer certificate compression, even with PEM roots.
+    _=f.consume("\x19\x00\x00\x00",&tr,&suite,&spki) !badcert: 0
+    assert(f.alert==10&&f.stage==1&&tr.buf.len==0)
+   for bad in [false,true]:
+    msg="\x08\x00\x00\x02\x00\x00"
+    if bad:
+     if phase==1: msg=_tls_cert.EMPTY_CERT
+     elif phase==2: msg="\x0f\x00\x00\x04\x08\x07\x00\x01"
+     else: msg="\x14\x00\x00\x00"
+    err=0
+    _=f.consume(msg,&tr,&suite,&spki) !badcert {err=1;0} !badtls {err=2;0}
+    assert(err==if phase==3: 2 else: 1)
+    assert(f.alert==if bad: 50 else: 10)
+    assert(f.stage==phase&&tr.buf.len==0)
+
+test "A Finished boundary error preserves verification status and transcript":
+ suite=_tls_suite.new(tls13.CS_AES_128_GCM_SHA256)?
+ defer suite.clear()
+ tr=tls13.transcript_new();spki=str.buf_new()
+ hash byte[32];suite.hash_transcript(&tr,hash[..])?
+ msg byte[37]
+ msg[0]=tls13.HS_FINISHED;msg[3]=32;msg[36]=4
+ suite.finished(true,hash[..] as str,msg[4..36])?
+ for valid in [true,false]:
+  if !valid: msg[4]^=1
+  f=ServerFlight<PemRoots>{stage=3}
+  err=0
+  _=f.consume(msg[..] as str,&tr,&suite,&spki) !badfin {err=1;0} !badtls {err=2;0}
+  assert(err==if valid: 2 else: 1)
+  assert(f.alert==10&&f.stage==3&&tr.buf.len==0)
+
+test "CertificateVerify distinguishes invalid signatures from unsupported schemes":
+ // A zero-length signature has valid vector framing.
+ msg=str.buf_from("\x0f\x00\x00\x04\x08\x07\x00\x00")
+ for scheme in _SCHEMES:
+  write_u16_be(msg[..],4,scheme)
+  assert(_verify_alert(msg.as_str(),true)==51)
+  assert(_verify_alert(msg.as_str(),false)==if scheme==cv.ED25519: 51 else: 47)
+ write_u16_be(msg[..],4,0x0401)
+ assert(_verify_alert(msg.as_str(),true)==47)
 
 test "ClientHello separates certificate and CertificateVerify signature schemes":
  cfg=client_hello_config("localhost.",tls13.GROUP_X25519)
