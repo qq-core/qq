@@ -15,7 +15,18 @@ _binding_op(p *Parser,off uint) uint:
   off+=2
  NO
 
-pkg local_const_error(p *Parser,i uint) uses alloc mem io:
+pkg reserved_local(k uint,next uint=TK_EOF) ?str:
+ if k==TK_PUB: return "'pub' is reserved. Use a different name"
+ if k==TK_FN&&next!=TK_IDENT&&next!=TK_LPAREN: return "'fn' is reserved. Use a different name"
+ none
+
+pkg local_decl_hint(p *Parser,i,prefix uint,colon bool) uses alloc mem io:
+ if prefix!=NO: return local_const_error(p,prefix)
+ t=p.toks[i]
+ if msg=reserved_local(t.kind): err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
+ elif colon: diag_hints.local_type_colon(p,i+1)
+
+local_const_error(p *Parser,i uint) uses alloc mem io:
  t=p.toks[i]
  err_code(p.ctx,"E010",p.file,t.line,t.col,
   "declare constants at module scope or write 'name Type = value' for a local binding")

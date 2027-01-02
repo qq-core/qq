@@ -235,7 +235,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
  if !scoped&&p.at(TK_LPAREN):
   up=_try_unpack(p,ln,col,parens=true)
   if up!=NO: return up
- if p.type_tail==0&&p.pos+1 < p.toks.len&&p.toks.ptr[p.pos].kind==TK_IDENT:
+ if p.type_tail==0&&p.pos+1 < p.toks.len&&(p.toks.ptr[p.pos].kind in TK_IDENT,TK_FN,TK_PUB):
   t1 = &p.toks.ptr[p.pos + 1]
   if t1.kind == TK_COMMA { up = _try_unpack(p, ln, col); if up != NO: return up }
   elif ((t1.ws&&p.starts_ty_at(p.pos+1))||
@@ -312,8 +312,7 @@ pkg try_typed_decl(p *Parser,ln,col uint,scoped bool,const_prefix uint=NO) uint:
  has_initializer=colon||p.eat(TK_EQ)
  if has_initializer||(!scoped&&!star_sp&&p.at_stmt_end()):
   p.ctx.silent=mk.silent
-  if const_prefix!=NO: plet.local_const_error(p,const_prefix)
-  elif colon: diag_hints.local_type_colon(p,mk.pos+1)
+  plet.local_decl_hint(p,mk.pos,const_prefix,colon)
   val=if has_initializer: _assigned_value(p) else: NO
   return _mk_ss(p,SK_DECL,ln,col,ty,val,nm)
  p.restore(mk)

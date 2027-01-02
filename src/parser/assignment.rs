@@ -323,24 +323,38 @@ impl Parser<'_> {
         None
     }
 
+    pub(super) fn reserved_local(&self, typed: bool) -> Option<&'static str> {
+        match self.cur().kind {
+            TokKind::Pub => Some("'pub' is reserved. Use a different name"),
+            TokKind::Fn if typed || !matches!(self.peek(1).kind, TokKind::Ident(_) | TokKind::LParen) => {
+                Some("'fn' is reserved. Use a different name")
+            }
+            _ => None,
+        }
+    }
+
     /// Parses typed local declarations (`buf byte[4] = [1, 2, 3, 4]`, `x *T = ...`,
     /// `x []u8`, `x ?[]u8`, `x mod.S = ...`, `x Vec<u64>`).
     pub(super) fn try_parse_typed_decl(
         &mut self, start: Span, scoped: bool, const_prefix: Option<Span>,
     ) -> Option<StmtId> {
-        let TokKind::Ident(spelling) = &self.cur().kind else { return None };
+        let (spelling, reserved) = match &self.cur().kind {
+            TokKind::Ident(s) => (s.as_str(), None),
+            _ if !scoped && const_prefix.is_none() => ("_", Some(self.reserved_local(true)?)),
+            _ => return None,
+        };
         let next = self.peek(1);
         if next.kind != TokKind::Colon && (!next.ws_before || !self.starts_type_at(self.pos + 1)) { return None; }
         let colon = if next.kind == TokKind::Colon {
             if scoped || next.nl_before || self.peek(2).nl_before
-                || self.depth >= MAX_NEST / 2 || matches!(spelling.as_str(), "use" | "let" | "req" | "ens" | "inv")
+                || self.depth >= MAX_NEST / 2 || matches!(spelling, "use" | "let" | "req" | "ens" | "inv")
             {
                 return None;
             }
             let replacement = if next.ws_before || self.peek(2).ws_before { "" } else { " " };
             Some((next.span, replacement))
         } else { None };
-        let name = spelling.clone();
+        let name = spelling.to_owned();
         let star_spaced_rhs = self.spaced_product(self.pos + 1);
         let mark = self.save();
         self.bump();
@@ -355,7 +369,9 @@ impl Parser<'_> {
         };
         let Some((ty, has_initializer)) = parsed else { self.restore(mark); return None };
         if has_initializer || (!scoped && !star_spaced_rhs && self.at_stmt_end()) {
-            if let Some(prefix) = const_prefix {
+            if let Some(msg) = reserved {
+                self.diags.error("E010", start, msg);
+            } else if let Some(prefix) = const_prefix {
                 self.local_const_error(prefix);
             } else if let Some((span, replacement)) = colon {
                 let msg = "omit ':' in a local, as in 'i uint = 2'. File constants can use 'const LIMIT uint = 8'";

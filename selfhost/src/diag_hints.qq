@@ -120,7 +120,7 @@ same_line_annotation_end(p *Parser,allow_expr_literals bool=true) uint:
 
 has_local_type_colon(p *Parser,scoped bool) bool:
  name=p.cur()
- (!scoped&&name.kind==TK_IDENT&&!(name.text in "use","let","req","ens","inv")&&
+ (!scoped&&(name.kind in TK_IDENT,TK_FN,TK_PUB)&&!(name.text in "use","let","req","ens","inv")&&
   p.peek(1).line==name.line&&p.peek(2).line==name.line)
 
 parse_local_colon_type(p *Parser) uint uses alloc mem io:
@@ -464,7 +464,7 @@ _push_nested_handler(p *Parser,sb *str.Buf) uses alloc:
 unexpected_expr(p *Parser) uses alloc mem io:
  k=p.peek_kind(0)
  skip_ind=false;skip_col=false;msg=""
- if k==TK_PUB: msg="'pub' is reserved. Use a different name"
+ if name=plet.reserved_local(k,p.peek_kind(1)): msg=name
  elif k==TK_COLON&&p.brace_depth > 0:
   msg=pool.join3(&p.ctx.sp,"expected expression, found ':' (",_IN_BRACES,")")
  elif (k==TK_ELSE||k==TK_ELIF)&&p.brace_depth > 0:
