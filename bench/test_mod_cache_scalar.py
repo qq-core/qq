@@ -52,6 +52,39 @@ pick(k uint) str:
     require(trial.records() != seed, "a renamed pattern kept the checked graph")
 
 
+def signed_chain(trial):
+    change(trial.main, """import core
+read(n uint) uint!bad(uint): fail bad(n)
+main() uint: read(core.pick(8)) catch bad(n): n
+""")
+    # A changed first comparison can start evaluating the signed division.
+    fallback(trial, "pick(n int) uint: if 3<2<n/2: 7 else: 65\n", "3<", "1<", 65, 7)
+
+
+def integer_condition(trial, condition, before, after, prefix=""):
+    change(trial.main, """import core
+read(n uint) uint!bad(uint): fail bad(n)
+main() uint:
+ i=read(core.pick()) catch bad(n): n
+ v uint[2]=[97,71]
+ v[i]
+""")
+    source = f"pick(n uint=1) uint:{prefix} if {condition}: 0 else: 2\n"
+    bounds = b"qq trap 0x05 (bounds) at main.qq:6"
+    change(trial.core, source)
+    build(trial, 97)
+    seed = trial.records(pin=True)
+    change(trial.core, source.replace(before, after))
+    build(trial, 1, bounds)
+    require(len(seed) == 3 and trial.records() == seed, "integer condition replaced the checked graph")
+    change(trial.core, source)
+    build(trial, 97)
+    require(trial.records() == seed, "restoring the condition replaced the checked graph")
+    change(trial.core, source.replace("=1", "=2"))
+    build(trial, 1, bounds)
+    require(trial.records() != seed, "a changed default kept the checked graph")
+
+
 def integer_result(trial):
     source = """KEY=2
 ALT=2
@@ -420,6 +453,13 @@ def main():
         ("chained comparison", chain, ()),
         ("character", character, ()),
         ("byte match", match_result, ()),
+        ("chained integer", integer_condition, ("0<=n<2", "<2", "<1")),
+        ("integer membership", integer_condition, ("1 in (n,4)", "if 1", "if 2")),
+        ("narrow membership", integer_condition, ("((n+255) as byte in ('X',0))==true", "255", "256")),
+        ("signed chain", signed_chain, ()),
+        ("unsigned divisor", integer_condition, ("(n as byte)/2==0", "/2", "/1")),
+        ("local reassignment", integer_condition, ("x==0", "^1", "^2", "\n x=n\n x=x^1\n")),
+        ("early return", integer_condition, ("n==3", "<2", "<1", "\n if n<2: return 0\n")),
         ("earlier reflection", earlier_reflection, ()),
         ("literal kind", fallback, ("offset() byte: 'd'\n", "'d'", "100", 100, 100)),
         ("signed narrow", narrow, ()),

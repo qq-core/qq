@@ -158,53 +158,89 @@ Live.try_apply(base *chk.Baseline, prelude uint, peer_names const *Vec<str>, cha
 pkg can_copy_errors(errors query_cache.ErrorSyntax) bool:
  !errors.payload&&!errors.typed&&!errors.callable
 
-_integer(ctx const *Ctx,id uint,t ?const *tok.Tok,seen *bool,depth uint,checked ?const *Sema) bool:
+// Free functions can use local integer expressions. A method still needs
+// one closed body with every read checked against its scalar signature.
+struct _IntegerSite:
+ token ?const *tok.Tok
+ checked ?const *Sema
+ method bool
+
+_integer(ctx const *Ctx,id uint,site const *_IntegerSite,seen *bool,depth uint) bool:
  if depth==0: return false
  e=&ctx.exprs[id]
  match e.kind:
   EK_IDENT:
-   if sm=checked: return id<sm.einfo.len&&mod_cache_verify_body.scalar_read(&sm.einfo[id])
+   if sm=site.checked: return id<sm.einfo.len&&mod_cache_verify_body.scalar_read(&sm.einfo[id])
    true
   EK_INT:
-   if x=t:
+   if x=site.token:
     if e.line==x.line&&e.col==x.col&&e.ival==x.ival: *seen=true
    true
-  EK_UNARY: _integer(ctx,e.b,t,seen,depth-1,checked)
+  EK_BOOL|EK_CHAR: !site.method
+  EK_IN|EK_CHAINED:
+   if site.method: return false
+   start,n=(e.a,e.b)
+   if e.kind==EK_IN:
+    if !_integer(ctx,e.a,site,seen,depth-1): return false
+    start,n=(e.b,e.c)
+   for i..n:
+    if !_integer(ctx,ctx.ids[start+i],site,seen,depth-1): return false
+   true
+  EK_CAST:
+   ty=&ctx.tys[e.a]
+   if site.method||ty.kind!=TE_NAMED: return false
+   scalar=scalar_by_name(ty.s)
+   T_U8<=scalar&&scalar<=T_I64&&_integer(ctx,e.b,site,seen,depth-1)
+  EK_UNARY: _integer(ctx,e.b,site,seen,depth-1)
   EK_BINARY:
-   if e.a in BO_DIV,BO_REM: return false
-   _integer(ctx,e.b,t,seen,depth-1,checked)&&_integer(ctx,e.c,t,seen,depth-1,checked)
+   if e.a in BO_DIV,BO_REM:
+    rhs=&ctx.exprs[e.c]
+    if site.method||rhs.kind!=EK_INT||rhs.ival==0: return false
+   _integer(ctx,e.b,site,seen,depth-1)&&_integer(ctx,e.c,site,seen,depth-1)
   _: false
 
-_integer_result(ctx const *Ctx,start,n uint,t ?const *tok.Tok,seen *bool,checked ?const *Sema) bool:
+_integer_result(ctx const *Ctx,start,n uint,site const *_IntegerSite,seen *bool) bool:
  if n!=1: return false
  s=&ctx.stmts[ctx.ids[start]]
  if !(s.kind in SK_EXPR,SK_RETURN)||s.a==NO: return false
- _integer(ctx,s.a,t,seen,64,checked)
+ _integer(ctx,s.a,site,seen,64)
 
-pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none,checked ?const *Sema=none) bool:
- if fd.body_n!=1||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
- s=&ctx.stmts[ctx.ids[fd.body_s]]
- seen=t==none
- if s.kind!=SK_IF:
-  return _integer_result(ctx,fd.body_s,1,t,&seen,checked)&&seen
- // Check every arm even when only a condition changed.
+_integer_if(ctx const *Ctx,s const *Stmt,site const *_IntegerSite,seen *bool,last bool) bool:
  d=&ctx.ifs[s.a]
- if s.d!=0||d.has_bind||!_integer(ctx,d.cond,t,&seen,64,checked): return false
- if !_integer_result(ctx,d.th_s,d.th_n,t,&seen,checked): return false
+ if !last&&(d.el_n!=0||d.eb_n!=0): return false
+ if s.d!=0||d.has_bind||!_integer(ctx,d.cond,site,seen,64): return false
+ if !_integer_result(ctx,d.th_s,d.th_n,site,seen): return false
+ if !last: return ctx.stmts[ctx.ids[d.th_s]].kind==SK_RETURN
  for j in d.el_s..d.el_s+d.el_n:
   arm=&ctx.elifs[j]
-  if arm.has_bind||!_integer(ctx,arm.cond,t,&seen,64,checked): return false
-  if !_integer_result(ctx,arm.b_s,arm.b_n,t,&seen,checked): return false
- _integer_result(ctx,d.eb_s,d.eb_n,t,&seen,checked)&&seen
+  if arm.has_bind||!_integer(ctx,arm.cond,site,seen,64): return false
+  if !_integer_result(ctx,arm.b_s,arm.b_n,site,seen): return false
+ _integer_result(ctx,d.eb_s,d.eb_n,site,seen)
+
+pkg integer_body(ctx const *Ctx,fd FnDecl,t ?const *tok.Tok=none,checked ?const *Sema=none) bool:
+ if fd.body_n==0||fd.tp_n!=0||fd.rtp_n!=0||fd.fallible||fd.req_n!=0||fd.ens_n!=0: return false
+ site=_IntegerSite{token=t checked method=fd.recv.len!=0}
+ seen=t==none
+ if site.method&&fd.body_n!=1: return false
+ last=fd.body_s+fd.body_n-1
+ for i in fd.body_s..last+1:
+  s=&ctx.stmts[ctx.ids[i]]
+  if s.kind==SK_IF:
+   if !_integer_if(ctx,s,&site,&seen,i==last): return false
+  elif i==last: return _integer_result(ctx,i,1,&site,&seen)&&seen
+  else:
+   if s.kind!=SK_ASSIGN||s.b!=AO_SET||ctx.exprs[s.a].kind!=EK_IDENT: return false
+   if !_integer(ctx,s.c,&site,&seen,64): return false
+ seen
 
 // The disk reader can recheck one closed body outside modules with typed
 // errors. The parser and typed walk must agree on every site.
 _plain_leaf(ctx const *Ctx,fd FnDecl,f const *FnInfo,kind byte) bool:
- if f.fallible||f.err_n!=0||fd.body_n!=1: return false
+ if f.fallible||f.err_n!=0: return false
  if kind==tok.TK_INT:
-  if f.sub_n!=0||(f.decl_eff|f.type_eff|f.inf_eff)!=0: return false
+  if f.sub_n!=0||(f.decl_eff|f.type_eff|(f.inf_eff&~EFF_DIV))!=0: return false
   return integer_body(ctx,fd)
- if kind!=tok.TK_STR: return false
+ if kind!=tok.TK_STR||fd.body_n!=1: return false
  s=ctx.stmts[ctx.ids[fd.body_s]]
  if s.a==NO: return false
  if f.ret==T_BOOL:
