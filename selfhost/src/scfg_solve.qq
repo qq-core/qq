@@ -195,32 +195,31 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
     st.mark_moved(root,op.span)
     return
    // A scalar handle still borrows the slot that supplied the payload.
+   valid=op.origin_expr<sm.einfo.len
+   ty=if valid: sm.einfo[op.origin_expr].ty else: NO
+   rk=if valid: sm.einfo[op.origin_expr].rk else: RK_NONE
    payload=op.flags in SC_BIND_PAYLOAD,SC_BIND_INTERIOR
-   is_vw=payload||_is_view_expr(sm,op.origin_expr)
+   is_vw=payload||is_view_ty(sm,ty)
    bits=_address_bits(sm,cfg,st,op,sk)
-   is_pure_sc=op.origin_expr<sm.einfo.len&&is_scalar_ty(sm,sm.einfo[op.origin_expr].ty)
-   rk=if op.origin_expr<sm.einfo.len: sm.einfo[op.origin_expr].rk else: RK_NONE
    // A branch result written on this iteration has a new lifetime.
    temp=key_root_kind(drk)==SC_ROOT_TEMP
-   if (!temp||(dk==drk&&root_key(cfg,op.src)!=dk&&
-    op.origin_expr<sm.einfo.len&&is_owns_ty(sm,sm.einfo[op.origin_expr].ty))):
-    st.clear_moved_closed(dk)
+   if !temp||dk==drk&&root_key(cfg,op.src)!=dk&&is_owns_ty(sm,ty): st.clear_moved_closed(dk)
    if !temp:
     if bits: st.reborrow_deps(dk,sk)
-    elif op.origin_expr<sm.einfo.len&&!is_vw: st.clear_deps_of(dk)
+    elif valid&&!is_vw: st.clear_deps_of(dk)
     else: st.reborrow_or_anchor(dk,sk,if key_root_kind(sk)!=SC_ROOT_TEMP: sk else: NO,op.span,0)
     if payload: _optional_loans(sm,cfg,st,op,dk)
     if !is_vw: st.invalidate_deps_on(dk,op.span)
     update_split_fact(sm,cfg,st,dk,sk,op.origin_expr)
    elif bits: st.copy_deps(dk,sk)
-   elif is_pure_sc||(op.subkind==1&&!is_vw):
+   elif is_scalar_ty(sm,ty)||!is_vw&&(op.subkind==1||ty<sm.tys.len&&sm.tys[ty].kind==K_FNPTR&&
+    op.place<cfg.places.len&&scfg_alias_proof.index_projection(cfg,&cfg.places[op.place])==NO):
     // A selected method still needs its receiver while arguments are evaluated.
     if rk==RK_METHOD&&_ended_receiver(cfg,st,op.place): st.copy_deps(dk,sk)
     elif !(rk in RK_METHOD,RK_IFACE_CALL): st.clear_deps_of(dk)
     elif op.src!=NO: copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
-   elif op.src!=NO:
-    if rk!=RK_FIELD||dk!=drk||!scfg_call_inputs.array_loan(sm,cfg,st,sum,op,dk,sk):
-     copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
+   elif op.src!=NO&&(rk!=RK_FIELD||dk!=drk||!scfg_call_inputs.array_loan(sm,cfg,st,sum,op,dk,sk)):
+    copy_temp_deps(sm,cfg,st,op,dk,sk,drk)
    if emit&&st.trust_depth==0&&op.flags==SC_BIND_INTERIOR:
     emit_diag(out,SC_DIAG_BIND_INTERIOR,cfg.fn_id,sk,op.span,op.span,op.span)
    elif emit&&op.flags==SC_TAKE_MANAGED:

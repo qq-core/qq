@@ -313,6 +313,15 @@ read(p *Box) uint:
         ("E130", (6, 2), (6, 8), (6, 10), view),
         ("E132", (6, 2), None, None, "cannot borrow value as mutable while also borrowed in the same call"),
     ]
+    yield Case("copied_function", "ownership", "check", "pass", """first() int: 11
+next() int: 17
+mut slot=first
+struct Guard: n int
+Guard.close() uses state: slot=next
+read(f fn() int,n int) int: f()
+main() int uses state,mem:
+ read(f=slot,n=Guard{1}.n)
+"""), []
     # A stale capture belongs to the callee independently of the final argument.
     yield Case("external_callee", "ownership", "check", "err:E130", box + """read(p *Box) uint:
  f Fn(*Box) uint=|q| { p.n+q.n }
