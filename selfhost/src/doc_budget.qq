@@ -21,7 +21,7 @@ pkg Page.option(flag,raw str) bool uses io:
   if after!=none {io.eprintln("qq doc: duplicate --after");return false}
   after=n
  else:
-  if n==0 {io.eprintln("qq doc: -b needs a positive byte count");return false}
+  if n==0 {io.eprintln(f"qq doc: {flag} needs a positive byte count");return false}
   if limit!=0 {io.eprintln("qq doc: duplicate byte budget");return false}
   limit=n
  true

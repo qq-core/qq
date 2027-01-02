@@ -136,6 +136,10 @@ def check_budget(compiler, sdk, local):
             raise AssertionError(result)
         return result.stdout
 
+    forms = [line.strip() for line in doc('--help').splitlines() if line.startswith('       qq doc ')]
+    missing = run(compiler, local, 'doc', '--bytes', '200', '--after', '1')
+    if missing.returncode != 2 or missing.stdout or missing.stderr != 'usage: ' + '\n       '.join(forms) + '\n':
+        raise AssertionError(missing)
     module = 'std/budget_api'
     empty = 'std/budget_empty'
     source = ''.join(f'fetch{i}(label str="λ") str: label\n' for i in range(12))
@@ -171,8 +175,8 @@ def check_budget(compiler, sdk, local):
     if doc('-b', large, 'std/vec', root=sdk) != doc('--all', 'std/vec', root=sdk):
         raise AssertionError('Lost a receiver annotation')
     for args, message in (
-        (('-b',), 'missing value'), (('--bytes', '0'), 'positive byte count'),
-        (('-b', str(2**64)), 'unsigned integer'), (('--after', '1'), 'requires -b'),
+        (('-b',), 'missing value'), (('--bytes', '0'), '--bytes needs a positive byte count'),
+        (('-b', str(2**64)), 'unsigned integer'), (('--after', '1'), 'requires -b N or --bytes N'),
         (('-b', '300', '--bytes', '4'), 'duplicate'), (('-b', '20', '--after', '-1'), 'unsigned integer'),
         (('-b', '200', '--after', '14'), 'exceeds'), (('-b', '300', 'std/fs.open'), 'module names'),
     ):

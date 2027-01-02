@@ -2,7 +2,10 @@
 import ast.*;import cli_aux.*;import doc.*;import doc_symbol;import pool.*
 import source_path.*;import tys.*;import doc_receiver;import validate_facts
 
-const USAGE="usage: qq doc --compact [--all] <mod...> | qq doc --all <mod...> | qq doc -b N [--after K] <mod...> | qq doc --query <terms> [mod...] | qq doc --compact std/<mod>.<symbol> [std/<mod>.<symbol>...]"
+pkg const USAGE=r"qq doc --compact [--all] <mod...> | qq doc --all <mod...>
+       qq doc (-b N|--bytes N) [--after K] <mod...>
+       qq doc --query <terms> [(-b N|--bytes N) [--after K]] [mod...]
+       qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]"
 // The summary bounds data declarations. Every public callable keeps its signature.
 const DATA_BYTES=800
 
@@ -186,13 +189,20 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf,aliases ?const *find.ErrAliases
  if body.len==0&&page!=none: out.truncate(start)
  else: out.push(body.as_str())
 
-pkg run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses io alloc mem:
+pkg listing(fsp *Pool,files *Vec<str>,compact,show_all bool,page *doc_budget.Page,bad str) ?int uses io alloc mem:
+ if page.after!=none&&page.limit==0 {io.eprintln("qq doc: --after requires -b N or --bytes N");return 2}
+ if page.query.len>0&&page.limit==0: page.limit=NO
+ if !compact&&!show_all&&page.limit==0: return none
+ if bad.len>0: return err_flag("doc",bad)
+ _run(fsp,files,show_all||page.limit!=0,if page.limit!=0: page else: none)
+
+_run(fsp *Pool,files *Vec<str>,show_all bool,page ?*doc_budget.Page) int uses io alloc mem:
  searching=false
  if p=page:
   searching=p.query.len>0
   if searching&&files.len==0: return doc_query.sdk(fsp,p)
  if files.len==0:
-  io.eprintln(USAGE)
+  io.eprint("usage: ");io.eprintln(USAGE)
   return 2
  if show_all:
   for file in *files:

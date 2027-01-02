@@ -83,10 +83,7 @@ pkg std() uses io:
 pkg doc() uses io:
  _write([
   "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...]\n",
-  "       qq doc --compact [--all] <mod...> | qq doc --all <mod...>\n",
-  "       qq doc (-b N|--bytes N) [--after K] <mod...>\n",
-  "       qq doc --query <terms> [(-b N|--bytes N) [--after K]] [mod...]\n",
-  "       qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
+  "       ",doc_compact.USAGE,"\n",
   "Generate Markdown or searchable offline HTML. SDK modules omit dependencies by default. If no local path matches, ",
   "par selects std/par. Use --deps for dependencies, --compact for a summary or --all for all signatures. Name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",

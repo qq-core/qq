@@ -447,8 +447,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
  root_only ?bool=none
  no_std=false
  as_html=false
- compact=false
- show_all=false
+ compact=false;show_all=false
  page=doc_budget.Page{}
  positional=false
  bad_page="";bad_card=""
@@ -476,11 +475,7 @@ cmd_doc(st,n uint) int uses io alloc mem:
    elif a=="--no-std": no_std=true
    elif bad_page.len==0: bad_page=a
   i++
- if page.after!=none&&page.limit==0 {io.eprintln("qq doc: --after requires -b N");return 2}
- if page.query.len>0&&page.limit==0: page.limit=ast.NO
- if compact||show_all||page.limit!=0:
-  if bad_card.len>0: return err_flag("doc",bad_card)
-  return doc_compact.run(&fsp,&files,show_all||page.limit!=0,if page.limit!=0: &page else: none)
+ if status=doc_compact.listing(&fsp,&files,compact,show_all,&page,bad_card): return status
  if bad_page=="-o": return err_arg("doc",bad_page)
  if bad_page.len>0: return err_flag("doc",bad_page)
  if out_p==none&&root_only==none&&!as_html&&!no_std:
