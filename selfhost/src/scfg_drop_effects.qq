@@ -58,7 +58,7 @@ _close_arg(sm *Sema,cfg const *Scfg,o ScfgOp,targets const *Vec<uint>) uint uses
   if arg>=targets.len||targets[arg]==NO: return NO
   if f.body_n==1: return targets[arg]
   // Require a straight-line prefix and the original parameter at the close.
-  use inner=scfg_lower.lower_fn(sm,fid)
+  use inner=scfg_lower.lower_fn(sm,fid,offsets=false)
   if inner.failed||inner.blocks.len!=1: return NO
   for step in inner.ops:
    if step.kind==SC_CLOSE&&step.origin_expr==s.a&&_local(&inner,step.place,f.par_n)==pi: return targets[arg]
@@ -371,7 +371,8 @@ pkg collect(sm *Sema,start,end uint,error_closes const *Vec<Vec<uint>>) uses all
  for fid in start..end:
   f=sm.fns[fid]
   if f.body_n==0||f.erased_helper||drop_plan.is_helper(sm,fid): continue
-  use cfg=scfg_lower.lower_fn(sm,fid)
+  // Frame and cleanup analysis only need file, line and column.
+  use cfg=scfg_lower.lower_fn(sm,fid,offsets=false)
   if cfg.failed: continue
   scfg_frame.collect(sm,&cfg)
   if has_owner:

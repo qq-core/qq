@@ -60,6 +60,8 @@ pkg is_recv_expr(sm *Sema,eid uint) bool:
 pkg span_offset(sm *Sema,source_file uint,lines const *sigs.LineIdx,file,line,col uint) uint uses alloc:
  if line==0||col==0||file>=sm.ctx.files.len: return 0
  if file==source_file: return if line<=lines.offs.len: lines.offs[line-1]+col-1 else: 0
+ // An empty index means the caller also skipped offsets for imported defaults.
+ if lines.offs.len==0: return 0
  use other=sigs.build_lines(sm.ctx.files[file].src)
  if line<=other.offs.len: other.offs[line-1]+col-1 else: 0
 
