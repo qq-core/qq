@@ -31,7 +31,7 @@ main() int!startup uses io mem state:
 CHECK = r"""
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {boot, boot_worker} from './runtime.mjs'
+import {boot, boot_worker, createWebImports} from './runtime.mjs'
 import {bindExports} from './app.mjs'
 
 const wasm = readFileSync(new URL('./app.wasm', import.meta.url))
@@ -42,7 +42,7 @@ const otherType = 'application/octet-stream'
 const stream = WebAssembly.instantiateStreaming
 const fetch = globalThis.fetch
 const cases = [
-  {name: 'valid MIME', type: wasmType, requests: 1},
+  {name: 'valid MIME', type: wasmType, requests: 1, useDefault: true},
   {name: 'wrong MIME', type: otherType, requests: 1},
   {name: 'streaming unavailable', type: otherType, stream: 'off', requests: 1},
   {name: 'consumed response', type: wasmType, stream: 'read', requests: 2},
@@ -75,7 +75,7 @@ async function check(entry, scenario) {
   if (scenario.guestError) console.error = msg => errors.push(msg)
   globalThis.qqWorkerCanvas = previous
   globalThis.fetch = async requested => {
-    assert.equal(requested, url)
+    assert.equal(requested, scenario.useDefault ? './app.wasm' : url)
     requests++
     assert(requests <= 2, 'unexpected additional fetch')
     if (requests === 1 && scenario.reject) throw new TypeError('simulated fetch rejection')
@@ -100,9 +100,10 @@ async function check(entry, scenario) {
       throw new WebAssembly.CompileError('simulated streaming failure after lock')
     }
   }
+  const target = scenario.useDefault ? undefined : url
   const start = () => entry === 'page'
-    ? boot(url, {}, payload)
-    : boot_worker(url, canvas, 'screen', port, payload)
+    ? boot(target, {}, payload)
+    : boot_worker(target, canvas, 'screen', port, payload)
   try {
     if (scenario.invalid) {
       await assert.rejects(start, WebAssembly.CompileError)
@@ -134,6 +135,24 @@ async function check(entry, scenario) {
     delete globalThis.qqWorkerCanvas
   }
 }
+
+// A four-byte character spans two writes. Interleave the two streams before finishing either.
+const mem = new WebAssembly.Memory({initial: 2})
+const out = [], err = []
+const {env} = createWebImports({}, {mem, out: s => out.push(s), err: s => err.push(s)})
+const text = 'x'.repeat(65535) + '🦊!'
+const bytes = new TextEncoder().encode(text)
+new Uint8Array(mem.buffer).set(bytes)
+assert.equal(env.write_fd(3, 0, bytes.length), -1)
+for (const fd of [1, 2]) {
+  assert.equal(env.write_fd(fd, 0, 0), 0)
+  assert.equal(env.write_fd(fd, 0, bytes.length), 65536)
+}
+for (const fd of [2, 1]) {
+  assert.equal(env.write_fd(fd, 65536, bytes.length - 65536), bytes.length - 65536)
+}
+assert.equal(out.join(''), text)
+assert.equal(err.join(''), text)
 
 const failures = []
 for (const entry of ['page', 'worker']) {

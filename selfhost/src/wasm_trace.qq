@@ -70,7 +70,7 @@ emit_fail(g *WGen,fid,eloc uint,sloc uint=NO) uses alloc:
 /// Appends the trace host hooks to the generated Node.js runner when `--trace` is active.
 node_runner_traced(wasm_path str,is_test bool) Buf uses alloc mem:
  sb=str.buf_with_cap(4600)
- sb.push("const fs=require('fs'),cp=require('child_process'),crypto=require('crypto');\n")
+ sb.push("const fs=require('fs');let cp,crypto=require('crypto');\n")
  wasm_node.push_runner_module(&sb,wasm_path)
  if is_test: wasm_node.push_test_runner_args(&sb,true)
  else:
@@ -121,11 +121,7 @@ node_runner_traced(wasm_path str,is_test bool) Buf uses alloc mem:
  sb.push(" arg_ptr(i){const k=i>>>0;if(k>=progArgs.length)return 0;if(!argCache.has(k))argCache.set(k,")
  sb.push("allocStr(argBytes(k)));return argCache.get(k);},\n")
  sb.push(" arg_len(i){const k=i>>>0;return k>=progArgs.length?0:argBytes(k).length;},\n")
- sb.push(" run_proc(ptrs,lens,argc){const n=argc>>>0;if(n===0)return -1;const dv=new DataView(mem.buffer),av=[];")
- sb.push("for(let i=0;i<n;i++)av.push(gs(Number(dv.getBigUint64((ptrs>>>0)+i*8,true)),")
- sb.push("Number(dv.getBigUint64((lens>>>0)+i*8,true))));const r=cp.spawnSync(av[0],av.slice(1),{stdio:'inherit'});")
- sb.push("return(r.error||r.status===null)?-1:(r.status|0);},\n")
- sb.push(" capture_proc(ptrs,lens,argc,maxB,outP){return captureProc(ptrs,lens,argc,maxB,outP);},\n")
+ wasm_node.push_process_imports(&sb)
  sb.push(" getenv,\n")
  sb.push(" clock_ns(){return process.hrtime.bigint()-t0;},\n")
  sb.push(wasm_node.UNIX_MS_IMPORT)

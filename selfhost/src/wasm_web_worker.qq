@@ -8,7 +8,7 @@ pkg push_instantiate(sb *Buf) uses alloc:
  sb.push(" if(!response||!response.ok||response.bodyUsed||!response.body||response.body.locked)response=await fetch(wasmUrl);\n")
  sb.push(" return WebAssembly.instantiate(await response.arrayBuffer(),imports);\n}\n")
 
-pkg push_worker_api(sb *Buf, wasm_name str) uses alloc:
+pkg push_worker_api(sb *Buf) uses alloc:
  sb.push("export function worker_doc(canvas,id='screen'){\n")
  sb.push(" if(!canvas||typeof canvas.getContext!=='function'||typeof canvas.width!=='number'||typeof canvas.height!=='number')throw TypeError('OffscreenCanvas required');\n")
  sb.push(" const key=String(id);return{body:canvas,getElementById(name){return String(name)===key?canvas:null;},createElement(tag){if(String(tag).toLowerCase()==='canvas')return new OffscreenCanvas(canvas.width,canvas.height);throw Error('worker DOM unavailable');}};\n}\n")
@@ -42,9 +42,7 @@ pkg push_worker_api(sb *Buf, wasm_name str) uses alloc:
  sb.push(" };\n")
  sb.push(" port.addEventListener('message',on);port.start?.();return()=>port.removeEventListener('message',on);\n")
  sb.push("}\n")
- sb.push("export async function boot_worker(wasmUrl='./")
- sb.push_esc_c(wasm_name)
- sb.push("',canvas,id='screen',port=globalThis,data=null){\n")
+ sb.push("export async function boot_worker(wasmUrl=qqWasmUrl,canvas,id='screen',port=globalThis,data=null){\n")
  sb.push(" const state={mem:null,exports:null,gpu:null,workerData:data},doc=worker_doc(canvas,id),imports=createWebImports(doc,state),stop=receive_pointer(canvas,port);\n")
  sb.push(" const previous=globalThis.qqWorkerCanvas;globalThis.qqWorkerCanvas=canvas;\n")
  sb.push(" try{\n")
@@ -54,9 +52,7 @@ pkg push_worker_api(sb *Buf, wasm_name str) uses alloc:
  sb.push(" return{instance:inst,state,result:r,stop};\n")
  sb.push(" }catch(err){stop();if(globalThis.qqWorkerCanvas===canvas)globalThis.qqWorkerCanvas=previous;throw err;}\n")
  sb.push("}\n")
- sb.push("export async function boot_offscreen(wasmUrl='./")
- sb.push_esc_c(wasm_name)
- sb.push("',canvas,options={}){\n")
+ sb.push("export async function boot_offscreen(wasmUrl=qqWasmUrl,canvas,options={}){\n")
  sb.push(" const fallback=options.fallback||(()=>boot(wasmUrl,options.doc||document,options.data??null));\n")
  sb.push(" const canGl=()=>{try{const probe=typeof OffscreenCanvas==='function'?new OffscreenCanvas(1,1):null;return !!probe?.getContext('webgl2');}catch(_){return false;}};\n")
  sb.push(" if(!canvas||typeof Worker!=='function'||typeof canvas.transferControlToOffscreen!=='function'||!canGl())return{mode:'main',value:await fallback()};\n")

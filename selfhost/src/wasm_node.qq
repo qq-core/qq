@@ -221,12 +221,26 @@ pkg push_file_state(sb *Buf) uses alloc:
  sb.push("w.on('error',()=>{const old=Atomics.exchange(sig,0,STOPPED);")
  sb.push("if(old!==STOPPED)Atomics.notify(sig,0)});w.unref();\n")
  sb.push(" capW={w,sig,port:mc.port1,recv:wt.receiveMessageOnPort};return capW;\n}\n")
- sb.push("function captureProc(ptrs,lens,argc,maxB,outP){\n")
- sb.push(" const n=argc>>>0,o=outP>>>0;if(!o)return -1;\n")
- sb.push(" {const dv=new DataView(mem.buffer);for(let i=0;i<5;i++)dv.setBigUint64(o+i*8,0n,true);}\n")
- sb.push(" if(n===0)return -1;\n")
- sb.push(" const dv0=new DataView(mem.buffer),av=[];\n")
- sb.push(" for(let i=0;i<n;i++)av.push(gs(Number(dv0.getBigUint64((ptrs>>>0)+i*8,true)),Number(dv0.getBigUint64((lens>>>0)+i*8,true))));\n")
+ // Each argument table stores 64-bit words. Check both halves before forming Wasm32 spans.
+ sb.push(r"function procArgs(ptrs,lens,argc){
+ const p=ptrs>>>0,l=lens>>>0,n=argc>>>0,d=new DataView(mem.buffer),end=d.byteLength;
+ if(!n||Math.max(p,l)+8*n>end)return null;
+ const av=[];
+ for(let i=0;i<8*n;i+=8){
+  if(d.getUint32(l+i+4,true))return null;
+  const b=d.getUint32(l+i,true);
+  if(!b){av.push('');continue;}
+  const a=d.getUint32(p+i,true);
+  if(d.getUint32(p+i+4,true)||a+b>end)return null;
+  av.push(gs(a,b));
+ }
+ return av[0]?av:null;
+}
+function captureProc(ptrs,lens,argc,maxB,outP){
+ const o=outP>>>0;if(!o||o+40>mem.buffer.byteLength)return -1;
+ new Uint8Array(mem.buffer,o,40).fill(0);
+ const av=procArgs(ptrs,lens,argc);if(!av)return -1;
+")
  sb.push(" let cw;try{cw=getCapW();}catch(_){return -3;}let st,restarts=0;for(;;){st=Atomics.load(cw.sig,0);if(st===4){dropCapW(cw);if(restarts++)return -3;try{cw=getCapW();}catch(_){return -3;}continue;}if(st===0){Atomics.wait(cw.sig,0,0,5000);st=Atomics.load(cw.sig,0);if(st===0){dropCapW(cw);return -3;}continue;}if(st===1){if(Atomics.compareExchange(cw.sig,0,1,2)===1)break;continue;}dropCapW(cw);return -3;}\n")
  sb.push(" try{cw.w.postMessage({argv:av,max:BigInt.asUintN(64,maxB),env:process.env});}catch(_){Atomics.exchange(cw.sig,0,4);Atomics.notify(cw.sig,0);dropCapW(cw);return -3;}\n")
  sb.push(" while(Atomics.load(cw.sig,0)===2)Atomics.wait(cw.sig,0,2);st=Atomics.load(cw.sig,0);const r=cw.recv(cw.port)?.message;if(!r){dropCapW(cw);return -3;}if(st===3){if(Atomics.compareExchange(cw.sig,0,3,1)!==3)dropCapW(cw);}else dropCapW(cw);if(r.rc!==0)return r.rc;\n")
@@ -312,6 +326,17 @@ pkg push_test_runner_args(sb *Buf,traced bool=false) uses alloc:
   sb.push("const progArgs=process.argv.slice(4);\n")
  else: sb.push("const progArgs=process.argv.slice(3);\n")
 
+pkg push_process_imports(sb *Buf) uses alloc:
+ sb.push(r" run_proc(ptrs,lens,argc){
+  const av=procArgs(ptrs,lens,argc);if(!av)return -1;
+  try{
+   const r=(cp??=require('child_process')).spawnSync(av[0],av.slice(1),{stdio:'inherit'});
+   return(r.error||r.status===null)?-1:(r.status|0);
+  }catch(_){return -1;}
+ },
+ capture_proc:captureProc,
+")
+
 /// Returns a heap-allocated JS script executing `wasm_path` (caller may `free(s.ptr as *byte)`).
 node_runner(wasm_path str, is_test bool) Buf uses alloc mem:
  sb = str.buf_with_cap(3600)
@@ -343,13 +368,7 @@ node_runner(wasm_path str, is_test bool) Buf uses alloc mem:
  sb.push("  if(!argCache.has(k))argCache.set(k,allocStr(argBytes(k)));\n")
  sb.push("  return argCache.get(k);\n },\n")
  sb.push(" arg_len(i){const k=i>>>0;return k>=progArgs.length?0:argBytes(k).length;},\n")
- sb.push(" run_proc(ptrs,lens,argc){\n")
- sb.push("  const n=argc>>>0;if(n===0)return -1;\n")
- sb.push("  const dv=new DataView(mem.buffer),av=[];\n")
- sb.push("  for(let i=0;i<n;i++)av.push(gs(Number(dv.getBigUint64((ptrs>>>0)+i*8,true)),Number(dv.getBigUint64((lens>>>0)+i*8,true))));\n")
- sb.push("  const r=(cp??=require('child_process')).spawnSync(av[0],av.slice(1),{stdio:'inherit'});\n")
- sb.push("  return(r.error||r.status===null)?-1:(r.status|0);\n },\n")
- sb.push(" capture_proc(ptrs,lens,argc,maxB,outP){return captureProc(ptrs,lens,argc,maxB,outP);},\n")
+ push_process_imports(&sb)
  sb.push(" getenv,\n")
  sb.push(" clock_ns(){return process.hrtime.bigint()-t0;},\n")
  sb.push(UNIX_MS_IMPORT)

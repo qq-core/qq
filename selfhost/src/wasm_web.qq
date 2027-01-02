@@ -219,13 +219,14 @@ _push_web_env(sb *Buf,is_node bool,features const *wasm_web_features.Features,wo
   print_i64(v){outLn(BigInt.asIntN(64,v).toString());},
   print_f64(v){outLn(fmtF64(v));},
 ")
- if is_node:
-  sb.push("  write_fd(fd,p,n){const k=fd|0,s=sl(p,n);if(k===1)outRaw(s);")
-  sb.push("else if(k===2)errRaw(s);else return -1;return n>>>0;},\n")
- else:
-  sb.push("  write_fd(fd,p,n){const k=fd|0,l=n>>>0;if(!l)return k===1||k===2?0:-1;")
-  sb.push("const s=sl(p,l);if(k===1)outRaw(s);else if(k===2)errRaw(s);else return -1;return l;},\n")
- sb.push(r"  read_fd(){return -1;},open_fd(){return -1;},close_fd(){return -1;},file_size(){return -1n;},
+ // One Wasm page bounds decoder work and keeps the returned byte count in signed i32.
+ sb.push(r"  write_fd(fd,p,n){
+   const k=fd|0,l=Math.min(n>>>0,65536);
+   if(k!==1&&k!==2)return -1;
+   if(l)(k===1?outRaw:errRaw)(sl(p,l));
+   return l;
+  },
+  read_fd(){return -1;},open_fd(){return -1;},close_fd(){return -1;},file_size(){return -1n;},
   file_sync(){return -1;},truncate_fd(){return -1;},seek_fd(){return -1n;},pread_fd(){return -1;")
  sb.push(r"},pwrite_fd(){return -1;},file_stat(){return -1;},path_stat(){return -1;},
   file_exists(){return 0;},remove_file(){return -1;},mkdir(){return -1;},chmod_exec(){return -1;},
@@ -365,10 +366,9 @@ web_js_runtime(wasm_name str,features const *wasm_web_features.Features) Buf use
  worker=features.webgl||features.gl_init||features.gl_blit||features.gl_rect||features.worker_data
  _push_web_env(&sb,false,features,worker)
  wasm_web_worker.push_instantiate(&sb)
- if worker: wasm_web_worker.push_worker_api(&sb,wasm_name)
- sb.push("export async function boot(wasmUrl='./")
- sb.push_esc_c(wasm_name)
- sb.push(r"',doc=document,data=null){
+ sb.push("const qqWasmUrl=\"./");json.push_escaped(&sb,wasm_name);sb.push("\";\n")
+ if worker: wasm_web_worker.push_worker_api(&sb)
+ sb.push(r"export async function boot(wasmUrl=qqWasmUrl,doc=document,data=null){
  const state={mem:null,exports:null,gpu:null,workerData:data},imports=createWebImports(doc,state);
 ")
  if features.gpu: sb.push(" const gpuP=requestGpu(state);\n")

@@ -20,8 +20,26 @@ import std/io
 import std/os
 import std/str
 
+// A valid low word must not stand in for a process argument outside the Wasm32 range.
+wide_arg(program str,index uint) int uses io:
+ table uint[2]
+ trust:
+  table[0]=program.ptr as uint
+  table[1]=program.len
+  table[index]+=1<<32
+  run_proc(&table[0],&table[1],1)
+
 main() int uses io alloc:
  mode=arg(1)
+ if mode=="args":
+  program=arg(2)
+  argv=[program,"-c","import sys\nsys.exit(19 if sys.argv[1:]==['','caf'+chr(233)] else 9)","","café"]
+  if os.exec(argv[..])!=19: return 20
+  use r=os.capture(argv[..]) !_: return 21
+  if r.code!=19: return 22
+  for i..2:
+   if wide_arg(program,i)!=-1: return 23
+  return 0
  if mode=="capture-pipe":
   fd int=if arg(2)=="2": 2 else: 1
   argv=[arg(3),"-c","__import__('sys').stdout.buffer.write(bytes(range(256))*256)"]
@@ -177,6 +195,10 @@ def check_capture_pipe(cmd, fd):
 
 
 def check_stdio(cmd, route):
+    launched = run(cmd, "args", sys.executable)
+    require((launched.returncode, launched.stdout, launched.stderr) == (0, b"", b""), launched)
+    print(f"PASS {route} empty and UTF-8 arguments and 64-bit table words")
+
     reader, writer = os.pipe()
     os.close(reader)
     with os.fdopen(writer, "wb") as closed:
