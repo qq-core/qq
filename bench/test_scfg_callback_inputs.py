@@ -122,7 +122,7 @@ make(b Indirect,v const **uint) (Closing,uint): (Closing{b,v},1)
 """ + run, 5
     yield "receiver_local", caller + """ h=Closing{Indirect{other},&ptr}
  return h.run(|_|true,&ptr)
-""" + run, 6
+""" + run, 6, 5
     boxed = closing + """Boxed.run(pred Fn(const **uint) bool,p const **uint) bool: pred(p)
 """
     yield "receiver_wrapped", caller + """ return Boxed{Closing{Indirect{other},&ptr}}.run(|_|true,&ptr)
@@ -141,7 +141,7 @@ struct Boxed: obj Indirect,value const **uint
     yield "receiver_managed", (caller +
         " use hold=Shell{Boxed{Indirect{other},&ptr}}\n"
         " return hold.leaf.run(|_|true,&ptr)\n"
-        "struct Boxed: obj Indirect,value const **uint\n" + enclosing), 6
+        "struct Boxed: obj Indirect,value const **uint\n" + enclosing), 6, 5
 
 
 def main():
@@ -151,11 +151,13 @@ def main():
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
         state = Path(folder) / "state.qq"
         state.write_text("mut counter=0\n")
-        for name, code, line in cases():
+        for name, code, line, *bindings in cases():
             source = Path(folder) / (name + ".qq")
             source.write_text(code)
             case = Case(name, "callback", "check", "pass" if line is None else "err:E122", code)
             expected = [] if line is None else [("E122", source.name, line, 9)]
+            # The method call and the stored callback at cleanup have separate inputs.
+            expected.extend(("E122", source.name, binding, 2) for binding in bindings)
             for binary in compilers:
                 total += 1
                 rows, _, status = invoke(binary, case, source, ROOT, ROOT, ("--no-cache", str(state)), 30, True)
