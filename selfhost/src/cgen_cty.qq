@@ -31,16 +31,27 @@ _write(g *CGen,id uint,expr bool) uses alloc mem:
   out=&g.out
   _append(out,names,id)
 
-// SysV AMD64 defines only the low byte of a Boolean argument.
-// An empty asm with a byte output keeps Clang from testing the upper bits.
-const _BOOL_START="#if defined(__clang__) && defined(__ELF__) && defined(__x86_64__)\n__asm__(\"\" : \"+r\"("
-const _BOOL_END="));\n#endif\n"
+// SysV AMD64 defines only the low byte of a Boolean argument. Clang can
+// lower a _Bool asm operand to an i1 input and an i8 output after inlining.
+// Match the widths and keep only the value bit before storing a Boolean.
+pkg const BOOL_ASM=r#"__asm__("" : "+r"(qqt_bool));"#
+
+_bool_arg(b *Buf,name str,index ?uint=none) uses alloc mem:
+ bf_w(b,"#if defined(__clang__) && defined(__ELF__) && defined(__x86_64__)\n{ uint8_t qqt_bool = ")
+ bf_w(b,name)
+ if i=index: bf_u(b,i)
+ bf_w(b,";\n")
+ bf_w(b,BOOL_ASM)
+ bf_b(b,'\n')
+ bf_w(b,name)
+ if i=index: bf_u(b,i)
+ bf_w(b," = qqt_bool & 1; }\n#endif\n")
 
 // Typed hosted slices designate the pointer in an anonymous union. Designate the length too.
 pkg slice_len_field(elem uint) str: if elem==T_U8: "," else: ",.len="
 
 pkg wrapper_arg(b,call *Buf,pn str,kind,sid,pi uint) uses alloc mem:
- if kind==K_BOOL {bf_w(b,_BOOL_START);bf_w(b,pn);bf_w(b,_BOOL_END)}
+ if kind==K_BOOL: _bool_arg(b,pn)
  elif kind in K_STR,K_BYTES,K_SLICE:
   b.push(pn);b.push(".ptr")
   b.push(if kind==K_SLICE&&sid!=T_U8: slice_len_field(sid) else: ", ")
@@ -60,4 +71,4 @@ pkg bool_entry(g *CGen,fid uint) uses alloc mem:
  if f.cap_n!=0: return
  for i..f.par_n:
   if g.sm.fparams[f.par_s+i].ty==T_BOOL:
-   w(g,_BOOL_START);w_lv(g,i);w(g,_BOOL_END)
+   _bool_arg(&g.out,"qqv_",i)

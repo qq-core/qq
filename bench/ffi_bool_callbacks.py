@@ -52,7 +52,17 @@ ARGUMENT = """extern probe(cb *byte) i32 uses mem
 
 score(active bool) i32: if active: 2 else: 73
 
-main() int uses mem: if probe(score as *byte)==73: 0 else: 74
+read_flag(p const *bool) uint: *p as uint
+twice_flag(p const *bool) uint: if *p: 2 else: 0
+inspect(flag bool,reader fn(const *bool) uint) uint: reader(&flag)
+
+main() int uses mem:
+ if probe(score as *byte)!=73: return 74
+ // Keep the second read indirect while Clang inlines the call with a false argument.
+ visit=inspect
+ x=visit(true,read_flag)+23
+ reader=if x==24: read_flag else: twice_flag
+ visit((x & 1)==1||x>24,reader) as int
 """
 
 RESULT = """extern probe() fn(f32) bool uses mem

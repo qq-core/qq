@@ -49,6 +49,14 @@ main() int:
  expect(result==39)
  result
 """, 39, 4),
+    # Clang can inline both calls. The second Boolean must store zero even when x is 24.
+    "callback_bool": ("""score(flag bool) uint: (if flag: 100 else: 0)+(flag as uint)
+
+main() int:
+ f=score
+ x=f(true)-77
+ f((x^42)<15||x%2!=0) as int
+""", 0, 2),
     "nested_match": ("""read(k int) int!empty:
  if k==0: return 5
  fail empty

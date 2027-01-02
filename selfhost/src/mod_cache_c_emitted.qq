@@ -33,11 +33,7 @@ _symbol(line str) bool:
  true
 
 _assembly(line str) bool:
- if line in "#define QQ_SYM(s) __asm__(\"_\" s)","#define QQ_SYM(s) __asm__(s)": return true
- // Clang's Boolean entry guard has an empty template and one numbered local.
- tail=str.strip_prefix_opt(line,r#"__asm__("" : "+r"(qqv_"#) else return false
- id=str.strip_suffix_opt(tail,"));") else return false
- _digits(id)
+ line in "#define QQ_SYM(s) __asm__(\"_\" s)","#define QQ_SYM(s) __asm__(s)",cgen_cty.BOOL_ASM
 
 _line(line str) bool:
  if str.contains(line,"asm"): return _assembly(line)

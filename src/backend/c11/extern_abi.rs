@@ -277,11 +277,13 @@ fn thunk_body(s: &mut String, prog: &MirProgram, id: u32, sig: &ExternSig) {
     use ExternTy::*;
     s.push_str(" {\n");
     // SysV AMD64 leaves the register bits above a Boolean byte unspecified.
-    // Clang otherwise assumes the caller zero-extended the argument to int.
+    // Keep both asm operands byte-wide even when Clang inlines a Boolean expression.
     for (i, ty) in sig.params.iter().enumerate() {
         if matches!(ty, Bool) {
             s.push_str("#if defined(__clang__) && defined(__ELF__) && defined(__x86_64__)\n");
-            let _ = writeln!(s, "__asm__(\"\" : \"+r\"(a{i}));\n#endif");
+            let _ = writeln!(s, "{{ uint8_t qqt_bool = a{i};");
+            s.push_str("__asm__(\"\" : \"+r\"(qqt_bool));\n");
+            let _ = writeln!(s, "a{i} = qqt_bool & 1; }}\n#endif");
         }
     }
     match sig.ret {
