@@ -30,40 +30,298 @@ _capture_mask(w *SumWalk,cp CapItem) SumMask uses alloc:
 
 // Only inline projections change the contents of the captured binding.
 // A pointer or slice load redirects the write to separate storage.
-_inline_capture(sm *Sema,id uint) bool:
+_inline_capture(sm *Sema,id uint) uint:
  while id<sm.ctx.exprs.len && id<sm.einfo.len:
   e=sm.ctx.exprs[id]
-  if e.kind!=EK_FIELD && e.kind!=EK_INDEX: return sm.einfo[id].rk==RK_CAPTURE
-  if e.a>=sm.einfo.len || sm.einfo[e.a].ty>=sm.tys.len: return false
+  if e.kind!=EK_FIELD&&e.kind!=EK_INDEX: return if sm.einfo[id].rk==RK_CAPTURE: sm.einfo[id].r1 else: NO
+  if e.a>=sm.einfo.len||sm.einfo[e.a].ty>=sm.tys.len: return NO
   k=sm.tys[sm.einfo[e.a].ty].kind
-  if (if e.kind==EK_FIELD: k!=K_STRUCT else: k!=K_ARRAY): return false
+  if (if e.kind==EK_FIELD: k!=K_STRUCT else: k!=K_ARRAY): return NO
   id=e.a
+ NO
+
+// The value stored through a capture can borrow the binding itself.
+// Keep its slot through copies and joins even when the value also contains loans.
+pkg capture_address(w *SumWalk,id uint,m *SumMask) uses alloc:
+ base=w.sm.fns[w.fid].par_n+1
+ if (m.b>>(if base<63: base else: 63))==0: return
+ index=_inline_capture(w.sm,id)
+ if index==NO: return
+ slot=base+index
+ _address(w,m,slot,store_path(w,id,slot))
+
+// Sort by source slot and field tag so a join can retain both addresses of one record.
+_address(w *SumWalk,m *SumMask,slot,path uint) uses alloc:
+ start=w.origins.len
+ w.origins.push(SlotSource{slot=(slot<<32)|(path & 0xffffffff)})
+ next=join_sources(&w.origins,m.addresses,SlotRange{=start end=start+1})
+ m.addresses=next
+
+pkg borrowed_capture(w *SumWalk,addresses SlotRange,dst SumMask,lhs,suffix,rhs uint) uses alloc:
+ // Loading a pointer field does not retain the address of its container.
+ if rhs<w.sm.einfo.len&&w.sm.is_ptr(w.sm.einfo[rhs].ty):
+  p=_origin(w.sm,w.fid,rhs)
+  if p.slot!=NO&&p.slot>w.sm.fns[w.fid].par_n&&!p.address: return
+ for i in addresses.start..addresses.end:
+  key=w.origins[i].slot;src=key>>32
+  tag=key & 0xffffffff;path=if tag==0xffffffff: NO else: tag
+  targets=slot_iter(dst.b,dst.a,dst.high)
+  while target=targets.next(&w.origins):
+   d=target.slot
+   prefix=if lhs==NO&&d==0&&has_receiver(w): 0 else: store_path(w,lhs,d)
+   edge=ScfgStoreEdge{fid=w.fid dst_slot=d src_slot=src dst_path=compose_path(prefix,suffix)
+    src_path=path borrow_src=true}
+   if join_store(&w.sum.stores,edge): w.changed=true
+
+import scfg_typed_path.*;import scfg_ir.*;import scfg_state.*;import scfg_reach;import safety_util
+
+import scfg_typed_returns;import scfg_sum_stability;import view_coerce
+
+// An unconditional assignment can replace a local or the selected inline field.
+// Require a single use and reject intervening aliases, nested writes and cleanup.
+_binding(sm *Sema,fid,use_id uint,p ScfgTypedPlace,path *ScfgTypedPath) uint:
+ f=sm.fns[fid];value=NO;local=p.local
+ if f.body_n>128||f.req_n!=0||f.ens_n!=0: return NO
+ used=false
+ for pos in f.body_s..f.body_s+f.body_n:
+  sid=sm.ctx.ids[pos];s=sm.ctx.stmts[sid]
+  if sid<sm.sinfo.len&&sm.sinfo[sid].var_id==local&&local>=f.par_n&&
+   (s.kind==SK_DECL||s.kind==SK_ASSIGN&&s.b==AO_SET&&sm.sinfo[sid].is_new):
+   if value!=NO||used: return NO
+   value=if s.kind==SK_DECL: s.b else: s.c
+   continue
+  // With no excluded expression the stability check considers only writes.
+  if scfg_sum_stability.unused(sm,local,pos,sm.einfo.len): continue
+  if used: return NO
+  if scfg_sum_stability.unused(sm,local,pos,use_id):
+   used=true
+   continue
+  if s.kind!=SK_ASSIGN||s.b!=AO_SET||p.path.loads!=0: return NO
+  dest=typed_expr_place(sm,fid,s.a)
+  if dest!=p: return NO
+  if p.path.len!=0&&!scfg_sum_stability.unused(sm,local,pos,s.a): return NO
+  value=s.c
+  *path=ScfgTypedPath{}
+ if used: value else: NO
+
+// A helper may reorder its parameters or return just one of its arguments.
+_argument(sm *Sema,id uint,path ScfgTypedPath) uint uses alloc:
+ if path.loads!=0: return NO
+ ty=sm.einfo[id].ty;e=sm.ctx.exprs[id]
+ if e.kind==EK_STRUCT&&path.len==1:
+  for i..e.c:
+   f=sm.ctx.lfields[e.b+i]
+   if struct_field_idx(sm,ty,f,i)==last_field(key_field_tag(path.key)): return f.val
+ if e.kind!=EK_CALL: return NO
+ use result=scfg_typed_returns.RecordMap{}
+ if !scfg_typed_returns.collect(sm,id,ty,0,&result): return NO
+ selected=NO
+ for i in result.start..result.rows.len:
+  r=result.rows[i]
+  if !keys_overlap(r.path.key,path.key): continue
+  if r.path!=path||r.source!=0||selected!=NO||r.slot==0||r.slot>e.ival: return NO
+  selected=sm.call_arg(id,r.slot-1)
+ selected
+
+// Resolve the table or stored address before translating thunk slots to caller keys.
+_origin(sm *Sema,fid,id uint,path ScfgTypedPath=ScfgTypedPath{},depth uint=0) ScfgTypedPlace uses alloc:
+ if depth>=8||path.unknown||id>=sm.einfo.len: return typed_place_unknown()
+ if sm.ctx.exprs[id].kind==EK_SLICE: id=view_coerce.slice_source(sm,id)
+ if id>=sm.einfo.len: return typed_place_unknown()
+ p=typed_expr_place(sm,fid,id)
+ if p.local!=NO&&!p.address:
+  prefix=p.path
+  init=_binding(sm,fid,id,p,&prefix)
+  if init!=NO: return _origin(sm,fid,init,typed_path_append(prefix,path),depth+1)
+ if p.slot!=NO: return typed_place_select(p,path)
+ arg=_argument(sm,id,path)
+ if arg==NO: typed_place_unknown() else: _origin(sm,fid,arg,ScfgTypedPath{},depth+1)
+
+// A slice argument and a store to one of its elements select the same table.
+_table_key(sm *Sema,fid uint,w ScfgCaptureWrite) ScfgTypedPath uses alloc:
+ id=w.expr
+ if id>=sm.einfo.len: return typed_path_unknown()
+ if w.store:
+  ex=sm.ctx.exprs[id]
+  if ex.kind!=EK_INDEX||ex.flag: return typed_path_unknown()
+  id=ex.a
+ if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len||sm.tys[sm.einfo[id].ty].kind!=K_SLICE: return typed_path_unknown()
+ p=_origin(sm,fid,id)
+ if p.slot!=w.slot||p.address||p.path.unknown: return typed_path_unknown()
+ if p.path.loads!=0&&(p.path.loads & (p.path.loads-1))!=0: return typed_path_unknown()
+ p.path
+
+struct CaptureStores: direct,through bool
+
+// Assignment can replace a binding, write through it, or do both on different paths.
+capture_stores(sm *Sema,sum const *ScfgSum,fid,slot uint) CaptureStores:
+ out=CaptureStores{}
+ for write in sum.capture_writes[fid]:
+  if write.slot!=slot: continue
+  if write.store&&_inline_capture(sm,write.expr)!=NO: out.direct=true
+  else: out.through=true
+ out
+
+import scfg_element_address
+
+// A saved descriptor can have a plain input loan instead of a local table edge.
+// Exclude pointers retained only as elements of a conditional local array.
+_incoming(sm *Sema,cfg const *Scfg,d ScfgDep,key uint) bool:
+ if !dep_physical(d): return false
+ kind=key_root_kind(d.target)
+ if kind==SC_ROOT_GLOBAL: return true
+ if kind==SC_ROOT_LOCAL:
+  ty=scfg_element_address.owner_type(sm,cfg,d.target)
+  return ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY
+ if kind!=SC_ROOT_PARAM: return false
+ ty=scfg_element_address.owner_type(sm,cfg,d.target)
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&key_field_tag(d.place)<key_field_tag(key):
+  ty=scfg_element_address.owner_type(sm,cfg,copy_dep_place(key,d.target,d.place))
+ ty>=sm.tys.len||(sm.tys[ty].kind in K_ARRAY,K_SLICE)||is_view_ty(sm,ty)
+
+// A conditional selection can lack a row for a returned record on one arm.
+_backing(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,base uint,
+ path ScfgTypedPath,tables *Vec<uint>) bool uses alloc:
+ key=if path.unknown: base else: project_write(base,path.key)
+ // An incoming pointer can name the record itself without any local table rows.
+ if path.loads==1&&(key_root_kind(base) in SC_ROOT_PARAM,SC_ROOT_GLOBAL)&&!safety_util.has_u(tables,key):
+  tables.push(key)
+ exact=false;covered=false
+ if !path.unknown&&!saturated_path(key)&&(key & (1<<52))==0:
+  for d in *old:
+   if d.place!=key: continue
+   if scfg_reach.covers(d): covered=true
+   if d.kind==SC_DEP_TABLE&&d.gen==0&&(d.flags & 2)==0 {exact=true;break}
+ for d in *old:
+  if !keys_overlap(d.place,key): continue
+  if d.kind<SC_DEP_TABLE:
+   // A descriptor replaced by another closure can retain both its initial
+   // table and the incoming slice. Either can be selected at invocation.
+   if !_incoming(sm,cfg,d,key): continue
+  if (exact||covered)&&key_field_tag(d.place)<key_field_tag(key): continue
+  if !safety_util.has_u(tables,d.target): tables.push(d.target)
+ exact
+
+// Resolve each selected descriptor separately. Joining two field writes
+// into a single unknown path also admits the aggregate's unrelated tables.
+_backing_write(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,dst uint,
+ path ScfgTypedPath,tables *Vec<uint>) bool uses alloc:
+ if path.loads!=0||path.unknown:
+  use bases=vec.new<uint>()
+  field=dst
+  if path.loads>1:
+   // Keep the projections on each side of the pointer load separate.
+   tag=key_field_tag(path.key)
+   for step in ctz(path.loads)+1..path.len: tag=parent_tag(tag)
+   prefix=tag<<24
+   field=project_write(dst,prefix)
+   path.key=copy_dep_place(path.key,0,prefix)
+   path.loads=1
+  edges=if path.unknown: scfg_reach.POINTEE else: scfg_reach.POINTER
+  scfg_reach.follow(old,&bases,field,edges)
+  complete=bases.len!=0
+  start=tables.len
+  for base in bases:
+   if !_backing(sm,cfg,old,base,path,tables): complete=false
+  if complete: return true
+  if !path.unknown&&tables.len!=start: return false
+ return _backing(sm,cfg,old,dst,path,tables)
+
+pkg capture_backing(sm *Sema,cfg const *Scfg,sum const *ScfgSum,old const *Vec<ScfgDep>,edge ScfgStoreEdge,
+ dst uint,tables *Vec<uint>) bool uses alloc:
+ through=false
+ direct=false
+ complete=true
+ for w in sum.capture_writes[edge.fid]:
+  if w.slot!=edge.dst_slot: continue
+  if w.store&&_inline_capture(sm,w.expr)!=NO:
+   direct=true
+   continue
+  path=if edge.dst_path==NO: _table_key(sm,edge.fid,w) else: typed_path_unknown()
+  if !_backing_write(sm,cfg,old,dst,path,tables): complete=false
+  through=true
+ if !through&&!direct||through&&direct:
+  _=_backing_write(sm,cfg,old,dst,typed_path_unknown(),tables)
+ through&&!direct&&complete
+
+import scfg_ops
+
+// Use the declared types of captured bindings. An otherwise unread
+// local need not have a load or a drop in the enclosing CFG.
+_record_source(sm *Sema,edge ScfgStoreEdge) bool:
+ if edge.borrow_src||edge.src_path!=0||edge.dst_path!=0: return false
+ f=&sm.fns[edge.fid]
+ base=f.par_n+1
+ if edge.src_slot==0||edge.src_slot>=base+f.cap_n||edge.dst_slot<base||edge.dst_slot>=base+f.cap_n: return false
+ ty=if edge.src_slot<base: sm.fparams[f.par_s+edge.src_slot-1].ty else: sm.caps[f.cap_s+edge.src_slot-base].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&ty==sm.caps[f.cap_s+edge.dst_slot-base].ty
+
+// An element loan may be shared by different tables. Require the
+// source descriptor itself on every path to keep field coverage.
+_supplied(deps const *Vec<ScfgDep>,key uint) bool:
+ if key==NO||saturated_path(key)||(key & (1<<52))!=0: return false
+ for d in *deps:
+  if d.place==key&&d.kind==SC_DEP_TABLE&&d.gen==0&&(d.flags & 2)==0&&dep_physical(d): return true
  false
 
+// Capture assignment can replace the entire record on one branch.
+// Its earlier fields no longer describe every incoming value.
+_replace_capture(st *ScfgState,dst,source uint,deps *Vec<ScfgDep>,record bool):
+ if dst==NO||source==NO||dst==source: return
+ for i..st.deps.len:
+  d=st.deps[i]
+  field=copy_dep_place(d.place,source,dst)
+  if field==NO||(record||d.place==dst&&dst!=key_root_only(dst))&&_supplied(deps,field): continue
+  st.deps[i].flags|=2
+  st.deps[i].covered=false
+ for i..deps.len:
+  d=(*deps)[i]
+  key=if record: copy_dep_place(d.place,dst,source) else: dst
+  (*deps)[i].place=if key==NO||saturated_path(key): dst else: key
+  (*deps)[i].flags|=2
+
+// Install the same loan on every handle sharing a selected backing table.
+pkg capture_dependencies(sm *Sema,cfg const *Scfg,sum const *ScfgSum,st *ScfgState,store ?ScfgStoreEdge,
+ dst,source uint,sp ScfgSpan,deps *Vec<ScfgDep>,tables *Vec<uint>,external bool) bool uses alloc:
+ collect_source_deps(&st.deps,source,deps)
+ if edge=store:
+  if edge.borrow_src: deps.push(ScfgDep{target=source origin=sp})
+  if capture_backing(sm,cfg,sum,&st.deps,edge,dst,tables): external=false
+  if tables.len!=0:
+   scfg_ops.table_targets(&st.deps,dst,false,tables)
+   for t in *tables: if key_root_kind(t) in SC_ROOT_PARAM,SC_ROOT_GLOBAL: external=true
+  if capture_stores(sm,sum,edge.fid,edge.dst_slot).direct:
+   // A mixed write can also replace the binding on a different path.
+   if tables.len!=0&&!safety_util.has_u(tables,dst): tables.push(dst)
+   _replace_capture(st,dst,source,deps,tables.len==0&&_record_source(sm,edge))
+   return external||(key_root_kind(dst) in SC_ROOT_GLOBAL,SC_ROOT_PARAM)
+ for i..deps.len: (*deps)[i].place=dst
+ external||dst==NO||(key_root_kind(dst) in SC_ROOT_GLOBAL,SC_ROOT_PARAM)
+
 // A captured local can receive a view that is used after the call.
-// A store through a captured pointer leaves the pointer binding intact.
 _capture_store(w *SumWalk,fid,slot uint,cp CapItem,src SumMask) uses alloc:
  dst=_capture_mask(w,cp)
- direct=false; through=false
- for i..w.sum.capture_writes[fid].len:
-  write=w.sum.capture_writes[fid][i]
-  if write.slot!=slot: continue
-  if write.store && _inline_capture(w.sm,write.expr): direct=true
-  else: through=true
- if direct && cp.outer_cap==NO && !cp.is_self && cp.outer_lid<w.loc.len:
-  next=sum_join(w,w.loc[cp.outer_lid],src); w.loc[cp.outer_lid]=next
-  if !through: return
+ stores=capture_stores(w.sm,w.sum,fid,slot)
+ if stores.direct&&cp.outer_cap==NO&&!cp.is_self&&cp.outer_lid<w.loc.len:
+  next=sum_join(w,w.loc[cp.outer_lid],src);w.loc[cp.outer_lid]=next
+  if !stores.through: return
  add_store_edges(w,dst,src,NO,NO,NO,NO,false)
+
+// Translate a nested binding into the slot numbering of its caller.
+_capture_source(w *SumWalk,cp CapItem,e ScfgStoreEdge) SumMask uses alloc:
+ m=_capture_mask(w,cp)
+ if e.borrow_src&&cp.outer_cap!=NO: _address(w,&m,w.sm.fns[w.fid].par_n+cp.outer_cap+1,e.src_path)
+ m
 
 // A callback may write one capture through another, even with no explicit arguments.
 _capture_stores(w *SumWalk,ei ExprInfo,base uint) uses alloc:
  fid=ei.r1
- if ei.r4<2 || fid>=w.sum.store_n.len: return
+ if ei.r4==0||fid>=w.sum.store_n.len: return
  start=w.sum.store_s[fid]; n=w.sum.store_n[fid]
  for i..n:
   e=w.sum.stores[start+i]
   if e.dst_slot<base || e.src_slot<base || e.dst_slot-base>=ei.r4 || e.src_slot-base>=ei.r4: continue
-  src=_capture_mask(w,w.sm.caps[ei.r3+e.src_slot-base])
+  src=_capture_source(w,w.sm.caps[ei.r3+e.src_slot-base],e)
   if e.arena_src: src=arena_mask(w,src)
   _capture_store(w,fid,e.dst_slot,w.sm.caps[ei.r3+e.dst_slot-base],src)
 
@@ -128,7 +386,7 @@ pkg invoke_stores(w *SumWalk, lambdas SlotRange, act_sl const *Vec<uint>, act_m 
    cp=sm.caps[ei.r3+cap-base]
    actual=SumMask{}
    for ai..act_sl.len { if act_sl[ai]==arg-1: actual=sum_join(w,actual,act_m[ai]) }
-   src=if e.dst_slot>=base: actual else: _capture_mask(w,cp)
+   src=if e.dst_slot>=base: actual else: _capture_source(w,cp,e)
    if e.arena_src: src=arena_mask(w,src)
    if e.dst_slot>=base: _capture_store(w,fid,e.dst_slot,cp,src)
    else: add_store_edges(w,actual,src,NO,NO,NO,NO,false)

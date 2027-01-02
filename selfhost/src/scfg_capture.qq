@@ -1,6 +1,6 @@
 /// Effects of a closure's hidden arguments at invocation.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import scfg_ops.*;import scfg_alias.*
-import scfg_call_loans;import scfg_call_store
+import scfg_call_loans;import scfg_call_store;import scfg_capture_access;import scfg_nested
 import safety_util;import std/vec;import scfg_slots.*;import scfg_reach;import owned
 
 // This identity follows the closure through rebindings and joins. It has no storage lifetime.
@@ -185,21 +185,23 @@ _Call.owner(key uint) bool:
  for o in cfg.ops {if o.kind==SC_MOVE&&place_key(cfg,o.dst)==key: return true}
  false
 
-_Call.forward(dst,source uint,arena,closure_result bool) uses alloc:
+_Call.forward(dst,source uint,arena,closure_result bool,store ?ScfgStoreEdge=none,external bool=false) uses alloc:
  sp=op.span
  use deps=vec.new<ScfgDep>()
- collect_source_deps(&st.deps,source,&deps)
+ use tables=vec.new<uint>()
+ external=scfg_nested.capture_dependencies(sm,cfg,sum,st,store,dst,source,sp,&deps,&tables,external)
  if deps.len==0&&(owner(source)||arena||!key_is_local_or_temp(source)):
   deps.push(ScfgDep{target=source origin=sp})
  for d in deps:
   if !dep_lifetime(d)&&!(closure_result&&marker(d)): continue
-  if emit&&key_is_local_or_temp(d.target)&&(dst==NO||(key_root_kind(dst) in SC_ROOT_GLOBAL,SC_ROOT_PARAM)):
+  if emit&&external&&key_is_local_or_temp(d.target):
    emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,sp,d.origin,sp)
   if dst!=NO:
    target=if closure_result&&marker(d): _forwarded(d.target) else: d.target
-   _=st.add_dep(dst,target,d.gen,d.origin,if arena: 3 as byte else: d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
+   for i..(if tables.len==0: 1 else: tables.len):
+    key=if tables.len!=0: tables[i] elif d.place==0: dst else: d.place
+    _=st.add_dep(key,target,d.gen,d.origin,if arena: 3 as byte else: d.kind,d.flags & ~1,d.storage_place,d.storage_tail)
 
-import scfg_capture_access
 // Check the original field bindings before a call invalidates its operands.
 pkg argument_alias(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  returned const *Returned,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
@@ -407,14 +409,13 @@ _Call.apply(returned *Returned,active uint,indirect bool,callback_args const *Ve
    d=slot(&keys,base,edge.dst_slot,indirect,callback_args);s=slot(&keys,base,edge.src_slot,indirect,callback_args)
    if d==NO||s==NO: continue
    source=_project(s,edge.src_path)
-   if emit&&edge.dst_slot>=base&&key_is_local_or_temp(d)&&external_store(edge,d):
-    forward(NO,source,edge.arena_src,false)
+   external=emit&&edge.dst_slot>=base&&key_is_local_or_temp(d)&&external_store(edge,d)
    use outputs=vec.new<uint>()
    if edge.dst_slot<base: scfg_reach.follow(&st.deps,&outputs,d,scfg_reach.POINTEE)
    count=if outputs.len==0: 1 else: outputs.len
    for i..count:
     key=if outputs.len==0: d else: outputs[i]
-    forward(_project(key,edge.dst_path),source,edge.arena_src,false)
+    forward(_project(key,edge.dst_path),source,edge.arena_src,false,edge,external)
   if !indirect&&!nested: install_return(returned,fid,&keys)
   // Only refresh the closure's own handles. A captured view may still be stale.
   use handles=vec.new<uint>()

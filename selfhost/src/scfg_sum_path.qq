@@ -5,7 +5,7 @@ import scfg_store_order;import safety_flags;import scfg_sum_stability;import scf
 
 pkg struct SumMask:
  b,a,sf,sa,p0f,arena_fields uint
- high, lambdas, globals SlotRange
+ high,lambdas,globals,addresses SlotRange
  interior bool
  payload u32
 
@@ -16,6 +16,7 @@ pkg sum_join(w *SumWalk, x, y SumMask) SumMask uses alloc:
  fields=x.p0f|y.p0f
  if (x.b & 2)!=0&&x.p0f==0||(y.b & 2)!=0&&y.p0f==0: fields=1<<63
  SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=fields interior=inside payload=x.payload|y.payload
+  addresses=join_sources(&w.origins,x.addresses,y.addresses)
   high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas)
   globals=join_sources(&w.origins,x.globals,y.globals) arena_fields=x.arena_fields|y.arena_fields}
 
@@ -247,13 +248,14 @@ _recv_pointer(w *SumWalk, eid, depth uint) int:
  if k in EK_FIELD,EK_INDEX: return 0
  -1
 
-pkg anchor_receiver(w *SumWalk, eid uint, val SumMask, is_ptr bool) SumMask:
+import scfg_nested;import scfg_typed_path
+
+pkg anchor_receiver(w *SumWalk,eid uint,val SumMask,is_ptr bool) SumMask uses alloc:
  out=val
+ if !is_ptr: scfg_nested.capture_address(w,eid,&out)
  st=if is_ptr: _recv_pointer(w, eid, 0) else: _recv_address(w, eid, 0)
  if st!=0: out.sa|=out.sf
  out
-
-import scfg_typed_path
 
 pkg store_path(w *SumWalk,eid,slot uint) uint:
  p=scfg_typed_path.typed_expr_place(w.sm,w.fid,eid)
@@ -453,6 +455,15 @@ pkg store_edges(w *SumWalk,dst,src SumMask,lhs,suffix,rhs,rhs_sfx uint,rhs_borro
   elif w.sm.ctx.exprs[lhs].kind==EK_DEREF: _rebind(w,w.sm.ctx.exprs[lhs].a,dst,src)
  dm=dst.b | dst.a; sm0=src.b | src.a
  if dm==0 || sm0==0: return
+ // Only thunks with visible arguments can select a table through both kinds of slot.
+ count=w.sm.fns[w.fid].par_n
+ if count!=0&&w.sm.fns[w.fid].cap_n!=0:
+  args=slot_iter(dst.b,dst.a,dst.high)
+  while arg=args.next(&w.origins):
+   if arg.slot!=0&&arg.slot<=count:
+    _capture_write(w,ScfgCaptureWrite{slot=arg.slot expr=lhs flags=SLOT_MUTATE store=call==NO})
+ if src.addresses.end!=0:
+  scfg_nested.borrowed_capture(w,src.addresses,dst,lhs,suffix,if rhs_sfx==0&&!rhs_borrow: rhs else: NO)
  destinations=slot_iter(dst.b,dst.a,dst.high)
  while dest=destinations.next(&w.origins):
   d=dest.slot
