@@ -277,3 +277,64 @@ test "an empty intersection can discard the entire product":
  m.finish(b,Term{kind=RET =value})
  check(&m,&table)
  assert(m.code.len==3&&m.code[2].op==LIT&&m.code[2].x==0)
+
+// Both incoming masks must cover the whole word. Even when the
+// result is constant the call and checked division must still run.
+test "a full mask covers every bit at the operand width":
+ for ty in [I8,U8,I16,U16,I32,U32,I64,U64]:
+  use table=signatures.new(2)
+  table.define(0,[ty,ty,BOOL],ty)
+  table.define(1,[ty],ty)
+  full=(~(0 as uint))>>(64-width(ty))
+  for op in [BIT_AND,BIT_OR]:
+   for left in [false,true]:
+    for mask in [full,full-1]:
+     use m=Mir{result=ty}
+     b=m.start([ty,ty,BOOL])
+     a=m.call(1,ty,[0],SourceLoc{line=2 col=1})
+     q=m.add(Inst{op=DIV =ty x=a y=1 loc=SourceLoc{line=3 col=1}})
+     k=m.add(Inst{op=LIT =ty x=full})
+     alt=m.add(Inst{op=LIT =ty x=mask})
+     yes=m.edge(1,[q,k])
+     no=m.edge(1,[q,alt])
+     m.finish(b,Term{kind=BRANCH value=2 =yes =no})
+     p=m.code.len
+     t=m.start([ty,ty])
+     value=m.add(Inst{=op =ty x=if left: p+1 else: p y=if left: p else: p+1})
+     m.finish(t,Term{kind=RET =value})
+     use g=mir2_flow.analyze(&m)
+     use n=mir2_gvn.number(&m,&g)
+     assert(n.local[value]==(if mask!=full: value elif op==BIT_AND: p else: p+1))
+     odd=run(&m,[0,1,0])
+     even=run(&m,[1,1,0])
+     same=run(&m,[1,1,1])
+     bad=run(&m,[0,0,1])
+     check(&m,&table)
+     assert(bad.line==3&&bad.calls!=0&&run(&m,[0,0,1])==bad)
+     assert(run(&m,[0,1,0])==odd&&run(&m,[1,1,0])==even&&run(&m,[1,1,1])==same)
+
+// Discarding an identity mask must not hide the partition of a word
+// into a field and the remaining bits. Test a partial mask as well.
+test "a field and its difference rebuild the enclosing word":
+ for ty in [U8,I32,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  full=(~(0 as uint))>>(64-width(ty))
+  for op in [ADD,BIT_OR,BIT_XOR,SUB]:
+   for flip in [false,true]:
+    for mask in [full,full-1]:
+     use m=Mir{result=ty}
+     b=m.start([ty])
+     k=m.add(Inst{op=LIT =ty x=mask})
+     a=m.add(Inst{op=BIT_AND =ty x=0 y=k})
+     d=m.add(Inst{op=BIT_XOR =ty x=if flip: k else: 0 y=if flip: 0 else: k})
+     value=if op==SUB: m.add(Inst{=op =ty x=k y=d})
+     else: m.add(Inst{=op =ty x=if flip: d else: a y=if flip: a else: d})
+     m.finish(b,Term{kind=RET =value})
+     odd=run(&m,[1])
+     even=run(&m,[full-1])
+     check(&m,&table)
+     if mask==full:
+      ret=m.blocks[0].term.value
+      assert(if op==SUB: ret==0 else: m.code[ret].op==LIT&&m.code[ret].x==full)
+     assert(run(&m,[1])==odd&&run(&m,[full-1])==even)

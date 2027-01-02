@@ -288,6 +288,32 @@ _bits(m const *Mir,n const *Numbers,id uint,absorb bool) uint:
   if subset(m,n.name[..],y,x): return n.local[if v.op==BIT_AND: v.y else: v.x]
  _unmask(m,n,id,absorb)
 
+_full(v const *Inst) bool:
+ v.op==LIT&&v.x==((~(0 as uint))>>(64-width(v.ty)))
+
+// AND with a full mask returns the input. OR returns the mask.
+// Keep the value number for guard proofs and use only local operands.
+// Restrict this to returns to preserve loop entry tests.
+_local(m const *Mir,n const *Numbers,id uint) ?uint:
+ v=&m.code[id]
+ if !(v.op in BIT_AND,BIT_OR,BIT_XOR,ADD,SUB): return none
+ x=n.local[v.x]
+ y=n.local[v.y]
+ if v.op in BIT_AND,BIT_OR:
+  if _full(&m.code[n.name[x]]): return if v.op==BIT_AND: y else: x
+  if _full(&m.code[n.name[y]]): return if v.op==BIT_AND: x else: y
+ if v.op==BIT_AND: return none
+ // The XOR follows its inputs. A repeated input cancels under XOR.
+ // A word and its complement sum to the full mask without a carry.
+ // Their union is the same mask and subtracting either leaves the other.
+ if x>y&&v.op!=SUB:
+  y=x
+  x=n.local[v.y]
+ if m.code[y].op!=BIT_XOR: return none
+ other=_other(&m.code[y],n.local[..],x) else: return none
+ if v.op==BIT_XOR||_full(&m.code[n.name[if v.op==SUB: x else: other]]): return other
+ none
+
 pkg number(m const *Mir,g const *Flow,absorb bool=true) Numbers uses alloc:
  n=m.code.len
  r=Numbers{name=vec.zeros<uint>(n) local=vec.zeros<uint>(n)}
@@ -300,7 +326,9 @@ pkg number(m const *Mir,g const *Flow,absorb bool=true) Numbers uses alloc:
    else: _intern(m,r.name[..],latest[..],slots[..],b,id)
    r.name[id]=key
    if !earlier(b,latest[key],id):
-    latest[key]=if m.code[id].op in BIT_AND,BIT_OR: _bits(m,&r,id,absorb) else: id
+    local=if absorb&&b.term.kind==RET: _local(m,&r,id) else: none
+    if found=local: latest[key]=found
+    else: latest[key]=if m.code[id].op in BIT_AND,BIT_OR: _bits(m,&r,id,absorb) else: id
    r.local[id]=latest[key]
  r
 
