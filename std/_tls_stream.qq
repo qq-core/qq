@@ -93,8 +93,6 @@ push_enc(st *tls13.TrafficState,ctype byte,pt []byte,out *str.Buf)!badlen|seqovf
  wire byte[278];wn=tls13.encrypt_record(st,ctype,pt,wire[..])?
  out.push(wire[..wn] as str)
 
-// Validates that a post-handshake `CT_HANDSHAKE` record contains only `NewSessionTicket` messages.
-is_only_nst(pt []byte) bool: tls_hs.is_only_nst(pt)
 check_alert(lvl,desc byte)!eof|badrec|badtls:
  lvl==ALERT_WARNING||lvl==ALERT_FATAL else badrec
  lvl!=ALERT_FATAL else badtls
@@ -107,32 +105,85 @@ skip_hs_alert(ict byte,pn uint,pt []byte,pending uint) bool!eof|badrec|badtls:
  check_alert(pt[0],pt[1])?
  true
 
-// RFC 8446 §5.1 permits fragments and coalescing, but no other record type
-// may interrupt a handshake message. Discard ticket bodies as they arrive.
-struct _Post: header byte[4],used,left uint
+// RFC 9846 §4.7.1. Keep only the handshake header, three vector lengths and any split extensions.
+// The position counts every byte, including the nonce and ticket skipped in place.
+pkg struct RecordInput:
+ // Bound consecutive control records even across resumable reads.
+ _skipped,_pos uint
+ _server bool
+ _header byte[9]
+ _ext str.Buf
 
-// A complete KeyUpdate returns its request byte only at the end of a record.
-_Post.read(ctype byte,data str) ?byte!badtls:
+pkg server_input() RecordInput: RecordInput{_server=true}
+RecordInput._clear_extensions():
+ if _ext.len!=0:
+  crypto.ct_zero_slice(_ext[..])
+  _ext.clear()
+pkg RecordInput.close() uses alloc:
+ _clear_extensions()
+ _ext.close()
+
+// Copy a length field only where it intersects this fragment.
+RecordInput._field(part str,start,slot,n uint) bool:
+ end=_pos+part.len
+ if end<=start: return false
+ if _pos<start+n:
+  i=_pos;i max=start
+  while i<end&&i<start+n:
+   _header[slot+i-start]=part[i-_pos]
+   i++
+ end>=start+n
+
+RecordInput._ticket(part str,total uint)!badtls uses alloc:
+ if !_field(part,12,4,1): return
+ pos=13+(_header[4] as uint)
+ pos+5<=total else badtls
+ if !_field(part,pos,5,2): return
+ size=read_u16_be(_header[..] as str,5)
+ size!=0&&pos+4+size<=total else badtls
+ pos+=2+size
+ if !_field(part,pos,7,2): return
+ n=read_u16_be(_header[..] as str,7)
+ pos+=2
+ n==total-pos else badtls
+ pos max=_pos
+ tail=part[pos-_pos..]
+ // Borrow contiguous extensions. Only a split extension block needs storage.
+ if tail.len==n:
+  tls_hs.ticket_extensions(tail) else badtls
+  return
+ if tail.len!=0:
+  if _ext.len==0: _ext.reserve(n)
+  _ext.push(tail)
+ if _ext.len==n:
+  defer _clear_extensions()
+  tls_hs.ticket_extensions(_ext.as_str()) else badtls
+
+// KeyUpdate must finish at a record boundary. No other record can interrupt a handshake.
+RecordInput._control(ctype byte,data str) ?byte!badtls uses alloc:
  if ctype!=tls13.CT_HANDSHAKE:
-  if used!=0: fail badtls
+  _pos==0 else badtls
   return none
- if data.len==0: fail badtls
+ data.len!=0 else badtls
  pos=0
  while pos<data.len:
-  if used<4:
-   while used<4&&pos<data.len {header[used]=data[pos];used++;pos++}
-   if header[0]!=_HS_NEW_SESSION_TICKET&&header[0]!=_HS_KEY_UPDATE: fail badtls
-   if used<4: return none
-   left=read_u24_be(header[..] as str,1)
-  if header[0]==_HS_KEY_UPDATE:
-   if left!=1: fail badtls
+  if _pos<4:
+   while _pos<4&&pos<data.len {_header[_pos]=data[pos];_pos++;pos++}
+   if _header[0]!=_HS_KEY_UPDATE&&(_server||_header[0]!=_HS_NEW_SESSION_TICKET): fail badtls
+   if _pos<4: return none
+  total=4+read_u24_be(_header[..] as str,1)
+  if _header[0]==_HS_KEY_UPDATE:
+   total==5 else badtls
    if pos==data.len: return none
-   if pos+1!=data.len||data[pos]>1: fail badtls
-   used=0;left=0
+   pos+1==data.len&&data[pos]<=1 else badtls
+   _pos=0
    return data[pos]
-  take=left;take min=data.len-pos
-  pos+=take;left-=take
-  if left==0: used=0
+  // 17 fixed bytes, a nonce, a nonempty ticket and an extension vector.
+  18<=total<=17+255+2*65535 else badtls
+  take=total-_pos;take min=data.len-pos
+  _ticket(data[pos..pos+take],total)?
+  pos+=take;_pos+=take
+  if _pos==total: _pos=0
  none
 
 // Clear live plaintext before making its storage available for reuse.
@@ -188,9 +239,6 @@ write_all_deadline(conn *net.TcpStream,tx *tls13.TrafficState,
 // Validate the complete header before accepting a body or reserving its storage.
 pkg wire_size(header str) uint!badrec: 5+_tls_record.protected_body_len(header)?
 
-// Keep the skip budget and partial post-handshake messages across waits and adapter changes.
-pkg struct RecordInput: _post _Post,_skipped uint
-
 // A true result requests one KeyUpdate reply before the next application write.
 pkg RecordInput.accept(rx *tls13.TrafficState,wire str,
  peer_eof *bool,out *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
@@ -223,7 +271,7 @@ _trim(out *str.Buf,keep uint):
 RecordInput._decode(rx *tls13.TrafficState,wire str,peer_eof *bool,
  pt bytes) (uint,bool)!badrec|badtag|badlen|seqovf|badtls uses alloc:
  ict,pn=tls13.decrypt_record_str(rx,wire,pt)?
- update=_post.read(ict,pt[..pn] as str)?
+ update=_control(ict,pt[..pn] as str)?
  if ict==tls13.CT_APP_DATA:
   if pn>0:
    _skipped=0
@@ -262,7 +310,7 @@ pkg RecordInput.drain_idle(conn *net.TcpStream,rx,tx *tls13.TrafficState,
   events=conn.poll_events(net.POLL_IN,0) !net: return false
   if events==0:
    if blocking: conn.set_nonblock(false) !net: return false
-   return _post.used==0
+   return _pos==0
   if events!=net.POLL_IN: return false
  false
 
@@ -274,7 +322,7 @@ pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof
  start=out.len
  // Keep the transport only when the reader can start at the next record.
  ok=false
- defer {if !ok: conn.close()}
+ defer {if !ok {conn.close();_clear_extensions()}}
  restore_blocking=!conn.nonblock
  if restore_blocking: conn.set_nonblock(true)?
  while !*peer_eof&&out.len==start:
@@ -306,24 +354,24 @@ test "TLS post-handshake messages can split inside either header or body":
  // One NewSessionTicket followed by a KeyUpdate requesting a reply.
  msg="\x04\x00\x00\x0e\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01X\x00\x00\x18\x00\x00\x01\x01"
  for cut in 1..msg.len:
-  p _Post
-  assert(p.read(hs,msg[..cut])?==none)
-  assert(p.read(hs,msg[cut..])?==1)
-  assert(p.read(tls13.CT_APP_DATA,"ok")?==none)
-  assert(p.read(hs,"\x18\x00\x00\x01\x00")?==0)
+  p RecordInput
+  assert(p._control(hs,msg[..cut])?==none)
+  assert(p._control(hs,msg[cut..])?==1)
+  assert(p._control(tls13.CT_APP_DATA,"ok")?==none)
+  assert(p._control(hs,"\x18\x00\x00\x01\x00")?==0)
 
 test "TLS fragments cannot cross other records or change keys mid-record":
  hs=tls13.CT_HANDSHAKE
  for first in ["\x04","\x04\x00\x00\x0e\x00","\x18\x00\x00\x01"]:
   for kind in [tls13.CT_APP_DATA,tls13.CT_ALERT]:
-   p _Post;bad=false
-   assert(p.read(hs,first)?==none)
-   _=p.read(kind,"\x01\x00") !badtls: bad=true
+   p RecordInput;bad=false
+   assert(p._control(hs,first)?==none)
+   _=p._control(kind,"\x01\x00") !badtls: bad=true
    assert(bad)
  for tail in ["","\x00\x00","\x01\x02","\x01\x00\x04"]:
-  p _Post;bad=false
-  assert(p.read(hs,"\x18\x00\x00")?==none)
-  _=p.read(hs,tail) !badtls: bad=true
+  p RecordInput;bad=false
+  assert(p._control(hs,"\x18\x00\x00")?==none)
+  _=p._control(hs,tail) !badtls: bad=true
   assert(bad)
 
 test "TLS plaintext warning and CCS records share a skip budget":

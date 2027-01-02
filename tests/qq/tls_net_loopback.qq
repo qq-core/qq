@@ -105,3 +105,41 @@ test "empty trust file stops before TCP dial or TLS write":
  _=client_webpki(conn,host,path.as_str(),3000) !badcert: rejected=true
  first byte[1]
  assert(rejected&&peer.read_into_deadline(first[..],net.deadline_after(3000)?)?==0)
+
+_ticket_pair() (TlsStream,TlsStream)!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses io alloc net:
+ use ln=net.listen("127.0.0.1",0)?
+ c=net.connect("127.0.0.1",ln.port()?)?
+ s=ln.accept()?
+ ch=client_start(&c,"localhost",tls13.GROUP_X25519)?
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ sh=server_start(&s,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+ (client_finish(c,&ch,pk[..] as str)?,server_finish(s,&sh)?)
+
+_ticket_part(sender *TlsStream,part str)!net|badlen|seqovf uses alloc io net panic:
+ wire byte[64]
+ n=tls13.encrypt_record_str(&sender.tx,tls13.CT_HANDSHAKE,part,wire[..])?
+ assert(sender.conn.write_str(wire[..n] as str)?==n)
+
+test "TLS servers reject client tickets before publishing application data":
+ client,server=_ticket_pair()?
+ _ticket_part(&client,"\x04\0\0\x0e\0\0\0\x01\0\0\0\0\0\0\x01X\0\0")?
+ client.write_all("next")?
+ use out=str.buf_from("kept")
+ rejected=false
+ _=server.read_record_timeout(&out,5000) !badtls {rejected=true;0}
+ assert(rejected&&server.fd()<0&&out.as_str()=="kept")
+
+test "TLS clients check split ticket lengths and extension IDs across records":
+ for i..3:
+  client,server=_ticket_pair()?
+  // Split the ticket length, extension vector length and final extension header.
+  size=if i==0: "\x09" else: "\x08"
+  last=if i==1: "\0\x40" else: "\x01\0"
+  for part in ["\x04\0\0\x17\0\0\0\x01\0\0\0\0\x01N\0","\x01X\0",size,"\0\x40\0\0",last,"\0\0"]:
+   _ticket_part(&server,part)?
+  server.write_all("ok")?
+  use out=str.buf_new()
+  rejected=false
+  n=client.read_record_timeout(&out,5000) !badtls {rejected=true;0}
+  if i<2: assert(rejected&&client.fd()<0&&n==0&&out.len==0)
+  else: assert(n==2&&out.as_str()=="ok")

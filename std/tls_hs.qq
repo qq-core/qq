@@ -252,15 +252,15 @@ pkg sh_extract(sh_hs str,want_group half) ?(str,str):
  if !_server_cipher(read_u16_be(sh_hs,o) as half,true)||_is_retry(sh_hs[6..38]): return none
  (sh_hs[39..o],sh_hs[k+8..k+8+n])
 
-/// Validates that a post-handshake `CT_HANDSHAKE` record contains only `NewSessionTicket` messages.
-pkg is_only_nst(pt const []byte) bool:
- if pt.len < 4: return false
- o uint = 0
- while o < pt.len:
-  if pt.len - o < 4 || pt[o] != 0x04: return false
-  ml = read_u24_be(pt as str, o + 1)
-  if ml > pt.len - o - 4: return false
-  o += 4 + ml
+// RFC 9846 §4.7.1. Unknown ticket extensions are opaque, even when the client discards every ticket.
+pkg ticket_extensions(ext str) bool:
+ if !exts_ok(ext,0,ext.len): return false
+ pos=0
+ while pos<ext.len:
+  id=read_u16_be(ext,pos);n=read_u16_be(ext,pos+2)
+  if id==42: if n!=4: return false // max_early_data_size
+  elif _no_ee(id)||id in 0,1,10,14,15,16,19,20,25,28,32,39,55,56,57,58,51764,65037: return false
+  pos+=4+n
  true
 
 /// Parses an RFC 8446 §4.4.2 `Certificate` handshake carrying a raw 32-byte Ed25519 public key.
