@@ -103,12 +103,18 @@ pkg emit(g *XGen,fid uint) bool uses alloc mem:
  x=if p.invoke: RBX else: arg
  start=0 as uint
  done=0 as uint
- shared=!p.invoke&&p.base.literal
- if !shared:
-  a.cmp_i(arg,p.limit as int)
+ // Both entry and the nested call prepare a constant result in RAX
+ // before testing the argument. The frame can reuse it as its seed.
+ literal=p.base.literal
+ if literal: a.mov_ri64(RAX,p.base.value)
+ a.cmp_i(arg,p.limit as int)
+ if literal&&!p.invoke:
+  a.jcc_rel8(cc,0)
+  done=a.pos()
+ else:
   a.jcc_rel8(cc^1,0)
   enter=a.pos()
-  _load(a,p.base,RAX,arg)
+  if !literal: _load(a,p.base,RAX,arg)
   a.ret_()
   _forward(a,enter)
  if p.invoke:
@@ -120,14 +126,9 @@ pkg emit(g *XGen,fid uint) bool uses alloc mem:
   a.push(R12)
   if g.is_win: a.sub_i(RSP,32)
   a.mov_rr(x,arg)
- if shared:
-  a.mov_ri64(acc,p.seed())
-  // A constant seed can return directly for an empty loop.
-  a.cmp_i(arg,p.limit as int)
-  a.jcc_rel8(cc,0)
-  done=a.pos()
+  if literal: a.mov_rr(acc,RAX)
  relative=_relative(a,&p,cc,x)
- if !shared: a.mov_ri64(acc,p.seed())
+ if !literal: a.mov_ri64(acc,p.seed())
  if p.term.literal: a.mov_ri64(R10,p.term.value)
  if p.rhs.literal: a.mov_ri64(R11,p.rhs.value)
  header=a.pos()
@@ -145,7 +146,7 @@ pkg emit(g *XGen,fid uint) bool uses alloc mem:
  else:
   a.cmp_i(x,p.limit as int)
   a.jcc_pos(cc^1,header)
- if shared: _forward(a,done)
+ if done!=0: _forward(a,done)
  _finish(a,p,acc,x)
  if p.invoke:
   if g.is_win: a.add_i(RSP,32)
