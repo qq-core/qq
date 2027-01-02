@@ -124,6 +124,12 @@ exchange(slot *?uint,val uint) uint:
  prev+(opt.take(slot) ?? 0)
 """)
     require(d["root_uses_mem"] == d["reachable_trust_count"] == 0, d)
+    # Compare with the same module imported. Two stores and one pointer cast suffice for a plain enum.
+    cells = "import std/cell\nenum Stage: Idle, Ready, Done\n"
+    control = report(cells + "read(p const *cell.Cell<Stage>) Stage: p.get()\n")
+    d = report(cells + "turn(p,q const *cell.Cell<Stage>,v Stage) Stage:\n p.swap(q)\n p.replace(v)\n")
+    require(control["ok"] and d["ok"] and d["root_uses_mem"] == d["root_unsafe_blocks"] == 0, d)
+    require(d["unchecked_operations"] <= control["unchecked_operations"] + 3, d)
     # Safe root code importing std/ reports 0 root TCB while preserving whole-program totals.
     for name in ("eq_ignore_ascii", "contains_ignore_ascii"):
         d = report(f'import std/str\ncompare(a,b str) bool: str.{name}(a,b)\n')

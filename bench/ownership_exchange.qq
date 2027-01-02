@@ -229,6 +229,14 @@ _enums() uses alloc state panic:
  mem.swap(&x,&y)
  old=mem.replace(&x,_Ticket.First)
  assert(*(&old)==_Ticket.Second&&*(&y)==_Ticket.First&&*(&x)==_Ticket.First)
+ // The same enum layout can carry an owner. Neither exchange may close it.
+ left=cell.new(x)
+ right=cell.new(old)
+ p const *cell.Cell<_Ticket> =&left
+ p.swap(&right)
+ p.swap(p)
+ prev=p.replace(y)
+ assert(*(&prev)==.Second&&_ticket_drops[0]==0&&_ticket_drops[1]==0)
  tickets=vec.with_cap<_Ticket>(2)
  tickets.push(.First)
  tickets.push(.Second)

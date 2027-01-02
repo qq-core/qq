@@ -19,7 +19,11 @@ Cell<T>.get() T: _val
 /// Replace the inner value and return ownership of the previous value without copying.
 Cell<T>.replace(v T) T:
  if T.size==0: return v
- trust {old=load(&_val);store(&_val,v);old}
+ // Use load to move owners. For floats it keeps both memory operations in integer registers on x64.
+ trust:
+  old=if T.is_int||T.kind in "bool","fn"||T.is_plain_enum&&!T.has_close: _val else: load(&_val)
+  store(&_val,v)
+  old
 
 /// Store `v` into the cell, dropping any previous owning value after installing the replacement.
 Cell<T>.set(v T):
@@ -31,9 +35,13 @@ Cell<T>.swap(other const *Cell<T>):
  if T.size==0: return
  if self==other: return
  trust:
+  // Both cells are live, distinct and confined to this thread. No callback runs between writes.
   p=other as *Cell<T>
-  a=&_val;b=&p._val
-  t=load(a);store(a,load(b));*b=t
+  a=&_val
+  b=&p._val
+  old=if T.is_int||T.kind in "bool","fn"||T.is_plain_enum&&!T.has_close: *a else: load(a)
+  store(a,if T.is_int||T.kind in "bool","fn"||T.is_plain_enum&&!T.has_close: *b else: load(b))
+  *b=old
 
 /// Consume `c` by value and return its inner value without copying or running `T.close()`.
 into_inner<T>(c Cell<T>) T: c._val
@@ -82,8 +90,8 @@ test "NoSync, Cell, and SyncCell layout and single-threaded interior mutability"
  assert(SyncCell<uint>.size==uint.size&&SyncCell<uint>.align==uint.align&&!SyncCell<uint>.has_close)
  // Aliased const pointers mutate Cell safely with zero trust.
  c=new(10 as uint)
- p const *Cell<uint>=&c
- q const *Cell<uint>=&c
+ p const *Cell<uint> =&c
+ q const *Cell<uint> =&c
  assert(_bump_const(p)==11&&q.get()==11)
  q.set(25);assert(p.get()==25)
  assert(p.replace(40)==25&&q.get()==40)
