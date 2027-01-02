@@ -207,7 +207,7 @@ def check_compiler_imports(binaries, sdk):
             "test_output", "test_paths", "update", "verify", "view",
         ),
         "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "wire"),
-        "interp": ("float", "mt_ctx", "mt_wait", "races", "shadow", "word"),
+        "interp": ("float", "mt", "mt_wait", "races", "shadow", "word"),
         "pkg": (
             "audit_rows", "cache_paths", "fetch", "lock", "mvs", "mvs_peers", "paths", "publish", "semver",
             "source", "spec", "unpack", "vendor",
