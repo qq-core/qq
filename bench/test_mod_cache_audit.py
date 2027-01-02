@@ -23,16 +23,23 @@ def main():
         root = Path(tmp).resolve()
         cache = root / "cache"
         cache.mkdir(mode=0o700)
+        records = cache / "v2/qq"
+        (cache / "v2").mkdir(mode=0o700)
+        records.mkdir(mode=0o700)
+        existing = records / "other.graph"
+        existing.write_bytes(b"another project")
         settings = {"HOME": tmp, "TMPDIR": tmp, "QQ_STD": str(ROOT / "std"), "QQ_CACHE_DIR": str(cache)}
         source = ROOT / "selfhost/src/mod_cache_audit_test.qq"
         cmd = [args.qq.resolve(), "test", "--json", "--release", "--no-cache", "-t", "x86_64-linux", source]
         run = subprocess.run(cmd, cwd=root, env=settings, capture_output=True, timeout=75)
         if run.returncode != 0 or json.loads(run.stdout)["passed"] != 2:
             raise AssertionError(run)
+        if existing.read_bytes() != b"another project":
+            raise AssertionError("an unrelated graph changed")
         # Linux must exercise publication even if the driver's capability probe changes.
-        records = sorted(p.suffix for p in cache.rglob("*") if p.is_file())
-        if records != [".graph", ".qmi"]:
-            raise AssertionError(f"expected one checked graph and one module record, got {records}")
+        added = sorted(p.suffix for p in cache.rglob("*") if p.is_file() and p != existing)
+        if added != [".graph", ".qmi"]:
+            raise AssertionError(f"expected one checked graph and one module record, got {added}")
         print("PASS audit graph identity and uncached checks")
 
 
