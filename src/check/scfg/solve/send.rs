@@ -85,8 +85,8 @@ fn par_fn(c: &Checked, facts: &Facts, fid: FnId, call: Option<ExprId>) -> bool {
     if module != Some("par") || !matches!(name, "go" | "go_void" | "spawn" | "pool_submit" | "pool_spawn" | "for_each" | "map" | "map_owned"
         | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return false; }
     let Some(subst) = subst else { return false };
-    if subst.iter().any(|(param, ty)| {
-        let shared = matches!(name, "shared" | "for_each" | "reduce") || (name == "map" && param == "T");
+    if subst.values().any(|ty| {
+        let shared = matches!(name, "shared" | "for_each" | "reduce") || name == "map" && f.has_const_slice_of(&c.types, *ty);
         !send_ty(c, *ty) || check_ty(c, facts, *ty, if shared { 3 } else { 2 }, &mut Vec::new()).is_some()
             || thread::worker_cleanup_uses_state(&c.types, &c.fns, &c.drops, name, f.recv.is_some(), *ty)
     }) { return true; }

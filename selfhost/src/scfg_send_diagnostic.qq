@@ -1,6 +1,6 @@
 /// Attribute a Send or Sync failure to a field at a written SDK call.
 import ast.*;import tys.*;import scfg_ir.*
-import safety_thread;import safety_util;import scfg_split;import eff_blame_label;import std/vec
+import lambda;import safety_thread;import safety_util;import scfg_split;import eff_blame_label;import std/vec
 
 struct SendSite: eid,elem uint,module,name str
 
@@ -82,12 +82,12 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
  joined=f.sub_n==4&&(name in "join","join2")
  if module=="par"&&(single||pair||joined):
   // Do not attribute a field when multiple transfers can fail.
-  mapped=name=="map"
   bad=NO
   for i..f.sub_n:
    sub=sm.substs[f.sub_s+i]
    if sub.ty in NO,T_ERR: return ""
-   mode=if mapped&&sub.name=="T": 3 else: 2
+   current=eff_blame_label.strip_mono(sm.fns[callee.r1].name)
+   mode=lambda.transfer_mode(sm,callee.r1,current,sub.ty)
    if !single&&_sendable(sm,sub.ty,mode): continue
    if bad!=NO: return ""
    bad=f.sub_s+i

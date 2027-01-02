@@ -181,8 +181,8 @@ pub(super) fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<St
         name = match name { "go" => "Scope.go", "spawn" => "Scope.spawn", _ => return None };
     }
     if substs.values().any(|ty| *ty == c.types.error || ty.0 == SC_NO) { return None; }
-    let mut failed = substs.iter().filter(|&(param, &ty)| {
-        let mode = if name == "map" && param == "T" { 3 } else { 2 };
+    let mut failed = substs.iter().filter(|&(_, &ty)| {
+        let mode = if name == "map" && f.has_const_slice_of(&c.types, ty) { 3 } else { 2 };
         substs.len() == 1 || !is_send_ty(&c.types, modules, ty, &mut Vec::new())
             || send::check_ty(c, None, ty, mode, &mut Vec::new()).is_some()
     });

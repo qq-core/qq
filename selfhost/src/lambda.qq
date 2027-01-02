@@ -54,6 +54,16 @@ _par_worker_state(sc *safety_state.SCtx,fid,call_id uint,start,bn str,fi,ln,col 
    "' worker cannot access mutable global state ('uses state') across threads")}
   err_code(sm.ctx,"E134",fi,ln,col,msg)
 
+// One type can occur on both sides of a transfer. A shared input still needs Sync.
+pkg transfer_mode(sm *Sema,fid uint,name str,ty uint) uint:
+ if name in "shared","for_each","reduce": return 3
+ if name!="map": return 2
+ f=sm.fns[fid]
+ for i..f.par_n:
+  arg=sm.fparams[f.par_s+i].ty
+  if sm.is_const_slice(arg)&&sm.tys[arg].a==ty: return 3
+ 2
+
 // A discarded result stays on the worker. Only its cleanup runs there.
 pkg worker_cleanup_uses_state(sm *Sema,name str,recv,ty uint) bool uses alloc mem:
  if !((name=="spawn"&&recv!=NO)||(name=="pool_spawn"&&recv==NO)): return false
@@ -81,8 +91,8 @@ check_par_call_send(sc *safety_state.SCtx,fid,call_id,fi,ln,col uint) uses alloc
    return
  for i..f.sub_n:
   sub=sm.substs[f.sub_s+i]
-  shared=(bn in "shared","for_each","reduce")||(bn=="map"&&sub.name=="T")
-  if check_thread_type(sc,sub.ty,fi,ln,col,if shared: 3 else: 2): return
+  mode=transfer_mode(sc.sm,fid,bn,sub.ty)
+  if check_thread_type(sc,sub.ty,fi,ln,col,mode): return
   if worker_cleanup_uses_state(sm,bn,f.recv,sub.ty)&&diag_buffer.fresh(&sc.seen_e134,fi,ln,col):
    err_code(sm.ctx,"E134",fi,ln,col,
     "worker result cleanup cannot access mutable global state ('uses state') across threads")

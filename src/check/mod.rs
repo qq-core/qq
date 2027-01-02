@@ -309,6 +309,12 @@ impl FnSig {
         }
     }
 
+    fn has_const_slice_of(&self, types: &TypeArena, elem: TyId) -> bool {
+        self.params.iter().any(|(_, ty, _)| {
+            matches!(types.get(*ty), Ty::Slice { is_const: true, inner } if *inner == elem)
+        })
+    }
+
     pub(crate) fn with_param_index(&self, name: &str, record: StructId, types: &TypeArena) -> Option<usize> {
         self.params.iter().rposition(|(param, ty, fields)| {
             *fields && param == name && types.source_record(*ty).is_some_and(|(id, _)| id == record)

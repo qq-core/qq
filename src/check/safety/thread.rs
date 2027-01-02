@@ -183,8 +183,8 @@ impl Checker<'_> {
                 Some(msg)
             })
         } else {
-            tys.into_iter().find_map(|(param, ty)| {
-                let shared = matches!(name, "shared" | "for_each" | "reduce") || (name == "map" && param == "T");
+            tys.into_iter().find_map(|(_, ty)| {
+                let shared = matches!(name, "shared" | "for_each" | "reduce") || name == "map" && sig.has_const_slice_of(&self.types, ty);
                 self.thread_error(ty, if shared { 3 } else { 2 }, &mut Vec::new()).or_else(|| {
                     worker_cleanup_uses_state(&self.types, &self.fns, &self.drops, name, sig.recv.is_some(), ty)
                         .then(|| "worker result cleanup cannot access mutable global state ('uses state') across threads".into())

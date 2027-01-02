@@ -187,13 +187,17 @@ submit(p const *sync.Pool, src const []Job, dst []Reply) uses sync:
  par.map(p,src,dst,work)
 """
     prefix = "'par.map' requires a Send type argument, got"
-    yield "map_input", mapping.replace("body str", "body uint").replace('"text"', "0"), [
+    input_only = mapping.replace("body str", "body uint").replace('"text"', "0")
+    yield "map_input", input_only, [
         (8, 2, f"{prefix} 'Job'. Field 'request.topic' has type 'str'.")]
     yield "map_output", mapping.replace("topic str", "topic uint"), [
         (8, 2, f"{prefix} 'Reply'. Field 'body' has type 'str'.")]
     yield "map_both", mapping, [(8, 2, GENERIC)]
     mixed_map = "import std/cell\n" + mapping.replace("topic str", "topic cell.NoSync")
     yield "map_shared_input", mixed_map, [(9, 2, GENERIC)]
+    yield "map_sync_input", "import std/cell\n" + input_only.replace("topic str", "topic cell.NoSync"), [(9, 2, GENERIC)]
+    output = "import std/cell\n" + mapping.replace("topic str", "topic uint")
+    yield "map_send_output", output.replace("body str", "body cell.NoSync").replace('"text"', "cell.NoSync{}"), []
     yield "cutover_channel", "import std/sync\n" + nested + """start() uses alloc sync panic:
  use ch=sync.chan<Job>(1)
  _=&ch
@@ -424,33 +428,36 @@ def check_cutover(clis, directory, env, cases):
             raise AssertionError((name, reports))
 
 
-def check_unary_transfers(clis, root, env):
+def check_renamed_transfers(clis, root, env):
     from cases.parallel_sync import CASES
 
     # Use a sibling SDK and equal-width names to preserve all reported paths and columns.
     callers = root / "callers"
     callers.mkdir()
     sdk = shutil.copytree(ROOT / "std", root / "std", symlinks=True)
-    names = {"A": "Z", "F": "Y", "T": "X"}
+    # Give the output the old input name to catch both missing and excessive Sync requirements.
+    names = {"A": "Z", "F": "Y", "T": "X", "R": "T"}
     for module in ("par.qq", "sync.qq"):
         path = sdk / module
         source = path.read_text(encoding="utf-8")
-        path.write_text(re.sub(r"\b[AFT]\b", lambda m: names[m[0]], source), encoding="utf-8")
+        path.write_text(re.sub(r"\b[AFTR]\b", lambda m: names[m[0]], source), encoding="utf-8")
     roles = {"cutover_scope_argument", "cutover_spawn_record", "cutover_scope_record", "cutover_pool_record",
-             "cutover_spawn_copy", "channel_send", "channel_send_repaired"}
+             "cutover_spawn_copy", "channel_send", "channel_send_repaired",
+             "map_sync_input", "map_send_output", "map_shared_input"}
     cases = [case for case in cutover_cases() if case[0] in roles]
     if {name for name, *_ in cases} != roles:
-        raise AssertionError("missing single-argument transfer case")
+        raise AssertionError("missing renamed transfer case")
     cleanup = next(c.code for c in CASES if c.name == "ownership_par_client_worker_cleanup")
     cases.append(("worker_cleanup", cleanup, [(10, 2, GENERIC), (12, 4, GENERIC)]))
     renamed = dict(env, QQ_STD=str(sdk))
     check_cutover(clis, callers, renamed, cases)
-    path = callers / "worker_cleanup.qq"
-    for cli in clis:
-        original = check(cli, path, env, "--json")
-        result = check(cli, path, renamed, "--json")
-        if original.returncode != 1 or result.returncode != 1 or json.loads(original.stdout) != json.loads(result.stdout):
-            raise AssertionError((cli, "worker cleanup after SDK parameter rename"))
+    for name, status in (("worker_cleanup", 1), ("map_sync_input", 1), ("map_send_output", 0)):
+        path = callers / f"{name}.qq"
+        for cli in clis:
+            original = check(cli, path, env, "--json")
+            result = check(cli, path, renamed, "--json")
+            if (original.returncode, result.returncode) != (status, status) or json.loads(original.stdout) != json.loads(result.stdout):
+                raise AssertionError((cli, name, "transfer after SDK parameter rename"))
 
 
 def main():
@@ -478,7 +485,7 @@ def main():
                     if compact.returncode != 1 or compact.stdout != f"{path.name}:{line}:{col} E134 {message}\n":
                         raise AssertionError((cli, name, compact))
         check_cutover(clis, Path(td), env, cutover_cases())
-        check_unary_transfers(clis, Path(td), env)
+        check_renamed_transfers(clis, Path(td), env)
     print("PASS ordinary and cutover Send field diagnostics in Stage 0 and Selfhost")
 
 
