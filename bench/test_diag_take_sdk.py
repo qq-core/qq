@@ -297,8 +297,18 @@ def check_local_edits(binary, source, sdk, original, expected, edits, code):
     for flags in ((), ("--safety-cfg-shadow",), ("--no-cache", CUTOVER)):
         source.write_bytes(original)
         run = invoke(binary, source, sdk, "check", "--json", *flags, status=1)
-        rows = json.loads(run.stdout)["errors"]
-        if [row.get("suggest") for row in rows if row["code"] == code and row.get("validated")] != edits:
+        data = json.loads(run.stdout)
+        rows = [row for row in data["errors"] if row["code"] == code and row.get("validated")]
+        if code == "E116":
+            fixes = [row.get("fix") for row in rows]
+            if "edits" in data or "fixed" in data or any("suggest" in row for row in rows):
+                raise AssertionError(data)
+            if [(fix["p"], fix["new"]) for fix in fixes] != [(edit["p"], edit["s"]) for edit in edits]:
+                raise AssertionError(fixes)
+            invoke(binary, source, sdk, "check", "--fix", "--json", *flags, status=1)
+            if source.read_bytes() != original:
+                raise AssertionError(source.read_bytes())
+        elif [row.get("suggest") for row in rows] != edits:
             raise AssertionError(rows)
         preview = invoke(binary, source, sdk, "check", "--json", *flags, "--fix", "--dry-run", status=1)
         reverse = [dict(edit, file=source.name, validated=True) for edit in reversed(edits)]

@@ -99,5 +99,6 @@ pkg validate(ctx *Ctx,files const *Vec<str>,mf load.Manifest,
  for i..n:
   d=&ctx.diags[rows[i]]
   d.validated=ok
-  if !ok||!o.fix: d.fix_kind=FX_NONE
+  // A checked argument replacement has the same preview in read-only JSON.
+  if !ok||(!o.fix&&d.code!="E116"): d.fix_kind=FX_NONE
  if ok&&o.fix: n else: 0

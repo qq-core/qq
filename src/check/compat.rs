@@ -196,8 +196,8 @@ impl Checker<'_> {
                     let mut msg = self.type_mismatch(Some(eid), from, to, Some((&label, index)));
                     if let Some(hint) = self.mutable_arg_hint(from, to) {
                         msg.push_str(" ("); msg.push_str(hint); msg.push(')');
-                    } else if let Some(name) = self.local_borrow(arena, ctx, eid, from, to, callee) {
-                        msg.push_str(&format!(" (pass '&{name}' to borrow it)"));
+                    } else if let Some(hint) = self.local_argument_hint(arena, ctx, eid, from, to, callee) {
+                        msg.push_str(&hint);
                     }
                     msg
                 }
@@ -233,16 +233,24 @@ impl Checker<'_> {
         self.diags.error("E116", span, msg);
     }
 
-    fn local_borrow<'a>(
-        &self, arena: &'a Arena, ctx: &FnCtx, id: ExprId, from: TyId, to: TyId, callee: ExprId,
-    ) -> Option<&'a str> {
-        let Ty::Ptr { is_const: true, inner } = *self.types.get(to) else { return None };
-        if inner != from || self.expr_ty[id.0 as usize] != from || !self.is_local_expr(id) { return None; }
+    fn local_argument_hint(
+        &self, arena: &Arena, ctx: &FnCtx, id: ExprId, from: TyId, to: TyId, callee: ExprId,
+    ) -> Option<String> {
+        let borrow = match (self.types.get(from), self.types.get(to)) {
+            (_, Ty::Ptr { is_const: true, inner }) if *inner == from => true,
+            (Ty::Ptr { inner, .. }, Ty::Bool | Ty::Int { .. } | Ty::Float { .. }) if *inner == to => false,
+            _ => return None,
+        };
+        if self.expr_ty[id.0 as usize] != from || !self.is_local_expr(id) { return None; }
         // Taking a callback's address can change its inferred effects.
         if self.cur_inst_span.is_some() || self.callable_field(from) { return None; }
         let fid = self.free_call(callee)?;
         let f = &self.fns[fid.0 as usize];
         if f.params.len() != 1 || !self.independent_result(f) { return None; }
+        if !borrow {
+            let bounded = |f: &FnSig| !f.is_private && !f.is_test && f.declared_effects.0 & Effects::MEM.0 == 0;
+            if ctx.in_trust || !bounded(f) || !bounded(&self.fns[ctx.fn_id?.0 as usize]) { return None; }
+        }
         let (Stmt::Expr(value) | Stmt::Return(Some(value))) = self.single_body(arena, fid)? else { return None };
         if super::fstr::may_exit(arena, *value) { return None; }
         let (Expr::Ident(name), span) = arena.get_expr(id) else { return None };
@@ -252,7 +260,7 @@ impl Checker<'_> {
         if index >= ctx.parsed_exprs && arena.exprs[ctx.parsed_exprs..].iter().enumerate().any(|(i, (other, at))| {
             ctx.parsed_exprs + i != index && *at == span && matches!(other, Expr::Ident(s) if s == name)
         }) { return None; }
-        Some(name)
+        Some(if borrow { format!(" (pass '&{name}' to borrow it)") } else { format!(" (pass '*{name}' to read the value)") })
     }
 
     pub(super) fn mutable_arg_hint(&self, from: TyId, to: TyId) -> Option<&'static str> {

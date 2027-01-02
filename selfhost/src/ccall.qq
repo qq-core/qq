@@ -332,7 +332,9 @@ check_resolved_expr(fc *chk.FnCtx,eid,fr,to,fi,ln,col uint,name str="",index uin
     if local=result_diag.local_argument(fc,eid,fr,to,callee):
      if !callable_field(sm,fr):
       if by_ref: msg.push(f" (pass '&{local}' to borrow it)")
-      if result_diag.can_edit_argument(fc,callee): candidate=sm.ctx.diags.len
+      if result_diag.can_edit_argument(fc,callee):
+       if !by_ref: msg.push(f" (pass '*{local}' to read the value)")
+       candidate=sm.ctx.diags.len
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
     else:

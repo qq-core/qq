@@ -134,6 +134,28 @@ show(x uint) uses alloc:
         raise AssertionError((compiler, errors))
 
 
+def check_scalar_read(compiler, source):
+    program = "twice(x uint) uint: x+x\nprobe(p const *uint) uint: twice(p)\n"
+    source.write_text(program, encoding="utf-8")
+    expected = "argument 1 of 'twice' expects 'uint', got 'const *uint' (pass '*p' to read the value)"
+    errors = diagnostics(compiler, source)
+    if len(errors) != 1 or errors[0][0] != "E116" or errors[0][3] != expected:
+        raise AssertionError((compiler, errors))
+    for flags in ((), ("--compact",)):
+        result = subprocess.run([compiler, "check", *flags, source.name], cwd=source.parent,
+                                capture_output=True, text=True, timeout=20)
+        if result.returncode != 1 or expected not in result.stderr + result.stdout:
+            raise AssertionError((compiler, flags, result))
+    source.write_text("""twice(x uint) uint: x+x
+wide(p const *byte) uint: twice(p)
+indirect(cb fn(uint) uint,p const *uint) uint: cb(p)
+raw(p const *uint) uint uses mem: twice(p)
+""", encoding="utf-8")
+    errors = diagnostics(compiler, source)
+    if [code for code, *_ in errors] != ["E116"] * 3 or any("pass '*p'" in row[3] for row in errors):
+        raise AssertionError((compiler, errors))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -146,6 +168,7 @@ def main():
         (path / "peer.qq").write_text(PEER, encoding="utf-8")
         for compiler in compilers:
             check_local_borrow(compiler, source)
+            check_scalar_read(compiler, source)
         for program, expected, actual, *callee in CASES:
             source.write_text("import peer\n" + program + "\n", encoding="utf-8")
             results = [diagnostics(compiler, source) for compiler in compilers]
