@@ -52,8 +52,22 @@ class ProgramTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(b"write", result.stderr)
             if name == "reports":
+                # An oversized route goes between two buffered rows, including the final flush.
+                routes = (b"/a", b"/b" + b"\xff" * 16384, b"/c")
+                path.write_bytes(b"".join(key + b"\t500\t2\t3\n" for key in reversed(routes)))
+                expected = b"".join(key + b"\t1\t1\t2\t3\t3\t3\n" for key in routes)
+                self.assertEqual(subprocess.check_output(cmd, timeout=5), expected)
+                largest = b"18446744073709551615"
+                path.write_bytes(b"/max\t500\t000" + largest + b"\t9\n")
+                self.assertEqual(subprocess.check_output(cmd, timeout=5), b"/max\t1\t1\t" + largest + b"\t9\t9\t9\n")
                 # A missing field must not consume the following row. The latency ends at the line boundary.
-                for row in (b"/broken\n/ok\t200\t1\t2\n", b"/extra\t200\t1\t2\t3\n", b"/extra\t200\t1\t2\t"):
+                invalid = [
+                    b"/broken\n/ok\t200\t1\t2\n", b"/extra\t200\t1\t2\t3\n", b"/extra\t200\t1\t2\t",
+                    b"/empty\t200\t\t2\n", b"/digit\t200\t1\t:\n",
+                ]
+                if lang != "Python":  # Python integers have no 64-bit limit.
+                    invalid += [b"/large\t200\t18446744073709551616\t9\n", b"/large\t200\t18446744073709551620\t9\n"]
+                for row in invalid:
                     with self.subTest(row=row):
                         path.write_bytes(row)
                         result = subprocess.run(cmd, capture_output=True, timeout=5)
