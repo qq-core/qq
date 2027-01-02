@@ -9,6 +9,10 @@ impl Checker<'_> {
         self.operand_exits(arena, id, ExitContext::ReturnOperand)
     }
 
+    pub(in crate::check) fn return_block_exits(&self, arena: &Arena, body: &[StmtId]) -> bool {
+        self.operand_block_exits(arena, body, ExitContext::ReturnOperand)
+    }
+
     pub(in crate::check) fn coalesce_operand_exits(&self, arena: &Arena, id: ExprId) -> bool {
         // Match lowering can leave a result join even when all arms terminate.
         matches!(arena.get_expr(id).0, Expr::Call { .. } | Expr::IfExpr { .. })

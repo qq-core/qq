@@ -144,7 +144,10 @@ impl Checker<'_> {
                 )
             };
             let before = values(fl);
+            // A break or continue can carry a rebind out of this iteration.
+            let clause = std::mem::take(&mut fl.rb.clause);
             step(fl);
+            fl.rb.clause = clause;
             fl.close |= entry; // A loop may skip the restoring write.
             if before == values(fl)
                 && env == fl.env

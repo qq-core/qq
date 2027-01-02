@@ -1,4 +1,5 @@
 mod calls;
+mod contract;
 mod statements;
 
 use super::collect::Checker;
@@ -228,6 +229,7 @@ impl Checker<'_> {
                 self.if_flow(arena, cond_bind.as_deref(), *cond, then_body, elifs, else_body, fl, false)
             }
             Expr::MatchExpr { scrut, arms } => self.match_flow(arena, *scrut, arms, fl, false),
+            Expr::Catch { .. } if fl.clause_paths() => self.clause_catch(arena, id, fl),
             Expr::Catch { inner, arms, propagate } => {
                 let im = self.expr_flow(arena, *inner, fl);
                 let (c0, mut c_acc, mut acc) = (fl.close, fl.close, im);

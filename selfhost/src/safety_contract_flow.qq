@@ -3,17 +3,18 @@ import ast.*
 import tys.*
 import safety_sum.*
 
-_clauses(fl *FlowCtx,start,count uint) bool uses alloc:
+_exit(fl *FlowCtx,start,count uint) uint uses alloc:
+ for i..count:
+  if return_flow.operand_exits(fl.sm,fl.sm.ctx.ids[start+i]): return i
+ NO
+
+_clauses(fl *FlowCtx,start,count,stop uint) uses alloc:
  // A whole-slot write leaves the close in place when checks are skipped.
  skipped=fl.close
  for i..count:
-  id=fl.sm.ctx.ids[start+i]
-  _=expr_flow(fl,id)
-  if safety_util.expr_exits(fl.sm,id,false):
-   fl.close|=skipped
-   return false
+  _=expr_flow(fl,fl.sm.ctx.ids[start+i])
+  if i==stop: break
  fl.close|=skipped
- true
 
 pkg summarize(fl *FlowCtx,fi uint) uses alloc:
  sm=fl.sm
@@ -29,14 +30,22 @@ pkg summarize(fl *FlowCtx,fi uint) uses alloc:
  fl.post_optional=!f.is_test
  fl.post_success=false
  fl.post_implicit=fl.post&&!return_flow.function_result_exits(sm,s,n)
- // If every checked path exits here, the body runs only with checks disabled.
- checked=_clauses(fl,req_s,req_n)
- if checked: _=stmts_flow(fl,s,n,true)
+ // If all checked paths exit, the unchecked body still starts at function entry.
+ if fl.post: fl.returned.clear()
+ stop=_exit(fl,req_s,req_n)
+ use unchecked=if stop==NO: vec.new<uint>() else: vec.from(fl.direct.as_const_slice())
+ fl.clause=true
+ _clauses(fl,req_s,req_n,stop)
+ fl.clause=false
+ if stop==NO: _=stmts_flow(fl,s,n,true)
  fl.post=false
- if fl.post_success||(checked&&fl.post_implicit):
-  _=_clauses(fl,ens_s,ens_n)
-  if !checked: fl.ret_close|=fl.close
- if !checked: _=stmts_flow(fl,s,n,true)
+ if fl.post_success||(stop==NO&&fl.post_implicit):
+  for i..fl.returned.len: fl.direct[i]|=fl.returned[i]
+  _clauses(fl,ens_s,ens_n,_exit(fl,ens_s,ens_n))
+  if stop!=NO: fl.ret_close|=fl.close
+ if stop!=NO:
+  for i..unchecked.len: fl.direct[i]=unchecked[i]
+  _=stmts_flow(fl,s,n,true)
 
 // Resolve each returned value in its own scope. The postcondition uses the function's local IDs.
 pkg result(fl *FlowCtx,id,vb,va uint,tail bool) uses alloc:
@@ -65,3 +74,76 @@ pkg explicit_result(fl *FlowCtx,id uint) uses alloc:
   b=expr_flow(fl,id,view,view,!view)
   a=fl.last_a
  result(fl,id,b,a,false)
+
+pkg paths(fl *FlowCtx) bool:
+ !fl.in_lambda&&fl.loop_depth==0&&fl.has_dir
+
+// Keep exit effects, including the bindings visible to a postcondition.
+// The function body only sees bindings from continuing paths.
+pkg leaving(fl *FlowCtx,s,n uint,tail bool) uint uses alloc:
+ use entry=vec.from(fl.direct.as_const_slice())
+ prior=fl.post_success
+ fl.post_success=false
+ b=flow_block(fl,s,n,tail)
+ if fl.post_success:
+  fl.returned.grow_zeros(entry.len)
+  for i..entry.len: fl.returned[i]|=fl.direct[i]
+ fl.post_success=prior||fl.post_success
+ for i..entry.len: fl.direct[i]=entry[i]
+ b
+
+pkg handlers(fl *FlowCtx,id uint) uint uses alloc:
+ sm=fl.sm
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ ab=expr_flow(fl,ex.a)
+ aa=fl.last_a
+ before=fl.close
+ closed=before
+ for j..ex.c:
+  ca=&ctx.carms[ex.b+j]
+  fl.close=before
+  ab|=stmts_flow(fl,ca.b_s,ca.b_n,false)
+  aa|=fl.last_a
+  closed|=fl.close
+ if sm.einfo[id].r3!=0: fl.ret_close|=before
+ fl.close=closed
+ fl.last_a=aa
+ return ab
+
+// Each handler sees the original call's error. Only continuing arms can
+// change the targets of later closes.
+pkg caught(fl *FlowCtx,id uint) uint uses alloc:
+ use chain=vec.new<uint>()
+ inner=id
+ while fl.sm.ctx.exprs[inner].kind==EK_CATCH:
+  chain.push(inner)
+  inner=fl.sm.ctx.exprs[inner].a
+ b=expr_flow(fl,inner)
+ a=fl.last_a
+ call=fl.sm.ctx.exprs[inner]
+ if call.kind==EK_CALL:
+  for i..call.ival:
+   v=fl.sm.ctx.cargs[call.d+i].val
+   if return_flow.operand_exits(fl.sm,v): return b
+ use entry=vec.from(fl.direct.as_const_slice())
+ use joined=vec.from(fl.direct.as_const_slice())
+ before=fl.close
+ closed=before
+ for k..chain.len:
+  eid=chain[chain.len-k-1]
+  ex=fl.sm.ctx.exprs[eid]
+  if !fl.sm.einfo[ex.a].fallible: break
+  if fl.sm.einfo[eid].r3!=0: fl.ret_close|=before
+  for j..ex.c:
+   ar=fl.sm.ctx.carms[ex.b+j]
+   for i..entry.len: fl.direct[i]=entry[i]
+   fl.close=before
+   b|=stmts_flow(fl,ar.b_s,ar.b_n,false)
+   a|=fl.last_a
+   closed|=fl.close
+   for i..joined.len: joined[i]|=fl.direct[i]
+ for i..joined.len: fl.direct[i]=joined[i]
+ fl.close=closed
+ fl.last_a=a
+ b

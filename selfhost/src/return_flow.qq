@@ -2,6 +2,9 @@ import ast.*;import tys.*
 
 enum _ExitContext: coalesce,return_operand,function_result
 
+pkg operand_block_exits(sm *Sema,start,count uint) bool uses alloc:
+ _block_exits(sm,start,count,.return_operand)
+
 pkg scalar_if_exits(sm *Sema,id,to uint) bool uses alloc:
  if to==NO||!(sm.tys[to].kind in K_BOOL,K_INT): return false
  ex=sm.ctx.exprs[id]

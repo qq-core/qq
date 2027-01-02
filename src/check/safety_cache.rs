@@ -23,12 +23,14 @@ type TailMasks = FxMap<ExprId, ([u64; 2], bool)>;
 // An explicit void return and optional propagation can both succeed without returning any aliases.
 pub(super) struct PostFlow {
     pub success: std::cell::Cell<bool>,
+    pub returned: RefCell<FxMap<String, u64>>,
     pub implicit: bool,
     pub optional: bool,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct FlowInputs<'a> {
+    pub clause: bool,
     pub post: Option<&'a PostFlow>,
     borrows: &'a [u64],
     pub owning: &'a [bool],
@@ -55,7 +57,8 @@ impl FlowCache {
         reads.get_mut().clear();
         self.tails.get_mut().clear();
         self.addressed.get_mut().clear();
-        Some(FlowInputs { post: None, borrows, owning, reads, callbacks: &self.callbacks, pending: &self.pending,
+        Some(FlowInputs { clause: false, post: None, borrows, owning, reads,
+            callbacks: &self.callbacks, pending: &self.pending,
             tails: &self.tails, addressed: &self.addressed })
     }
 
@@ -392,6 +395,7 @@ impl Checker<'_> {
         let (fid, _, req, ens, body) = function;
         let post = (!ens.is_empty()).then(|| PostFlow {
             success: std::cell::Cell::new(false),
+            returned: RefCell::default(),
             implicit: !self.drops.implicit.postcondition_exits.contains(fid),
             optional: !sig.is_test,
         });
@@ -414,12 +418,13 @@ impl Checker<'_> {
                 }
             }
         }
-        if !req.is_empty() && !self.contract_flow(arena, req, &mut fl) {
+        if !req.is_empty() && let Some(unchecked) = self.contract_flow(arena, req, &mut fl, true) {
             // Only explicit successes can run the postconditions. The body still runs with checks disabled.
             if fl.rb.post.is_some_and(|p| p.success.get()) {
-                self.contract_flow(arena, ens, &mut fl);
+                self.contract_flow(arena, ens, &mut fl, false);
                 fl.ret_close |= fl.close;
             }
+            fl.direct = unchecked;
             fl.rb.post = None;
         }
         self.body_flow(arena, body, &mut fl, true, ens, Vec::new());

@@ -136,17 +136,6 @@ impl Checker<'_> {
         if local || self.is_escape_expr_ty(id) { v } else { (0, 0) }
     }
 
-    pub(in crate::check) fn contract_flow(&self, arena: &Arena, clauses: &[ExprId], fl: &mut FlowCtx<'_>) -> bool {
-        // A write can undo a close only on the path that runs the checks.
-        let skipped = fl.close;
-        let continues = clauses.iter().all(|&id| {
-            self.expr_flow(arena, id, fl);
-            !self.expr_exits(arena, id, false)
-        });
-        fl.close |= skipped;
-        continues
-    }
-
     fn result_flow(
         &self, arena: &Arena, value: Option<ExprId>, fl: &mut FlowCtx<'_>, tail: bool,
     ) -> (u64, u64) {
@@ -167,7 +156,7 @@ impl Checker<'_> {
             // Capture the operand before its block restores shadowed names.
             if let Some(id) = value {
                 let direct = self.direct_mask(arena, id, fl);
-                if direct != 0 { *fl.direct.entry("ret".to_owned()).or_default() |= direct; }
+                if direct != 0 { *post.returned.borrow_mut().entry("ret".to_owned()).or_default() |= direct; }
                 add_env(&mut fl.env, "ret", m);
                 self.track_flow_bind(arena, "ret", id, fl);
             }
@@ -190,6 +179,13 @@ impl Checker<'_> {
         ens: &[ExprId],
         mut shadowed: Vec<Shadow<'a>>,
     ) -> (u64, u64) {
+        let entry = (fl.clause_paths() && self.return_block_exits(arena, stmts)).then(|| {
+            let mut saved = fl.direct.clone();
+            for b in shadowed.iter().rev() {
+                if b.direct == 0 { saved.remove(b.name); } else { saved.insert(b.name.to_owned(), b.direct); }
+            }
+            (saved, fl.rb.post.is_some_and(|p| p.success.replace(false)))
+        });
         let mut last = (0, 0);
         let mut record = None;
         // Save absent entries too. An assignment can introduce an alias later in this block.
@@ -442,7 +438,7 @@ impl Checker<'_> {
         // Only the outer block has clauses. Its locals are still in scope here.
         if !ens.is_empty() && fl.rb.post.is_some_and(|p| p.implicit || p.success.get()) {
             fl.record = None;
-            self.contract_flow(arena, ens, fl);
+            self.contract_flow(arena, ens, fl, false);
         }
         if !shadowed.is_empty() {
             // A value block can return the inner binding after its name goes out of scope.
@@ -466,6 +462,14 @@ impl Checker<'_> {
                     }
                 }
             }
+        }
+        if let Some((direct, prior)) = entry {
+            // Explicit successes still reach the postconditions, even from a terminal block.
+            if let Some(post) = fl.rb.post {
+                if post.success.get() { contract::merge(&mut post.returned.borrow_mut(), &fl.direct); }
+                if prior { post.success.set(true); }
+            }
+            fl.direct = direct;
         }
         fl.record = None;
         last

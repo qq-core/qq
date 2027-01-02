@@ -61,6 +61,25 @@ caller(p,q *Owner,ok bool) uint{effects}:
             yield f"{label}_{read}", source, "E123" if read == affected else ""
 
 
+def requirement_paths():
+    # The body runs on continuing paths. A postcondition also sees an explicit success.
+    for label, branch, later, body, expected in (
+        ("continuing", "p=q; true", "", "p.close()", "E123"),
+        ("returning", "p=q; return 1", "", "p.close()", ""),
+        ("returning_read", "p=q; return 1", "ens read(p)", "p.close()", ""),
+        ("returning_close", "p=q; return 1", "ens finish(p)", "", "E123"),
+        ("unchecked_body", "p=q; true", "req (if flag {return 1; true} else {return 2; true})", "p.close()", ""),
+    ):
+        source = OWNER + f"""route(p,q *Owner,flag bool) uint req (if flag {{{branch}}} else: true) {later}:
+ {body}
+ 0
+observe(p,q *Owner,flag bool) uint:
+ _=route(p,q,flag)
+ q.n
+"""
+        yield label, source, expected
+
+
 def storage():
     for phase in ("req", "ens"):
         for slot in ("p", "q"):
@@ -166,7 +185,7 @@ caller({args}) uint uses {effects}:
 
 def main():
     binaries, mode = parse_compilers(argparse.ArgumentParser(description=__doc__))
-    cases = [*closes(), *storage(), *globals_written(), *scopes()]
+    cases = [*closes(), *requirement_paths(), *storage(), *globals_written(), *scopes()]
     with tempfile.TemporaryDirectory(prefix="contract_storage_") as work:
         path = Path(work) / "main.qq"
         for name, source, code in cases:

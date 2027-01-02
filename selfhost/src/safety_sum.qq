@@ -48,10 +48,10 @@ SafetySum.is_mut_owner_ptr(sm *Sema, ty uint) bool:
 struct StoreScratch: targets, refs Vec<uint>
 struct FlowCtx:
  post_lid uint
- post,post_implicit,post_success,post_optional bool
+ clause,post,post_implicit,post_success,post_optional bool
  scratch *StoreScratch;record,ret_ty,close_mut uint
  sm *Sema; sum *SafetySum; any_m *Vec<uint>
- env_b, env_a, direct, read_stamp, pts_s, pts_d, cap_b, cap_a, cap_dir, cap_wb, cap_wa Vec<uint>
+ env_b,env_a,direct,returned,read_stamp,pts_s,pts_d,cap_b,cap_a,cap_dir,cap_wb,cap_wa Vec<uint>
  local_flags, cap_glob Vec<byte>
  has_alloc, in_arena_trust, used_fp, any_a, has_dir, in_lambda, has_temps bool
  all_params, mut_slots, ret, ret_a, glob, close, close_p, ret_close, mut_p, ar_m, backing_m, last_a, stamp, loop_depth, max_chg_read, addr_caps, cap_mut uint
@@ -143,6 +143,11 @@ _write_mask(fl *FlowCtx, id uint) uint uses alloc:
  b|fl.last_a
 
 stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
+ if fl.clause&&safety_contract_flow.paths(fl)&&return_flow.operand_block_exits(fl.sm,s,n):
+  return safety_contract_flow.leaving(fl,s,n,tail)
+ return flow_block(fl,s,n,tail)
+
+pkg flow_block(fl *FlowCtx,s,n uint,tail bool) uint uses alloc:
  lb=0;la=0;record=0
  for i..n:
   sm=fl.sm;ctx=sm.ctx;it=i+1==n;is_t=tail&&it
@@ -486,12 +491,8 @@ expr_flow(fl *FlowCtx,eid uint,place bool=false,ad bool=false,track bool=true) u
   if k == EK_IF: return _if_flow(fl, ex.a, false)
   if k == EK_MATCH: return _match_flow(fl, ex.a, ex.b, ex.c, false)
   if k == EK_CATCH:
-   ab = expr_flow(fl, ex.a); aa = fl.last_a; before = fl.close; closed = before
-   for j..ex.c:
-    ca = &ctx.carms[ex.b + j]; fl.close = before
-    ab |= stmts_flow(fl, ca.b_s, ca.b_n, false); aa |= fl.last_a; closed |= fl.close
-   if sm.einfo[id].r3 != 0: fl.ret_close |= before
-   fl.close = closed; fl.last_a = aa; return ab
+   if fl.clause&&safety_contract_flow.paths(fl): return safety_contract_flow.caught(fl,id)
+   return safety_contract_flow.handlers(fl,id)
   if k == EK_TRUST { prev = fl.in_arena_trust; fl.in_arena_trust = prev || ex.flag; rb = stmts_flow(fl, ex.a, ex.b, false); ra = fl.last_a; if fl.in_arena_trust && fl.has_alloc && (rb & 1) != 0 { rb = rb & (~1); ra = ra | 1 }; fl.in_arena_trust = prev; fl.last_a = ra; return rb }
   fl.last_a = 0; return 0
  fl.last_a = 0; 0
