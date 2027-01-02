@@ -28,15 +28,19 @@ pkg implicit_nested_entry(sp *Pool,entry,package,text str) bool uses io alloc me
  paths=pkg_manifest.project_paths(sp,text,&err)
  err.len>0||paths.entry.len==0
 
-read_members(sp *Pool,root str,out *Vec<str>,err *str,check_root bool=false) bool uses io alloc mem:
+// Validate the caller against the same members the command will visit.
+read_members(sp *Pool,root str,out *Vec<str>,err *str,project ?str=none,
+ others ?*Vec<str> =none) bool uses io alloc mem:
  path=pkg_cache.join_raw(sp,root,"qq.toml")
  text=pkg_manifest.read_text(sp,path,err)
  if (*err).len > 0||!parse_members(sp,text,out,err): return false
- if check_root:
+ caller=project ??root
+ if caller!=root:
   deps=vec.new<pkg_manifest.Dep>()
   if !pkg_manifest.parse_deps_str(sp,text,&deps,err,none):
    *err="bad_workspace_manifest"
    return false
+  if dirs=others: dirs.push(sp.dup(root))
  // The map records missing manifests, present manifests, and declared members.
  use seen=map.str_new()
  windows=source_path.volume(root)>0
@@ -69,9 +73,11 @@ read_members(sp *Pool,root str,out *Vec<str>,err *str,check_root bool=false) boo
    first=false
    dir=source_path.parent(dir,windows)
   seen.set(member_dir,2)
+  if dirs=others: if member_dir!=caller: dirs.push(member_dir)
   if windows:
    prefix=root.len+(if root[root.len-1]=='/': 0 else: 1)
    out[i]=member_dir[prefix..]
+ if caller!=root&&(seen.get(caller) ??0)!=2 { *err="workspace_package_missing";return false}
  true
 
 // On malformed input only, distinguish a broken workspace from an unrelated ancestor.
@@ -325,12 +331,4 @@ pkg lock_root(sp *Pool,start str,others ?*Vec<str>=none) (str,str) uses io alloc
 /// Confirms that a discovered project participates in the selected workspace.
 pkg is_member(sp *Pool,root,project str,err *str,others ?*Vec<str>=none) bool uses io alloc mem:
  members=vec.new<str>()
- if !read_members(sp,root,&members,err,root!=project): return false
- found=root==project
- if !found: if dirs=others: dirs.push(sp.dup(root))
- for member in members:
-  dir=pkg_cache.join_raw(sp,root,member)
-  if dir==project: found=true
-  elif dirs=others: dirs.push(sp.dup(dir))
- if !found: *err="workspace_package_missing"
- found
+ read_members(sp,root,&members,err,project,others)

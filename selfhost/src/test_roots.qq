@@ -143,10 +143,8 @@ project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses
  use candidates=map.str_new()
  err=""; caller=""; root=pkg_workspace.discover_workspace(sp,".",&err,&caller)
  if root.len==0 {return cli_test_output.reject(err)}
- if caller!=root && !pkg_workspace.is_member(sp,root,caller,&err):
-  return cli_test_output.reject(err)
  members=vec.new<str>()
- if !pkg_workspace.read_members(sp,root,&members,&err) {return cli_test_output.reject(err)}
+ if !pkg_workspace.read_members(sp,root,&members,&err,caller): return cli_test_output.reject(err)
  deps=vec.new<pkg_manifest.Dep>(); meta=pkg_manifest.PkgMeta{}; text=""
  if !pkg_manifest.read_deps(sp,root,&deps,&err,raw=&text,meta=&meta):
   return cli_test_output.reject(err)
