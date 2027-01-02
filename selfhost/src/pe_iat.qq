@@ -13,7 +13,7 @@ _NOT_CALLABLE=ast.NO-2
 _CRT_PROVIDER_REQUIRED=ast.NO-3
 _SQLITE_PROVIDER_REQUIRED=ast.NO-4
 
-struct Dll: stem,search str,names Vec<str>,tab,off uint
+struct Dll: stem,search str,names Vec<str>,tab,off,prev uint
 struct Slot: dll,index uint
 pkg struct Plan:
  dlls Vec<Dll>
@@ -22,15 +22,49 @@ pkg struct Plan:
 
 Plan.close() uses alloc: dlls.close()
 
-// The loader compares DLL names without case. Export names are case sensitive.
-Plan._dll(raw str) uint:
+// Ignore the ASCII case bit in every byte. The last word can overlap the
+// preceding one. A tag only selects candidates, never a DLL on its own.
+_dll_tag(stem str) uint:
+ k=stem.len
+ if k<8:
+  for c in stem: k=k*31+(c as uint|32)
+  return k
+ i=0
+ while i<stem.len-8:
+  k=k*31+(bytes.read_u64_le(stem,i)|0x2020_2020_2020_2020)
+  i+=8
+ k*31+(bytes.read_u64_le(stem,stem.len-8)|0x2020_2020_2020_2020)
+
+Plan._dll(raw str,index ?*map.U64Map) uint uses alloc:
  stem=raw
  if pe_direct.dll_suffix(raw): stem=raw[..raw.len-4]
- elif str.eq_ignore_ascii(raw,"c")||str.eq_ignore_ascii(raw,"m")||str.eq_ignore_ascii(raw,"ucrt"): return _CRT
+ elif raw.len==1&&(raw[0] in 'c','C','m','M'): return _CRT
+ elif raw.len==4&&str.eq_ignore_ascii(raw,"ucrt"): return _CRT
  if stem.len==0||stem[stem.len-1]=='.': return ast.NO
- for i..dlls.len:
-  if str.eq_ignore_ascii(dlls[i].stem,stem): return i
- dlls.push(Dll{=stem})
+ prev=ast.NO
+ if ids=index:
+  // Include runtime DLLs and any names already selected on the command line.
+  if ids.len==0:
+   ids.reserve(dlls.len)
+   for i..dlls.len:
+    d=&dlls[i]
+    tag=_dll_tag(d.stem)
+    d.prev=ids.get(tag) ??ast.NO
+    ids.set(tag,i)
+  tag=_dll_tag(stem)
+  prev=ids.get(tag) ??ast.NO
+  // A chain runs from newer to older entries with the same tag.
+  i=prev
+  while i<dlls.len:
+   d=&dlls[i]
+   if str.eq_ignore_ascii(d.stem,stem): return i
+   i=d.prev
+  ids.set(tag,dlls.len)
+ else:
+  for i..dlls.len:
+   other=dlls[i].stem
+   if other.len==stem.len&&str.eq_ignore_ascii(other,stem): return i
+ dlls.push(Dll{=stem =prev})
  dlls.len-1
 
 // Exact names in supported system catalogs take precedence over the fallback DLL.
@@ -41,6 +75,9 @@ _one(old,id uint) uint: if old==ast.NO||old==id: id else: _MULTIPLE
 
 // Recognize upstream and distribution DLL stems, including libsqlite3-0.
 _sqlite(stem str) bool:
+ if stem.len<7: return false
+ if stem.len==7: return str.eq_ignore_ascii(stem,"sqlite3")
+ if !(stem[0] in 's','S','l','L'): return false
  base=stem
  if i=str.last_index_of_byte(stem,'-'):
   if i+1==stem.len: return false
@@ -55,10 +92,31 @@ _win_sqlite_optional(n str) bool:
  i=str.index_of_byte(n,'_') else return false
  n[..i] in "sqlite3session","sqlite3changeset","sqlite3changegroup","sqlite3rebaser","sqlite3rbu"
 
-Plan._providers(p *Providers,libs const []str):
+Plan._providers(p *Providers,libs const []str) uses alloc:
+ if libs.len==0: return
+ // A long list of options can still name only a few distinct DLLs.
+ if libs.len<64:
+  _collect(p,libs,none)
+  return
+ use index=map.u64_new()
+ _collect(p,libs,&index)
+
+Plan._collect(p *Providers,libs const []str,index ?*map.U64Map) uses alloc:
+ // Keep the first repeated option cheap even when other spellings intervene.
+ hit=""
  for lib in libs:
-  d=_dll(lib)
+  if hit.len!=0&&str.eq_ignore_ascii(hit,lib): continue
+  before=dlls.len
+  d=_dll(lib,if before>=16: index else: none)
   if d==ast.NO {err="Windows library name needs a nonempty DLL stem";return}
+  // Runtime DLLs are present before any library option names them.
+  if d<=_CRT:
+   p.named=_one(p.named,d)
+   if d==_CRT: p.with_ucrt=true
+   continue
+  if d<before:
+   if hit.len==0: hit=lib
+   continue
   stem=dlls[d].stem
   system_sqlite=str.eq_ignore_ascii(stem,"winsqlite3")
   if system_sqlite||_sqlite(stem):
@@ -66,14 +124,13 @@ Plan._providers(p *Providers,libs const []str):
    p.win_sqlite=p.win_sqlite||system_sqlite
    continue
   p.named=_one(p.named,d)
-  if d==_CRT: p.with_ucrt=true
-  elif str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
+  if str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
   elif str.eq_ignore_ascii(stem,"shlwapi"): p.shell=d
   elif str.eq_ignore_ascii(stem,"user32"): p.user32=d
-  elif d>_CRT:
+  else:
    p.custom=_one(p.custom,d)
    // Search only application DLLs, using the first spelling on case-sensitive hosts.
-   if dlls[d].search.len==0: dlls[d].search=lib
+   dlls[d].search=lib
 
 Providers.resolve(n str) uint:
  if sqlite!=ast.NO:

@@ -182,12 +182,24 @@ def check(qq, cwd, wine, sqlite_dll=None):
         0x180060000, machine=0xAA64)
     compile_case("overlap", [*options, "-loverlap"], error="has more than one searched DLL provider")
     compile_case("missing-dll", [*options, "-lunavailable"], error="DLL not found in link search directories")
-    manifest.write_text('[package]\nname = "dll_search"\nversion = "1.0.0"\n\n'
-                        '[link]\nsearch = ["dlls"]\nlibs = ["orchard.DLL", "ledger"]\n', encoding="ascii")
+    package = '[package]\nname = "dll_search"\nversion = "1.0.0"\n\n[link]\nsearch = ["dlls"]\n'
+    manifest.write_text(package + 'libs = ["orchard.DLL", "ledger"]\n', encoding="ascii")
     manifest_image = compile_case("manifest", [], release=True, expected=IMPORTS, execute=True)
     cli_image = compile_case("cli-release", options, release=True, expected=IMPORTS, execute=True)
     if manifest_image != cli_image:
         raise ValueError("root-relative and explicit search differ for the same providers")
+    # Unused SQLite variants fill both provider lists without extra files.
+    # The manifest must reuse the DLLs named on the command line.
+    variants = [f"sqlite3-{i}" for i in range(192)]
+    libraries = ", ".join(f'"{name}"' for name in [*variants, "ORCHARD", "LEDGER.dll"])
+    manifest.write_text(package + f"libs = [{libraries}]\n", encoding="ascii")
+    many = [*(f"-l{name}" for name in variants), "-lorchard.DLL", "-lledger"]
+    repeated = compile_case("repeated-providers", many, release=True, expected=IMPORTS, execute=True)
+    if repeated != cli_image:
+        raise ValueError("repeating the same providers changed the selected DLLs")
+    # These two DLL names share a lookup tag. A match still needs the full name.
+    dll(search / "q4chard.dll", {"orchard_baskets": BASKETS}, 0x180080000)
+    compile_case("distinct-providers", [*many, "-lq4chard"], error="has more than one searched DLL provider")
     manifest.unlink()
     # User32 comes from Windows even if the other provider has a search directory.
     mixed.write_text("extern IsCharAlphaW(ch half) i32\nextern orchard_baskets(rows,per_row i32) i32\n"
