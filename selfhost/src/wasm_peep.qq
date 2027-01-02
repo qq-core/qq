@@ -41,9 +41,8 @@ pass_peep(ins *Vec<WInsn>,tmp *Vec<WInsn>) bool uses alloc mem:
     if op2>=I32_CONST||op2==BR_IF: step=wasm_fold.apply(ip,i,op,op2)
    elif I64_LD8_S<=op<=I64_LD32_U||(op in I32_WRAP,I64_SEXT32,I64_ZEXT32): step=mirv2_wasm_compare.convert(ip,i,op,op2)
    elif is_bool_op(op)&&(op2 in I32_EQZ,I32_CONST,I64_ZEXT32,I64_SEXT32): step=mirv2_wasm_compare.simplify(ip,i,op)
-   // Integer and float encodings are two apart for each width.
    elif I32_REINT_F32<=op<=F64_REINT_I64&&(op^2)==op2 {ip[i].op=DEL;ip[i+1].op=DEL;step=2}
-   elif (op in I32_LD,I64_LD)&&op2==F32_REINT_I32+(op-I32_LD) {ip[i].op=(op+2) as byte;ip[i+1].op=DEL;step=2}
+   // Expose float stores to the existing frame offset pass.
    elif (op2 in I32_ST,I64_ST)&&op==I32_REINT_F32+(op2-I32_ST) {ip[i].op=DEL;ip[i+1].op=(op2+2) as byte;step=2}
    elif op==IF: step=mirv2_wasm_local.fold_if(ip,i,tmp)
    elif op==LSET&&op2==LGET&&ip[i].a==ip[i+1].a {ip[i].op=LTEE as byte;ip[i+1].op=DEL;step=2}
@@ -182,6 +181,7 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt const *Vec<uint>,lmap const []uint=[]) 
   if mirv2_wasm_local.single_index(op):
    out.push_byte(w.op)
    uleb(out,if LGET<=op<=LTEE&&w.a<lmap.len: lmap[w.a] else: w.a)
+  elif I32_LD<=op<=I64_ST32||(op in F32_REINT_I32,F64_REINT_I64): i=mirv2_wasm_compare.emit_memory(out,ip,i,op)
   elif mirv2_wasm_local.no_immediate(op): out.push_byte(w.op)
   elif op in I32_CONST,I64_CONST: i=mirv2_wasm_compare.emit_integer(out,ip,i)
   elif op in 0x43,0x44: mirv2_wasm_compare.emit_float(out,w)
@@ -190,7 +190,6 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt const *Vec<uint>,lmap const []uint=[]) 
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {out.push_byte(w.op);out.push_byte(w.a as byte)}
   elif op==BR_TABLE {out.push_byte(w.op);uleb(out,w.b);for k..(w.b+1): uleb(out,bt[w.a+k])}
   elif op==CALL_IND {out.push_byte(w.op);uleb(out,w.a);out.push_byte(w.b as byte)}
-  elif op>=0x28&&op <=0x3e {out.push_byte(w.op);uleb(out,w.a);uleb(out,w.b)}
 
 pkg body_start(p const *byte,s,e uint) uint uses mem:
  pos=s;ng=r_uleb(p,&pos,e)

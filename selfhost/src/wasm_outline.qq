@@ -3,11 +3,8 @@
 /// canonicalized `local.get` operands) into typed helper functions.
 import wasm_enc.*; import wasm_peep.*; import wasm_modopt.*
 
-_vt_code(vt byte) uint:
- if vt == (I32 as byte): 1 elif vt == (I64 as byte): 2 elif vt == (F32 as byte): 3 elif vt == (F64 as byte): 4 else: 0
-
-_code_vt(c uint) byte:
- if c == 1: I32 as byte elif c == 2: I64 as byte elif c == 3: F32 as byte else: F64 as byte
+_vt_code(vt byte) uint: if F64<=vt<=I32: I32+1-(vt as uint) else: 0
+_code_vt(c uint) byte: (I32+1-c) as byte
 
 _insn_bytes(w WInsn) uint:
  op = w.op as uint
@@ -27,18 +24,9 @@ _op_tsig(w WInsn, m *ModIR, lvt const *byte, nl uint, in_b, ni, out_c, no *uint)
  if op == LGET { if a >= nl: return false; c = _vt_code(trust { lvt[a] }); if c == 0: return false; *out_c = c; *no = 1; return true }
  if op == GGET { if a >= m.glob_vt.len: return false; c = _vt_code(m.glob_vt[a]); if c == 0: return false; *out_c = c; *no = 1; return true }
  if op == GSET { if a >= m.glob_vt.len: return false; c = _vt_code(m.glob_vt[a]); if c == 0: return false; *in_b = c; *ni = 1; return true }
- if op == I32_CONST { *out_c = 1; *no = 1; return true }
- if op == I64_CONST { *out_c = 2; *no = 1; return true }
- if op == 0x43 { *out_c = 3; *no = 1; return true }
- if op == 0x44 { *out_c = 4; *no = 1; return true }
- if op == 0x28 || (op >= 0x2c && op <= 0x2f) { *in_b = 1; *ni = 1; *out_c = 1; *no = 1; return true }
- if op == 0x29 || (op >= 0x30 && op <= 0x35) { *in_b = 1; *ni = 1; *out_c = 2; *no = 1; return true }
- if op == 0x2a { *in_b = 1; *ni = 1; *out_c = 3; *no = 1; return true }
- if op == 0x2b { *in_b = 1; *ni = 1; *out_c = 4; *no = 1; return true }
- if op == 0x36 || op == 0x3a || op == 0x3b { *in_b = 1 | (1 << 3); *ni = 2; return true }
- if op == 0x37 || (op >= 0x3c && op <= 0x3e) { *in_b = 1 | (2 << 3); *ni = 2; return true }
- if op == 0x38 { *in_b = 1 | (3 << 3); *ni = 2; return true }
- if op == 0x39 { *in_b = 1 | (4 << 3); *ni = 2; return true }
+ if I32_CONST<=op<=0x44 { *out_c=op-I32_CONST+1;*no=1;return true}
+ if is_load_op(op) { *in_b=1;*ni=1;*out_c=mirv2_wasm_compare.memory_type(op,I32_LD,I64_LD8_S);*no=1;return true}
+ if I32_ST<=op<=I64_ST32 { *in_b=1|(mirv2_wasm_compare.memory_type(op,I32_ST,I64_ST8)<<3);*ni=2;return true}
  n=mirv2_wasm_compare.numeric_inputs(op)
  if n!=0:
   types=mirv2_wasm_compare.numeric_types(op)

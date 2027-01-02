@@ -11,6 +11,18 @@ pkg numeric_inputs(op uint) uint:
  if (op in I32_EQZ,I64_EQZ)||0x67<=op<I32_ADD||I64_CLZ<=op<I64_ADD||
   F32_ABS<=op<F32_ADD||F64_ABS<=op<F64_ADD||op>=I32_WRAP: 1 else: 2
 
+// Full widths follow i32, i64, f32, f64. Narrow accesses follow in two integer groups.
+pkg memory_type(op,base,wide uint) uint: if op<base+4: op-base+1 elif op<wide: 1 else: 2
+
+// Keep casts visible to float local specialization. Bit one switches full loads between integer and float.
+pkg emit_memory(out *Buf,ip []WInsn,i,op uint) uint uses alloc:
+ w=ip[i-1]
+ if op>=F32_REINT_I32:
+  if i==ip.len||ip[i].op!=I32_ST+2+(op-F32_REINT_I32) {out.push_byte(w.op);return i}
+  w=ip[i];op=(w.op as uint)-2;i++
+ elif op<I32_LD+4&&i<ip.len&&ip[i].op==I32_REINT_F32+((op-I32_LD)^2) {op^=2;i++}
+ mem_op(out,op,w.a,w.b);return i
+
 // Input and result nibbles use the outliner's i32, i64, f32 and f64 codes in order.
 const _CAST byte[30]=[
  0x21,0x31,0x31,0x41,0x41,0x12,0x12,0x32,0x32,0x42,0x42,
