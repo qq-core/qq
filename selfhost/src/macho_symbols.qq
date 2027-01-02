@@ -21,8 +21,8 @@ pkg link(g *a64_gen.AGen,l *a64_macho.MachoLayout,imps *Vec<str>,data_sz,entry u
  use syms=if g.a.bt.symbols:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,entry,end,end,end*4)
  else: vec.new<elf64.Sym>()
- code=g.a.words.ptr as const *byte
- a64_macho.build_macho(l,code,end*4,&g.ro,imps,data_sz,l.code_off+entry*4,syms[..])
+ code=bytes.u32_le_view(g.a.words[..])
+ a64_macho.build_macho(l,code,&g.ro,imps,data_sz,l.code_off+entry*4,syms[..])
 
 pkg struct Table: symoff,locals,imports,indirect,stroff,size uint
 

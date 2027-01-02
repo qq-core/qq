@@ -1,6 +1,7 @@
 /// Standalone macOS ARM64 PIE Mach-O builder with LC_DYLD_CHAINED_FIXUPS and ad-hoc SHA-256 signature.
 
 import a64_asm.*
+import std/bytes
 PAGE = 0x4000
 TEXT_VMADDR = 0x100000000
 
@@ -29,10 +30,12 @@ struct MachoLayout:
 
 MachoLayout.close() uses alloc: dylibs.close()
 
+_text_sections(stubs,rodata bool) uint: 1+(stubs as uint)+(rodata as uint)
+
 compute_layout(code_len,n_imp,ro_len,data_sz uint,dylibs macho_dyn.Dylibs) MachoLayout:
  hi = n_imp > 0
  hr = ro_len > 0
- nts = 1 + (if hi: 1 else: 0) + (if hr: 1 else: 0)
+ nts=_text_sections(hi,hr)
  dyld_len = align_up(12 + 14, 8)
  lib_len=dylibs.cmds.len
  cmds_sz = 72 + (72 + 80 * nts) + (if hi: 152 + 16 else: 0) + 152 + 72 + 24 + 80 + dyld_len + 24 + 24 + 24 + lib_len + 16
@@ -51,24 +54,21 @@ compute_layout(code_len,n_imp,ro_len,data_sz uint,dylibs macho_dyn.Dylibs) Macho
   le_vm=data_vm+data_vmsize le_fileoff=dc_off+dc_size has_imports=hi has_rodata=hr =dylibs
  }
 
-_put16_str(b *Buf, s str):
- n = if s.len < 16: s.len else: 16
- for i..n: b.push_byte(s[i])
- for _i..(16 - n): b.push_byte(0)
+_put16_str(w *bytes.Writer,s str):
+ n=if s.len<16: s.len else: 16
+ w.str(s[..n]);w.zeros(16-n)
 
-_push_sect(b *Buf,sect,seg str,addr,sz,off,al,flags,r1,r2 uint):
- _put16_str(b, sect); _put16_str(b, seg)
- put64(b, addr); put64(b, sz)
- put32(b, off); put32(b, al); put32(b, 0); put32(b, 0)
- put32(b,flags);put32(b,r1);put32(b,r2);put32(b,0)
+_push_sect(w *bytes.Writer,sect,seg str,addr,sz,off,al,flags,r1,r2 uint):
+ _put16_str(w,sect);_put16_str(w,seg)
+ w.u64_le(addr);w.u64_le(sz)
+ w.u32_le(off);w.u32_le(al);w.u64_le(0)
+ w.u32_le(flags);w.u32_le(r1);w.u32_le(r2);w.u32_le(0)
 
-_push_seg(cmds *Buf, nm str, vm, vmsz, foff, fsz, prot uint, sects *Buf, flags uint):
- n = sects.len / 80
- put32(cmds, LC_SEGMENT_64); put32(cmds, 72 + 80 * n)
- _put16_str(cmds, nm)
- put64(cmds, vm); put64(cmds, vmsz); put64(cmds, foff); put64(cmds, fsz)
- put32(cmds, prot); put32(cmds, prot); put32(cmds, n); put32(cmds, flags)
- if sects.len > 0: cmds.push(sects.as_str())
+_push_seg(w *bytes.Writer,nm str,vm,vmsz,foff,fsz,prot,n,flags uint):
+ w.u32_le(LC_SEGMENT_64);w.u32_le(72+80*n)
+ _put16_str(w,nm)
+ w.u64_le(vm);w.u64_le(vmsz);w.u64_le(foff);w.u64_le(fsz)
+ w.u32_le(prot);w.u32_le(prot);w.u32_le(n);w.u32_le(flags)
 
 // Append the CodeDirectory to the image. Its identifier follows the final
 // LC_UUID so identical binaries have the same identity at every output path.
@@ -104,43 +104,18 @@ _sign(out *Buf,exec_lim,uuid_off,nslots uint) uses alloc mem:
  first=crypto.sha256_bytes(out.as_str()[..cpg])
  for i..32: out[hashes+i]=first[i]
 
-_put_at(base uint, end *uint, off uint, src const *byte, n uint):
- if off > *end: memzero((base + *end) as *byte, off - *end)
- if n > 0: memcpy((base + off) as *byte, src, n)
- if off + n > *end: *end = off + n
-
 // LC_CODE_SIGNATURE and CodeDirectory store the end of the signed
 // bytes in 32 bits. Section, fixup and symbol offsets fit within the same bound.
 pkg MachoLayout.signature_offset(prefix uint) ?uint:
  if le_fileoff>0xffffffff||prefix>0xffffffff-le_fileoff: return none
  le_fileoff+prefix
 
-pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,imps *Vec<str>,
+pkg build_macho(l *MachoLayout,code str,ro const *Buf,imps *Vec<str>,
  data_sz,entry_off uint,syms const []elf64.Sym) Buf uses alloc mem:
  // Each chained bind has a 24-bit import index.
  if l.dylibs.count>macho_dyn.MAX_DYLIB_ORDINAL||imps.len>=0xffffff: return str.buf_new()
- // 1. 12-byte ARM64 GOT stubs
- use stubs=str.buf_with_cap(imps.len * 12)
- for i..imps.len:
-  svm = TEXT_VMADDR + l.stubs_off + i * 12
-  gvm = TEXT_VMADDR + l.dc_off + i * 8
-  pages=adrp_pages(svm,gvm)
-  if !fits21(pages): return str.buf_new()
-  put32(&stubs, encode_adrp(16, pages) as uint)
-  put32(&stubs, 0xf9400210 | (((gvm & 0xfff) / 8) << 10))
-  put32(&stubs, 0xd61f0200)
- // 2. __got chained bind entries + fixups
- use got=str.buf_with_cap(imps.len*8)
+ n=imps.len
  np=l.dc_size/PAGE
- if l.has_imports:
-  per_p = PAGE / 8
-  for p..np:
-   first = p * per_p
-   last = (p + 1) * per_p
-   if last > imps.len: last = imps.len
-   for i in first..last:
-    nx = if i + 1 < last: 2 else: 0
-    put64(&got, (1 << 63) | (nx << 51) | (i & 0xffffff))
  imports_off=0
  use le_pre=if l.has_imports: macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs,&imports_off) else: str.buf_new()
  fixups_len=le_pre.len
@@ -150,75 +125,72 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  nslots = (cs_off + cpg - 1) / cpg
  cs_sz=_CS_HEADER+nslots * 32
  le_fsz = le_pre.len + cs_sz
- // 3. Load commands (LC_UUID placeholder filled below from page digests to avoid re-hashing whole image)
- cmds = str.buf_with_cap(1280)
- empty = str.buf_new()
- ncmds = 0
- _push_seg(&cmds, "__PAGEZERO", 0, TEXT_VMADDR, 0, 0, 0, &empty, 0); ncmds++
- tsects = str.buf_with_cap(240)
- _push_sect(&tsects,"__text","__TEXT",TEXT_VMADDR+l.code_off,code_len,l.code_off,2,S_ATTR_CODE,0,0)
+ // Emit each command and its sections in place. Fill both counts at the end.
+ use w=bytes.writer_with_cap(cs_off+cs_sz)
+ w.u32_le(MH_MAGIC_64);w.u32_le(CPU_TYPE_ARM64)
+ w.u32_le(0);w.u32_le(2)
+ w.u64_le(0)
+ flags=if l.has_imports&&symbols.imports==0: MH_FLAGS|macho_symbols.MH_NLIST_OUTOFSYNC_WITH_DYLDINFO else: MH_FLAGS
+ w.u32_le(flags);w.u32_le(0)
+ ncmds=0
+ _push_seg(&w,"__PAGEZERO",0,TEXT_VMADDR,0,0,0,0,0);ncmds++
+ nts=_text_sections(l.has_imports,l.has_rodata)
+ _push_seg(&w,"__TEXT",TEXT_VMADDR,l.text_size,0,l.text_size,PROT_RX,nts,0);ncmds++
+ _push_sect(&w,"__text","__TEXT",TEXT_VMADDR+l.code_off,code.len,l.code_off,2,S_ATTR_CODE,0,0)
  if l.has_imports:
   stub_flags=if symbols.imports>0: S_SYMBOL_STUBS|S_ATTR_CODE else: S_ATTR_CODE
   stub_stride=if symbols.imports>0: 12 else: 0
-  _push_sect(&tsects,"__stubs","__TEXT",TEXT_VMADDR+l.stubs_off,stubs.len,l.stubs_off,2,stub_flags,0,stub_stride)
- if l.has_rodata: _push_sect(&tsects,"__const","__TEXT",TEXT_VMADDR+l.ro_off,ro.len,l.ro_off,4,0,0,0)
- _push_seg(&cmds, "__TEXT", TEXT_VMADDR, l.text_size, 0, l.text_size, PROT_RX, &tsects, 0); ncmds++
- tsects.close()
+  _push_sect(&w,"__stubs","__TEXT",TEXT_VMADDR+l.stubs_off,n*12,l.stubs_off,2,stub_flags,0,stub_stride)
+ if l.has_rodata: _push_sect(&w,"__const","__TEXT",TEXT_VMADDR+l.ro_off,ro.len,l.ro_off,4,0,0,0)
  if l.has_imports:
-  gsect = str.buf_with_cap(80)
-  got_flags=if symbols.imports>0: S_NON_LAZY_PTRS else: 0
-  _push_sect(&gsect,"__got","__DATA_CONST",TEXT_VMADDR+l.dc_off,got.len,l.dc_off,3,got_flags,symbols.imports,0)
-  _push_seg(&cmds,"__DATA_CONST",TEXT_VMADDR+l.dc_off,l.dc_size,l.dc_off,l.dc_size,PROT_RW,&gsect,SG_READ_ONLY)
+  _push_seg(&w,"__DATA_CONST",TEXT_VMADDR+l.dc_off,l.dc_size,l.dc_off,l.dc_size,PROT_RW,1,SG_READ_ONLY)
   ncmds++
-  gsect.close()
- bsect = str.buf_with_cap(80)
- dsz = if data_sz < 16: 16 else: data_sz
- _push_sect(&bsect,"__bss","__DATA",l.data_vm,dsz,0,4,S_ZEROFILL,0,0)
- _push_seg(&cmds, "__DATA", l.data_vm, l.data_vmsize, l.le_fileoff, 0, PROT_RW, &bsect, 0); ncmds++
- bsect.close()
- _push_seg(&cmds, "__LINKEDIT", l.le_vm, align_up(le_fsz, PAGE), l.le_fileoff, le_fsz, PROT_R, &empty, 0); ncmds++
- empty.close()
+  got_flags=if symbols.imports>0: S_NON_LAZY_PTRS else: 0
+  _push_sect(&w,"__got","__DATA_CONST",TEXT_VMADDR+l.dc_off,n*8,l.dc_off,3,got_flags,symbols.imports,0)
+ _push_seg(&w,"__DATA",l.data_vm,l.data_vmsize,l.le_fileoff,0,PROT_RW,1,0);ncmds++
+ dsz=if data_sz<16: 16 else: data_sz
+ _push_sect(&w,"__bss","__DATA",l.data_vm,dsz,0,4,S_ZEROFILL,0,0)
+ _push_seg(&w,"__LINKEDIT",l.le_vm,align_up(le_fsz,PAGE),l.le_fileoff,le_fsz,PROT_R,0,0);ncmds++
  if l.has_imports:
-  put32(&cmds, LC_DYLD_CHAINED_FIXUPS); put32(&cmds, 16)
-  put32(&cmds,l.le_fileoff);put32(&cmds,fixups_len);ncmds++
- put32(&cmds, LC_SYMTAB); put32(&cmds, 24)
- symbols.symtab(&cmds)
- ncmds++
- put32(&cmds, LC_DYSYMTAB); put32(&cmds, 80)
- symbols.dysymtab(&cmds)
- ncmds++
- dlen = align_up(12 + 14, 8)
- put32(&cmds, LC_LOAD_DYLINKER); put32(&cmds, dlen); put32(&cmds, 12)
- cmds.push("/usr/lib/dyld"); cmds.push_byte(0); pad_to(&cmds, 8); ncmds++
- put32(&cmds, LC_UUID); put32(&cmds, 24)
- uuid_off = 32 + cmds.len
- put64(&cmds, 0); put64(&cmds, 0)
- ncmds++
- put32(&cmds, LC_BUILD_VERSION); put32(&cmds, 24)
- put32(&cmds,1);put32(&cmds,MACOS_BASELINE);put32(&cmds,MACOS_BASELINE);put32(&cmds,0);ncmds++
- put32(&cmds, LC_MAIN); put32(&cmds, 24)
- put64(&cmds, entry_off); put64(&cmds, 0); ncmds++
- cmds.push(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count+(l.dylibs.run_path as uint)
- put32(&cmds, LC_CODE_SIGNATURE); put32(&cmds, 16)
- put32(&cmds, cs_off); put32(&cmds, cs_sz); ncmds++
- // 5. Assemble final image (zeroing only inter-section gaps) + code signature
- tot = cs_off + cs_sz
- out = str.buf_with_cap(tot)
- out.len=cs_off;base=out.ptr as uint
- hdr = str.buf_with_cap(32)
- put32(&hdr, MH_MAGIC_64); put32(&hdr, CPU_TYPE_ARM64)
- put32(&hdr, 0); put32(&hdr, 2)
- put32(&hdr, ncmds); put32(&hdr, cmds.len)
- flags=if l.has_imports&&symbols.imports==0: MH_FLAGS|macho_symbols.MH_NLIST_OUTOFSYNC_WITH_DYLDINFO else: MH_FLAGS
- put32(&hdr,flags);put32(&hdr,0)
- memcpy(out.ptr, hdr.ptr, 32); hdr.close()
- memcpy((base + 32) as *byte, cmds.ptr, cmds.len); end = 32 + cmds.len; cmds.close()
- if code_len > 0: _put_at(base, &end, l.code_off, code_p, code_len)
- if l.has_imports: _put_at(base, &end, l.stubs_off, stubs.ptr, stubs.len)
- if l.has_rodata: _put_at(base, &end, l.ro_off, ro.ptr, ro.len)
- if l.has_imports: _put_at(base, &end, l.dc_off, got.ptr, got.len)
- if le_pre.len > 0: _put_at(base, &end, l.le_fileoff, le_pre.ptr, le_pre.len)
- if cs_off > end: memzero((base + end) as *byte, cs_off - end)
+  w.u32_le(LC_DYLD_CHAINED_FIXUPS);w.u32_le(16)
+  w.u32_le(l.le_fileoff);w.u32_le(fixups_len);ncmds++
+ w.u32_le(LC_SYMTAB);w.u32_le(24)
+ symbols.symtab(&w.buf);ncmds++
+ w.u32_le(LC_DYSYMTAB);w.u32_le(80)
+ symbols.dysymtab(&w.buf);ncmds++
+ w.u32_le(LC_LOAD_DYLINKER);w.u32_le(align_up(12+14,8));w.u32_le(12)
+ w.str("/usr/lib/dyld");w.u8(0);w.align(8);ncmds++
+ w.u32_le(LC_UUID);w.u32_le(24)
+ uuid_off=w.len()
+ w.zeros(16);ncmds++
+ w.u32_le(LC_BUILD_VERSION);w.u32_le(24)
+ w.u32_le(1);w.u32_le(MACOS_BASELINE);w.u32_le(MACOS_BASELINE);w.u32_le(0);ncmds++
+ w.u32_le(LC_MAIN);w.u32_le(24)
+ w.u64_le(entry_off);w.u64_le(0);ncmds++
+ w.str(l.dylibs.cmds.as_str());ncmds+=l.dylibs.count+(l.dylibs.run_path as uint)
+ w.u32_le(LC_CODE_SIGNATURE);w.u32_le(16)
+ w.u32_le(cs_off);w.u32_le(cs_sz);ncmds++
+ w.patch_u32_le(16,ncmds);w.patch_u32_le(20,w.len()-32)
+ w.align(16)
+ if w.len()!=l.code_off: return str.buf_new()
+ w.str(code);w.align(4)
+ // ADRP uses 4 KiB pages. The image base cancels from the page difference.
+ for i..n:
+  slot=l.dc_off+i*8
+  pages=adrp_pages(w.len(),slot)
+  if !fits21(pages): return str.buf_new()
+  w.u32_le(encode_adrp(16,pages) as uint)
+  w.u32_le(0xf9400210|(((slot&0xfff)/8)<<10))
+  w.u32_le(0xd61f0200)
+ w.align(16);w.str(ro.as_str())
+ w.align(PAGE)
+ // dyld follows links in four-byte units and restarts on each 16 KiB page.
+ for i..n:
+  next=if i+1==n||(i+1)%(PAGE/8)==0: 0 else: 2
+  w.u64_le((1<<63)|(next<<51)|i)
+ w.align(PAGE);w.str(le_pre.as_str())
+ if w.len()!=cs_off: return str.buf_new()
+ out=w.into_buf()
  _sign(&out,l.text_size,uuid_off,nslots)
  out
 
