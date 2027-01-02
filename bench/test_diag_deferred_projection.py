@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_diag_timeline import CLEANUP, CONFLICT, NAME, OWNER, ROOT, events, run
+from test_diag_timeline import CLEANUP, CONFLICT, CUTOVER, MOVE, NAME, OWNER, ROOT, events, run
 
 
 TYPES = """struct Item: n uint
@@ -46,7 +46,27 @@ def require(ok, *details):
         raise AssertionError(details)
 
 
+def projected_close(binary, wd):
+    (wd / NAME).write_text("""struct Item: n uint
+Item.close(): _=n
+struct Pair: a,b Item
+f(p Pair,c bool):
+ q=p
+ defer p.a.close(); defer p.b.close()
+ if c: return
+ _=q.a.n
+""", encoding="utf-8")
+    # Cleanup runs in reverse. Each close needs its own move history, even on one line.
+    expected = [events((OWNER, 4, 3), (MOVE, 5, 4), (CONFLICT, 6, col), (CLEANUP, 6, col - 6))
+                for col in (27, 8)]
+    for flags in ((), (CUTOVER,)):
+        rows = json.loads(run(binary, wd, NAME, "--json", *flags).stdout)["errors"]
+        require([row["timeline"] for row in rows] == expected, binary, flags, rows)
+        require(all(row["code"] == "E123" for row in rows), binary, flags, rows)
+
+
 def check(binary, wd):
+    projected_close(binary, wd)
     for label, body, place, conflict, cleanup, owner in CASES:
         (wd / NAME).write_text(TYPES + body, encoding="utf-8")
         machine = run(binary, wd, NAME, "--json")

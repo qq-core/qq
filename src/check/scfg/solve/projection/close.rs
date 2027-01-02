@@ -18,16 +18,15 @@ fn report_invalid_close(cfg: &Scfg, key: u64, span: ScfgSpan, previous: ScfgSpan
         direct: bool, out: &mut Vec<Diag>) {
     let row = diag(close, cfg, key, span, ScfgSpan::default(), previous);
     let site = |s: ScfgSpan| (s.file, s.line, s.col);
-    if direct {
-        // Drop the matching receiver read and group the close at its source site across exits.
-        if out.last().is_some_and(|d| d.kind == read && d.place == key
-            && site(d.primary) == site(span) && d.invalidation == previous) {
-            out.pop();
-        }
-        diagnostic_sites::emit_exact(out, row);
-    } else {
-        emit(out, row);
+    let receiver = |d: &Diag| d.kind == read && d.place == key
+        && site(d.primary) == site(span) && d.invalidation == previous;
+    if !direct && read == DIAG_MOVED {
+        // Keep the named receiver even when another exit revisits this field close.
+        if out.iter().rev().any(receiver) { return; }
+    } else if out.last().is_some_and(receiver) {
+        out.pop();
     }
+    diagnostic_sites::emit_exact(out, row);
 }
 
 fn pointer_depth(c: &Checked, mut ty: crate::types::TyId) -> usize {
