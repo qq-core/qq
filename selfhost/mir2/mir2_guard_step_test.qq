@@ -183,3 +183,89 @@ test "word products keep shared factors intact in either order":
     else: assert(op.op==MUL&&m.code[op.y].x==k)
     for arg in [0 as uint,1,3,high-1,high,~0]:
      assert(run(&m,[arg]).value==arg*k-k)
+
+// A reversed guard passes the endpoints in the opposite order.
+// Keep both trap locations so the interpreter can distinguish failures.
+_window(ty byte,mode uint) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ op=if mode in 1,4: LE else: LT
+ flipped=mode==1
+ cond=m.add(Inst{=op ty=BOOL x=flipped as uint y=(!flipped) as uint})
+ next=m.edge(1,[1,0])
+ bad=m.edge(3,[])
+ m.finish(entry,Term{kind=BRANCH value=cond yes=if flipped: bad else: next no=if flipped: next else: bad})
+ inside=m.start([ty,ty])
+ hi=m.blocks[inside].first
+ lo=hi+1
+ one=m.add(Inst{op=LIT =ty x=if mode==5: 2 else: 1})
+ lower=mode in 1,3
+ step=if lower: m.add(Inst{op=SUB =ty x=hi y=one}) else: m.add(Inst{op=ADD =ty x=one y=lo})
+ left=if mode==2: lo else: hi
+ right=if mode==3: hi else: lo
+ test_id=if lower: m.add(Inst{op=if mode==3: LE else: GT ty=BOOL x=right y=step})
+ else: m.add(Inst{op=if mode==2: LE else: if mode==6: GE else: GT ty=BOOL x=step y=left})
+ reject=m.edge(4,[])
+ ok=m.edge(2,[step])
+ m.finish(inside,Term{kind=BRANCH value=test_id yes=reject no=ok})
+ exit=m.start([ty])
+ m.finish(exit,Term{kind=RET value=m.blocks[exit].first})
+ for line in [3,7]:
+  trap_=m.start([])
+  m.finish(trap_,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{=line col=1}})
+ m
+
+test "only a strict gap proves the unit step fits and equality can still hold":
+ for ty in [U8,I8,U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty as uint,ty],ty)
+  high=(~(0 as uint))>>(64-width(ty))
+  sign=(high>>1)+1
+  for mode in 0..7:
+   use m=_window(ty,mode)
+   use original=_window(ty,mode)
+   check(&m,&table)
+   assert((m.blocks[1].term.kind==RET)==(mode<4))
+   for lo in [0,1,sign-1,sign,high-1,high]:
+    for hi in [0,1,sign-1,sign,high-1,high]:
+     assert(run(&m,[lo,hi])==run(&original,[lo,hi]))
+
+// The range cursor, divisor and value take different parallel copies
+// through the two empty continuations. Only the middle exit can trap.
+_guards() Mir uses alloc:
+ m=Mir{result=U64}
+ args=[U64,U64,U64]
+ for i in 0..3:
+  id=m.start(args)
+  a=m.blocks[id].first
+  cmp=m.add(Inst{op=if i==0: GE elif i==1: GT else: EQ ty=BOOL x=a y=a+1})
+  yes=m.edge(id+1,[a+2,a])
+  no=m.edge(id+2,[a+1,a+2,a])
+  m.finish(id,Term{kind=BRANCH value=cmp =yes =no})
+  out=m.start([U64,U64])
+  j=m.blocks[out].first
+  result=m.add(Inst{op=if i==1: DIV else: SUB ty=U64 x=j+1 y=j loc=SourceLoc{line=9+i col=1}})
+  m.finish(out,Term{kind=RET value=result})
+  if i==2: break
+  bridge=m.start(args)
+  k=m.blocks[bridge].first
+  go=m.edge(bridge+1,[k,k+1,k+2])
+  m.finish(bridge,Term{kind=JUMP yes=go})
+ last=m.start(args)
+ m.finish(last,Term{kind=RET value=m.blocks[last].first})
+ m
+
+test "a threaded guard keeps the tests adjacent without speculating a division":
+ use t=signatures.new(1)
+ t.define(0,[U64,U64,U64],U64)
+ use m=_guards()
+ use original=_guards()
+ check(&m,&t)
+ assert(m.blocks[0].term.no.target==1&&m.blocks[1].term.kind==BRANCH)
+ for x in [0 as uint,1,2,~0]:
+  for y in [0 as uint,1,2,~0]:
+   for z in [0 as uint,1,2,~0]:
+    args=[x,y,z]
+    before=run(&original,args)
+    assert((before.line==10)==(x==0&&x<y&&y>z))
+    assert(run(&m,args)==before)
