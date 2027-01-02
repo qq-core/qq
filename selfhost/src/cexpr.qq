@@ -62,6 +62,7 @@ check_expr_m(fc *FnCtx,id,exp,mode uint,site CallSite=CallSite{id=NO}) uint uses
    if fc.report && (ex.a == UO_NEG || ex.a == UO_BNOT) && fc.sm.is_ptr(ty): err_code(fc.sm.ctx, "E116", ex.file, ex.line, ex.col, "invalid unary operator on pointer type")
    if fc.report && ex.a==UO_BNOT && fc.sm.is_float(ty): err_code(ctx,"E116",ex.file,ex.line,ex.col,"invalid bitwise operator on float")
    if numeric.invalid_operands(fc, before, ex.file, ex.line, ex.col, ty): ty = T_ERR
+ elif (k in EK_BINARY,EK_CHAINED,EK_IN)&&ein!=NO&&erased.signature(fc.sm,ein)!=NO&&erased.invalid_move_header(fc,ex): ty=T_ERR
  elif k==EK_BINARY: ty=numeric.binary(fc,ex,ein,value_mode)
  elif k in EK_CHAINED,EK_IN: ty=numeric.comparisons(fc,id)
  elif k == EK_CAST:

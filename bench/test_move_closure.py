@@ -258,6 +258,37 @@ test "move closures capture Boxes with owned payloads":
 '''
 
 
+def check_move_body(exe, source, env):
+    # A missing delimiter must not turn the enclosing function into a fallible one.
+    valid = """read(n uint) uint!Missing: n
+apply(f OwnedFn(uint) bool!Missing) bool!Missing uses alloc: f(2)?
+first() bool uses alloc: apply(move |n|: 0 < read(n)? < 4) !_: false
+second() bool uses alloc:
+ f OwnedFn() bool!Missing=move ||: read(2)?==2 || false
+ f() !_: false
+main() uses alloc:
+ move=1
+ n=2
+ assert((move |n| 4)==7 && first() && second())
+"""
+    source.write_text(valid, encoding="utf-8")
+    command = [exe, "check", "--json", "--no-cache"]
+    subprocess.run([*command, source], cwd=ROOT, env=env, check=True, capture_output=True, timeout=15)
+    broken = valid.replace("|:", "|").encode()
+    source.write_bytes(broken)
+    expected = [("E108", i, line.index("move") + 1) for i, line in enumerate(valid.splitlines(), 1) if "|:" in line]
+    for mode in (["--dry-run"], []):
+        result = subprocess.run([*command, "--fix", *mode, source], cwd=ROOT, env=env,
+                                capture_output=True, timeout=15)
+        report = json.loads(result.stdout)
+        if result.returncode != 1 or report.get("edits") or source.read_bytes() != broken:
+            raise SystemExit(f"{exe} unexpectedly edited a call after a missing closure delimiter")
+        errors = report["errors"]
+        locations = [(e["code"], e["line"], e["col"]) for e in errors]
+        if locations != expected or any("after the closing '|'" not in e["msg"] for e in errors):
+            raise SystemExit(f"{exe} expected only move closure diagnostics at {expected}, got {locations}")
+
+
 def check_result_signatures(exe, source, env):
     result = subprocess.run([exe, "sigs", source], cwd=ROOT, env=env,
                             text=True, capture_output=True, timeout=15)
@@ -334,6 +365,7 @@ def main() -> None:
         )
         for exe in (qqc, qq):
             check_result_signatures(exe, signatures, env)
+            check_move_body(exe, directory / "move_body.qq", env)
         for name, code, hint, text in CASES:
             source = directory / f"{name}.qq"
             source.write_text(text, encoding="utf-8")

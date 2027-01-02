@@ -51,6 +51,35 @@ pub(super) struct Erased {
 }
 
 impl Checker<'_> {
+    // Without a body delimiter the pipes are operators. Follow the first operand
+    // through lower precedence operators before checking effects in the caller.
+    pub(super) fn invalid_move_header(&mut self, arena: &Arena, ctx: &FnCtx, mut id: ExprId) -> bool {
+        let mut closing = false;
+        let (name, span) = loop {
+            match arena.get_expr(id).0 {
+                Expr::Binary { op, lhs, rhs } => {
+                    if let (Expr::Ident(name), span) = arena.get_expr(*lhs) {
+                        let param = closing && *op == BinOp::Or && matches!(arena.get_expr(*rhs).0, Expr::Ident(_));
+                        if *op != BinOp::LogOr && !param { return false; }
+                        break (name, span);
+                    }
+                    closing = *op == BinOp::Or;
+                    id = *lhs;
+                }
+                Expr::ChainedCmp { vals, .. } => { closing = false; id = vals[0]; }
+                Expr::InList { val, .. } => { closing = false; id = *val; }
+                _ => return false,
+            }
+        };
+        if name != "move" || ctx.binding(name).is_some() || self.lookup_implicit_field(ctx, name).is_some()
+            || self.has_value(ctx.module, name) || !matches!(self.find_imported_mod_ro(ctx.module, name, Self::has_value), Ok(None))
+        { return false; }
+        if ctx.report {
+            self.diags.error("E108", span, "expected a move closure here. Add ':' or a block after the closing '|'");
+        }
+        true
+    }
+
     pub(super) fn invoke_errors(&self, ty: TyId) -> Option<&ErrSet> {
         self.types.erased_errors(ty).and_then(CallableErrors::closed_tags)
     }

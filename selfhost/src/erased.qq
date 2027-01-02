@@ -32,6 +32,29 @@ pkg signature(sm const *Sema, ty uint) uint:
  for t in sm.erased.types: if t.ty==ty: return t.sig
  NO
 
+// Without a body delimiter the pipes are operators. Follow the first operand
+// through lower precedence operators before checking effects in the caller.
+pkg invalid_move_header(fc *chk.FnCtx,ex Expr) bool uses alloc mem:
+ sm=fc.sm;ctx=sm.ctx;closing=false
+ while true:
+  if ex.kind==EK_BINARY:
+   left=ctx.exprs[ex.b]
+   if left.kind==EK_IDENT:
+    param=closing&&ex.a==BO_OR&&ctx.exprs[ex.c].kind==EK_IDENT
+    if ex.a!=BO_LOR&&!param: return false
+    ex=left
+    break
+   closing=ex.a==BO_OR
+   ex=left
+  elif ex.kind in EK_CHAINED,EK_IN:
+   closing=false
+   ex=ctx.exprs[if ex.kind==EK_IN: ex.a else: ctx.ids[ex.a]]
+  else: return false
+ if ex.s!="move"||fc.lookup(ex.s)!=NO||closure.lookup_capture(fc,ex.s)!=NO||ccall.implicit_field(fc,ex.s,false)!=NO: return false
+ if imports.has_sym(sm,fc.module,ex.s,imports.PK_VALUE)||imports.imported(sm,fc.module,ex.s,imports.PK_VALUE)!=NO: return false
+ if fc.report: err_code(ctx,"E108",ex.file,ex.line,ex.col,"expected a move closure here. Add ':' or a block after the closing '|'")
+ true
+
 pkg contract(sm const *Sema, ty uint) ?Contract:
  if sm.erased.errors.len!=0:
   for t in sm.erased.types:

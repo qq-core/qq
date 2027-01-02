@@ -98,6 +98,9 @@ impl Checker<'_> {
                     if logical { self.types.bool_ } else if valid { it } else { self.types.error }
                 }
             }
+            Expr::Binary { .. } | Expr::ChainedCmp { .. } | Expr::InList { .. }
+                if exp_in.is_some_and(|t| self.types.erased_signature(t).is_some())
+                    && self.invalid_move_header(arena, ctx, id) => self.types.error,
             Expr::Binary { op, lhs, rhs } => self.check_binary(arena, ctx, *op, *lhs, *rhs, exp_in, span, value_mode),
             Expr::ChainedCmp { vals, .. } => self.check_comparisons(arena, ctx, vals.iter().copied(), false),
             Expr::InList { val, items } =>
