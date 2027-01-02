@@ -1,7 +1,7 @@
 /// Check the storage accessed through a call's hidden and visible inputs.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import scfg_slots.*
 import scfg_string_fields;import scfg_call_loans;import scfg_alias;import scfg_reach;import safety_util;import std/vec
-import scfg_typed_path;import scfg_ptr_index
+import scfg_typed_path;import scfg_ptr_index;import scfg_assign;import scfg_call_util
 import scfg_alias_read_fields;import scfg_element_address;import scfg_capture
 
 struct Site: key uint,visible bool
@@ -177,6 +177,9 @@ _resolve(sm *Sema,deps const *Vec<ScfgDep>,flow *Flow,roots const *Vec<uint>,
      if out.len==0:
       if !incoming: return false
       out.push(t.key)
+     elif incoming&&out.len==1:
+      for d in *deps:
+       if d.place==t.key&&dep_physical(d)&&(d.flags & 3)==3 {out.push(t.key);break}
      for k in out: _add(&next,Site{key=k})
    group.clear()
    for t in next: group.push(t)
@@ -416,15 +419,16 @@ pkg argument_view(sm *Sema,cfg const *Scfg,st const *ScfgState,ae,callback,index
 
 // A value in a sibling can contribute a loan at the record root.
 // Only a descendant describes a field of the selected operand.
-_operand_fields(st const *ScfgState,arg uint,keys *Vec<uint>) uses alloc:
+_operand_fields(st const *ScfgState,arg uint,keys *Vec<uint>,changes bool) uses alloc:
  for d in st.deps:
   if !dep_lifetime(d)||!keys_overlap(d.place,arg): continue
+  if !changes&&((d.flags & 1)==0||!dep_physical(d)): continue
   if ((d.place|arg) & (1<<52))==0&&key_field_tag(d.place)<=key_field_tag(arg): continue
   if !safety_util.has_u(keys,d.target): keys.push(d.target)
 
 // Siblings of the invoked field remain inputs to the call. The active
 // closure's own captures are already accounted for by its write summary.
-pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
+pkg operand_loans(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,
  receiver,active uint,keys *Vec<uint>,changes bool) uses alloc:
  use deps=vec.new<ScfgDep>()
  use addresses=vec.new<uint>()
@@ -437,9 +441,25 @@ pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
   same=keys_overlap(arg,active)
   if !same:
    if pos==0:
+    // A definite rebind redirects a pointer parameter away from its incoming object.
+    // An interface dispatch may already have supplied a concrete receiver.
+    projected=arg!=key_root_only(arg)
+    same_place=arg==place_key(cfg,op.place)
+    if same_place&&(projected||key_root_kind(arg)==SC_ROOT_PARAM):
+     ptr=pointer_expr(sm,scfg_call_util.call_receiver_expr(sm,op))
+     if projected||ptr:
+      use path=vec.new<uint>()
+      definite=false
+      first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&path,&definite,projected,ptr)
+      if first!=0&&first<path.len&&(projected||definite):
+       if projected {keys.push(arg);_operand_fields(st,arg,keys,changes)}
+       for i in first..path.len:
+        keys.push(path[i])
+        _operand_fields(st,path[i],keys,changes)
+       continue
     keys.push(arg)
-    if changes: _operand_fields(st,arg,keys)
-   if !changes:
+    _operand_fields(st,arg,keys,changes)
+   if !changes&&pos!=0:
     scfg_reach.follow(&st.deps,keys,arg,scfg_reach.POINTEE)
     continue
    // Rebase the selected field before looking for descriptor loans.
@@ -457,4 +477,4 @@ pkg operand_loans(cfg const *Scfg,st const *ScfgState,op ScfgOp,
    if !safety_util.has_u(keys,d.target): keys.push(d.target)
  for target in addresses:
   if !safety_util.has_u(keys,target): keys.push(target)
-  _operand_fields(st,target,keys)
+  _operand_fields(st,target,keys,changes)

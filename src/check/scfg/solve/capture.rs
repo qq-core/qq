@@ -214,7 +214,7 @@ impl Call<'_> {
             }
         }
         let mut keys = vec![*key];
-        for step in steps.into_iter().rev() {
+        for (depth, step) in steps.into_iter().rev().enumerate() {
             if let Some(field) = step {
                 for k in &mut keys {
                     *k = compose_field(*k, field);
@@ -223,10 +223,16 @@ impl Call<'_> {
             } else {
                 let mut next = Vec::new();
                 for k in keys {
-                    if !self.st.deps.iter().any(|d| d.place == k && d.physical() && d.kind <= 2) {
-                        return None;
+                    // Only an address redirects an incoming pointer, even after a view store.
+                    let incoming = depth == 0 && root_kind(k) == SC_ROOT_PARAM && root_only(k) == k && pointer(id);
+                    if incoming {
+                        reach::follow(&self.st.deps, &mut next, k, reach::Edges::Pointee);
+                        if next.is_empty() || next.len() == 1 && self.st.deps.iter().any(|d|
+                            d.place == k && d.address && d.physical() && d.conditional) { next.push(k); }
+                    } else {
+                        if !self.st.deps.iter().any(|d| d.place == k && d.physical() && d.kind <= 2) { return None; }
+                        reach::follow(&self.st.deps, &mut next, k, reach::Edges::Pointer);
                     }
-                    reach::follow(&self.st.deps, &mut next, k, reach::Edges::Pointer);
                 }
                 if next.is_empty() { return None; }
                 keys = next;
@@ -235,15 +241,44 @@ impl Call<'_> {
         Some(keys)
     }
 
+    // Slot zero includes the receiver and its addressed fields. A view
+    // replacement can also affect the backing storage of a field.
+    fn receiver_conflict(&self, active: u64, targets: &[u64], changes: bool) -> bool {
+        let Some(receiver) = self.argument_place(0) else { return false };
+        if overlap(receiver, active) { return false; }
+        let hit = |key| targets.iter().any(|&target| overlap(key, target));
+        let borrowed = |key| hit(key) || self.st.deps.iter().any(|d| d.lifetime()
+            && (changes || d.address && d.physical()) && overlap(d.place, key)
+            && ((d.place | key) & (1 << 52) != 0 || field_tag(d.place) > field_tag(key))
+            && hit(d.target));
+        let projected = receiver != root_only(receiver);
+        if projected || root_kind(receiver) == SC_ROOT_PARAM {
+            let pointer = call::receiver(self.c, self.op)
+                .is_some_and(|id| matches!(self.c.types.get(self.c.ty_of(id)), Ty::Ptr { .. }));
+            // A definite rebind redirects a pointer parameter away from its incoming object.
+            if (projected || pointer) && let Some((keys, first, definite)) =
+                assign::selection(self.c, self.cfg, &self.st.deps, self.op.place, projected, pointer)
+                && first > 0 && (projected || definite) {
+                return projected && borrowed(receiver) || keys[first..].iter().any(|&key| borrowed(key));
+            }
+        }
+        if borrowed(receiver) { return true; }
+        self.st.deps.iter().any(|d| d.address && d.physical() && d.place == receiver && borrowed(d.target))
+    }
+
     fn write(&mut self, mut key: u64, active: u64, write: CaptureWrite) {
         let span = self.op.span;
         let selected = self.targets(&mut key, write);
         let through = !write.store || selected.is_none();
         let mut keys = selected.unwrap_or_else(|| vec![key]);
         if through { reach::extend(&self.st.deps, &mut keys, 0, reach::Edges::Pointee); }
+        let changes = write.flags & (MUTATE | CLOSE | RESET) != 0;
+        if self.emit && self.receiver_conflict(active, &keys, changes) {
+            emit(self.out, diag(DIAG_ALIAS_MUT, self.cfg, key, span, span, span));
+        }
         for target in keys {
             if write.flags & SCALAR != 0 { call::loans::scalar_write(self.st, target, span, [u64::MAX; 2]); }
-            if write.flags & (MUTATE | CLOSE | RESET) == 0 { continue; }
+            if !changes { continue; }
             if self.emit {
                 for i in 0..self.op.target {
                     let Some(&pid) = self.cfg.values.get((self.op.aux + i) as usize) else { break };

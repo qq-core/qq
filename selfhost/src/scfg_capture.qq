@@ -242,7 +242,7 @@ _Call.write(key,active uint,w ScfgCaptureWrite) uses alloc:
  // Direct calls already checked their hidden and explicit operands together.
  if emit&&active!=NO:
   changes=(w.flags & (SLOT_MUTATE|SLOT_CLOSE|SLOT_RESET))!=0
-  scfg_capture_access.operand_loans(cfg,st,op,receiver,active,&operands,changes)
+  scfg_capture_access.operand_loans(sm,cfg,st,op,receiver,active,&operands,changes)
  for target in keys:
   for k in operands:
    if keys_overlap(k,target):

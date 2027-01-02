@@ -111,6 +111,60 @@ main() uses alloc io sync:
 }
 
 
+def receiver_cases():
+    for name, decl, setup, receiver, left, right in (
+        ("local", "", "", "a", "a", "b"),
+        ("pointer", "", "p=&a", "p", "a", "b"),
+        ("interface", "iface CounterView: read(f Fn(uint) uint) uint", "p CounterView=&a", "p", "a", "b"),
+        ("field", "struct Pair: x,y Meter", "m=Pair{a,b}\n p=&m", "p.x", "m.x", "m.y"),
+        ("pointer_field", "struct Pair: x,y *Meter", "m=Pair{&a,&b}\n p=&m", "p.x", "a", "b"),
+    ):
+        for target, conflict in ((left, True), (right, False)):
+            source = f"""struct Meter: value uint
+{decl}
+Meter.read(f Fn(uint) uint) uint: f(1)+value
+score() uint:
+ a=Meter{{2}}
+ b=Meter{{3}}
+ {setup}
+ op Fn(uint) uint = |n| {{ {target}.value=n; n }}
+ {receiver}.read(op)
+"""
+            expected = [("E132", source.count("\n"))] if conflict else []
+            yield f"receiver_{name}_{'same' if conflict else 'other'}", (source, expected)
+
+    for target, conflict in (("a", True), ("b", False)):
+        source = f"""struct Meter: value uint
+struct Pair: ptr *Meter, op Fn(uint) uint
+Pair.read(f Fn(uint) uint) uint: f(1)+ptr.value
+score() uint:
+ a=Meter{{2}}
+ b=Meter{{3}}
+ op Fn(uint) uint = |n| {{ {target}.value=n; n }}
+ pair=Pair{{&a,op}}
+ pair.read(pair.op)
+"""
+        expected = [("E132", source.count("\n"))] if conflict else []
+        yield f"receiver_sibling_{target}", (source, expected)
+
+        source = f"""import std/str
+struct Label: text str
+Label.read(f Fn(uint) uint uses alloc,n uint) uint uses alloc: f(n)+text.len
+score() uint uses alloc:
+ use a=str.buf_new()
+ use b=str.buf_new()
+ item=Label{{a.as_str()}}
+ p=&item
+ op Fn(uint) uint uses alloc = |n| {{ {target}.push("sky"); n }}
+ p.read(n=1,f=op)
+"""
+        expected = [("E132", source.count("\n"))] if conflict else []
+        yield f"receiver_view_{target}", (source, expected)
+
+
+CASES.update(receiver_cases())
+
+
 def check(binary: Path, path: Path) -> Counter:
     relative = path.relative_to(ROOT)
     process = subprocess.run(
