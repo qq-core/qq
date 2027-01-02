@@ -25,9 +25,12 @@ _term(a *Asm,p Reduction,x uint) uint uses alloc:
  left=_operand(a,p.term,R10,x)
  if p.inner==0: return left
  right=_operand(a,p.rhs,R11,x)
- ok=mirv2_x64_emit.arithmetic(a,p.inner,RDX,left,right,0)
+ // An offset is recomputed on each iteration. Its register is free
+ // after the inner operation. Keep invariants and the counter live.
+ dst=if left==R10&&!p.term.literal: left elif right==R11&&!p.rhs.literal&&p.inner!=ir.SUB: right else: RDX
+ ok=mirv2_x64_emit.arithmetic(a,p.inner,dst,left,right,0)
  assert(ok)
- RDX
+ dst
 
 // The current argument is dead on exit. A nonzero offset can replace
 // it in place, including when the accumulator is the return register.
@@ -43,22 +46,50 @@ _finish(a *Asm,p Reduction,acc,x uint) uses alloc:
  _merge(a,p.op,acc,x)
  a.mov_rr(RAX,acc)
 
+// The longest forward path has two literals, two offsets, two word
+// operations, a step and a comparison. Check the bound before narrowing.
+_forward(a *Asm,after uint):
+ span=a.pos()-after
+ assert(span<=127)
+ a.code[after-1]=span as byte
+
 _child(a *Asm,p Reduction,arg,cc,start uint) uses alloc:
- a.lea(RAX,RBX,p.term.value as int)
- a.cmp_i(RAX,p.limit as int)
- if !p.base.literal&&p.base.value==0:
-  direct=a.jcc_rel32(cc)
-  a.mov_rr(arg,RAX)
-  a.call_pos(start)
-  a.patch_here(direct)
- else:
-  again=a.jcc_rel32(cc^1)
-  _load(a,p.base,RAX,RAX)
-  done=a.jmp_rel32()
-  a.patch_here(again)
-  a.mov_rr(arg,RAX)
-  a.call_pos(start)
-  a.patch_here(done)
+ // Prepare the base result before CMP since a zero literal clears flags.
+ a.lea(arg,RBX,p.term.value as int)
+ _load(a,p.base,RAX,arg)
+ a.cmp_i(arg,p.limit as int)
+ a.jcc_rel8(cc,0)
+ direct=a.pos()
+ a.call_pos(start)
+ _forward(a,direct)
+
+// On a nonempty loop a unit step reaches the nearest accepted value.
+// Strict unsigned comparisons at the extreme have no such value.
+// The signed limit fits an immediate and cannot be a word extreme.
+_endpoint(p Reduction,cc uint) ?uint:
+ if cc==CC_E: return p.limit
+ if p.next==0-1:
+  if cc in CC_LE,CC_BE: return p.limit
+  if cc==CC_L||(cc==CC_B&&p.limit!=0): return p.limit-1
+ if p.next==1:
+  if cc in CC_GE,CC_AE: return p.limit
+  if cc==CC_G||(cc==CC_A&&p.limit!=~0): return p.limit+1
+ none
+
+// Track the argument relative to its final value. This preserves the
+// term modulo the word width and lets the step set the backedge flags.
+_relative(a *Asm,p *Reduction,cc,x uint) bool uses alloc:
+ if p.invoke: return false
+ end=_endpoint(*p,cc) else: return false
+ if !p.base.literal:
+  p.base=Word{literal=true value=p.base.value+end}
+ if end==0: return true
+ if !x64_opt.fits_i32(end): return false
+ for w in [p.term,p.rhs]: if !w.literal&&!x64_opt.fits_i32(w.value+end): return false
+ if !p.term.literal: p.term.value+=end
+ if !p.rhs.literal: p.rhs.value+=end
+ a.sub_i(x,end as int)
+ true
 
 pkg emit(g *XGen,fid uint) bool uses alloc mem:
  if g.counters: return false
@@ -68,15 +99,20 @@ pkg emit(g *XGen,fid uint) bool uses alloc mem:
  a=&g.a
  arg=x64_rt_linux.arg_reg(g.is_win,0)
  cc=x64_opt.int_cc(p.compare,p.signed)
- a.cmp_i(arg,p.limit as int)
- enter=a.jcc_rel32(cc^1)
- _load(a,p.base,RAX,arg)
- a.ret_()
- a.patch_here(enter)
- start=a.pos()
  acc=if p.invoke: R12 else: RAX
  x=if p.invoke: RBX else: arg
+ start=0 as uint
+ done=0 as uint
+ shared=!p.invoke&&p.base.literal
+ if !shared:
+  a.cmp_i(arg,p.limit as int)
+  a.jcc_rel8(cc^1,0)
+  enter=a.pos()
+  _load(a,p.base,RAX,arg)
+  a.ret_()
+  _forward(a,enter)
  if p.invoke:
+  start=a.pos()
   // Three saves leave the stack aligned at the nested call.
   a.push(RBP)
   a.mov_rr(RBP,RSP)
@@ -84,20 +120,32 @@ pkg emit(g *XGen,fid uint) bool uses alloc mem:
   a.push(R12)
   if g.is_win: a.sub_i(RSP,32)
   a.mov_rr(x,arg)
- a.mov_ri64(acc,p.seed())
+ if shared:
+  a.mov_ri64(acc,p.seed())
+  // A constant seed can return directly for an empty loop.
+  a.cmp_i(arg,p.limit as int)
+  a.jcc_rel8(cc,0)
+  done=a.pos()
+ relative=_relative(a,&p,cc,x)
+ if !shared: a.mov_ri64(acc,p.seed())
  if p.term.literal: a.mov_ri64(R10,p.term.value)
  if p.rhs.literal: a.mov_ri64(R11,p.rhs.value)
  header=a.pos()
  if p.invoke:
   _child(a,p,arg,cc,start)
   _merge(a,p.op,acc,RAX)
+ elif p.op==ir.ADD&&p.inner==0&&!p.term.literal&&p.term.value!=0:
+  a.lea_idx(acc,x,acc,0,p.term.value as int)
  else:
   term=_term(a,p,x)
   _merge(a,p.op,acc,term)
  if (p.next as int)<0&&x64_opt.fits_i32(0-p.next): a.sub_i(x,(0-p.next) as int)
  else: a.add_i(x,p.next as int)
- a.cmp_i(x,p.limit as int)
- a.jcc_pos(cc^1,header)
+ if relative: a.jcc_pos(CC_NE,header)
+ else:
+  a.cmp_i(x,p.limit as int)
+  a.jcc_pos(cc^1,header)
+ if shared: _forward(a,done)
  _finish(a,p,acc,x)
  if p.invoke:
   if g.is_win: a.add_i(RSP,32)
