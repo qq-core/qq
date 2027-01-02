@@ -1,5 +1,5 @@
 /// Scalar passes between promotion and register allocation.
-import ir: Mir,MUL,LIT,BIT_AND,SHL,JUMP,ADD,INT_CAST,RET
+import ir: Mir,MUL,LIT,BIT_AND,SHL,JUMP,ADD,SUB,INT_CAST,RET
 import types: I64,U64
 import signatures: Signatures
 import verify
@@ -10,7 +10,7 @@ import mir2_guarded
 import mir2_reassociate
 import mir2_licm
 import mir2_reduce: Phase
-import mir2_accumulate: candidate
+import mir2_accumulate: candidate,isolated
 import mir2_gvn
 import mir2_bce
 import mir2_rewrite
@@ -32,15 +32,23 @@ _products(m const *Mir) Products:
   cost.total++
  cost
 
-// Extracting a high field can expose a recurrence without deleting
-// a block. Look for a shift replacing a mask in the latch itself.
-_field(m const *Mir,g const *mir2_flow.Flow,n const *mir2_gvn.Numbers,first const *Mir) bool:
- if first.code.len>=m.code.len||g.links.len!=m.blocks.len: return false
+enum Retry: skip,step,full
+
+// Removing a block or a field mask can expose a recurrence.
+// A sum newly using only block inputs merits a cheaper trial.
+_retry(m const *Mir,g const *mir2_flow.Flow,n const *mir2_gvn.Numbers,first const *Mir) Retry:
+ if first.blocks.len<m.blocks.len: return .full
+ if first.code.len>=m.code.len||!isolated(m,g): return .skip
+ retry=Retry.skip
  for i,b in m.blocks:
   if b.term.kind!=JUMP||g.rank[b.term.yes.target]>=g.rank[i]: continue
-  for id in b.first+b.params..b.end:
-   if m.code[id].op==BIT_AND&&m.code[n.local[id]].op==SHL: return true
- false
+  start=b.first+b.params
+  for id in start..b.end:
+   v=m.code[id]
+   if v.op==BIT_AND&&m.code[n.local[id]].op==SHL: return .full
+   if !(v.op in ADD,SUB)||v.x<start&&v.y<start: continue
+   if n.local[v.x]<start&&n.local[v.y]<start: retry=.step
+ retry
 
 enum Trial: invalid,empty,expensive,accepted
 
@@ -48,11 +56,12 @@ enum Trial: invalid,empty,expensive,accepted
 // is too expensive, try the cheaper loops together. Compare
 // both trials with the same original counts.
 _reduce(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage,
- choices const *mir2_bce.Choices,phase Phase,reduced *Mir) Trial uses alloc:
+ choices const *mir2_bce.Choices,phase Phase,retry Retry,reduced *Mir) Trial uses alloc:
  if verify.check_body(m,table,fid,layouts)!=none: return Trial.invalid
  use g=mir2_flow.analyze(m)
  use found=mir2_reduce.find(m,&g,phase)
- if found.loops.len==0: return Trial.empty
+ // A simpler step alone does not pay for a new variable product.
+ if found.loops.len==0||retry==.step&&found.product: return Trial.empty
  priced=phase==.shifted||choices.masks.len!=0||choices.used_orders()
  before=Products{}
  if priced: before=_products(m)
@@ -86,9 +95,10 @@ _prune(m const *Mir,g const *mir2_flow.Flow,table const *Signatures,fid uint,
  while true:
   use first=Mir{}
   changed=mir2_rewrite.prune(m,g,&numbers,choices.terms[..],&first)
-  if changed&&(first.blocks.len<m.blocks.len||_field(m,g,&numbers,&first))&&candidate(&first):
+  retry=if changed: _retry(m,g,&numbers,&first) else: Retry.skip
+  if retry!=.skip&&candidate(&first):
    phase=if shifted: Phase.shifted elif choices.shifts.len!=0: Phase.pending else: Phase.pruned
-   result=_reduce(&first,table,fid,layouts,&choices,phase,reduced)
+   result=_reduce(&first,table,fid,layouts,&choices,phase,retry,reduced)
    if result==.invalid: return false
    if result==.accepted: return true
    if result==.expensive:

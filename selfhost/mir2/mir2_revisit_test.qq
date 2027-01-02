@@ -1,6 +1,9 @@
 import ir.*
 import types.*
 import signatures
+import mir2_reduce
+import mir2_flow
+import verify
 import mir2_opt_test: check,run
 
 // The header bounds the counter. A second branch guards a side exit
@@ -44,6 +47,11 @@ _guarded(ty byte,mode uint) Mir uses alloc:
  m.finish(bad,Term{kind=TRAP value=TRAP_ASSERT loc=SourceLoc{line=5 col=2}})
  m
 
+_back(m const *Mir) bool:
+ for i,b in m.blocks:
+  if b.term.kind==JUMP&&b.term.yes.target<=i: return true
+ false
+
 test "a pruned guard exposes an invariant increment without discarding reachable calls or traps":
  for ty in [I64,U64]:
   use table=signatures.new(2)
@@ -53,11 +61,90 @@ test "a pruned guard exposes an invariant increment without discarding reachable
    use m=_guarded(ty,mode)
    use original=_guarded(ty,mode)
    check(&m,&table)
-   back=false
-   for i,b in m.blocks:
-    if b.term.kind==JUMP&&b.term.yes.target<=i: back=true
-   assert(back==(mode!=0))
+   assert(_back(&m)==(mode!=0))
    for n in [0,1,2,3,27,51,97,1<<63,~0]:
     if ty==U64&&n>=1<<63: continue
     for start in [0,1,~0,1<<63]:
      assert(run(&m,[n,start])==run(&original,[n,start]))
+
+enum Increment: sum,bits,series,product,varying,call,division,plain
+
+// The latch carries the sum, counter and bound in a different order.
+// Recover the bound or counter from two cancelling operations.
+_step(ty byte,mode Increment,guard byte=LT,start uint=0,limit uint=17) Mir uses alloc:
+ m=Mir{result=ty}
+ entry=m.start([ty,ty])
+ z=m.add(Inst{op=LIT =ty x=start})
+ go=m.edge(1,[z,0,1])
+ m.finish(entry,Term{kind=JUMP yes=go})
+ h=m.code.len
+ header=m.start([ty,ty,ty])
+ end=if mode in .product,.varying: h+1 else: m.add(Inst{op=LIT =ty x=limit})
+ more=m.add(Inst{op=guard ty=BOOL x=h y=end})
+ yes=m.edge(2,[h+2,h,h+1])
+ no=m.edge(3,[h+2])
+ m.finish(header,Term{kind=BRANCH value=more =yes =no})
+ p=m.code.len
+ body=m.start([ty,ty,ty])
+ one=m.add(Inst{op=LIT =ty x=1})
+ next=m.add(Inst{op=if guard==GT: SUB else: ADD, =ty x=p+1 y=one})
+ arg=if mode in .series,.varying: p+1 else: p+2
+ step=arg
+ if mode!=.plain:
+  a=m.add(Inst{op=(if mode==.bits: BIT_XOR else: SUB) =ty x=arg y=p})
+  step=m.add(Inst{op=(if mode==.bits: BIT_XOR else: ADD) =ty x=a y=p})
+ sum=m.add(Inst{op=if mode==.series: SUB else: ADD, =ty x=p y=step})
+ if mode==.call: _=m.call(1,ty,[sum],SourceLoc{line=3 col=1})
+ if mode==.division: _=m.add(Inst{op=DIV =ty x=sum y=p+2 loc=SourceLoc{line=7 col=2}})
+ again=m.edge(1,[next,p+2,sum])
+ m.finish(body,Term{kind=JUMP yes=again})
+ out=m.code.len
+ stop=m.start([ty])
+ m.finish(stop,Term{kind=RET value=out})
+ m
+
+test "a simplified step exposes a fixed sum but keeps variable products and effects in the loop":
+ for ty in [U64,I64]:
+  use table=signatures.new(2)
+  table.define(0,[ty,ty],ty)
+  table.define(1,[ty],ty)
+  for mode in [Increment.sum,Increment.bits,Increment.series,Increment.product,Increment.varying,Increment.call,Increment.division]:
+   use m=_step(ty,mode)
+   use original=_step(ty,mode)
+   check(&m,&table)
+   assert(_back(&m)==(mode in .product,.varying,.call,.division))
+   for n in [0,1,7,23,~0,1<<63]:
+    if ty==U64&&(mode in .product,.varying)&&n>=1<<63: continue
+    for x in [0,1,~0,1<<63]:
+     assert(run(&m,[n,x])==run(&original,[n,x]))
+
+test "a short interval proves entry only in the comparison's order":
+ for ty in [U64,I64]:
+  use table=signatures.new(1)
+  table.define(0,[ty,ty],ty)
+  for guard in [LT,GT,NE]:
+   for n in 0..4:
+    lo=if guard==NE: ~0 as uint else: 0
+    start=if guard==GT: n else: lo
+    limit=if guard==GT: 0 as uint else: lo+n
+    use m=_step(ty,.plain,guard,start,limit)
+    // Check the reducer itself. Later propagation can also fold
+    // the comparison when both operands are bare literals.
+    assert(verify.check_body(&m,&table,0)==none)
+    use g=mir2_flow.analyze(&m)
+    use out=Mir{}
+    assert(mir2_reduce.shorten(&m,&g,&out))
+    assert(verify.check_body(&out,&table,0)==none)
+    if n!=0:
+     for b in out.blocks: assert(b.term.kind!=BRANCH)
+    check(&m,&table)
+    assert(run(&out,[17,~3]).value==~3+17*n)
+    assert(run(&m,[17,~3]).value==~3+17*n)
+  // The modular distance is one but the strict comparison is false.
+  top=if ty==I64: ((1 as uint)<<63)-1 else: ~0
+  for guard in [LT,GT]:
+   start=if guard==LT: top else: top+1
+   limit=if guard==LT: top+1 else: top
+   use m=_step(ty,.plain,guard,start,limit)
+   check(&m,&table)
+   assert(run(&m,[19,51]).value==51)

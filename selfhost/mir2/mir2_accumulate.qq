@@ -296,8 +296,12 @@ pkg interval(m const *Mir,g const *Flow,header,latch,initial,last,stride uint,up
  if stride!=1:
   if stride==0||!ordered||n%stride!=0: return r
   n/=stride
- if n<4: return r
  entered=ordered||m.code[m.blocks[header].term.value].op==NE
+ // A short interval can still prove the entry test. Keep the
+ // four-step threshold for expanding an update into a product.
+ if n<4:
+  r.entered=n!=0&&entered
+  return r
  // Do not expand a new product for a loop that never runs. Existing
  // unit reductions can still leave the empty case to the header.
  if cast&&!entered: return r

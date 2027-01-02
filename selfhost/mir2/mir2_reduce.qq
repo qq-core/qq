@@ -156,7 +156,9 @@ Loop.settles(m const *Mir,id uint) bool:
 Loop.interval(m const *Mir,g const *Flow,last uint,negative bool):
  r=mir2_accumulate.interval(m,g,header,latch_id,initial,last,stride,up,negative)
  from_zero=r.from_zero
- if r.trips==0: return
+ if r.trips==0:
+  entered=r.entered
+  return
  // A single invariant update already has a variable closed form.
  // Keep it when the extra proof would only change the multiplier.
  if r.converted&&stride==1&&limit!=~0:
