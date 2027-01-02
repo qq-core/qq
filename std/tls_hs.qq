@@ -2,6 +2,7 @@
 
 import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be
 import std/_tls_handshake_records as records
+import std/_tls_extensions as loc
 import std/_tls_hello_names: selected_alpn
 import std/str
 import std/vec
@@ -134,9 +135,6 @@ pkg const ALERT_ILLEGAL_PARAMETER byte=47
 pkg const ALERT_DECODE_ERROR byte=50
 const _UNSUPPORTED_EXTENSION byte=110
 
-// RFC 9846 §4.3 excludes these extensions from EncryptedExtensions.
-const _ECH_OUTER=64768 // ech_outer_extensions
-_no_ee(id uint) bool: id in 5,13,18,21,27,29,30,31,33,34,41,43,44,45,47,48,49,50,51,52,59,63,_ECH_OUTER
 _ee_groups(n,size uint) bool: n&1==0&&size==n-2
 
 // Return zero or a fatal alert (RFC 9846 §6.2). Only SNI, groups and ALPN reach the duplicate check.
@@ -160,7 +158,8 @@ pkg client_ee_alert(msg str,sent_sni bool,alpn str="",optional bool=false) byte:
    if alpn.len==0: return _UNSUPPORTED_EXTENSION
    protocol=selected_alpn(msg[pos..pos+n]) else return ALERT_DECODE_ERROR
    if protocol!=alpn: return ALERT_ILLEGAL_PARAMETER
-  elif _no_ee(id): return ALERT_ILLEGAL_PARAMETER
+  elif id==loc.EARLY_DATA&&!loc.early_data_ok(n,loc.EE): return ALERT_DECODE_ERROR
+  elif !loc.allowed(id,loc.EE): return ALERT_ILLEGAL_PARAMETER
   else: return _UNSUPPORTED_EXTENSION
   bit=1<<id
   if seen&bit!=0: return ALERT_ILLEGAL_PARAMETER
@@ -180,7 +179,7 @@ pkg ee_ok_alpn(msg str,offered_alpn const []str) bool:
   if n>msg.len-pos: return false
   bit=1<<(id&63)
   if id>=64:
-   if id==_ECH_OUTER: return false
+   if loc.misplaced(id): return false
    overlap=overlap||hi&bit!=0
    hi|=bit;pos+=n;continue
   if seen&bit!=0: return false
@@ -191,7 +190,8 @@ pkg ee_ok_alpn(msg str,offered_alpn const []str) bool:
    matched=false;sel=selected_alpn(msg[pos..pos+n]) else return false
    for name in offered_alpn: if name==sel {matched=true;break}
    if !matched: return false
-  elif _no_ee(id): return false
+  elif id==loc.EARLY_DATA: if !loc.early_data_ok(n,loc.EE): return false
+  elif !loc.allowed(id,loc.EE): return false
   pos+=n
  // Check all 16 bits only when two high IDs share a bit.
  !overlap||exts_ok(msg,6,msg.len)
@@ -258,8 +258,8 @@ pkg ticket_extensions(ext str) bool:
  pos=0
  while pos<ext.len:
   id=read_u16_be(ext,pos);n=read_u16_be(ext,pos+2)
-  if id==42: if n!=4: return false // max_early_data_size
-  elif _no_ee(id)||id in 0,1,10,14,15,16,19,20,25,28,32,39,55,56,57,58,51764,65037: return false
+  if id==loc.EARLY_DATA: if !loc.early_data_ok(n,loc.NST): return false
+  elif !loc.allowed(id,loc.NST): return false
   pos+=4+n
  true
 

@@ -1,0 +1,45 @@
+/// TLS 1.3 extension placement after ServerHello (RFC 9846 §4.3).
+/// Callers check whether a response was requested.
+import std/bytes: read_u16_be
+
+pkg const EE=1 // EncryptedExtensions
+pkg const CR=2 // CertificateRequest
+pkg const CT=4 // CertificateEntry
+pkg const NST=8 // NewSessionTicket
+pkg const EARLY_DATA=42
+pkg const ECH_OUTER=64768
+pkg const ECH=65037
+pkg const RENEGOTIATION_INFO=65281
+
+// Neither extension can appear after ServerHello.
+pkg misplaced(id uint) bool: id==ECH_OUTER||id==RENEGOTIATION_INFO
+
+// IANA TLS ExtensionType Values. Unknown IDs stay opaque in requests and tickets.
+// Only exported authenticators allow server_name in a request (RFC 9261 §8.1).
+pkg allowed(id,place uint) bool:
+ if id>=64:
+  if id==ECH: return place==EE // encrypted_client_hello
+  if id==51764: return place!=NST // trust_anchors
+  return !misplaced(id)
+ if id in 40,46,62: return true // reserved IDs or tls_flags
+ if id==EARLY_DATA: return place==EE||place==NST
+ if place==EE: return id in 0,1,10,14,15,16,19,20,25,28,32,39,55,56,57,58
+ if place==NST: return false
+ if id in 5,18,34,52,63: return true
+ if place==CR: return id in 13,27,47,48,50
+ id==59 // dnssec_chain
+
+// RFC 9846 §4.3.10. Only a ticket carries max_early_data_size.
+pkg early_data_ok(n,place uint) bool:
+ if place==NST: n==4 else: place==EE&&n==0
+
+// RFC 9846 §4.3 distinguishes misplaced extensions from unsolicited responses.
+pkg entry_misplaced(msg str,pos,end uint) bool!badframe:
+ misplaced=false
+ while pos<end:
+  if end-pos<4: fail badframe
+  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
+  if n>end-pos: fail badframe
+  if !allowed(id,CT): misplaced=true
+  pos+=n
+ misplaced

@@ -5,6 +5,7 @@ import std/bytes: push_u16_be,push_u24_be,read_u16_be,read_u24_be,write_u16_be
 import std/_tls_x509
 import std/_tls_flight_buf as flight
 import std/_tls_der
+import std/_tls_extensions as loc
 import std/_tls_name
 import std/tls
 import std/tls_hs
@@ -33,21 +34,6 @@ pkg unpack(msg str) flight.Plain!badframe|badparam|badcompression uses alloc:
 
 type ChainErr=badcert|badframe|badparam|unsolicited|chainlimit
 
-// These TLS 1.3 extensions belong in neither Certificate nor CertificateRequest.
-_outside_certificate_auth(id uint) bool:
- id in 0,1,10,14,15,16,17,19,20,21,25,28,29,30,31,32,33,39,41,42,43,44,45,49,51,54,55,56,57,58,60,61
-
-// RFC 9846 §4.3 distinguishes misplaced extensions from unsolicited responses.
-_entry_extensions(msg str,pos,end uint) bool!badframe:
- misplaced=false
- while pos<end:
-  if end-pos<4: fail badframe
-  id=read_u16_be(msg,pos);n=read_u16_be(msg,pos+2);pos+=4
-  if n>end-pos: fail badframe
-  if _outside_certificate_auth(id)||id in 13,27,47,48,50,64768,65037: misplaced=true
-  pos+=n
- misplaced
-
 /// Parses a complete TLS 1.3 Certificate handshake into caller-owned certificate slots.
 parse_chain_message(msg str,out []_tls_x509.Certificate) ?uint uses alloc:
  n=parse_chain(msg,out) !_: return none
@@ -74,7 +60,7 @@ pkg parse_chain(msg str,out []_tls_x509.Certificate) uint!ChainErr uses alloc:
   // Finish checking the list lengths even after a forbidden response.
   // This client requests no CertificateEntry extensions.
   if ext_len!=0:
-   wrong=_entry_extensions(msg,pos,pos+ext_len)?
+   wrong=loc.entry_misplaced(msg,pos,pos+ext_len)?
    misplaced=misplaced||wrong
    extra=true
    pos+=ext_len
@@ -124,7 +110,7 @@ pkg request_alert(msg str) byte:
   // A low ID owns an exact bit. Larger IDs share a separate mask.
   // Only a collision there needs the full duplicate check.
   if id>=64:
-   if id==64768||id==65037: return tls_hs.ALERT_ILLEGAL_PARAMETER
+   if id==loc.ECH||loc.misplaced(id): return tls_hs.ALERT_ILLEGAL_PARAMETER
    flag=(1 as uint)<<(id&63)
    overlap=overlap||hi&flag!=0
    hi|=flag
@@ -141,9 +127,7 @@ pkg request_alert(msg str) byte:
    if !_authorities(msg[p..p+n]): return tls_hs.ALERT_DECODE_ERROR
   elif id==5||id==18:
    if n!=0: return tls_hs.ALERT_DECODE_ERROR
-  // RFC 9261 §8.1 allows SNI only in an exported authenticator request.
-  // RFC 9846 §§4.3 and 4.5.1.1 exclude these extensions from this message.
-  elif id==59||_outside_certificate_auth(id): return tls_hs.ALERT_ILLEGAL_PARAMETER
+  elif !loc.allowed(id,loc.CR): return tls_hs.ALERT_ILLEGAL_PARAMETER
   seen|=bit
   p+=n
  if overlap&&!tls_hs.exts_ok(msg,7,msg.len): return tls_hs.ALERT_ILLEGAL_PARAMETER
@@ -288,3 +272,25 @@ test "an extra zero-serial root stays out of the path and counts toward the wire
  root[issuer+2]='B'
  use other=_test_message(leaf.as_str(),root.as_str(),1)
  assert(parse_chain_message(other.as_str(),slots[..])==none)
+
+test "early_data is empty in EncryptedExtensions and four bytes in a ticket":
+ empty str[0]
+ ee="\x08\0\0\x06\0\x04\0\x2a\0\0"
+ ticket="\x08\0\0\x0a\0\x08\0\x2a\0\x04\0\0\0\x01"
+ assert(tls_hs.ee_ok_alpn(ee,empty[..])&&!tls_hs.ticket_extensions(ee[6..]))
+ assert(!tls_hs.ee_ok_alpn(ticket,empty[..])&&tls_hs.ticket_extensions(ticket[6..]))
+ assert(tls_hs.client_ee_alert(ee,false)==110&&tls_hs.client_ee_alert(ticket,false)==50)
+
+test "legacy and DTLS extensions differ from unknown handshake extensions":
+ empty str[0]
+ use ee=str.buf_from("\x08\0\0\x06\0\x04\0\0\0\0")
+ use req=str.buf_from("\x0d\0\0\x0f\0\0\x0c\0\0\0\0\0\x0d\0\x04\0\x02\x08\x07")
+ for id in [11,17,22,23,35,54,0xff01,0xff41]:
+  write_u16_be(ee[..],6,id)
+  write_u16_be(req[..],7,id)
+  unknown=id==0xff41
+  assert(tls_hs.ee_ok_alpn(ee.as_str(),empty[..])==unknown)
+  assert(tls_hs.client_ee_alert(ee.as_str(),false)==if unknown: 110 else: 47)
+  assert(tls_hs.ticket_extensions(ee.as_str()[6..])==unknown)
+  assert(request_alert(req.as_str())==if unknown: 0 else: 47)
+  assert(loc.entry_misplaced(ee.as_str(),6,ee.len)?==!unknown)
