@@ -89,22 +89,29 @@ main() uses mem sync:
 """
 
 
-def run(*args):
-    return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=60)
+def run(*args, status=0, text=False):
+    result = subprocess.run(args, cwd=ROOT, capture_output=True, text=text, timeout=60)
+    if result.returncode != status:
+        raise AssertionError(result)
+    return result
 
 
 def build(qq, root, name, source, *flags, target="native"):
     src = root / f"{name}.qq"
     src.write_text(source, encoding="utf-8")
     out = root / (name + (".c" if target == "c11" else ".exe"))
-    r = run(qq, "build", "-t", target, *flags, "-o", out, src)
-    assert r.returncode == 0, (r.args, r.stderr)
+    run(qq, "build", "-t", target, *flags, "-o", out, src)
     return out
 
 
+def check_run(exe, count=0, output="", *, status=0, error=""):
+    result = run(exe, *(["x"] * count), status=status)
+    if (result.stdout, result.stderr) != (output.encode(), error.encode()):
+        raise AssertionError(result)
+
+
 def expect(exe, argc, expected):
-    result = run(exe, *(["x"] * (argc - 1)))
-    assert (result.returncode, result.stdout, result.stderr) == (1, "", expected), result
+    check_run(exe, argc - 1, status=1, error=expected)
 
 
 def multi(exe):
@@ -145,20 +152,16 @@ def source_rows(qq, root):
         if not any(row.endswith(f'{name}.qq"') for row in rows):
             raise AssertionError(rows)
         exe = build(qq, root, name, pure, "-O0", "-g")
-        result = run(exe)
-        if (result.returncode, result.stdout, result.stderr) != (42, "", ""):
-            raise AssertionError(result)
+        check_run(exe, status=42)
         if shutil.which("readelf") and exe.read_bytes().startswith(b"\x7fELF"):
-            dump = run("readelf", "-SW", "--debug-dump=decodedline", exe)
-            if dump.returncode != 0 or ".debug_info" not in dump.stdout:
+            dump = run("readelf", "-SW", "--debug-dump=decodedline", exe, text=True)
+            if ".debug_info" not in dump.stdout:
                 raise AssertionError(dump.stderr or dump.stdout[:1200])
             if not re.search(rf"{re.escape(name)}\.qq\s+2\s+0x", dump.stdout):
                 raise AssertionError(dump.stdout[-1200:])
     if os.name == "posix":
         long_path = "q" * 126 + '"quoted'
-        result = run(build(qq, root, long_path, pure, "-g"))
-        if (result.returncode, result.stdout, result.stderr) != (42, "", ""):
-            raise AssertionError(result)
+        check_run(build(qq, root, long_path, pure, "-g"), status=42)
 
 
 def flow_rows(qq, root):
@@ -186,16 +189,13 @@ main() uses io:
     if missing or rows.count("12") < 2:
         raise AssertionError((missing, rows))
     exe = build(qq, root, "flow", flow, "-g", "-O0")
-    for args, expected_output in (([], "10\n"), (["x"] * 4, "32\n")):
-        result = run(exe, *args)
-        if (result.returncode, result.stdout, result.stderr) != (0, expected_output, ""):
-            raise AssertionError(result)
+    for count, output in ((0, "10\n"), (4, "32\n")):
+        check_run(exe, count, output)
     if shutil.which("readelf") and exe.read_bytes().startswith(b"\x7fELF"):
-        dump = run("readelf", "--debug-dump=decodedline", exe)
+        dump = run("readelf", "--debug-dump=decodedline", exe, text=True)
         mapped = set(map(int, re.findall(r"flow\.qq\s+(\d+)\s+0x", dump.stdout)))
-        if dump.returncode != 0 or not expected <= mapped:
+        if not expected <= mapped:
             raise AssertionError((expected - mapped, dump.stderr))
-
 
 
 def nested_rows(qq, root):
@@ -275,9 +275,7 @@ main() uses io state:
     exe = build(qq, root, "call-rows", source, "-g", "-O0")
     for n, output in ((0, "41\n32\n72\n81\n4\n"), (1, "11\n32\n72\n81\n4\n"),
                       (2, "4\n31\n71\n81\n4\n"), (4, "8\n31\n71\n82\n4\n")):
-        result = run(exe, *(["x"] * n))
-        if (result.returncode, result.stdout, result.stderr) != (0, output, ""):
-            raise AssertionError(result)
+        check_run(exe, n, output)
 
 
 def inline_rows(qq, root):
@@ -296,9 +294,7 @@ main() uses io:
             raise AssertionError((flags, times, plus))
         exe = build(qq, root, "inline-row", source, "-g", *flags)
         for count, output in ((0, "28\n"), (2, "66\n")):
-            result = run(exe, *(["x"] * count))
-            if (result.returncode, result.stdout, result.stderr) != (0, output, ""):
-                raise AssertionError(result)
+            check_run(exe, count, output)
 
 
 def suite(qq, root):
@@ -307,8 +303,7 @@ def suite(qq, root):
     c = build(qq, root, "multi", MULTI, "--debug", target="c11")
     exe = root / "c11.exe"
     cc = shutil.which("clang") or "cc"
-    r = run(cc, "-std=c11", "-O0", c, "-o", exe)
-    assert r.returncode == 0, r.stderr
+    run(cc, "-std=c11", "-O0", c, "-o", exe)
     multi(exe)
     multi(build(qq, root, "multi", MULTI, "--release", "-g"))
     labels(qq, root)
@@ -323,8 +318,7 @@ def suite(qq, root):
         expect(exe, n, f"qq trap {reason}\n  in probe (slice.qq:{line})\n  in main (slice.qq:14)\n")
 
     exe = build(qq, root, "store", STORE, "-g")
-    r = run(exe)
-    assert (r.returncode, r.stdout, r.stderr) == (0, "2\n42\n", ""), r
+    check_run(exe, output="2\n42\n")
     expect(exe, 3, "qq trap 0x05 (bounds)\n  index 3 >= len 3\n  in main (store.qq:8)\n")
 
     exe = build(qq, root, "fstore", INIT, "-g")
@@ -366,9 +360,7 @@ main() uses io:
         raise AssertionError(("condition and enclosing store rows", branches, stores))
     exe = build(qq, root, "join-store", source, "-g", "-O0")
     for n, expected in ((0, "77\n"), (2, "55\n"), (4, "121\n")):
-        result = run(exe, *(["x"] * n))
-        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
-            raise AssertionError(result)
+        check_run(exe, n, expected)
 
 
 def source_bodies(c, name):
@@ -405,13 +397,9 @@ main() uses io state:
         raise AssertionError(("pattern condition and join rows", tests, exits, defaults))
     exe = root / "match-rows.exe"
     cc = shutil.which("clang") or "cc"
-    result = run(cc, "-std=c11", "-O0", c, "-o", exe)
-    if result.returncode != 0:
-        raise AssertionError(result.stderr)
+    run(cc, "-std=c11", "-O0", c, "-o", exe)
     for n, expected in ((2, "29\n"), (7, "29\n"), (11, "59\n"), (23, "59\n"), (3, "0\n")):
-        result = run(exe, *(["x"] * n))
-        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
-            raise AssertionError(result)
+        check_run(exe, n, expected)
 
 
 def match_continuation_rows(qq, root, selfhost=False):
@@ -443,17 +431,11 @@ main() uses io:
             raise AssertionError(("division rows", checks))
     exe = root / f"{name}.exe"
     cc = shutil.which("clang") or "cc"
-    result = run(cc, "-std=c11", "-O0", c, "-o", exe)
-    if result.returncode != 0:
-        raise AssertionError(result.stderr)
+    run(cc, "-std=c11", "-O0", c, "-o", exe)
     for n, expected in ((2, "858\n"), (3, "572\n"), (7, "286\n")):
-        result = run(exe, *(["x"] * n))
-        if (result.returncode, result.stdout, result.stderr) != (0, expected, ""):
-            raise AssertionError(result)
-    for n, row in ((0, 3), (1, 9)):
-        result = run(exe, *(["x"] * n))
-        if result.returncode != 1 or result.stdout or f"{name}.qq:{row}" not in result.stderr:
-            raise AssertionError(result)
+        check_run(exe, n, expected)
+    for argc, row in ((1, 3), (2, 9)):
+        expect(exe, argc, f"qq trap 0x10 (div0)\n  in write ({name}.qq:{row})\n  in main ({name}.qq:13)\n")
 
 
 def indexed_store_rows(qq, root):
