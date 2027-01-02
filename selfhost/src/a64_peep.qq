@@ -34,9 +34,9 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
     if !try_emit_to(g,ex.b,pr,tt) {a64_expr.emit_coerce(g,ex.b,tt,0);g.a.mov_reg(pr,0)};g.a.patch_b_here(j_dn);
     return true}}
  if k==EK_MATCH {ex=sm.ctx.exprs[eid];a64_stmt.emit_match_val(g,ex.a,ex.b,ex.c,NO,tt);g.a.mov_reg(pr,0);return true}
- if k==EK_CALL {ea=sm.ctx.exprs[eid].a;crk=sm.einfo[ea].rk;cr1=sm.einfo[ea].r1;
-  if crk==tys.RK_BUILTIN&&((cr1>=tys.BI_CRC32_U8&&cr1 <=tys.BI_BSWAP64)||
-   cr1==tys.BI_UMULH) {return a64_call.try_emit_isa_to(g,sm.ctx.exprs[eid],cr1,sm.einfo[ea].r2,pr)};return false}
+ if k==EK_CALL:
+  ex=g.sm.ctx.exprs[eid];ci=g.sm.einfo[ex.a]
+  return ci.rk==tys.RK_BUILTIN&&a64_call.try_arithmetic(g,ex.d,ci.r1,pr)
  if k==EK_BINARY&&tk==tys.K_INT&&ta==64:
   op=sm.ctx.exprs[eid].a;eb=sm.ctx.exprs[eid].b;ec=sm.ctx.exprs[eid].c
   if op==BO_ADD||op==BO_SUB:

@@ -350,3 +350,70 @@ test "MirV2 high products handle zero and one without a masked shift":
   else:
    assert(rv.len==2&&rv[0]==0x03d55513)
    assert(arm.len==2&&arm[0]==0xd37dfc00)
+
+test "Word counts read only their sparse input on every leaf backend":
+ ty=types.U64
+ for op in [ir.CLZ,ir.CTZ,ir.POPCNT]:
+  use m=ir.Mir{result=ty}
+  b=m.start([ty,ty])
+  value=m.add(ir.Inst{=op =ty x=1})
+  m.finish(b,ir.Term{kind=ir.RET =value})
+  refs=[0 as uint,0,0]
+  assert(mirv2_native_word.supported(&m,refs[..]))
+  assert(refs[0]==0&&refs[1]==1&&refs[2]==1)
+  use arm=_a64(&m) else:
+   assert(false)
+   return
+  use r=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+  use rv=mirv2_native_word.leaf(&m,&r,14) else:
+   assert(false)
+   return
+  // AArch64 reads X1. RV64 copies A1 before writing A0.
+  assert(((arm[0]>>5)&31)==1&&((rv[0]>>15)&31)==11)
+  assert((rv[rv.len-2]&0x8000007f)==0x80000063)
+  use w=mirv2_wasm.leaf(&m,5) else:
+   assert(false)
+   return
+  expected=if op==ir.CLZ: 0x79 elif op==ir.CTZ: 0x7a else: 0x7b
+  s=w.as_str()
+  assert(s.len==5&&s[..3]=="\x00\x20\x01"&&s[3]==expected&&s[4]==11)
+  m.code[value].y=1
+  assert(!mirv2_native_word.supported(&m))
+
+test "RV64 leaves reserve only the temporaries each word loop writes":
+ ty=types.U64
+ for op in [ir.CLZ,ir.CTZ,ir.POPCNT,ir.BSWAP]:
+  limit=if op==ir.CLZ: 14 elif op==ir.BSWAP: 12 else: 13
+  for n in limit-1..limit+1:
+   use m=ir.Mir{result=ty}
+   b=m.start([ty,ty,ty,ty,ty,ty,ty,ty])
+   for i..n-8: _=m.add(ir.Inst{op=ir.ADD =ty x=i y=i+1})
+   value=m.add(ir.Inst{=op =ty x=7})
+   // Keep every input live while producing the result.
+   for i..n: value=m.add(ir.Inst{op=ir.BIT_XOR =ty x=value y=i})
+   m.finish(b,ir.Term{kind=ir.RET =value})
+   use r=mirv2_rv64_emit.Encoder{a=rv_common.Asm{rv64=true}}
+   use rv=mirv2_native_word.leaf(&m,&r,14)
+   assert((rv==none)==(n==limit))
+   if n==limit: assert(r.a.pos()==0)
+
+test "Wasm byte swap needs a helper and counts its full index before choosing a leaf":
+ ty=types.U64
+ use m=ir.Mir{result=ty}
+ b=m.start([ty,ty])
+ value=m.add(ir.Inst{op=ir.BSWAP =ty x=1})
+ m.finish(b,ir.Term{kind=ir.RET =value})
+ assert(mirv2_wasm.leaf(&m,64)==none)
+ for helper in [0 as uint,128]:
+  expected=if helper==0: "\x00\x20\x01\x10\x00\x0b" else: "\x00\x20\x01\x10\x80\x01\x0b"
+  assert(mirv2_wasm.leaf(&m,expected.len-1,helper)==none)
+  use w=mirv2_wasm.leaf(&m,expected.len,helper) else:
+   assert(false)
+   return
+  assert(w.as_str()==expected)
+ m.code[value].op=ir.UMULH
+ assert(mirv2_wasm.leaf(&m,64,0)==none)
+ m.code[value]=ir.Inst{op=ir.BSWAP ty=types.U32 x=1}
+ m.code[1].ty=types.U32
+ m.result=types.U32
+ assert(mirv2_wasm.leaf(&m,64,0)==none)

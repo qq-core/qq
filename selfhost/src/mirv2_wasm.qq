@@ -25,6 +25,10 @@ pkg prepare(g *WGen,enabled bool) Signatures uses alloc mem:
  for fid in g.reach: live[fid]=!g.sm.fns[fid].is_mono
  mirv2_native_ssa.declare(g.sm,live[..],max_args=8)
 
+pkg emit_unary(out *Buf,op byte,bswap uint) uses alloc:
+ if op==ir.BSWAP: w.call(out,bswap)
+ else: w.op(out,if op==ir.POPCNT: w.I64_POPCNT elif op==ir.CLZ: w.I64_CLZ else: w.I64_CTZ)
+
 struct Slot: source,prev,local uint
 
 struct Stack:
@@ -32,7 +36,7 @@ struct Stack:
  slots Vec<Slot>
  params,top,locals uint
  out Buf
- limit uint
+ limit,bswap uint
 
 Stack.close() uses alloc {slots.close();out.close()}
 
@@ -60,6 +64,9 @@ Stack._value(id,depth uint,predicate bool=false) bool uses alloc:
   if f=mirv2_native_word.fixed_shift(m,v):
    if !_value(f.value,depth+1): return false
    if f.count!=0: wasm_scalar.i64_imm(&out,wasm_scalar.i64_opcode(f.op,v.ty==types.I64),f.count)
+  elif mirv2_native_word.unary(v.op):
+   if v.op==ir.BSWAP&&bswap==NO||!_value(v.x,depth+1): return false
+   emit_unary(&out,v.op,bswap)
   else:
    kind=mirv2_native_word.scalar_op(v.op)
    if kind==NO: return false
@@ -148,11 +155,11 @@ Stack._emit() bool uses alloc:
  w.op(&out,w.END)
  true
 
-pkg leaf(body const *ir.Mir,size uint) ?Buf uses alloc:
+pkg leaf(body const *ir.Mir,size uint,bswap uint=NO) ?Buf uses alloc:
  if !mirv2_native_word.supported(body): return none
  out=str.buf_new()
  w.uleb(&out,0)
- use stack=Stack{m=body params=body.blocks[0].params limit=size slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
+ use stack=Stack{m=body params=body.blocks[0].params limit=size =bswap slots=vec.with_cap<Slot>(body.code.len) top=body.code.len =out}
  for i in 0..body.code.len: stack.slots.push(Slot{i,NO,NO})
  if !stack._emit()||stack.out.len>size: return none
  stack.out.take()
@@ -175,7 +182,7 @@ pkg offer(c,prior *Choice,g *WGen,table const *Signatures,fid uint,sec const *Bu
  if wasm_peep.r_uleb(sec.ptr,&pos,sec.len)!=size||pos!=sec.len-size: return
  use body=ir.Mir{}
  if !mirv2_native_word.lower(g.sm,table,fid,&body): return
- use code=leaf(&body,size) else: return
+ use code=leaf(&body,size,g.bswap64_fn) else: return
  if code.as_str()==sec.as_str()[pos..]: return
  if c.count==0:
   c.code.push(prior.code.as_str())

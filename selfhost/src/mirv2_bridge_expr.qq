@@ -262,14 +262,16 @@ pkg truth(b *Builder,eid uint,loc ir.SourceLoc,negate bool=false) ?uint uses all
  zero=_literal(b,ty,0,loc)
  binary(b,if negate: BO_EQ else: BO_NE,types.BOOL,x,zero,loc)
 
-_word(b *Builder,bid,first,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
- op byte=0
+pkg word_op(bid uint) ?byte:
  match bid:
-  BI_POPCNT: op=ir.POPCNT
-  BI_CLZ: op=ir.CLZ
-  BI_CTZ: op=ir.CTZ
-  BI_BSWAP32,BI_BSWAP64: op=ir.BSWAP
-  _: return none
+  BI_POPCNT: ir.POPCNT
+  BI_CLZ: ir.CLZ
+  BI_CTZ: ir.CTZ
+  BI_BSWAP32,BI_BSWAP64: ir.BSWAP
+  _: none
+
+_word(b *Builder,bid,first,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ op=word_op(bid) else: return none
  if ty!=(if bid==BI_BSWAP32: T_U32 else: T_U64): return none
  arg=b.sm.ctx.cargs[first].val
  x=mirv2_bridge_calls.coerce(b,arg,ty,loc) else: return none

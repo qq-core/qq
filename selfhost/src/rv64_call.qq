@@ -218,18 +218,12 @@ _emit_isa_bi(g *RGen, ex Expr, bid, cty uint) bool:
   if pr != 0 && rv_reg.is_callee_saved(pr) && !rv_reg.has_blk_expr(g.sm, a1) { _ev(g, ex, 1, t1); g.a.mv(A1, A0); g.a.mv(A0, pr); g.a.li(A2, bits); call_rt(g, RT_CRC32_SW); return true }
   cs = _ev_slot(g, ex, 0, T_U32); _ev(g, ex, 1, t1)
   g.a.mv(A1, A0); ld_w_fp(g, A0, cs); g.a.li(A2, bits); call_rt(g, RT_CRC32_SW); return true
- if bid == BI_POPCNT:
-  _ev(g, ex, 0, T_U64); g.a.li(T1, 0); add_popcnt(&g.a); g.a.mv(A0, T1); return true
- if bid == BI_CLZ || bid == BI_CTZ:
-  _ev(g,ex,0,T_U64)
-  if bid == BI_CTZ: g.a.count_trailing_zeros(T1,A0,T0)
-  else:
-   g.a.li(T1,64);j_z=g.a.b_fwd(BR_EQ,A0,ZERO);g.a.li(T1,0);lp=g.a.pos()
-   j_dn=g.a.b_fwd(BR_LT,A0,ZERO);g.a.slli(A0,A0,1);g.a.addi(T1,T1,1);g.a.j_pos(lp)
-   g.a.patch_j_here(j_dn);g.a.patch_j_here(j_z)
-  g.a.mv(A0,T1);return true
- if bid == BI_BSWAP32 { _ev(g, ex, 0, T_U32); emit_bswap32(&g.a, A0, A0); return true }
- if bid==BI_BSWAP64 {_ev(g,ex,0,T_U64);emit_bswap64(&g.a,A0,A0);return true}
+ if op=mirv2_bridge_expr.word_op(bid):
+  _ev(g,ex,0,if bid==BI_BSWAP32: T_U32 else: T_U64)
+  if bid==BI_BSWAP32: emit_bswap32(&g.a,A0,A0)
+  elif bid==BI_BSWAP64: emit_bswap64(&g.a,A0,A0)
+  else {mirv2_rv64_emit.emit_count(&g.a,op,T1,A0,T0);g.a.mv(A0,T1)}
+  return true
  if bid == BI_SYS_RANDOM:
   if g.is_raw { set_err(g,bk_util.unsupported_builtin(g.sm.ctx,"riscv64-raw",ex.a,bid)); return true }
   ps = _ev_slot(g, ex, 0, NO); _ev(g, ex, 1, T_U64); g.a.mv(A1, A0); ld_w_fp(g, A0, ps); call_rt(g, RT_SYS_RANDOM); return true

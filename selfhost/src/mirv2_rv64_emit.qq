@@ -1,7 +1,8 @@
-/// RV64 leaf instructions. Reserve T6 for a cycle in the edge copies.
+/// RV64 leaf instructions. Edge copies borrow the first register beyond the plan.
 import ast.*
 import mirv2_native_word: Jump,scalar_op
 import rv_common.*
+import mir2/ir
 
 pkg struct Encoder: a Asm
 
@@ -11,6 +12,31 @@ pkg Encoder.reg(i uint) uint:
 pkg Encoder.move(dst,src uint) uses alloc: a.mv(dst,src)
 pkg Encoder.literal(dst,bits uint) uses alloc: a.li(dst,bits)
 pkg Encoder.mul_high(d,x,y uint) uses alloc: a.mulhu(d,x,y)
+
+// Every loop consumes T6. Only CLZ needs no T5, and only BSWAP counts bytes in T4.
+pkg Encoder.unary_regs(ops uint) uint:
+ if (ops&(1<<ir.BSWAP))!=0: 12 elif (ops&((1<<ir.POPCNT)|(1<<ir.CTZ)))!=0: 13 else: 14
+
+// Copy first. The input may stay live or share the destination.
+pkg Encoder.unary(op byte,d,x uint) uses alloc:
+ a.mv(T6,x)
+ if op==ir.BSWAP: rv64_asm.emit_bswap64(&a,d,T6,d,T4,T5)
+ else:
+  short=a.short_br;a.short_br=true
+  emit_count(&a,op,d,T6,T5,rotated=true)
+  a.short_br=short
+
+pkg emit_count(a *Asm,op byte,d,work,tmp uint,rotated bool=false) uses alloc:
+ if op==ir.POPCNT {a.li(d,0);rv64_asm.add_popcnt(a,d,work,tmp,rotated)}
+ elif op==ir.CTZ: a.count_trailing_zeros(d,work,tmp,rotated)
+ else:
+  a.li(d,64);zero=a.b_fwd(BR_EQ,work,ZERO)
+  a.li(d,0);loop=a.pos()
+  done=a.b_fwd(BR_LT,work,ZERO);body=a.pos()
+  a.slli(work,work,1);a.addi(d,d,1)
+  if rotated: a.b_pos(BR_GE,work,ZERO,body) else: a.j_pos(loop)
+  a.patch_j_here(done);a.patch_j_here(zero)
+
 pkg Encoder.extract(d,x,left,right uint,signed bool) uses alloc:
  if left==0: a.srli(d,x,right)
  elif !signed&&left==right&&left>=53: a.andi(d,x,((1<<(64-left))-1) as int)

@@ -325,7 +325,10 @@ _emit_enum_call(g *AGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
   reset_tmp(g, mf)
  if dst == 0: fp_addr(g, 0, d)
 _ev(g *AGen, ex ast.Expr, i, to uint) { a64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + i].val, to, 0) }
-_ev_slot(g *AGen, ex ast.Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 8); st64_fp(g, 0, s); s }
+_ev_slot(g *AGen,ex ast.Expr,i,to uint) uint: _save_arg(g,g.sm.ctx.cargs[ex.d+i].val,to)
+_save_arg(g *AGen,eid,to uint) uint:
+ a64_expr.emit_coerce(g,eid,to,0)
+ s=alloc_tmp(g,8);st64_fp(g,0,s);s
 _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
  if g.is_raw&&bid==BI_SLEEP_NS&&bk_util.is_wait_hint(g.sm,g.cur_fn) {_ev(g,ex,0,T_U64);g.a.emit(0xd503203f);return}
  if bid == BI_CAST { a64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
@@ -416,37 +419,45 @@ _emit_bi(g *AGen, ex ast.Expr, rty, bid, cty, dst uint):
   ld64_fp(g,14,nm);g.a.ldp_off(2,3,14,0)
   ld64_fp(g,0,fd);ld64_fp(g,1,op)
   call_rt(g,RT_FS_AT);return
- if try_emit_isa_to(g, ex, bid, cty, 0): return
+ if try_arithmetic(g,ex.d,bid,0)||_try_intrinsic(g,ex,bid,cty): return
  _emit_v3_bi(g, ex, bid)
-_isa_arg0(g *AGen, ex ast.Expr, t0 uint) uint { e0 = g.sm.ctx.cargs[ex.d].val; p0 = if g.sm.einfo[e0].ty == t0: a64_reg.pinned_of(g, e0) else: 0; if p0 != 0: return p0; _ev(g, ex, 0, t0); 0 }
 
-/// Emits inline ISA builtins (`crc32_*`, `popcnt`, `clz`, `ctz`, `bswap*`, `sys_random`, `asm_u32`) into `rd`.
-try_emit_isa_to(g *AGen, ex ast.Expr, bid, cty, rd uint) bool uses alloc mem:
+// Only arithmetic builtins can write directly into a pinned destination.
+pkg try_arithmetic(g *AGen,first,bid,rd uint) bool uses alloc mem:
  if (bid >= BI_CRC32_U8 && bid <= BI_CRC32_U64) || bid == BI_UMULH:
   t0 = if bid == BI_UMULH: T_U64 else: T_U32
   t1 = if bid == BI_CRC32_U8: T_U8 elif bid == BI_CRC32_U32: T_U32 else: T_U64
-  e0 = g.sm.ctx.cargs[ex.d].val; e1 = g.sm.ctx.cargs[ex.d + 1].val
+  e0=g.sm.ctx.cargs[first].val;e1=g.sm.ctx.cargs[first+1].val
   p0 = if g.sm.einfo[e0].ty == t0: a64_reg.pinned_read(g, e0) else: 0
   r0 = 0; r1 = 1
   if a64_reg.can_simple(g.sm, e1, t1):
-   if p0 != 0: r0 = p0 else: _ev(g, ex, 0, t0)
+   if p0!=0: r0=p0 else: a64_expr.emit_coerce(g,e0,t0,0)
    p1 = a64_reg.pinned_read(g, e1)
    if p1 == 0 && bid == BI_UMULH { c1 = a64_opt.const_u64(g.sm, e1); if c1.ok: p1 = a64_reg.find_hoisted(g, c1.v) }
    if p1 != 0: r1 = p1 else { r1 = if r0 != 0: 0 else: 1; _= a64_reg.try_emit_simple(g, e1, r1) }
   elif p0 != 0 && a64_opt.is_call_free(g.sm, g.cur_fn, e1):
-   _ev(g, ex, 1, t1); r0 = p0; r1 = 0
+   a64_expr.emit_coerce(g,e1,t1,0);r0=p0;r1=0
   elif g.esp < g.esp_lim && a64_opt.is_call_free(g.sm, g.cur_fn, e1):
-   p0 = g.a.pos(); _ev(g, ex, 0, t0); sr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, sr, p0)
-   _ev(g, ex, 1, t1); g.esp--; r0 = sr; r1 = 0
+   p0=g.a.pos();a64_expr.emit_coerce(g,e0,t0,0)
+   sr=9+g.esp;g.esp++;a64_opt3.mov_from_x0(&g.a,sr,p0)
+   a64_expr.emit_coerce(g,e1,t1,0);g.esp--;r0=sr;r1=0
   else:
-   cs = _ev_slot(g, ex, 0, t0); _ev(g, ex, 1, t1); ld64_fp(g, 17, cs); r0 = 17; r1 = 0
+   cs=_save_arg(g,e0,t0)
+   a64_expr.emit_coerce(g,e1,t1,0)
+   ld64_fp(g,17,cs);r0=17;r1=0
   if bid == BI_UMULH: g.a.umulh(rd, r0, r1) else: a64_crc.emit_crc_op(g, bid, rd, r0, r1)
   return true
- if bid == BI_POPCNT { s = _isa_arg0(g, ex, T_U64); g.a.fmov_to(true, 0, s); g.a.cnt_8b(0, 0); g.a.addv_8b(0, 0); g.a.umov_b0(rd, 0); return true }
- if bid == BI_CLZ { s = _isa_arg0(g, ex, T_U64); g.a.clz(rd, s); return true }
- if bid == BI_CTZ { s = _isa_arg0(g, ex, T_U64); g.a.count_trailing_zeros(rd,s,16); return true }
- if bid == BI_BSWAP32 { s = _isa_arg0(g, ex, T_U32); g.a.rev32(rd, s); return true }
- if bid == BI_BSWAP64 { s = _isa_arg0(g, ex, T_U64); g.a.rev64(rd, s); return true }
+ if op=mirv2_bridge_expr.word_op(bid):
+  e=g.sm.ctx.cargs[first].val
+  ty=if bid==BI_BSWAP32: T_U32 else: T_U64
+  s=if g.sm.einfo[e].ty==ty: a64_reg.pinned_of(g,e) else: 0
+  if s==0: a64_expr.emit_coerce(g,e,ty,0)
+  if bid==BI_BSWAP32: g.a.rev32(rd,s)
+  else: mirv2_a64_emit.emit_unary(&g.a,op,rd,s)
+  return true
+ false
+
+_try_intrinsic(g *AGen,ex ast.Expr,bid,cty uint) bool uses alloc mem:
  if bid == BI_SYS_RANDOM { ps = _ev_slot(g, ex, 0, ast.NO); _ev(g, ex, 1, T_U64); g.a.mov_reg(1, 0); ld64_fp(g, 0, ps); call_rt(g, RT_SYS_RANDOM); return true }
  if bid==BI_ASM_U32 {a64_opt6.emit_inline(g,cty);return true}
  if bid == BI_SHA256_BLOCK { ps = _ev_slot(g, ex, 0, ast.NO); _ev(g, ex, 1, ast.NO); g.a.mov_reg(1, 0); ld64_fp(g, 0, ps); call_rt(g, RT_SHA256_BLOCK); return true }

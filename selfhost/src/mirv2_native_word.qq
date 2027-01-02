@@ -126,13 +126,20 @@ pkg fixed_shift(m const *ir.Mir,v ir.Inst) ?Shift:
   return Shift{x,BO_SHR,64-n}
  Shift{x,if v.op==ir.SHR: BO_SHR else: BO_SHL,n}
 
+pkg unary(op byte) bool: op in ir.POPCNT,ir.CLZ,ir.CTZ,ir.BSWAP
+
 // Promotion verifies the operands. Count uses only when an encoder needs
 // to distinguish a single immediate or branch from a reusable value.
-pkg supported(m const *ir.Mir,refs ?[]uint=none) bool:
+pkg supported(m const *ir.Mir,refs ?[]uint=none,unary_ops ?*uint=none) bool:
  if m.blocks.len==0||m.blocks[0].params>8||!(m.result in types.I64,types.U64,types.BOOL): return false
  for v in m.code:
   if !(v.ty in types.I64,types.U64,types.BOOL): return false
   if v.op in ir.LIT,ir.PARAM: continue
+  if unary(v.op):
+   if v.ty!=types.U64||v.y!=0: return false
+   if n=refs: n[v.x]+=1
+   if used=unary_ops: *used|=1<<v.op
+   continue
   if v.op!=ir.UMULH&&scalar_op(v.op)==NO&&fixed_shift(m,v)==none: return false
   if n=refs:
    if f=fixed_shift(m,v): n[f.value]+=1
@@ -345,9 +352,14 @@ Code<T>._block(i uint,choice bool=false) bool uses alloc:
        break
     // A multiply saves the index since the literal itself can equal NO.
     // A folded shift already ignores its multiplier, so keep any other use.
-    if !(next.op in ir.LIT,ir.UMULH)&&(next.y==id||(next.op==ir.MUL&&next.x==id))&&fixed_shift(m,next)==none:
+    if !unary(next.op)&&!(next.op in ir.LIT,ir.UMULH)&&(next.y==id||(next.op==ir.MUL&&next.x==id))&&fixed_shift(m,next)==none:
      imm=if next.op==ir.MUL: id else: enc.immediate(next.op,v.x)
    if imm==NO: enc.literal(dst,v.x)
+   continue
+  if unary(v.op):
+   src=_reg(v.x) else: return false
+   enc.unary(v.op,dst,src)
+   imm=NO
    continue
   if f=fixed_shift(m,v):
    src=_reg(f.value) else: return false
@@ -426,7 +438,9 @@ _arguments<T>(n uint,plan *regalloc.Plan,enc *T,regs uint,straight bool) bool us
 
 pkg leaf<T>(m const *ir.Mir,enc *T,regs uint,previous ?const *ir.Mir=none) ?Vec<word> uses alloc:
  use refs=vec.zeros<uint>(m.code.len)
- if !supported(m,refs[..]): return none
+ ops=0
+ if !supported(m,refs[..],&ops): return none
+ if ops!=0: regs min=enc.unary_regs(ops)
  file=regalloc.RegisterFile{gp=regalloc.Bank{regs=((1 as uint)<<regs)-1}}
  use plan=regalloc.scalar_homes(m,file) else: return none
  if plan.words!=0||plan.saves.len!=0:
