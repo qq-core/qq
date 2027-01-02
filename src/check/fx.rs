@@ -108,6 +108,7 @@ pub(super) struct FnCtx {
     pub captures: Vec<ScopeBinding>,
     pub withs: Vec<WithBinding>,
     pub type_subst: FxMap<String, TyId>,
+    pub argument_probes: Option<(ExprId, Vec<TyId>)>,
     pub generic_parameter_reads: FxMap<ExprId, usize>,
     pub used_effects: Effects,
     pub type_effects: Effects,

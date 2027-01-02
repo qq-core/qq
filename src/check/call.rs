@@ -75,7 +75,11 @@ impl Checker<'_> {
         }
         if !self.generic_fns[tmi].is_empty() && self.generic_fns[tmi].contains_key(name) {
             self.check_privacy(ctx.module, tmi, name, call.span, ctx.report);
-            return Some(self.check_generic_fn_call(ctx, tmi, name, call));
+            // Even f(g(-x)) spans five expression IDs after the callee.
+            let probes = call.id.0.saturating_sub(call.callee.0) >= 5 && self.begin_probes(ctx, call);
+            let ty = self.check_generic_fn_call(ctx, tmi, name, call);
+            if probes { ctx.argument_probes = None; }
+            return Some(ty);
         }
         if let Some(&eid) = self.extern_map[tmi].get(name) {
             self.non_generic(ctx, call);

@@ -2,6 +2,16 @@ from . import ALL_RT_INTERP_PROFILES, Case
 
 CASES = [
     Case(
+        "inference_nested_arguments", "cap", "run", "pass",
+        """keep<T>(value T) T: value
+cascade<T>(x T) T: """ + "keep(" * 24 + "x" + "+x)" * 24 + """
+main():
+ a byte=3
+ b f32=0.25
+ assert(cascade(a)==75&&cascade(b)==6.25)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "inference_void_array", "cap", "check", "err:E116",
         "empty(): _=0\nunused(): _=[empty()]\n", selfhost_strict=True,
     ),

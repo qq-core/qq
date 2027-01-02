@@ -241,7 +241,7 @@ impl Checker<'_> {
                 }).flatten();
                 let probe = pattern.map(|_| (a.value, None));
                 let saved = std::mem::replace(&mut self.callbacks.named_arg, probe);
-                arg_tys[i] = self.check_expr(call.arena, ctx, a.value, None);
+                arg_tys[i] = self.probe_argument(call.arena, ctx, call.id, a.value);
                 if let Some((_, Some(fid))) = std::mem::replace(&mut self.callbacks.named_arg, saved) {
                     self.record_caller(ctx, fid);
                     if self.pending_named_errors(fid) && let Some(pattern) = pattern { named_wait.push(pattern); }

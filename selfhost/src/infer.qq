@@ -285,8 +285,12 @@ _infer_targs(fc *FnCtx,id uint,ex *Expr,fd *FnDecl,exp,mi uint,provisional *uint
     old_arg=fc.probe_named_arg;old_fid=fc.probe_named_fid
     fc.probe_named_arg=if pattern!=0: ca.val+1 else: 0
     fc.probe_named_fid=NO
-    at=cexpr.check_expr(fc,ca.val,NO);named=fc.probe_named_fid
-    fc.probe_named_arg=old_arg;fc.probe_named_fid=old_fid
+    at=if fc.argument_probes.root!=none&&infer_unify.composite(k):
+     infer_unify.probe_argument(fc,id,ca.val)
+    else: cexpr.check_expr(fc,ca.val,NO)
+    named=fc.probe_named_fid
+    fc.probe_named_arg=old_arg
+    fc.probe_named_fid=old_fid
     if named!=NO&&defer_named_errors(fc,named): waiting.push(pattern)
    elif k==EK_NONE: at=fc.sm.mk_opt(T_U64)
    else: at=if k==EK_INT: T_U64 elif k==EK_FLOAT: T_F64 else: fc.sm.einfo[ca.val].ty
@@ -392,6 +396,9 @@ _pending_gen(fc *FnCtx,id uint,ex *Expr,fdid,result uint) uint:
 infer_gen_call(fc *FnCtx,id uint,ex Expr,tmi,exp uint,literal_hint bool) uint uses alloc mem io:
  ccall_infer_field.call_priv(fc,tmi,ex)
  sm=fc.sm;ctx=sm.ctx;kb byte[128]
+ // Even f(g(-x)) spans five expression IDs after the callee.
+ probes=id>=5&&ex.a<=id-5&&infer_unify.begin_probes(fc,id,&ex)
+ defer {if probes: infer_unify.end_probes(fc)}
  tidx=sm.gfn_map.get(pool.key_mi_buf(kb,tmi,ctx.exprs[ex.a].s,&ctx.sp)) ??0
  fdid=ctx.decls[sm.gfns[tidx].decl_idx].a;fd=infer_unify.parameter_shape(ctx,fdid)
  provisional=T_VOID;use probe_args=Vec<uint>{}

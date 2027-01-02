@@ -253,3 +253,54 @@ pkg callable_hint(sm *Sema,mi,te_id,tp_s uint,args const *Vec<uint>,rs,rn uint,a
  if te.kind==TE_FNPTR: return sm.mk_fnptr(p_s,p_n,rt)
  // The result can still be unknown when it depends on the callback itself.
  sm.mk_closure(p_s,p_n,rt,ef)
+
+struct ArgumentProbes: root ?uint,saved Vec<uint>
+
+// An unhinted argument can only recur below an inner call.
+// Record that opportunity while checking that the entire root keeps stable bindings.
+_stable_arg(ctx const *Ctx,id uint,reuse *bool) bool:
+ ex=&ctx.exprs[id]
+ if ex.kind==EK_UNARY||ex.kind==EK_CAST&&ctx.tys[ex.a].kind==TE_NAMED: return _stable_arg(ctx,ex.b,reuse)
+ if ex.kind==EK_BINARY: return _stable_arg(ctx,ex.b,reuse)&&_stable_arg(ctx,ex.c,reuse)
+ if ex.kind!=EK_CALL: return ex.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_IDENT
+ if ctx.exprs[ex.a].kind!=EK_IDENT: return false
+ for i..ctx.explicit_args(ex):
+  v=ctx.cargs[ex.d+i].val
+  k=ctx.exprs[v].kind
+  if k in EK_INT,EK_FLOAT,EK_BOOL,EK_IDENT: continue
+  *reuse=true
+  if !_stable_arg(ctx,v,reuse): return false
+ true
+
+pkg composite(k uint) bool: k in EK_CALL,EK_UNARY,EK_BINARY,EK_CAST
+
+pkg begin_probes(fc *FnCtx,id uint,ex *Expr) bool:
+ if fc.argument_probes.root!=none||fc.sm.in_named_probe: return false
+ ctx=fc.sm.ctx
+ n=ctx.explicit_args(ex)
+ if n==0||n==1&&!composite(ctx.exprs[ctx.cargs[ex.d].val].kind): return false
+ if ctx.exprs[ex.a].kind!=EK_IDENT: return false
+ reuse=false
+ for i..n:
+  if !_stable_arg(ctx,ctx.cargs[ex.d+i].val,&reuse): return false
+ if reuse: fc.argument_probes.root=id
+ reuse
+
+pkg end_probes(fc *FnCtx):
+ fc.argument_probes.saved.clear()
+ fc.argument_probes.root=none
+
+// Direct arguments are probed once. Only nested calls can reuse a probe.
+pkg probe_argument(fc *FnCtx,call,id uint) uint uses alloc mem io:
+ root=fc.argument_probes.root else return cexpr.check_expr(fc,id,NO)
+ if call==root||id>=root||fc.sm.in_named_probe:
+  return cexpr.check_expr(fc,id,NO)
+ i=root-id-1
+ if i<fc.argument_probes.saved.len:
+  prev=fc.argument_probes.saved[i]
+  if prev!=NO&&fc.sm.einfo[id].ty==prev&&!fc.sm.einfo[id].fallible: return prev
+ ty=cexpr.check_expr(fc,id,NO)
+ if ty!=NO&&(fc.sm.is_int(ty)||fc.sm.is_float(ty)||ty==T_BOOL)&&!fc.sm.einfo[id].fallible:
+  fc.argument_probes.saved.grow_fill(i+1,NO)
+  fc.argument_probes.saved[i]=ty
+ ty
