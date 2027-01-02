@@ -55,9 +55,9 @@ pub(super) fn emit_runtime_helpers(s: &mut String, u: &Used, library: bool) {
         s.push_str("#define QQ_SIGNAL_WAKE 1\n");
     }
     s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_signal_stack.qq")));
-    s.push_str(include_str!("signal_runtime.c"));
+    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_signal_runtime.qq")));
 }
 
 pub(super) fn emit_accept_helper(s: &mut String) {
-    s.push_str(include_str!("signal_accept.c"));
+    s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_signal_accept.qq")));
 }

@@ -1,5 +1,15 @@
 """C-level fixtures used by the C11 signal runtime checks."""
 
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def cgen_source(name: str) -> str:
+    source = (ROOT / f"selfhost/src/cgen_{name}.qq").read_text()
+    return source.split('r"', 1)[1].rsplit('")', 1)[0]
+
+
 ACCEPT_RACE = r'''#define _GNU_SOURCE
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE

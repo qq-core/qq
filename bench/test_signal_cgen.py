@@ -14,6 +14,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from . import signal_c11_fixtures as c11
+else:
+    import signal_c11_fixtures as c11
+
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "bench/fixtures"
 STACK_PROFILES = {
@@ -103,10 +108,9 @@ def check_accept_platform_headers(temp: Path) -> None:
 
 def check_shared_runtime_source(temp: Path) -> None:
     emitted = (temp / "signal_cgen_accept.c").read_bytes()
-    for name in ("signal_runtime.c", "signal_accept.c"):
-        source = ROOT / "src/backend/c11" / name
-        if source.read_bytes() not in emitted:
-            raise RuntimeError(f"Selfhost C11 output differs from {name}")
+    for name in ("signal_stack", "signal_runtime", "signal_accept"):
+        if emitted.count(c11.cgen_source(name).encode()) != 1:
+            raise RuntimeError(f"Expected one copy of {name} in the C11 output")
     print("PASS Selfhost emits the shared C11 signal runtime and accept helper")
 
 

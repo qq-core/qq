@@ -1,4 +1,4 @@
-/// Generated from src/backend/c11/signal_accept.c by scripts/gen_c11_signal.py.
+/// Accept TCP connections while handling process signals for both C11 emitters.
 import cgen.*
 
 pkg emit(g *CGen) uses alloc mem:

@@ -13,6 +13,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __package__:
+    from . import signal_c11_fixtures as c11
+else:
+    import signal_c11_fixtures as c11
+
 ROOT = Path(__file__).resolve().parents[1]
 POLL_READY = ROOT / "tests/qq/signal_poll_ready.qq"
 SOURCES = (
@@ -27,22 +32,6 @@ PARTIAL_SOURCES = (
     ROOT / "tests/qq/signal_take_only.qq",
 )
 
-from signal_c11_fixtures import (
-    ACCEPT_RACE,
-    ACCEPT_RACE_MAIN,
-    ACTIVE_ROLLBACK_MAIN,
-    ALIAS_ACCEPT_MAIN,
-    POLL_WAKE_MAIN,
-    PREINSTALL_ACCEPT_MAIN,
-    ROLLBACK_MAIN,
-)
-
-
-def cgen_source(name: str) -> str:
-    source = (ROOT / f"selfhost/src/cgen_{name}.qq").read_text()
-    return source.split('r"', 1)[1].rsplit('")', 1)[0]
-
-
 def standalone_signal_runtime() -> str:
     startup = """
 static int qq_fixture_start_signal_stack(void) {
@@ -54,7 +43,7 @@ static int qq_fixture_start_signal_stack(void) {
 #endif
 }
 """
-    return cgen_source("signal_stack") + startup + (ROOT / "src/backend/c11/signal_runtime.c").read_text()
+    return c11.cgen_source("signal_stack") + startup + c11.cgen_source("signal_runtime")
 
 
 def check_install_rollback(temp: str, cc: str) -> None:
@@ -62,7 +51,7 @@ def check_install_rollback(temp: str, cc: str) -> None:
     helper_source.write_text(
         "#define _GNU_SOURCE\n#define _POSIX_C_SOURCE 200809L\n#define QQ_SIGNAL_WAKE 1\n#define QQ_SIGNAL_TAKE_USED 1\n#include <errno.h>\n#include <poll.h>\n#include <stdint.h>\n"
         + standalone_signal_runtime()
-        + ROLLBACK_MAIN
+        + c11.ROLLBACK_MAIN
     )
     binary = Path(temp) / "signal_rollback"
     built = subprocess.run(
@@ -89,7 +78,7 @@ def check_active_rollback(temp: str, cc: str) -> None:
         "#include <signal.h>\n#include <stdatomic.h>\n#include <stdint.h>\n"
         "#include <time.h>\n#include <unistd.h>\n"
         + standalone_signal_runtime()
-        + ACTIVE_ROLLBACK_MAIN
+        + c11.ACTIVE_ROLLBACK_MAIN
     )
     binary = Path(temp) / "signal_active_rollback"
     built = subprocess.run(
@@ -118,8 +107,8 @@ def check_poll_wakers(temp: str, cc: str) -> None:
         + "static int qq_wait_ms(struct pollfd *p,nfds_t n,int ms,uint64_t end) "
           "{ (void)end; return poll(p,n,ms); }\n"
         + "#define QQ_POLL_SIGNAL 1\n"
-        + cgen_source("poll")
-        + POLL_WAKE_MAIN
+        + c11.cgen_source("poll")
+        + c11.POLL_WAKE_MAIN
     )
     binary = Path(temp) / "signal_poll_wakers"
     built = subprocess.run(
@@ -140,15 +129,16 @@ def check_poll_wakers(temp: str, cc: str) -> None:
 def check_accept(temp: str, cc: str) -> None:
     runtime = (
         "#define QQ_SIGNAL_WAKE 1\n"
-        + ACCEPT_RACE
+        + c11.ACCEPT_RACE
         + standalone_signal_runtime()
-        + cgen_source("accept_flags")
-        + (ROOT / "src/backend/c11/signal_accept.c").read_text()
+        + c11.cgen_source("accept_flags")
+        + c11.cgen_source("signal_accept")
     )
     for name, main, label in (
-        ("signal_accept_race", ACCEPT_RACE_MAIN, "concurrent accept signal wake"),
-        ("signal_accept_aliases", ALIAS_ACCEPT_MAIN, "concurrent accepts through duplicated listener descriptors"),
-        ("signal_preinstall_accept", PREINSTALL_ACCEPT_MAIN, "concurrent accept before signal installation"),
+        ("signal_accept_race", c11.ACCEPT_RACE_MAIN, "concurrent accept signal wake"),
+        ("signal_accept_aliases", c11.ALIAS_ACCEPT_MAIN,
+         "concurrent accepts through duplicated listener descriptors"),
+        ("signal_preinstall_accept", c11.PREINSTALL_ACCEPT_MAIN, "concurrent accept before signal installation"),
     ):
         binary = Path(temp) / name
         source = binary.with_suffix(".c")
