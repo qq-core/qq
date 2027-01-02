@@ -212,7 +212,7 @@ def exercise(qq, base, ar):
 
     include_shared = '#include "shared/adjust.h"\n'
     right.write_text(include_shared * 2 + adjusted)
-    shared.write_text('#pragma once\n#include "amount.h"\n')
+    shared.write_text('#pragma once\n#include "amount.h" /* shared value */\n')
     once = invalidates(122, 2)
     require(once == build(122, QQ_NO_CACHE="1") and invalidates(122, 0) == once,
             "a repeated pragma once include changed the compiled image")
