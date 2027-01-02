@@ -331,10 +331,16 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  if fc.sm.bad_inputs.len!=0: callback_input.bind_tail(fc.sm,fid)
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if fid<fc.len_sites.len: fc.len_sites[fid]=suggest.LenSite{}
- f=&sm.fns[fid];start=f.par_s;count=f.par_n
+ f=&sm.fns[fid]
+ start=f.par_s;count=f.par_n
+ decl=f.decl_eff;cs=f.cap_s;cn=f.cap_n
+ rs=f.req_s;rn=f.req_n
+ bs=f.body_s;bn=f.body_n
+ inf=f.ret_inf;ret=f.ret
+ pos=SourceLoc{f.file f.line f.col}
+ es=f.ens_s;en=f.ens_n
  fc._reset(fid,f.module,f.recv,f.sub_s,f.sub_n,true)
- info=&sm.fns[fid]
- fc.decl_eff=info.decl_eff;fc.cap_s=info.cap_s;fc.cap_n=info.cap_n
+ fc.decl_eff=decl;fc.cap_s=cs;fc.cap_n=cn
  closure_init.reset(fc)
  default_error = false
  for i..count:
@@ -346,11 +352,7 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  if default_error:
   if fc.in_fp: fc.need_rep = true
   else: coll.validate_fn_defaults(sm, fid, true)
- req=&sm.fns[fid];rs=req.req_s;rn=req.req_n
  for i..rn: _=check_cond(fc,sm.ctx.ids[rs+i])
- body=&sm.fns[fid]
- bs=body.body_s;bn=body.body_n
- inf=body.ret_inf;ret=body.ret
  before=sm.ctx.errs;fc.in_inf_ret_tail=inf
  tail=check_block(fc,bs,bn,if inf||ret==T_VOID: NO else: ret)
  fc.in_inf_ret_tail = false; chg = false
@@ -358,14 +360,12 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  if inf:
   if tail==T_VOID&&!fc.value_return&&infer.void_tail(sm.ctx,bs,bn): sm.fns[fid].settled_void=true
   if tail!=T_VOID&&tail!=T_ERR:
-   pos=&sm.fns[fid]
    merge_inf_ret(fc,tail,bs,bn,pos.file,pos.line,pos.col)
   if fc.has_inf && fc.inf_ret != T_ERR && fc.inf_ret != sm.fns[fid].ret { sm.fns[fid].ret = fc.inf_ret; chg = true }
  safety_chk.check_fn_tail(fc, fid, tail, before)
- post=&sm.fns[fid]
- _check_ens(fc,post.ens_s,post.ens_n,post.ret)
+ _check_ens(fc,es,en,sm.fns[fid].ret)
  if err_payload.finish(fc,fid): chg=true
- sm.fns[fid].inf_eff=fc.eff|fc.type_eff;sm.fns[fid].type_eff=fc.type_eff&(~(fc.eff|fc.decl_eff))
+ sm.fns[fid].inf_eff=fc.eff|fc.type_eff;sm.fns[fid].type_eff=fc.type_eff&(~(fc.eff|decl))
  if fc.has_trust && !sm.fns.ptr[fid].has_trust: sm.fns.ptr[fid].has_trust = true
  sm.fns.ptr[fid].has_arena_trust = fc.has_arena_trust; sm.fns.ptr[fid].sole_write = fc.sole_write; sm.fns.ptr[fid].nlocals = fc.next_lid; sm.fns.ptr[fid].ret_lid = fc.ret_lid
  sm.mono_depth = prev_md; sm.restore_inst(prev_inst); chg
