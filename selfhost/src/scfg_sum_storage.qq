@@ -296,16 +296,15 @@ struct ByteReturn: sm *Sema,fuel uint
 _return_operand(p *ByteReturn,id uint) bool:
  if p.fuel==0||id>=p.sm.ctx.exprs.len: return false
  p.fuel--
- ctx=p.sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ ctx=p.sm.ctx;ex=&ctx.exprs[id];k=ex.kind
  if k in EK_IDENT,EK_INT,EK_BOOL,EK_CHAR,EK_STR: return true
  if k in EK_FIELD,EK_DEREF,EK_ADDROF: return _return_operand(p,ex.a)
  if k in EK_CAST,EK_UNARY: return _return_operand(p,ex.b)
  if k==EK_BINARY: return _return_operand(p,ex.b)&&_return_operand(p,ex.c)
  if k==EK_CALL:
   if !_return_operand(p,ex.a): return false
-  for i..ex.ival:
-   arg=ctx.cargs[ex.d+i]
-   if !arg.is_def&&!_return_operand(p,arg.val): return false
+  for i..ctx.explicit_args(ex):
+   if !_return_operand(p,ctx.cargs[ex.d+i].val): return false
   return true
  false
 
@@ -326,12 +325,11 @@ _return_block(p *ByteReturn,s,n uint,tail bool) bool:
  for i..n:
   if p.fuel==0: return false
   p.fuel--
-  st=ctx.stmts[ctx.ids[s+i]];k=st.kind;last=tail&&i+1==n
-  if k==SK_RETURN:
+  st=&ctx.stmts[ctx.ids[s+i]];k=st.kind;last=tail&&i+1==n
+  if k==SK_RETURN||k==SK_EXPR&&last:
    if !_byte_return(p,st.a,true): return false
   elif k==SK_EXPR:
-   ok=if last: _byte_return(p,st.a,true) else: _return_operand(p,st.a)
-   if !ok: return false
+   if !_return_operand(p,st.a): return false
   elif k==SK_IF:
    d=ctx.ifs[st.a]
    if !_return_operand(p,d.cond)||!_return_block(p,d.th_s,d.th_n,last)||!_return_block(p,d.eb_s,d.eb_n,last): return false
