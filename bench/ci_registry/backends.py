@@ -143,6 +143,7 @@ def suites(c):
         ("test_win_print_write", c.sh),
         ("test_win_read_dir_dbcs", allow_no_wine),
         ("test_win_realpath_dbcs", allow_no_wine),
+        ("test_win_socket_waits", c.sh),
         ("test_win_sqlite_provider", c.sh),
         ("wasm_wasi", (*c.sh, "--line-writes")),
         # Run compiler receipt comparisons and Linux children by target family and profile.

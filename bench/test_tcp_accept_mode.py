@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check blocking accepts and the Win64 TCP_NODELAY setting on both endpoints."""
+"""Check blocking accepts, Win64 socket inheritance and TCP_NODELAY."""
 
 import argparse
 import os
@@ -38,11 +38,20 @@ WINDOWS_OPTIONS = """import std/net
 
 extern getsockopt(s uint,level,name i32,value,size *word) i32
 
+extern GetHandleInformation(h uint,flags *word) i32
+
+// The Win64 runtime marks SOCKET values with bit 62.
+_socket(fd int) uint: (fd as uint)^(1<<62)
+
+_private(fd int) bool uses mem:
+ flags word=0
+ assert(GetHandleInformation(_socket(fd),&flags)!=0)
+ (flags&1)==0
+
 _nodelay(fd int) bool uses mem:
  value word=0
  size word=4
- // The Win64 runtime marks SOCKET values with bit 62.
- s=(fd as uint)^(1<<62)
+ s=_socket(fd)
  // Wine returns a single byte for this BOOL. The Windows API also allows a four-byte result.
  assert(getsockopt(s,6,1,&value,&size)==0&&(size==1||size==4))
  value!=0
@@ -51,11 +60,13 @@ main() int uses io net mem:
  use ln=net.listen("127.0.0.1",0)?
  ln.set_nonblock(true)?
  port=ln.port()?
- missing=0
+ missing=if _private(ln.fd): 0 else: 16
  for i..2:
   use tx=if i==0: net.connect("127.0.0.1",port)? else: net.connect_timeout("127.0.0.1",port,3000)?
-  if !ln.poll_read(3000): return 16
+  if !ln.poll_read(3000): return 128
   use rx=ln.accept()?
+  if !_private(tx.fd): missing|=32
+  if !_private(rx.fd): missing|=64
   if !_nodelay(tx.fd): missing|=1<<(i*2)
   if !_nodelay(rx.fd): missing|=2<<(i*2)
  missing as int
@@ -67,7 +78,7 @@ def windows_options(qq, root, runner, flags):
     src.write_text(WINDOWS_OPTIONS, encoding="ascii")
     build([qq, "build", "-t", "x86_64-windows", "--verify-output", "-lws2_32", *flags, "-o", exe, src])
     subprocess.run([*runner, exe], cwd=root, check=True, timeout=60)
-    print(f"PASS x86_64-windows TCP_NODELAY {'release' if flags else 'checked'}", flush=True)
+    print(f"PASS x86_64-windows socket inheritance and TCP_NODELAY {'release' if flags else 'checked'}", flush=True)
 
 
 def fixture(path, signals=False):

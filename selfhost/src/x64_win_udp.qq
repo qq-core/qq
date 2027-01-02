@@ -1,7 +1,7 @@
 /// Nonblocking UDP through the same tagged Winsock handles as TCP.
 import x64_asm.*
 import x64_rt_linux: prolog,epilog,U64_MAX
-import x64_win_net: call_ws,tag,untag,fionbio
+import x64_win_net: call_ws,tag,untag,fionbio,open_socket
 
 // Win64 reserves 32 bytes of shadow space followed by two stack arguments.
 _ADDR=48;_LEN=80;_VAL=84
@@ -25,9 +25,8 @@ _endpoint(a *Asm,ws *Vec<str>,bad,done uint):
  a.lea(RDX,RSP,_ADDR);a.mov_rr(R8,RDI);call_ws(a,ws,"connect")
  a.movsx32(RAX,RAX);a.jmp_pos(done)
  a.patch_here(bind)
- a.mov_rr(RCX,R10);a.mov_ri64(RDX,2);a.mov_ri64(R8,17);a.xor32(R9,R9)
- a.store(RSP,32,R9,8);a.mov_ri64(RAX,0x81);a.store(RSP,40,RAX,8) // OVERLAPPED | NO_HANDLE_INHERIT
- call_ws(a,ws,"WSASocketW");a.cmp_i(RAX,-1);a.jcc_pos(CC_E,bad)
+ a.mov_rr(RCX,R10);open_socket(a,ws,2,17)
+ a.cmp_i(RAX,-1);a.jcc_pos(CC_E,bad)
  a.mov_rr(RBX,RAX);a.mov_rr(RCX,RAX);a.mov_ri64(RAX,1);a.store(RSP,_VAL,RAX,4)
  fionbio(a,ws,_VAL);a.test32_i(RAX,0xffffffff);failed=a.jcc_rel32(CC_NE)
  a.mov_rr(RCX,RBX);a.lea(RDX,RSP,_ADDR);a.mov_rr(R8,RDI);call_ws(a,ws,"bind")
