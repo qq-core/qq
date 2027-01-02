@@ -238,7 +238,7 @@ def check_compiler_imports(binaries, sdk):
             "sha2", "sw", "sw_cold",
         ),
         "rv": (
-            "bits", "branch", "const_clear", "inline_copy", "int", "lvn", "peep", "slice", "stlf", "unpack",
+            "bits", "branch", "const_clear", "inline_copy", "int", "lvn", "peep", "slice", "stlf",
         ),
         "rv32": ("asm", "gen"),
         "rv64": (

@@ -1,4 +1,4 @@
-/// Packed scalar fields, optional payloads and tags on RISC-V.
+/// Packed fields, tuple assignment and optional payloads on RISC-V.
 import ast.*;import tys.*;import rv_common.*
 
 // A pointer to a packed field can hide its displacement from later uses.
@@ -276,6 +276,57 @@ _emit_coerce(g *RGen,eid,to,dst uint) uses alloc mem:
  if g.sm.same_view(fr,to)||(a.kind==K_CLOSURE&&b.kind==K_CLOSURE) {_coerce_input(g,eid,dst);return}
  _coerce_input(g,eid,0)
  if g.a.rv64: rv64_expr.emit_cast_scalar(g,fr,to) else: rv32_expr.emit_cast_scalar(g,fr,to)
+
+// Materialize the RHS once, before any replacements.
+pkg emit_unpack(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
+ valid=si.var_id!=NO&&si.var_ty!=NO&&g.sm.tys[si.var_ty].kind==K_STRUCT
+ fs=if valid: g.sm.structs[g.sm.tys[si.var_ty].a].f_s else: 0
+ peak=g.tmax
+ ts=if valid: rv64_args.result_slot(g,0,si.var_ty) else: 0
+ if valid&&g.a.rv64:
+  n=g.sm.ty_size(si.var_ty)
+  if n > 64:
+   // A loop can reuse later temporaries. Otherwise only the previous extent can overlap.
+   first=if g.a.loop_depth!=0||g.tco_pos!=NO||peak>=ts: 0 else: ts-peak
+   // Clear each reused word read by inline extraction once. The result slot owns the partial tail.
+   for j..si.extra:
+    if g.sm.tids[si.var_id+j]==NO: continue
+    sf=g.sm.sfields[fs+j];size=g.sm.ty_size(sf.ty)
+    if size==0||size>inline_bytes(g): continue
+    at=sf.off & ~7
+    if first < at: first=at
+    while first < sf.off+size&&first < (n & ~7):
+     st_w_fp(g,ZERO,ts - first)
+     first+=8
+ if g.a.rv64: rv64_expr.emit_val(g,st.c,ts)
+ else: rv32_expr.emit_val(g,st.c,ts)
+ if !valid: return
+ for j..si.extra:
+  ul=g.sm.tids[si.var_id+j];if ul==NO: continue
+  sf=g.sm.sfields[fs+j];is_d=g.sm.unpack_new(si,j)
+  ra=if is_d: drop_plan.RepAct{lid=NO cfid=NO flag_lid=NO} else: drop_plan.rep_act(g.sm,sid,j)
+  if ra.lid!=NO: emit_rep_drop(g,ra)
+  src=ts - sf.off;to=g.sm.unpack_ty(si,j)
+  if is_scalar(g.sm,to):
+   _load_unpack(g,src,sf.ty,to);st_loc(g,ul,to)
+  else: _store_unpack_field(g,src,g.loc_off[ul],sf.ty,to)
+  if is_d: push_imp(g,ul,true) elif ra.flag_lid!=NO: set_drop_flag(g,ra.flag_lid,1)
+ emit_unp_drops(g,sid,ts,fs)
+
+_load_unpack(g *RGen,src,fr,to uint) uses alloc:
+ ld_val_fp(g,src,fr)
+ if fr!=to:
+  if g.a.rv64: rv64_expr.emit_cast_scalar(g,fr,to) else: rv32_expr.emit_cast_scalar(g,fr,to)
+
+_store_unpack_field(g *RGen,src,dst,fr,to uint) uses alloc:
+ if fr!=to&&g.sm.is_opt(to):
+  inn=g.sm.unwrap_opt(to)
+  _store_unpack_field(g,src,dst,fr,inn)
+  g.a.li(T0,1);st_fp_sc(g,T0,dst - g.sm.ty_size(inn),T_BOOL)
+ elif is_scalar(g.sm,fr):
+  _load_unpack(g,src,fr,to)
+  st_val_fp(g,dst,to)
+ else: emit_copy_fp(g,dst,src,g.sm.ty_size(fr))
 
 pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
  inn=g.sm.unwrap_opt(ty);isz=g.sm.ty_size(inn)

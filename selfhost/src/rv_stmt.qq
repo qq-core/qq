@@ -34,7 +34,7 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
    if !wide||!rv64_store.checked_step(g,st.a,tt): st_field(g,st.a,tt,T0,A0,T1)
   emit_stmt_acts(g,sid)
  elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
- elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
+ elif k==SK_UNPACK: rv_packed_opt.emit_unpack(g,sid,st,si)
  elif k in SK_IF,SK_TRUST,SK_MATCH: tail(g,sid,0,T_VOID)
  elif k==SK_ASSIGN:
   if wide: rv64_stmt.emit_assign(g,sid,st,si) else: rv32_stmt.emit_assign(g,sid,st,si)
