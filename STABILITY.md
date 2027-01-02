@@ -120,7 +120,8 @@ Consumers MUST tolerate additive fields on every JSON object, treat human-readab
 
 ### `qq c --json`, `qq check --json`, `qqc check --json`, & Legacy `qqc check --jsonl` (`Stable v0.7+` / `--jsonl` `Evolving`)
 
-- Single-object envelope: `{"ok": bool}` plus optional `"errors": [Diag]`, `"warnings": [Diag]`, `"fixed": uint`, `"edits": [Edit]`, and `"dead": str` (when `--dead` finds unused symbols).
+- The response is one object with `"ok": bool` and optional `"errors": [Diag]`, `"warnings": [Diag]`, `"fixed": uint`, `"edits": [Edit]` and `"dead": str`.
+- `qq check --dead --json` reports unused project functions in `dead`. Use `--dead-deps` to include dependencies. Both options omit `dead` when the report is empty.
 - A `Diag` has `{"code": str, "file": str, "line": uint, "col": uint, "msg": str}`. In this JSON report, `col` counts UTF-8 bytes from 1 on each line.
 - The optional `mutation` and `binding` fields each have the form `{"file": str, "line": uint, "col": uint}`. For `E130`, `mutation` points to the write, move or close that invalidated a view. If several branches can invalidate it, the compiler gives one representative location. `binding` points to the local declaration or control-flow header, even after reassignment.
 - For `E123`, `E130` and `E132`, the optional `timeline` lists events that explain the error. Each event has `{"kind": str, "file": str, "line": uint, "col": uint}`. Current kinds are `owner_created`, `borrow_origin`, `move_site`, `borrow_end`, `conflict_op` and `deferred_cleanup`. Show events in array order, even when locations repeat. If you close a `use` binding yourself, `owner_created` and `deferred_cleanup` can point to the same declaration, with `conflict_op` between them.
@@ -297,6 +298,7 @@ The compiler checks the machine code before writing `hello`. The `-` after `--re
 - Look for `"backend_verified": true`. If you leave out `--verify-output` in the example above, you get `"backend_verified": false`.
 - Compare `artifact_bytes` and `artifact_sha256` with the size and SHA-256 digest of the file you ship. For `web` and `wasm-web`, these fields cover only `app.wasm`.
 - Record the SDK or source revision alongside the receipt. The `compiler` field gives the version string.
+- For a native build with `--cpu`, `cpu` records the requested instruction set (`host` for `--cpu=host` or `--cpu=native`). `target_cpu` and `target_features` come from Clang. Without `--cpu` the receipt omits all three fields.
 
 You can check direct executables for Linux, macOS and Windows. The Clang build (`-t native`) rejects `--verify-output`.
 
@@ -338,6 +340,7 @@ Treat a nonzero exit as failure. Reported errors use `{"ok":false,"err":str}`. D
 
 - `qq list --json` returns an array of locked packages with `name`, `ver`, `sha`, `uses` and an optional `deps` array of dependency names. It checks the hash and effects of each cached package before printing any rows. If a tree is missing, its row includes `"cached":false` and `uses` comes from the lockfile. The text listing marks these rows `[uncached]`.
 - `qq info NAME --json` requires a cached package and checks its hash and effects. It returns a list entry with a full `sha256`, the resolved `commit` when available for Git, and optional `sigs` (an array of signatures). `sha` is the first 12 hex digits of `sha256`.
+- For a module with more than 40 public functions, `sigs` lists a count in place of those functions. Public constants and types still appear. Use `qq info NAME --module MODULE --json` to list just that module’s public signatures. The hash and effects still cover the whole package. A missing or private module returns `{"ok":false,"err":"module_not_found:MODULE"}` and exits with status 1.
 - `qq add SOURCE --json` and `qq get SOURCE --json` return `{"ok":true,"pkgs":[...]}` for the requested packages. Each row has the same fields as `info` except `sigs`. With `--dry-run` the response is `{"dry":true,"pkgs":[...]}`. A preview can populate the cache but leaves `qq.toml` and `qq.lock` unchanged.
 - `add`, `get` and `rm` stage changed manifest and lock contents before publishing. They check the revisions read during resolution and attempt to restore already-published proposals after a write failure. A failed restoration appends `rollback_fail:<file>` to the reported error. Byte-identical files retain their metadata. Changed files request mode `0600`, subject to umask, and other file metadata is not preserved. Publication uses per-file replacement, and concurrent writers require external coordination. Process crashes can leave partially published metadata.
 - `qq sync --json` returns `{"ok":true,"n":uint,"cached":uint,"fetched":uint}`. An invalid manifest fails before resolution. If present, `name` and `version` must be strings with a valid project name and semantic version. Each entry under `[deps]` takes a quoted version, `"latest"` or a single-line inline table. With `--locked`, success requires an existing matching lock and a complete cache. `fetched` is zero.

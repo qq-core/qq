@@ -613,7 +613,7 @@ Try adding `page++` just above `print_u(page)`, with the same indentation. Run `
 
 ### Package inspection and SDK updates
 
-- **Package inspection and maintenance.** `qq list`, `qq info NAME`, `qq pkg-verify`, `qq rm NAME`, `qq tidy` and `qq cache [path|ls|clean]` support `--json`. `qq pkg-verify` checks the manifest against the lockfile and checks local sources, cached tree hashes and declared effects. A project with dependencies needs a lockfile. See [package responses](STABILITY.md#package-manager-json-commands-evolving).
+- **Package inspection and maintenance.** `qq list`, `qq info NAME [--module MODULE]`, `qq pkg-verify`, `qq rm NAME`, `qq tidy` and `qq cache [path|ls|clean]` support `--json`. `qq pkg-verify` checks the manifest against the lockfile and checks local sources, cached tree hashes and declared effects. A project with dependencies needs a lockfile. See [package responses](STABILITY.md#package-manager-json-commands-evolving).
 - **SDK updates.** For an [installed SDK](https://qq-lang.com/install/), `qq update --check` reports the installed and available versions. `qq update` installs the latest release. `qq update --version X.Y.Z` selects a specific release. Each accepts `--json`. Builds and tests do not check for updates.
 
 ### Library lookups and code inspection
@@ -622,6 +622,7 @@ Try adding `page++` just above `print_u(page)`, with the same indentation. Run `
 - `qq find "csv read row borrow" --json` searches names, signatures and documentation for matching word prefixes. It returns up to 20 public standard-library declarations by default (pass `--all` for every match, and plain text prints a `... (+N more of M)` footer when truncated). Use a function’s `name` and `mod` to check its behavior. For example, `qq ownership Reader.next_row --full --json std/csv` reports in `may_store` that `out` may borrow from `self`.
 - `qq doc par` looks for a local path named `par` first. If no local path matches, it opens the SDK module `std/par`. The same rule applies to `qq doc --compact par` and `qq doc --all par`.
 - `qq doc --compact std/json std/bytes` lists signatures and effects for both modules. Add `--all` to see every signature.
+- `qq doc -b 512 std/fs` prints complete entries in at most 512 bytes. If the last line says `--after K`, add it to the command to get the next page. To search instead, try `qq doc --query "write file" -b 512 std/fs`. Omit `std/fs` to search the SDK.
 - For one declaration, keep the `std/` prefix. `qq doc std/html.parse` shows a function’s signature and notes. For a type it also lists public methods. Include the receiver type to look up a method. Try `qq doc std/bytes.Reader.u16_be` to see when the read returns `short`.
 - `qq ownership Buf.as_str --json std/str.qq` tells you where the result can borrow from. Here `return_from` includes `self`, so keep the buffer alive while using the view. Add `--full` for the signature, source location, inferred effects, stack estimate and direct allocation counts. Try `qq ownership Encoder.write --full --json std/gzip_enc.qq`. It has the `alloc` effect even though it makes no direct calls to the allocator.
 - `qq ownership http.parse_req_buf --json std/http.qq` lists `raw` in `takes_ownership`. The function takes the buffer even when parsing fails. For output arguments, `may_store` identifies which inputs may supply a stored view. The [machine interface](STABILITY.md) describes limits and error replies.
@@ -661,7 +662,7 @@ The snapshot matches. Change the word after `:` to `alternate` and run only the 
 - For local files, the server resolves imports and siblings using unsaved edits from open documents. An open SDK file gets standard-library handling only when its canonical path is in the trusted SDK and its contents match the saved file byte for byte. Untitled buffers are single-file. Quick fixes edit only the current open, versioned document. Clients must support code action literals and versioned document changes. Each action uses UTF-16 positions in the current buffer and carries the document version. The editor applies the edits. Select a suggested spelling to replace just the name, including a field after a dot. Ambiguous spellings have no replacement. For E130, editors that support `relatedInformation` can jump from the invalidated use to the write and the view declaration when those locations are known in the same document.
 - [tree-sitter-qq](editors/tree-sitter-qq/) provides a grammar and highlighting queries for editors. Use `qq check` for type, borrow and effect diagnostics.
 - **Debugging.** `qq run -t interp` prints a stack trace on a trap. Use `qq build -t native -g` to step through qq source in a debugger. With `-g` or `--debug`, `-t c11` emits `#line` directives. The direct `x86_64-linux`, `aarch64-linux` and `riscv64-linux` targets include ELF function symbols with either flag. On `x86_64-linux`, `aarch64-linux` and `riscv64-linux`, a failed check in a debug build prints the reason and up to 64 frames, each with a function name, file name and line number. Bounds checks also show the two values compared.
-- **Incremental checks and tests.** `qq check` can reuse a clean result after loading the same sources with the same compiler, imports, permissions and check options. An edit invalidates the previous clean result. If you change a function body in one file outside the standard library and leave declarations unchanged, the checker can reuse work from other modules after validating their dependencies. Diagnostics, timings and `--dead` reports require a fresh check. `qq test` runs the selected tests each time. With `-t native`, qq links the test driver on every run. On Linux it can reuse object files from eligible bundled C sources. Use `--no-cache` or `QQ_NO_CACHE=1` to bypass the check and object caches.
+- **Incremental checks and tests.** `qq check` can reuse a clean result after loading the same sources with the same compiler, imports, permissions and check options. An edit invalidates the previous clean result. If you change a function body in one file outside the standard library and leave declarations unchanged, the checker can reuse work from other modules after validating their dependencies. Diagnostics, timings and reports from `--dead` or `--dead-deps` require a fresh check. `qq test` runs the selected tests each time. With `-t native`, qq links the test driver on every run. On Linux it can reuse object files from eligible bundled C sources. Use `--no-cache` or `QQ_NO_CACHE=1` to bypass the check and object caches.
 - Set `QQ_CACHE_DIR` to a private absolute directory for checks and reusable C objects. The default is `$XDG_CACHE_HOME/qq/check_cache` or `$HOME/.cache/qq/check_cache`. A missing cache entry, an unusable directory or an unsupported host falls back to normal compilation. Small inputs can skip caching. `QQ_CACHE` and `qq cache` manage packages separately.
 
 ### Command forms
@@ -673,11 +674,11 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq -V|--version|version`
 - `qq help [COMMAND]`
 - `qq init [--lib] <name> [--json]`
-- `qq check|c [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] [--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--no-installed-sdk] [--timings] [files...]`
+- `qq check|c [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead|--dead-deps [--export Name]...] [--library] [--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--no-installed-sdk] [--timings] [files...]`
 - `qq explain E### [--json]`
 - `qq lint [--fix] [--json] [--export Name]... [files...]`
 - `qq fmt [--canon|--pretty|--dense] [--check|-w|--write] [files...]`
-- `qq bench [--warmup N] [--runs N] [--json] [-t TARGET] FILE.qq [-- args...]`
+- `qq bench [--warmup N] [--runs N] [--json] [-t TARGET] [--cpu=ISA] FILE.qq [-- args...]`
 - `qq bench [--warmup N] [--runs N] [--json] -- COMMAND [args...]`
 - `qq doctor [--json]`
 - `qq refactor rename <file> <byte-offset> <name> [--dry-run|--write] [--json]`
@@ -686,6 +687,8 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq lsp`
 - `qq dap [--adapter auto|lldb|gdb] [--formatters DIR]`
 - `qq update [--check | --version X.Y.Z] [--json]`
+
+`qq check --dead` lists unused functions in your project. Use `--dead-deps` to include dependencies. If a Wasm host calls `draw`, add `--export draw` to either command so the checker treats `draw` as an entry point. Repeat `--export` for each entry point.
 
 `qq fmt greeting.qq` prints the canonical form, with one space per level. Use `--pretty` for four spaces or `--dense` for a compact view.
 
@@ -706,11 +709,13 @@ Offsets count UTF-8 bytes from zero. For `extract`, start at the first byte of t
 - `qq vendor [--json]`
 - `qq tidy [--allow-effects LIST] [--json]`
 - `qq list [--json]`
-- `qq info NAME [--json]`
+- `qq info NAME [--module MODULE] [--json]`
 - `qq why NAME [--json]`
 - `qq pkg-verify [--json]`
 - `qq pkg-audit [--json]`
 - `qq cache [dir|path|ls|clean] [--json]`
+
+If `qq info units` lists `math/scale.*`, run `qq info units --module math/scale` to see the functions. Use the path from the package’s source directory and leave off `.qq`.
 
 #### Inspect source and libraries
 
@@ -730,10 +735,13 @@ Offsets count UTF-8 bytes from zero. For `extract`, start at the first byte of t
 - `qq view --flow NAME FILE`
 - `qq map|m [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE] [--lines] [--json|--mermaid] [--timings] [files...]`
 - `qq verify|v [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]`
+- `qq verify|v (--snapshot | --baseline FILE) [--root-only] [--no-tests] [--json] [files...]`
 - `qq doc [--html] [--deps|--no-deps] [--no-std] [-o FILE] [files...]`
 - `qq doc --compact [--all] <mod...> | qq doc --all <mod...>`
+- `qq doc (-b N|--bytes N) [--after K] <mod...>`
+- `qq doc --query <terms> [(-b N|--bytes N) [--after K]] [mod...]`
 - `qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]`
-- `qq guide std [mod...]`
+- `qq guide [std] [mod...]`
 - `qq std [mod...] [--all] [--lines] [--json]`
 - `qq find [--all] [--json] <terms...>`
 - `qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]`
@@ -745,12 +753,23 @@ These commands use [the first program](#a-program-and-a-test). If you renamed `t
 
 `qq context twice --limit 1 --json greeting.qq` shows one call in `refs`. The field `total_refs` still counts both.
 
+Save `answer() uint ens ret==42: 42` as `answer.qq`. Run `qq verify --snapshot answer.qq > proofs.json`. Change the final `42` to `41`, then run `qq verify --baseline proofs.json --json answer.qq`. The comparison reports the lost proof and exits with status 1. Use the same directory and filters for both runs.
+
 #### Build, run and test
 
-- `qq build [-t TARGET] [-o OUT] [-g|--debug] [--timings] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME] [--verify-output] [--receipt PATH] [-L DIR] [-l LIB] [files...]`
-- `qq run [-t TARGET] [-g|--debug] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [files...] [-- args...]`
-- `qq test|t|d [-t TARGET] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr] [paths...]`
+- `qq build [-t TARGET] [-o OUT] [-g|--debug] [--profile] [--strip-traps] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME]... [--emit-header[=out.h]] [--emit-def[=out.def]] [--verify-output] [--receipt PATH|-] [-L DIR] [-l LIB] [--no-installed-sdk] [--timings] [files...]`
+- `qq run [-t TARGET] [-g|--debug] [--profile] [--strip-traps] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [--no-installed-sdk] [--timings] [files...] [-- args...]`
+- `qq test|t|d [-t TARGET] [-g|--debug] [-O0..-O3|-Os|-Oz] [--release] [--cpu=ISA|--cpu=host] [--verify-output] [--wasm-simd] [--unchecked] [--freestanding] [--warn-leaks] [-L DIR] [-l LIB] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr] [--allow-empty] [paths...]`
+- `qq test --doc [-t interp] [--json] [paths...]`
 - `qq test [-t native|interp] --coverage [--min-coverage N] [--lcov path] [--json] [paths...]`
+
+Use `qq test --doc` to run `qq test` blocks in documentation comments with the interpreter. A filter that matches no tests already succeeds. `--allow-empty` makes that choice explicit.
+
+`--emit-header` writes a C header for a library. Only `-t dll` accepts `--emit-def`. On C11 and Linux ELF, `--strip-traps` omits trap locations and backtraces. The runtime checks still run.
+
+`--no-installed-sdk` skips the SDK beside the compiler. You can still use `QQ_STD` or a project SDK.
+
+For a native build, `--cpu=host` lets Clang use the features of this x86-64 or ARM64 machine. The result may need instructions another machine lacks. With no `-t`, `--cpu` selects `native`. For `qq bench`, pass it only when building a source file.
 
 With `qq run`, put source files before `--`. Everything after it goes to the program. Save this as `echo.qq`.
 

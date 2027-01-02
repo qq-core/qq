@@ -80,17 +80,28 @@ def check_target_docs(pages, diagnostic):
                 raise AssertionError((name, "qq test --verify-output", mode))
 
 
-def check_command_forms(advertised):
-    """Keep the reference index in sync with commands and aliases in qq help."""
+def check_command_forms(advertised, pages):
+    """Match each help synopsis to the command's forms in the reference."""
     spec = (ROOT / "SPEC.md").read_text(encoding="utf-8")
     forms = spec.partition("\n### Command forms\n")[2].partition("\n## ")[0]
-    names = set()
+    option = re.compile(r"(?<![\w-])--?[A-Za-z][\w-]*")
+    documented = {}
     for line in forms.splitlines():
         if line.startswith("- `qq "):
-            names.update(line.split()[2].rstrip("`").split("|"))
-    missing = advertised.keys() - names
-    if missing:
+            form = line.split("`")[1]
+            for name in form.split()[1].split("|"):
+                documented.setdefault(name, set()).update(option.findall(form))
+    if missing := advertised.keys() - documented.keys():
         raise AssertionError(("missing from SPEC.md command forms", sorted(missing)))
+
+    for name in sorted(set(advertised.values())):
+        flags = set()
+        for line in pages[name].decode().splitlines():
+            if not line.startswith(("usage:", "  ")):
+                break
+            flags.update(option.findall(line))
+        if missing := flags - documented[name]:
+            raise AssertionError(("missing options in SPEC.md", name, sorted(missing)))
 
 
 def check_help(qq, work, *, seed=False):
@@ -212,8 +223,8 @@ def check_help(qq, work, *, seed=False):
             assert advertised.get(target, target) == target, ("alias chain", item)
             advertised[first] = advertised[target] = target
     assert set(commands) <= advertised.keys(), set(commands) - advertised.keys()
-    check_command_forms(advertised)
     pages = {cmd: run("help", cmd).stdout for cmd in advertised}
+    check_command_forms(advertised, pages)
     check_codegen_help(pages)
     rejected = run("build", "-t", "native", "--verify-output", "-o", str(work / "out"),
                    str(ROOT / "examples/hello.qq"), status=2)
