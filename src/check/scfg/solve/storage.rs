@@ -30,7 +30,7 @@ enum StorageStep { Field(u32), Index(Option<u64>) }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct PartialClose { pub(super) owner: u64, path: Vec<StorageStep>, pub(super) span: ScfgSpan }
 
-fn projections(cfg: &Scfg, pid: u32) -> &[ScfgProjection] {
+pub(super) fn projections(cfg: &Scfg, pid: u32) -> &[ScfgProjection] {
     cfg.places.get(pid as usize).map_or(&[], |p|
         &cfg.projections[p.projection_start as usize..(p.projection_start + p.projection_len) as usize])
 }

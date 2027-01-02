@@ -257,19 +257,28 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                 && let Some(ExprRes::Closure { captures, .. }) = c.expr_res.get(&ExprId(op.origin_expr))
                 && captures.is_empty() { capture::bind(st, dk, op.span); }
             assign::check_store(c, cfg, st, facts, op, emit_it, out);
-            let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {
-                p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_FIELD)
-            }) && (op.flags == SC_VIEW_STORE || is_view_expr(c, op.origin_expr));
+            let path = storage::projections(cfg, op.dst);
+            let first = path.first().map(|p| p.kind);
+            let field = first == Some(SC_PROJ_FIELD);
+            let dst_owner = field && (op.flags == SC_VIEW_STORE || is_view_expr(c, op.origin_expr));
             let window = if dst_owner { storage::slice_window(c, cfg, st, op, dk, sk) } else { None };
             if emit_it && dst_owner && window.is_none() {
-                assign::check_owner(c, st, cfg, dk, sk, false, op.span, out);
+                // Replacing a local field leaves its old backing intact. Keep checking views into the record.
+                let id = ExprId(path[0].origin_expr);
+                let ty = c.ty_of(id);
+                let update = root_kind(drk) == SC_ROOT_LOCAL && op.subkind == 1 && !st.saturated && !saturated_path(dk)
+                    && !st.is_addressed(drk) && assign::local_store(c, cfg, &st.deps, op.dst)
+                    && matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+                    && matches!(c.program.arena.get_expr(id).0, Expr::Field { base, .. } if matches!(c.types.get(c.ty_of(*base)), Ty::Struct(_)))
+                    && matches!(c.types.get(ty), Ty::Ptr { .. } | Ty::Slice { .. }) && ty == c.ty_of(ExprId(op.origin_expr))
+                    && !st.deps.iter().any(|d| d.place == sk && d.physical() && (root_only(d.target) == drk || saturated_path(d.target)));
+                if !update { assign::check_owner(c, st, cfg, dk, sk, false, op.span, out); }
             }
             if dk == u64::MAX { return; }
-            let projected = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0);
+            let projected = !path.is_empty();
             // A rejected pointer rebind must not redirect deferred cleanup to a later local.
             if op.target2 != 0 && st.trust == 0 && !projected && expr_ty(c, op.origin_expr).is_some_and(|ty| matches!(c.types.get(ty), Ty::Ptr { .. })) { return; }
             if root_kind(drk) != SC_ROOT_TEMP || projected {
-                let field = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|q| q.kind == SC_PROJ_FIELD));
                 let inv_key = if field { dk } else { drk };
                 let scalar = assign::scalar(c, cfg, op);
                 let selected = scalar && projected && assign::scalar_fields(c, cfg, st, op);
@@ -293,9 +302,8 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                     }
                     if !selected { assign::transfer(c, cfg, st, op, &aliases, scalar); }
                     if root_kind(drk) != SC_ROOT_TEMP {
-                        let array_write = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0
-                            && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_INDEX));
-                        if array_write || addressed_scalar || (!scalar && !assign::pure_scalar_field_write(c, cfg, op)) {
+                        let scalar_field = || field && path.last().is_some_and(|p| is_scalar_ty(c, c.ty_of(ExprId(p.origin_expr))));
+                        if first == Some(SC_PROJ_INDEX) || addressed_scalar || (!scalar && !scalar_field()) {
                             if let Some(key) = window { st.inval_except(inv_key, key, op.span, false); }
                             else { assign::invalidate_store(c, cfg, st, op, inv_key); }
                         }
@@ -369,9 +377,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             }
             assign::check_store(c, cfg, st, facts, op, emit_it, out);
             let sk = place_key(cfg, op.src); let srk = root_key(cfg, op.src);
-            let dst_owner = cfg.places.get(op.dst as usize).is_some_and(|p| {
-                p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|p| p.kind == SC_PROJ_FIELD)
-            });
+            let dst_owner = storage::projections(cfg, op.dst).first().is_some_and(|p| p.kind == SC_PROJ_FIELD);
             if emit_it && dst_owner { assign::check_owner(c, st, cfg, dk, sk, false, op.span, out); }
             drop_mut::apply(c, cfg, st, sum, facts, op, emit_it.then_some(out));
             let scalar_move = op.subkind == 1 && unpack_ty(c, op).is_some_and(|t| !is_view_ty(c, t) && !facts.owns(t));
