@@ -42,6 +42,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -156,6 +157,8 @@ _MAIN_INT_RE = re.compile(r"^main\(\s*\)\s+int\b", re.MULTILINE)
 _OS_GLOBAL_TOKENS = ("os.args", "os.set_env", "os.chdir", "exit(", "os.exit")
 # Run platform-dependent window and GPU probes separately so they cannot abort a portable batch.
 _EX_UNSAFE_COMBINE_TOKENS = _OS_GLOBAL_TOKENS + ("args_len(", "arg(", "import std/window", "import std/metal")
+_EX_IMPORT_RE = re.compile(r"(?:^|;)[ \t]*import[ \t]+([\w/]+)", re.MULTILINE)
+_EX_BATCH_SIZE = 64
 _TEST_START_RE = re.compile(r"^test\b", re.MULTILINE)
 _TEST_DECL_RE = re.compile(r'^test[ \t]*"(?:\\.|[^"\\\n])*"\s*([:{])', re.MULTILINE)
 
@@ -982,6 +985,9 @@ def _build_examples_tasks(
             text = (ROOT / rel).read_text(encoding="utf-8")
             if any(tok in text for tok in _EX_UNSAFE_COMBINE_TOKENS):
                 continue
+            # A copied module loses its siblings. Mock guards require the test driver.
+            if any(not name.startswith("std/") or name == "std/mock" for name in _EX_IMPORT_RE.findall(text)):
+                continue
             has_main = rel in selected_mains and _can_batch_example_main(rel, text)
             if has_main or rel in test_set:
                 item = _batch_example(f"ex{len(batch)}", text, has_main, rel in test_set)
@@ -999,8 +1005,8 @@ def _build_examples_tasks(
             return "WRONG_OUT", f"missing completion marker {marker!r}"
         return "PASS", ""
 
-    def _run_examples_batch(cname: str, cbin: Path) -> List[RunResult]:
-        bd = edir / f"batch_{cname}"
+    def _run_examples_batch(cname: str, cbin: Path, batch: Dict[str, _Example]) -> List[RunResult]:
+        bd = edir / f"batch_{cname}_{next(iter(batch.values())).module}"
         bd.mkdir(exist_ok=True)
         for item in batch.values():
             (bd / f"{item.module}.qq").write_text(item.source, encoding="utf-8")
@@ -1030,6 +1036,9 @@ def _build_examples_tasks(
                 active = retry
                 res = run(active)
         if res.status != "PASS" or (strict_warnings and res.warnings):
+            with _PRINT_LOCK:
+                print(f"{bd.name}: {res.status}, {res.warnings} warnings. Retrying {len(batch)} modules separately.",
+                      file=sys.stderr, flush=True)
             active = {}
         rows = sum(item.main + bool(item.tests) for item in active.values())
         per_row = (time.monotonic() - start) / max(rows, 1)
@@ -1047,10 +1056,12 @@ def _build_examples_tasks(
                     out.append(single(rel, cname, cbin))
         return out
 
-    if batch:
+    # Bound both the translation unit and the serial retry if a batch fails.
+    modules = iter(batch.items())
+    while group := dict(islice(modules, _EX_BATCH_SIZE)):
         for cname, cbin in compilers:
-            weight = (120_000.0 + 4000.0 * len(batch)) * (1.6 if cname == "stage0" else 1.0)
-            tasks.append((weight, lambda cn=cname, cb=cbin: _run_examples_batch(cn, cb)))
+            weight = (120_000.0 + 4000.0 * len(group)) * (1.6 if cname == "stage0" else 1.0)
+            tasks.append((weight, lambda cn=cname, cb=cbin, g=group: _run_examples_batch(cn, cb, g)))
 
     # 1. Standalone `main()` examples compiled directly via `-t c11`
     for rel in selected_mains:
@@ -1159,6 +1170,7 @@ def _collect_accepted_oracle_cases(
     stage0_bin: Path,
     workdir: Path,
     filters: Sequence[str],
+    jobs: int = 1,
 ) -> List[Tuple[safety_oracle.GeneratedCase, Path]]:
     """Collect stratified accepted `safety_oracle.py` cases across Waves 1, 2, 3, and 4."""
     exec_cats = [c for c in safety_oracle.CATEGORIES if c != "ownership_query"]
@@ -1168,45 +1180,50 @@ def _collect_accepted_oracle_cases(
     probe_dir = workdir / "oracle_cases"
     probe_dir.mkdir(parents=True, exist_ok=True)
 
-    # Round-robin across all 16 categories so Waves 1, 2, 3, and 4 are all well covered.
     max_rounds = max(30, (target_count // len(exec_cats) + 1) * 10)
-    seed_seq = 1
-    for rnd in range(max_rounds):
-        if len(collected) >= target_count:
-            break
-        for cat in exec_cats:
-            if len(collected) >= target_count:
-                break
-            seed = seed_seq
-            seed_seq += 1
+
+    def candidates(rnd: int):
+        for seed, cat in enumerate(exec_cats, start=rnd * len(exec_cats) + 1):
             case = safety_oracle.generate_case(seed, category=cat, wave="all")
             if case.expect_accept is False or "main(" not in case.code:
                 continue
-            cname = f"{case.category}/{case.template}#s{case.seed}"
-            if not _matches_filter(cname, filters):
-                continue
-            # Prefer distinct templates before repeating the same template
             tkey = f"{case.category}/{case.template}"
+            if not _matches_filter(f"{tkey}#s{case.seed}", filters):
+                continue
             if seen_templates.get(tkey, 0) >= 2 and rnd < max_rounds // 2:
                 continue
+            yield case
 
-            cdir = probe_dir / f"s{seed}_{cat}"
-            cdir.mkdir(parents=True, exist_ok=True)
-            for fname, content in case.extra_files.items():
-                (cdir / fname).write_text(content, encoding="utf-8")
-            src_qq = cdir / "main.qq"
-            src_qq.write_text(case.code, encoding="utf-8")
+    def check(case: safety_oracle.GeneratedCase) -> Optional[Path]:
+        cdir = probe_dir / f"s{case.seed}_{case.category}"
+        cdir.mkdir(parents=True, exist_ok=True)
+        for fname, content in case.extra_files.items():
+            (cdir / fname).write_text(content, encoding="utf-8")
+        src_qq = cdir / "main.qq"
+        src_qq.write_text(case.code, encoding="utf-8")
+        for compiler in (selfhost_bin, stage0_bin):
+            rc, _, _, timed_out = _run_cmd([str(compiler), "check", str(src_qq)], timeout_s=15.0, cwd=str(cdir), env=env)
+            if timed_out or rc != 0:
+                return None
+        return src_qq
 
-            # Verify accepted by BOTH compilers so we only feed accepted ASTs to the sanitizer gate
-            rc1, _, _, to1 = _run_cmd([str(selfhost_bin), "check", str(src_qq)], timeout_s=15.0, cwd=str(cdir), env=env)
-            if to1 or rc1 != 0:
-                continue
-            rc2, _, _, to2 = _run_cmd([str(stage0_bin), "check", str(src_qq)], timeout_s=15.0, cwd=str(cdir), env=env)
-            if to2 or rc2 != 0:
-                continue
-
-            seen_templates[tkey] = seen_templates.get(tkey, 0) + 1
-            collected.append((case, src_qq))
+    # Each category appears once per round. Finish it in seed order before
+    # applying the accepted-template cap to the next round.
+    with (ThreadPoolExecutor(max_workers=jobs) if jobs > 1 else nullcontext()) as pool:
+        check_all = pool.map if pool else map
+        for rnd in range(max_rounds):
+            pending = candidates(rnd)
+            while len(collected) < target_count:
+                batch = list(islice(pending, min(jobs, target_count - len(collected))))
+                if not batch:
+                    break
+                for case, src_qq in zip(batch, check_all(check, batch)):
+                    if src_qq is not None:
+                        tkey = f"{case.category}/{case.template}"
+                        seen_templates[tkey] = seen_templates.get(tkey, 0) + 1
+                        collected.append((case, src_qq))
+            if len(collected) >= target_count:
+                break
     return collected
 
 
@@ -1220,8 +1237,9 @@ def _build_oracle_tasks(
     strict_warnings: bool,
     keep_dir: Optional[Path],
     filters: Sequence[str],
+    jobs: int = 1,
 ) -> List[Tuple[float, Callable[[], List[RunResult]]]]:
-    cases = _collect_accepted_oracle_cases(oracle_seeds, selfhost_bin, stage0_bin, workdir, filters)
+    cases = _collect_accepted_oracle_cases(oracle_seeds, selfhost_bin, stage0_bin, workdir, filters, jobs)
     tasks: List[Tuple[float, Callable[[], List[RunResult]]]] = []
 
     def _make_checker(c: safety_oracle.GeneratedCase, comp: str):
@@ -1276,7 +1294,7 @@ def run_suite_oracle(
     verbose: bool,
 ) -> List[RunResult]:
     tasks = _build_oracle_tasks(
-        compilers, selfhost_bin, stage0_bin, oracle_seeds, workdir, timeout_s, strict_warnings, keep_dir, filters
+        compilers, selfhost_bin, stage0_bin, oracle_seeds, workdir, timeout_s, strict_warnings, keep_dir, filters, jobs
     )
     return _run_weighted_tasks(tasks, jobs, verbose)
 
@@ -1397,19 +1415,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             tasks.extend(_build_std_tests_tasks(compilers, wrapper_dir, args.timeout, keep_dir, filters))
         if "oracle" in suites:
             print(f"\n[Suite 4/4: oracle — {args.oracle_seeds} Accepted safety_oracle.py Cases (Waves 1-4)]", flush=True)
-            tasks.extend(
-                _build_oracle_tasks(
-                    compilers,
-                    selfhost_bin,
-                    stage0_bin,
-                    args.oracle_seeds,
-                    workdir,
-                    args.timeout,
-                    args.strict_warnings,
-                    keep_dir,
-                    filters,
-                )
+            oracle = _build_oracle_tasks(
+                compilers, selfhost_bin, stage0_bin, args.oracle_seeds, workdir,
+                args.timeout, args.strict_warnings, keep_dir, filters, args.jobs,
             )
+            if not filters and len(oracle) != args.oracle_seeds * len(compilers):
+                accepted = len(oracle) // len(compilers)
+                print(f"error: accepted {accepted} of {args.oracle_seeds} requested oracle cases", file=sys.stderr)
+                return 2
+            tasks.extend(oracle)
         if not tasks:
             print("error: no sanitizer cases selected", file=sys.stderr)
             return 2
