@@ -183,6 +183,21 @@ test "early returns close the pending owner and preserve earlier replacements":
   end.close()
   assert(_drops==trace)
 
+test "nested exchange closes the discarded owner and keeps a stored none":
+ _drops=0
+ if true:
+  first ?_Owner=_Owner{1}
+  slot ? ?_Owner=first
+  next ?_Owner=_Owner{2}
+  old=opt.replace(&slot,next) else trap()
+  held=old else trap()
+  assert(held.tag==1&&_drops==0)
+  _=opt.replace(&slot,none)
+  assert(_drops==2)
+  gap=opt.take(&slot) else trap()
+  assert(gap==none&&slot==none)
+ assert(_drops==21)
+
 test "swap moves optional owners between empty and occupied slots":
  _drops=0
  if true:
