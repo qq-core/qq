@@ -1,4 +1,7 @@
 import ast
+import chk
+import mir2/ir
+import mir2/storage: Storage
 
 test "MirV2 C11 forwards a mutable scalar through a reordered call after an invoke":
  src=r"change(ok bool) int!missing:
@@ -21,15 +24,39 @@ main() int!missing:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="mutable.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
- _check(&sm)
+ _scalar(&sm)
 
-_check(sm *tys.Sema) uses alloc mem:
+test "MirV2 C11 writes through one half of a slice after reading the other":
+ src=r"read(xs const []int) int: xs[0]
+merge(dst []int,src const []int,n int) int:
+ dst[0]+=read(src)+n
+ read(dst)
+
+split(xs []int,mid uint,ok bool) int:
+ merge(src=xs[mid..],dst=xs[..mid],n=(ok&&mid==1) as int)
+
+main() int:
+ a int[3]=[10,11,12]
+ split(a[1..],1,true)+a[1]-6
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="slices.qq" =src})
+ use sm=chk.check_ex(&ctx,false,false,false,0,safety_cfg_cutover=true)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ _slices(&sm)
+
+_emit_program(sm *tys.Sema) mirv2_bridge_fixture.Functions uses alloc mem:
  abi=cgen_extern.records(sm)
  count=0 as uint
  entry=sm.main_fn
  text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
  assert(text.len!=0&&count==4)
- use funcs=mirv2_bridge_fixture.declare(sm)
+ mirv2_bridge_fixture.declare(sm)
+
+_scalar(sm *tys.Sema) uses alloc mem:
+ use funcs=_emit_program(sm)
+ entry=sm.main_fn
  change=mirv2_bridge_fixture.named(sm,&funcs.live,"change")
  add=mirv2_bridge_fixture.named(sm,&funcs.live,"add")
  relay=mirv2_bridge_fixture.named(sm,&funcs.live,"relay")
@@ -51,3 +78,23 @@ _check(sm *tys.Sema) uses alloc mem:
    assert(!mirv2_c11.emit(&g,&m,&funcs.table,fid,files,fallible_type=wrap))
    assert(g.out.as_str()=="keep"&&g.eb.len==0)
    sm.fparams[i].ty=old
+
+_slices(sm *tys.Sema) uses alloc mem:
+ use funcs=_emit_program(sm)
+ merge=mirv2_bridge_fixture.named(sm,&funcs.live,"merge")
+ split=mirv2_bridge_fixture.named(sm,&funcs.live,"split")
+ first=sm.fns[merge].par_s
+ for fid in [merge,split]:
+  use layouts=Storage{}
+  use m=ir.Mir{}
+  assert(mirv2_bridge.lower_body(sm,fid,&funcs.table,&m,&layouts))
+  use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+  cgen.w(&g,"keep")
+  // The callee and its caller must agree on which half can be written.
+  for i..2:
+   ty=sm.fparams[first+i].ty
+   sm.fparams[first+i].ty=sm.fparams[first+1-i].ty
+   assert(!mirv2_c11.emit(&g,&m,&funcs.table,fid,sm.ctx.files.len,&layouts))
+   assert(g.out.as_str()=="keep"&&g.eb.len==0)
+   sm.fparams[first+i].ty=ty
+  assert(mirv2_c11.emit(&g,&m,&funcs.table,fid,sm.ctx.files.len,&layouts))
