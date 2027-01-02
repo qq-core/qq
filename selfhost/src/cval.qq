@@ -339,16 +339,26 @@ _is_pure_rhs(g *CGen, eid uint) bool:
   return _is_pure_rhs(g,ex.b)&&_is_pure_rhs(g,ex.c)
  false
 
+pkg operand_row(g *CGen,eid uint) SourceLoc:
+ ex=&g.sm.ctx.exprs[eid]
+ SourceLoc{file=ex.file line=ex.line}
+
+// A skipped operand must keep both its statements and its row inside the branch.
+pkg inline_logic(g *CGen,eb,ec uint) bool:
+ g.coverage==none&&(!g.has_lines()||(operand_row(g,eb)==g.line_site&&operand_row(g,ec)==g.line_site))
+
 _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  if op == BO_OR && g.release && cgen_load.emit(g, eid, eb, ec, ty): return
  if op == BO_LAND || op == BO_LOR:
   if g.coverage==none&&op==BO_LOR&&copt.try_field_order(g,eid): return
-  if g.coverage==none&&can_inline_c(g,ec):
+  if inline_logic(g,eb,ec)&&can_inline_c(g,ec):
    ew(g, "(("); emit_truthy(g, eb); ew(g, if op == BO_LAND: ")&&(" else: ")||("); emit_truthy(g, ec); ew(g, "))"); return
   tm = next_tmp(g)
   w(g, "bool "); w_tm(g, tm); w(g, if op == BO_LAND: "=false;\n{\n" else: "=true;\n{\n")
+  if g.has_lines(): cgen_line_rows.restore(g,operand_row(g,eb))
   ml = g.eb.len; if op == BO_LAND: emit_cond(g, eb) else: emit_truthy(g, eb)
   w(g,if op==BO_LAND: "if(" else: "if(!(");cov_emit.flush(g,eb,ml);w(g,if op==BO_LAND: "){\n" else: ")){\n")
+  if g.has_lines(): cgen_line_rows.restore(g,operand_row(g,ec))
   mr = g.eb.len; emit_truthy(g, ec)
   w_tm(g, tm); wb(g, '='); eb_flush(g, mr); w(g, ";\n}\n}\n"); ew_tm(g, tm); return
  lt = trust { g.sm.einfo.ptr[eb].ty }; rt = trust { g.sm.einfo.ptr[ec].ty }

@@ -167,13 +167,16 @@ def source_rows(qq, root):
 def flow_rows(qq, root):
     flow = """step(x uint) uint:
  y = 0 as uint
- while y < x:
+ while (y < x &&
+  y < 9):
   y += 2
  if y == 2:
   y += 8
  elif (
   y > 5 &&
-  x > 1
+  (x == 5 ||
+   x >= 8) &&
+  x < 9
  ):
   y += 16
  for i..x:
@@ -184,12 +187,12 @@ main() uses io:
 """
     c = build(qq, root, "flow", flow, "-g", "-O0", target="c11")
     rows = re.findall(r'(?m)^#line (\d+) "[^\n]*flow\.qq"$', c.read_text())
-    expected = {3, 5, 8, 9, 12, 13}
+    expected = {3, 4, 6, 9, 10, 11, 12, 15, 16}
     missing = expected.difference(map(int, rows))
-    if missing or rows.count("12") < 2:
+    if missing or rows.count("15") < 2:
         raise AssertionError((missing, rows))
     exe = build(qq, root, "flow", flow, "-g", "-O0")
-    for count, output in ((0, "10\n"), (4, "32\n")):
+    for count, output in ((0, "10\n"), (4, "32\n"), (5, "21\n"), (7, "52\n"), (10, "65\n")):
         check_run(exe, count, output)
     if shutil.which("readelf") and exe.read_bytes().startswith(b"\x7fELF"):
         dump = run("readelf", "--debug-dump=decodedline", exe, text=True)
@@ -471,6 +474,7 @@ def main():
         match_continuation_rows(args.qq.resolve(), Path(td))
         suite(args.qq.resolve(), Path(td))
         if args.selfhost:
+            flow_rows(args.selfhost.resolve(), Path(td))
             match_rows(args.selfhost.resolve(), Path(td))
             match_continuation_rows(args.selfhost.resolve(), Path(td), selfhost=True)
             indexed_store_rows(args.selfhost.resolve(), Path(td))

@@ -327,6 +327,7 @@ emit_if_val(g *CGen, id uint, rk, rid uint, rty uint) uses alloc mem:
  emit_block_val(g, d.th_s, d.th_n, rk, rid, rty, b0); wb(g, '}')
  for i..d.el_n:
   eid = d.el_s + i; el = g.sm.ctx.elifs[eid]; w(g, "else{\n"); ect = g.sm.einfo[el.cond].ty; eb0 = g.clean.len
+  if g.has_lines(): cgen_line_rows.restore(g,operand_row(g,el.cond))
   if el.has_bind:
    m = g.eb.len; emit_expr(g, el.cond); ctm = next_tmp(g)
    w(g,cty(g,ect));wb(g,' ');w_tm(g,ctm);wb(g,'=');eb_flush(g,m);w(g,";\nif(");cov_emit.temp(g,el.cond,ctm,ect);w(g,"){\n")

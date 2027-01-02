@@ -39,7 +39,7 @@ _emit_invs(g *CGen, st Stmt):
 
 _emit_while_cond(g *CGen, eid uint) uses alloc mem:
  ex = g.sm.ctx.exprs[eid]
- if g.coverage==none&&ex.kind==EK_BINARY&&ex.a==BO_LAND&&!g.sm.is_opt(g.sm.einfo[eid].ty):
+ if g.coverage==none&&!g.has_lines()&&ex.kind==EK_BINARY&&ex.a==BO_LAND&&!g.sm.is_opt(g.sm.einfo[eid].ty):
   _emit_while_cond(g, ex.b)
   _emit_while_cond(g, ex.c)
   return
@@ -106,17 +106,38 @@ emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  w_rvar(g, if st.flag: 2 else: 1, lo_t); wb(g, '='); eb_flush(g, m); w(g, ";\n")
  cov_emit.loop_input(g,st.b)
  emit_coerce(g, st.b, tys.T_U64)
- w(g, "uint64_t "); w_tm(g, et); wb(g, '='); eb_flush(g, m)
+ w(g,"uint64_t ")
+ w_tm(g,et)
+ wb(g,'=')
+ eb_flush(g,m)
+ wb(g,';')
+ if g.has_lines(): emit_line_dir(g,st.file,st.line)
  if st.flag:
-  nx_t = next_tmp(g); go_t = next_tmp(g)
-  w(g, ";if("); w_tm(g, lo_t); w(g, "<="); w_tm(g, et); w(g, "){uint64_t "); w_tm(g, nx_t); wb(g, '='); w_tm(g, lo_t)
+  nx_t=next_tmp(g)
+  go_t=next_tmp(g)
+  w(g,"if(")
+  w_tm(g,lo_t)
+  w(g,"<=")
+  w_tm(g,et)
+  w(g,"){uint64_t ")
+  w_tm(g,nx_t)
+  wb(g,'=')
+  w_tm(g,lo_t)
   w(g, ";bool "); w_tm(g, go_t); w(g, "=1;while("); w_tm(g, go_t); w(g, "){"); cframe.bind(g,iv,tys.T_U64); w_tm(g, nx_t)
   wb(g, ';'); w_tm(g, go_t); w(g, "=("); w_lv(g, iv); wb(g, '<'); w_tm(g, et); w(g, ");if("); w_tm(g, go_t); wb(g, ')'); w_tm(g, nx_t); wb(g, '='); w_lv(g, iv); w(g, "+1;\n")
  else:
   if st.filter == NO && !g.release && st.f > 0:
-   w(g, ";for(;;"); w_lv(g, iv); w(g, "++){\n"); _emit_invs(g, st); w(g, "if("); w_lv(g, iv); w(g, ">="); w_tm(g, et); w(g, ")break;\n")
+   w(g,"for(;;")
+   w_lv(g,iv)
+   w(g,"++){\n")
+   _emit_invs(g,st)
+   w(g,"if(")
+   w_lv(g,iv)
+   w(g,">=")
+   w_tm(g,et)
+   w(g,")break;\n")
   else:
-   w(g, ";\n")
+   wb(g,'\n')
    if st.filter==NO&&g.coverage==none:
     copt.try_range_opt(g,st,si,et)
     if !g.trace&&!g.unchecked&&copt_hoist.try_hoist_range(g,st,si,et) {w(g,"}\n");return}
