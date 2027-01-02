@@ -14,6 +14,8 @@ from test_mod_cache_bundle import ROOT, require
 from test_mod_cache_reach import watched
 from test_mod_cache_x64_image import CORE, ENTRY, damage, images, same, stamp
 
+CI_SUITE = "sh"
+
 
 def replay(trial):
     root = trial.root
