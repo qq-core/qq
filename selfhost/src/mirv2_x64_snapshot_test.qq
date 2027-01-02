@@ -1,0 +1,56 @@
+import ast
+
+_READ=r"struct Row: op byte,x int,y uint
+sum(rows const []Row,n uint) uint uses io:
+ total uint=0
+ for i..n:
+  row=rows[i]
+  match row.op:
+   0: total+=row.y
+   _: total+=if row.x<0: 3 else: row.x as uint
+ total
+main() uses io:
+ rows Row[2]
+ print_u(sum(rows[..],arg(1).len))
+"
+
+test "a checked record snapshot retains its index check across disjoint field reads":
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="rows.qq" src=_READ})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  count=0
+  use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+  assert(direct.ok)
+  size=direct.data.len
+  hash=str.hash(direct.data.as_str())
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(out.ok&&receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+  assert(count==(release as uint))
+  if release: assert(out.data.len<=size)
+  else: assert(str.hash(out.data.as_str())==hash)
+
+test "writes, escapes and calls require the original record value":
+ for change in ["  row=rows[0]","  row.y=4","  p=&row\n  total+=p.y","  defer: total+=row.y",
+  "  print_u(row.y)","  another=row\n  total+=another.y"]:
+  use extra=str.buf_new()
+  extra.push(change)
+  extra.push("\n  match row.op:")
+  use body=str.replace_all(_READ,"  match row.op:",extra.as_str())
+  _unchanged(body.as_str())
+ // A later write to the same element must leave the local copy intact.
+ use writable=str.replace_all(_READ,"const []Row","[]Row")
+ use mutate=str.replace_all(writable.as_str(),"  match row.op:","  rows[i].y=7\n  match row.op:")
+ _unchanged(writable.as_str())
+ _unchanged(mutate.as_str())
+
+_unchanged(src str) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="row.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0
+ use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,true,false,false)
+ assert(direct.ok)
+ before=str.hash(direct.data.as_str())
+ use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,true,false,false,mc=&count)
+ assert(out.ok&&count==0&&str.hash(out.data.as_str())==before)

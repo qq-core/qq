@@ -25,7 +25,7 @@ pkg emit_decl(g *XGen,rhs uint,si tys.StmtInfo) uses alloc mem:
    if r!=0&&_init_const(g,r,rhs,si.var_ty): return
    if !x64_fp.try_fp_init_local(g,si.var_id,rhs,si.var_ty):
     x64_expr.emit_coerce(g,rhs,si.var_ty,0);st_loc(g,RAX,si.var_id,si.var_ty)
-  else: x64_expr.emit_coerce(g,rhs,si.var_ty,lo)
+  elif !g.mir_checks||!mirv2_x64_snapshot.capture(g,rhs,si.var_id): x64_expr.emit_coerce(g,rhs,si.var_ty,lo)
  elif sc:
   r=_local_reg(g,si.var_id);xr=x64_fp.xreg_of(g,si.var_id)
   if xr!=0: g.a.xorp(false,xr,xr)
@@ -58,6 +58,7 @@ pkg emit(g *XGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
      (x64_opt.try_idx_load(g,st.c,r)||x64_opt3.try_emit_bin_to_reg(g,st.c,si.var_ty,r)||
       (g.sm.ctx.exprs[st.c].kind==EK_IF&&x64_cmov.try_emit_cmov(g,g.sm.ctx.exprs[st.c].a,si.var_ty,r)))): return
    x64_expr.emit_val(g,st.c,0);st_loc(g,RAX,si.var_id,si.var_ty)
+  elif g.mir_checks&&mirv2_x64_snapshot.capture(g,st.c,si.var_id): return
   elif g.sm.ctx.exprs[st.c].kind!=EK_CATCH||!x64_ctrl.try_emit_fresh_catch(g,st.c,si.var_id):
    x64_expr.emit_val(g,st.c,g.loc_off[si.var_id])
   return

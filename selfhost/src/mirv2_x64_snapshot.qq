@@ -1,0 +1,181 @@
+/// A local record copy may keep its checked address if all its uses are
+/// scalar field reads and the source stays unchanged throughout the body.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/signatures: VIEW_SHARED,BY_VALUE
+import mir2/storage: Storage
+import mir2/verify
+import mirv2_bridge_expr: location,scalar
+import x64_gen: XGen
+
+struct Read:
+ sm *Sema
+ fid,lid,ty,init uint
+ fields *Vec<uint>
+
+_clean(sm *Sema,id uint) bool:
+ !sm.einfo[id].fallible&&!drop_plan.has_temp(sm,id)&&drop_plan.expr_acts(sm,id).1==0
+
+_number(ty uint) bool: types.integer_or_bool(scalar(ty))
+
+// Only slice parameters can supply storage. No operation in the body
+// may rebind one, write through a possible alias or transfer ownership.
+Read.slice(id uint) bool:
+ ei=sm.einfo[id]
+ if sm.ctx.exprs[id].kind!=EK_IDENT||ei.rk!=RK_LOCAL||ei.r1>=sm.fns[fid].par_n: return false
+ sm.is_const_slice(ei.ty)&&_clean(sm,id)&&ei.ty==sm.fparams[sm.fns[fid].par_s+ei.r1].ty
+
+Read.bind(id uint) bool uses alloc:
+ if id==NO||init!=NO||!_clean(sm,id): return false
+ e=sm.ctx.exprs[id]
+ info=sm.einfo[id]
+ if e.kind!=EK_INDEX||e.flag||info.rk!=RK_NONE||info.ty!=ty||!slice(e.a): return false
+ if sm.elem_ty(sm.einfo[e.a].ty)!=ty||sm.einfo[e.b].ty!=T_U64||!value(e.b): return false
+ init=id
+ true
+
+Read.value(id uint) bool uses alloc:
+ if id==NO: return true
+ if !_clean(sm,id): return false
+ e=sm.ctx.exprs[id]
+ info=sm.einfo[id]
+ if !_number(info.ty): return false
+ match e.kind:
+  EK_INT|EK_CHAR|EK_BOOL: true
+  EK_IDENT: info.rk==RK_CONST||info.rk==RK_LOCAL&&info.r1!=lid
+  EK_CAST|EK_UNARY: value(e.b)
+  EK_BINARY: value(e.b)&&value(e.c)
+  EK_IF: branch(e.a)
+  EK_MATCH: arms(e.a,e.b,e.c)
+  EK_INDEX: !e.flag&&info.rk==RK_NONE&&slice(e.a)&&value(e.b)
+  EK_FIELD:
+   if info.rk==RK_SLICE_LEN: return info.r1==NO&&slice(e.a)
+   if info.rk!=RK_FIELD||info.r3!=0||init==NO||!bk_util.is_local(sm,e.a,lid): return false
+   if sm.einfo[e.a].ty!=ty||!_clean(sm,e.a)||info.r1!=sm.struct_of(ty): return false
+   row=sm.structs[info.r1]
+   if info.r2>=row.f_n: return false
+   field=sm.sfields[row.f_s+info.r2]
+   if field.ty!=info.ty||field.off>0x7fff_ffff: return false
+   fields.push(id)
+   true
+  _: false
+
+Read.branch(id uint) bool uses alloc:
+ d=sm.ctx.ifs[id]
+ if d.has_bind||!value(d.cond)||!block(d.th_s,d.th_n): return false
+ for j..d.el_n:
+  a=sm.ctx.elifs[d.el_s+j]
+  if a.has_bind||!value(a.cond)||!block(a.b_s,a.b_n): return false
+ block(d.eb_s,d.eb_n)
+
+Read.arms(id,first,count uint) bool uses alloc:
+ if !value(id): return false
+ for j..count:
+  arm=sm.ctx.arms[first+j]
+  if !block(arm.b_s,arm.b_n): return false
+ true
+
+Read.block(first,count uint) bool uses alloc:
+ for j..count:
+  sid=sm.ctx.ids[first+j]
+  if drop_plan.stmt_acts(sm,sid).1!=0: return false
+  st=sm.ctx.stmts[sid]
+  si=sm.sinfo[sid]
+  match st.kind:
+   SK_DECL|SK_ASSIGN|SK_INCDEC:
+    rhs=if st.kind==SK_DECL: st.b elif st.kind==SK_ASSIGN: st.c else: NO
+    if st.kind==SK_DECL||st.kind==SK_ASSIGN&&si.is_new:
+     if si.var_id==lid:
+      if si.var_ty!=ty||!bind(rhs): return false
+      continue
+     if !_number(si.var_ty): return false
+    else:
+     dst=sm.einfo[st.a]
+     if dst.rk!=RK_LOCAL||sm.ctx.exprs[st.a].kind!=EK_IDENT||dst.r1==lid||!_number(dst.ty): return false
+    if !value(rhs): return false
+   SK_RETURN|SK_EXPR: if !value(st.a): return false
+   SK_IF: if !branch(st.a): return false
+   SK_MATCH: if !arms(st.a,st.b,st.c): return false
+   SK_FOR_RANGE:
+    if st.f!=0||!value(st.a)||!value(st.b)||!value(st.filter)||!block(st.c,st.d): return false
+   SK_WHILE: if st.f!=0||!value(st.a)||!block(st.b,st.c): return false
+   SK_BREAK|SK_CONT: {}
+   _: return false
+ true
+
+// The index is the already evaluated scalar at the binding. Check both
+// projections with the same nominal layout and the same trapping place.
+// No loads move across branches. Each remains at its original use.
+Read.replay() bool uses alloc mem:
+ use layouts=Storage{}
+ tag=mirv2_bridge_record.element_type(sm,&layouts,ty) else: return false
+ use table=signatures.new(1)
+ if !table.define_borrows(0,[tag,types.U64],[VIEW_SHARED,BY_VALUE],types.VOID): return false
+ site=sm.ctx.exprs[init]
+ at=location(site.file,site.line,site.col)
+ if at.line==0: return false
+ for shared in [false,true]:
+  use m=ir.Mir{}
+  entry=m.start([types.U64])
+  view=m.view(ir.VIEW_ARG,ir.View{element=tag formal=true read_only=true})
+  row=m.place(ir.PLACE_INDEX,ir.Place{base=view item=0 ty=tag formal=true read_only=true},at)
+  base=row
+  if !shared:
+   slot=m.slot(tag)
+   base=m.root(slot)
+   _=m.add(ir.Inst{op=ir.COPY x=base y=row loc=at})
+  for id in *fields:
+   e=sm.ctx.exprs[id]
+   v=sm.einfo[id]
+   loc=location(e.file,e.line,e.col)
+   kind=scalar(v.ty)
+   p=ir.Place{=base item=v.r2 ty=kind formal=shared read_only=shared}
+   col=m.place(ir.PLACE_FIELD,p,loc)
+   _=m.add(ir.Inst{op=ir.LOAD ty=kind x=col =loc})
+  m.finish(entry,ir.Term{kind=ir.RET})
+  if verify.check_body(&m,&table,0,&layouts)!=none: return false
+ true
+
+_select(sm *Sema,fid uint,locals const []uint) ?uint uses alloc mem:
+ f=sm.fns[fid]
+ if f.has_trust||f.cap_n!=0||f.ens_n!=0||f.req_n!=0||f.recv!=NO||f.fallible: return none
+ if f.nlocals>locals.len||!_number(f.ret)||drop_plan.fn_has_drops(sm,fid): return none
+ has_rows=false
+ for i..f.par_n:
+  t=sm.fparams[f.par_s+i].ty
+  if sm.is_const_slice(t)&&sm.tys[sm.elem_ty(t)].kind==K_STRUCT:
+   has_rows=true
+   break
+ if !has_rows: return none
+ lid=NO
+ for i in f.par_n..f.nlocals:
+  t=locals[i]
+  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT: continue
+  if lid!=NO||sm.ty_size(t)<=8: return none
+  lid=i
+ if lid==NO: return none
+ use fields=Vec<uint>{}
+ read=Read{=sm =fid =lid ty=locals[lid] init=NO fields=&fields}
+ if !read.block(f.body_s,f.body_n)||read.init==NO||fields.len==0||!read.replay(): return none
+ lid
+
+// Only proven snapshots may have a record type and a register. Keep
+// the original type for frame layout if allocation leaves it in memory.
+pkg prepare(g *XGen,fid uint) uses alloc mem:
+ if !g.release||g.is_win||g.is_raw||g.counters: return
+ lid=_select(g.sm,fid,g.loc_ty[..]) else: return
+ g.loc_nopin[lid]=0
+
+pkg indirect(g const *XGen,lid uint) bool:
+ if g.inl_depth!=0||lid>=g.loc_reg.len||g.loc_reg[lid]==0: return false
+ g.sm.tys[g.loc_ty[lid]].kind==K_STRUCT
+
+pkg capture(g *XGen,id,lid uint) bool uses alloc mem:
+ if !indirect(g,lid): return false
+ // A zero destination keeps the checked element address in RAX.
+ x64_expr.emit_val(g,id,0)
+ g.a.mov_rr(g.loc_reg[lid],x64_asm.RAX)
+ mirv2_x64_index.note(g)
+ true

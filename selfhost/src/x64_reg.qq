@@ -340,6 +340,7 @@ plan_fn(g *XGen,fid uint,normal_frame bool=true) uses alloc mem:
  for i..g.loc_ty.len:
   g.loc_reg.push(0); ty = g.loc_ty[i]
   if g.loc_nopin[i] == 0 && (!is_scalar(g.sm, ty) || g.sm.ty_size(ty) == 0 || g.sm.ty_size(ty) > 8): g.loc_nopin[i] = 3
+ if normal_frame&&g.mir_checks: mirv2_x64_snapshot.prepare(g,fid)
  _color_fn(g, &f, &sc, !is_scalar(g.sm, f.ret) && f.ret != T_VOID)
  x64_sroa.finalize_sroa_post(g, f.par_n)
  // A spilled index uses the loop temporary. Spilled pointers need no slot.
@@ -469,5 +470,6 @@ try_emit_simple(g *XGen, eid, rd uint) bool uses alloc:
    if off.ok: return _ld_field(g,rd,NO,off.v,T_U64,true)
   if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
    off = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off
-   return _ld_field(g, rd, sm.einfo[ea].r1, off, et, ei.r3 != 0)
+   lid=sm.einfo[ea].r1
+   return _ld_field(g,rd,lid,off,et,ei.r3!=0||g.mir_checks&&mirv2_x64_snapshot.indirect(g,lid))
  false
