@@ -19,25 +19,29 @@ pkg Directory.open(pathname,leaf str) fs.File!missing|bad_directory|bad_file use
  _=fs.size(pathname) !_: fail bad_file
  fs.open(pathname) !_: fail bad_file
 
-// The search range always starts at an export name and ends at a separator.
+// Search the separators before sorted names. The last byte cannot
+// introduce a name. A name may extend beyond the search range.
 pkg has_export(names,n str) bool:
- if n.len==0: return false
- lo=1;hi=names.len
+ if n.len==0||names.len<=1: return false
+ lo=0;hi=names.len-1
  while lo<hi:
-  start=lo+(hi-lo)/2
-  while start>lo&&names[start-1]>32: start--
-  end=start
-  while end<hi&&names[end]>32:
+  mid=lo+(hi-lo)/2
+  pos=mid
+  while pos<hi&&names[pos]>32: pos++
+  if pos==hi {hi=mid;continue}
+  start=pos+1
+  if names[start]!=n[0]:
+   if names[start]<n[0]: lo=start+1
+   else: hi=mid
+   continue
+  end=start+1
+  while end<names.len&&names[end]>32:
    i=end-start
    if i==n.len||names[end]!=n[i]: break
    end++
-  if end==hi||names[end]<=32:
+  if end==names.len||names[end]<=32:
    if end-start==n.len: return true
   elif end-start==n.len||names[end]>n[end-start]:
-   hi=start;continue
-  else:
-   // The midpoint is in this name or on its trailing separator.
-   end max=lo+(hi-lo)/2
-   while end<hi&&names[end]>32: end++
-  lo=end+1
+   hi=mid;continue
+  lo=end
  false

@@ -82,10 +82,16 @@ def check_imports(qq, cwd, tools, probe, release):
         source.write_text(f"extern {symbol}() i32\nmain() int uses mem: {symbol}() as int\n", encoding="ascii")
         check_rejection([*build, "-l" + lib], work, tools, (f"Windows data export '{symbol}' is not callable",))
 
-    # A different DLL can export a function with the same name.
-    source.write_text("extern _wctype() i32\nmain() int uses mem: _wctype() as int\n", encoding="ascii")
+    # The companion supplies _wctype as a function. The last callable name
+    # in the UCRT catalog still belongs to the CRT.
+    source.write_text("extern _wctype() i32\n"
+                      "extern wmemmove_s(dst *half,capacity uint,src const *half,n uint) i32\n"
+                      "main() int uses mem:\n"
+                      " src half=81\n dst half=0\n"
+                      " if wmemmove_s(&dst,1,&src,1)!=0: return 1\n"
+                      " _wctype() as int\n", encoding="ascii")
     check_binding([*build, "-lucrt", "-lcompanion"], work / f"{profile}-companion", tools, probe, release,
-                  {"kernel32.dll": ["ExitProcess"], "companion.dll": ["_wctype"]})
+                  {"kernel32.dll": ["ExitProcess"], "companion.dll": ["_wctype"], "ucrtbase.dll": ["wmemmove_s"]})
     print(f"PASS {profile} seven rejected DLL bindings left no outputs")
 
 
