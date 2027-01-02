@@ -54,6 +54,9 @@ struct ByteView:
  qq_bytes bytes
 struct ptr: value int
 slice_value(s const []ptr) int: s[0].value
+first_size(xs const []str) uint: xs[0].len
+flip_text(xs []str):
+ xs[0]=xs[1]
 make_pair(a, b, c int) Pair: Pair{Item=Item{value=a}, rest=[Item{value=b}, Item{value=c}]}
 pair_values(a Pair) int: a.Item.value + 10*a.rest[0].value + 100*a.rest[1].value
 ref_values(a const *Ref) int uses mem: a.Item.value + 10*a.other.value
@@ -137,6 +140,12 @@ int main(void) {
     ByteView view = {{data, 3}, {data, 2}};
     if (text.qq_str.len != 3 || text_values(text) != 23) return 5;
     if (view.qq_slice_u8.len != 3 || view.qq_bytes.len != 2 || byte_values(view) != 23) return 6;
+    const qq_str labels[] = {text.qq_str, text.other};
+    qq_cslice_str input_text = {labels, 2};
+    qq_str writable[] = {text.qq_str, text.other};
+    qq_slice_str output_text = {writable, 2};
+    flip_text(output_text);
+    if (first_size(input_text) != 3 || output_text.ptr[0].len != 2) return 15;
     ptr element = {29};
     qq_cslice_ptr slice = {&element, 1};
     return slice.ptr->value != 29 || slice_value(slice) != 29 || QQ_ABI_TYPE(41) != 42 || i386(8) != 11;

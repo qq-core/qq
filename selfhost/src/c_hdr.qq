@@ -283,7 +283,9 @@ _emit_abi_types(p const *AbiPlan, sm const *Sema, b *str.Buf, header bool=false)
   tag.clear(); _push_slice_tag(p, sm, el, &tag); ts = tag.as_str()
   c_hdr_guard.type_macro(b,sm,p.s_names[..],el,true)
   c_hdr_slice.begin(b,ts,ic)
-  _push_pub_ty(p, sm, el, b, header)
+  // Only record tags can collide with the fixed ptr and len fields.
+  // The record member alias macro is not in scope in a slice typedef.
+  _push_pub_ty(p,sm,el,b,header&&sm.tys[el].kind==K_STRUCT)
   c_hdr_slice.end(b,ts,ic,el == T_U8 && !ic)
   if header: c_hdr_guard.cxx_alias(b,c_hdr_slice.prefix(ic),ts)
   c_hdr_guard.type_macro(b,sm,p.s_names[..],el,false)
