@@ -3,6 +3,7 @@ import ast.*;import tys.*;import scfg_ir.*;import std/vec
 import scfg_sum_copies: CopyTable,mutable_record_param
 import scfg_typed_path: ScfgTypedPath,ScfgTypedPlace,typed_expr_place,typed_place_select,typed_place_unknown
 import view_coerce
+import safety_ptr_view
 import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
 
 pkg struct FieldWrites:
@@ -66,6 +67,66 @@ pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
 
 pkg plain_store(sm *Sema,ty uint) bool:
  ty!=T_ERR&&ty<sm.tys.len&&!is_move_ty(sm,ty)&&!is_owns_ty(sm,ty)&&!is_view_ty(sm,ty)
+
+// Keep the fields after an unknown index by considering every possible
+// row. If the combinations exceed the bound, use the whole input.
+pkg struct InlineChoice: position,count uint
+
+pkg InlineChoice.next() bool:
+ if count!=0:
+  position++
+  if position>=count: return false
+ count=1
+ true
+
+pkg inline_projection(sm *Sema,id uint,choice ?*InlineChoice=none) ?uint:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len: return none
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_FIELD&&sm.einfo[id].rk==RK_FIELD: return sm.einfo[id].r2
+ if ex.kind!=EK_INDEX||ex.flag||ex.a>=sm.einfo.len: return none
+ ty=sm.einfo[ex.a].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ARRAY||sm.tys[ty].a!=sm.einfo[id].ty: return none
+ width=sm.tys[ty].b
+ if row=safety_ptr_view.fixed_index(sm,ex.b):
+  if row<width: return row
+  return none
+ pick=choice else return none
+ if width==0||pick.count==0||width>8/pick.count: return none
+ row=pick.position/pick.count%width
+ pick.count*=width
+ row
+
+pkg source_path(w *SumWalk,eid,slot,suffix uint,choice ?*InlineChoice=none) uint:
+ sm=w.sm
+ cur=eid
+ base=eid
+ tail=suffix
+ for _..16:
+  if cur==NO||cur>=sm.ctx.exprs.len: return NO
+  ex=sm.ctx.exprs[cur]
+  k=ex.kind
+  if k==EK_FIELD||choice!=none&&k==EK_INDEX:
+   if ex.a<sm.einfo.len:
+    ty=sm.einfo[ex.a].ty
+    if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR&&sm.ctx.exprs[ex.a].kind!=EK_IDENT: return NO
+   if choice!=none:
+    field=inline_projection(sm,cur,choice) else return NO
+    tail=compose_path(key_field_tag(compose_field_key(0,field)),tail)
+    // Keep the typed prefix up to the first array element.
+    if k==EK_INDEX:
+     base=ex.a
+     suffix=tail
+   cur=ex.a
+   continue
+  if k==EK_ADDROF&&cur==eid&&suffix!=0:
+   cur=ex.a
+   continue
+  if k==EK_CAST&&cur<sm.einfo.len&&ex.b<sm.einfo.len&&sm.einfo[cur].ty==sm.einfo[ex.b].ty:
+   cur=ex.b
+   continue
+  if k==EK_IDENT: return compose_path(store_path(w,base,slot),suffix)
+  return NO
+ NO
 
 // A slice observes the inline fields of each element, including nested records.
 pkg indexed_storage(sm *Sema,id uint) bool:

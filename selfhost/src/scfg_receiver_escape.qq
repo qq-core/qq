@@ -1,7 +1,9 @@
 /// Check whether a call can store a reference to its receiver in a global.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
-import scfg_sum_util: call_callee_expr;import scfg_alias: emit_diag,expr_place_key
-import std/vec;import scfg_assign
+import scfg_sum_util: call_callee_expr,ScfgSum,project_write,resolved_callee_fid
+import scfg_alias: emit_diag,expr_place_key
+import std/vec;import scfg_assign;import scfg_reach;import scfg_captured_close
+import drop_plan;import scfg_sum_field_writes
 
 // An explicit by-value argument has its own storage. Self and incoming pointers refer to the caller.
 _frame_storage(sm *Sema,cfg const *Scfg,key uint) bool:
@@ -52,3 +54,113 @@ pkg global_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,expr 
   if key_is_local_or_temp(d.target)||((d.flags & 1)!=0&&_frame_storage(sm,cfg,d.target)):
    emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,op.span,d.origin,op.span)
    return
+
+// A projected loan can be copied onto each enclosing record. Suppress
+// that copy only when the input is covered and the original is disjoint.
+_callback_input(st const *ScfgState,place uint) ?ScfgDep:
+ exact=false
+ if !st.saturated&&(place & (1<<52))==0:
+  for d in st.deps:
+   if d.place==place&&scfg_reach.covers(d):
+    exact=true
+    break
+ for d in st.deps:
+  if !keys_overlap(d.place,place)||!dep_lifetime(d)||!key_is_local_or_temp(d.target): continue
+  if exact&&key_field_tag(d.place)<key_field_tag(place)&&(d.place & (1<<52))==0&&(d.flags & 2)==0:
+   copy=d
+   mirrored=false
+   for f in st.deps:
+    if !keys_overlap(f.place,d.place)||keys_overlap(f.place,place): continue
+    copy.place=f.place
+    if copy==f:
+     mirrored=true
+     break
+   if mirrored: continue
+  return d
+ none
+
+// The generated close plan deduplicates methods. Recover each receiver
+// from the field type and each array element from its row prefix.
+_cleanup_loan(sm *Sema,st const *ScfgState,sum const *ScfgSum,fid,source,ty uint,budget *uint) ?ScfgDep:
+ if source==NO||fid>=sum.fns.len||fid>=sum.invoke_args.len||(sum.fns[fid].glob_p & 1)==0: return none
+ if *budget==0||saturated_path(source): return _callback_input(st,source)
+ *budget-=1
+ while ty<sm.tys.len&&sm.tys[ty].kind==K_OPT:
+  ty=sm.tys[ty].a
+  child=drop_plan.call_of(&sm.drops,ty)
+  if child!=NO: fid=child
+ if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY:
+  t=sm.tys[ty]
+  child=drop_plan.call_of(&sm.drops,t.a)
+  if child!=NO: fid=child
+  for i..t.b:
+   if *budget==0: return _callback_input(st,source)
+   if d=_cleanup_loan(sm,st,sum,fid,compose_field_key(source,i),t.a,budget): return d
+  return none
+ helper=drop_plan.helper_ty(sm,fid)
+ if helper<sm.tys.len&&sm.tys[helper].kind==K_STRUCT:
+  s=sm.structs[sm.tys[helper].a]
+  for i..s.f_n:
+   field=sm.sfields[s.f_s+i].ty
+   child=drop_plan.call_of(&sm.drops,field)
+   if child==NO: continue
+   if *budget==0: return _callback_input(st,source)
+   if d=_cleanup_loan(sm,st,sum,child,compose_field_key(source,i),field,budget): return d
+  return none
+ if fid>=sum.invoke_args.len: return none
+ for input in sum.invoke_args[fid]:
+  if input.source_slot!=0: continue
+  path=input.source_path
+  place=if path>MAX_STORE_PATH: source else: project_write(source,path<<24)
+  if d=_callback_input(st,place): return d
+ none
+
+pkg cleanup(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,fid,source uint,
+ site ScfgSpan,out *Vec<ScfgDiag>,ty uint=NO) uses alloc:
+ budget=128
+ d=_cleanup_loan(sm,st,sum,fid,source,ty,&budget) else return
+ // A partial close can reach the same input again during implicit cleanup.
+ if ty!=NO&&(st.closed.len!=0||st.partial_closed.len!=0):
+  for row in *out:
+   if !row.global_arg||row.place!=d.target||row.origin!=d.origin: continue
+   for e in st.closed:
+    if row.primary==e.span&&keys_overlap(e.place,source): return
+   for e in st.partial_closed:
+    if row.primary==e.span&&e.owner==source: return
+ _publish_input(cfg,d,site,out)
+
+_publish_input(cfg const *Scfg,d ScfgDep,site ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
+ first=out.len
+ emit_diag(out,SC_DIAG_ESCAPE as byte,cfg.fn_id,d.target,site,d.origin,site)
+ if first<out.len: out[first].global_arg=true
+
+pkg explicit_cleanup(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
+ op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
+ fid=resolved_callee_fid(sm,op.origin_expr)
+ if op.place>=cfg.places.len||fid>=sum.fns.len||(sum.fns[fid].glob_p & 1)==0: return
+ if fid>=sum.invoke_args.len||sum.invoke_args[fid].len==0: return
+ subject=scfg_captured_close.subject(sm,op)
+ use keys=vec.new<uint>()
+ definite=false
+ first=scfg_assign.close_targets(sm,cfg,st,op,subject,&keys,&definite)
+ if first==NO:
+  source=place_key(cfg,op.place)
+  p=&cfg.places[op.place]
+  for i..p.projection_n:
+   pr=&cfg.projections[p.projection_s+i]
+   if pr.kind!=SC_PROJ_INDEX: continue
+   if pr.origin_expr<sm.ctx.exprs.len&&i+1==p.projection_n:
+    base=sm.ctx.exprs[pr.origin_expr].a
+    if base<sm.einfo.len:
+     ty=sm.einfo[base].ty
+     if ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY:
+      if row=scfg_sum_field_writes.inline_projection(sm,pr.origin_expr):
+       cleanup(sm,cfg,st,sum,fid,compose_field_key(source,row),op.span,out)
+       return
+      cleanup(sm,cfg,st,sum,fid,source,op.span,out,ty)
+      return
+   if d=_callback_input(st,source): _publish_input(cfg,d,op.span,out)
+   return
+  cleanup(sm,cfg,st,sum,fid,source,op.span,out)
+  return
+ for i in first..keys.len: cleanup(sm,cfg,st,sum,fid,keys[i],op.span,out)

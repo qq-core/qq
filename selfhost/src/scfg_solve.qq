@@ -4,6 +4,7 @@ import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_d
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*
 import scfg_alias_proof
+import scfg_receiver_escape
 import scfg_call_effect
 import scfg_ops.*;import scfg_proj.*;import scfg_call.*
 import scfg_return_globals;import scfg_temp_receiver;import std/vec
@@ -84,6 +85,8 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  returned *scfg_capture.Returned,inputs *scfg_inputs.Inputs,oi uint,emit bool,out *Vec<ScfgDiag>) uses alloc mem:
  op=cfg.ops[oi]
  if emit:
+  if op.kind==SC_CLOSE&&sm.drops.cutover&&st.trust_depth==0:
+   scfg_receiver_escape.explicit_cleanup(sm,cfg,st,sum,op,out)
   if op.kind==SC_BORROW&&op.subkind==3&&op.aux==0: inputs.collect(sm,cfg,st,returned,oi)
   if op.kind==SC_EXIT&&op.subkind==SC_RETURN: scfg_partial.parameters(sm,cfg,st,sum,op,out)
  st.current_op=oi+1

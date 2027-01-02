@@ -1,7 +1,7 @@
 /// Writes to globals and closes through borrowed fields during cleanup.
 import scfg_partial
 import scfg_liveness
-import scfg_assign
+import scfg_assign;import scfg_receiver_escape
 import scfg_storage
 import scfg_replacement
 import safety_flags; import safety_util; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
@@ -338,15 +338,16 @@ pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgO
  fid=drop_plan.known_close_fn(sm,ty)
  if fid>=sum.fns.len: return
  cs=sum.fns[fid]
- if emit && st.trust_depth==0 && cs.close_borrow!=0:
-  discard=op.kind==SC_MOVE && key_root_kind(root_key(cfg,op.dst))==SC_ROOT_TEMP
+ publish=sm.drops.cutover&&(cs.glob_p & 1)!=0
+ if emit&&st.trust_depth==0&&(publish||cs.close_borrow!=0):
+  discard=op.kind==SC_MOVE&&key_root_kind(root_key(cfg,op.dst))==SC_ROOT_TEMP
+  source=if discard: place_key(cfg,op.src) else: key
   use extra=vec.new<uint>()
-  owner=targets(cfg,st,if discard: place_key(cfg,op.src) else: key,cs.close_borrow,&extra)
-  if owner!=NO:
-   site=_cleanup_site(cfg,op)
-   if op.kind==SC_DROP && op.subkind==0:
-    site=scfg_partial.binding(cfg,key,op.span)
-   emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,site,ScfgSpan{},ScfgSpan{})
+  owner=if cs.close_borrow==0: NO else: targets(cfg,st,source,cs.close_borrow,&extra)
+  if owner!=NO||publish:
+   site=if op.kind==SC_DROP&&op.subkind==0: scfg_partial.binding(cfg,key,op.span) else: _cleanup_site(cfg,op)
+   if publish: scfg_receiver_escape.cleanup(sm,cfg,st,sum,fid,source,site,out,op.target)
+   if owner!=NO: emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,site,ScfgSpan{},ScfgSpan{})
  writes(st,cs.glob_mut)
 
 // A synthetic external address can repeat a close or move already checked by the copy.

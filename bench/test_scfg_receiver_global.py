@@ -27,6 +27,23 @@ keep(v *uint) uses state: saved=v
 """
 FIELD = FACTORY + "x=1; a=Links{&other,&stable.x}; a.left=&x; "
 # Only Selfhost follows dependencies copied into individual fields at cutover.
+CLEANUP = """struct Entry: send Fn(const **uint) bool,prev,next const **uint
+Entry.close(): _=send(next)
+struct Batch: entry Entry
+flush(send Fn(const **uint) bool,incoming const **uint) bool:
+ value uint=5
+ ptr=&value
+ """
+# Ordinary checking reports overlapping receiver fields. Cutover tracks each array element.
+INDEXED = """const PICK=1
+struct Entry: left,right const **uint
+struct Holder: emit Fn(const **uint) bool,rows Entry[2],offset uint
+Holder.close(): _=emit(rows[PICK].left)
+checkpair(emit Fn(const **uint) bool,base const **uint,ix uint) bool:
+ value uint=2
+ ptr=&value
+ """
+VARIABLE = INDEXED.replace("[PICK]", "[offset]")
 SELFHOST = (
     ("record_field", FIELD + "publish(a)", "publish(", "&x", LINKS),
     ("record_sibling", FIELD + "keep(a.right)", "", "", LINKS, False),
@@ -35,6 +52,26 @@ extern stash(r RawBuf) uses mem
 f() uses alloc mem:
  b=str.buf_from("local")
  stash(RawBuf{p=b.ptr n=b.len})""", "stash(", "b.ptr", "import std/str\n", True),
+    ("cleanup_end_input", "item=Batch{Entry{send,incoming,&ptr}}; return true", "item=", "&ptr", CLEANUP, True),
+    ("cleanup_end_other", "item=Batch{Entry{send,&ptr,incoming}}; return true", "", "", CLEANUP, True),
+    ("cleanup_through_input", "item=Entry{send,incoming,&ptr}; link=&item; link.close(); return true",
+     "link.close()", "&ptr", CLEANUP, True),
+    ("cleanup_through_other", "item=Entry{send,&ptr,incoming}; link=&item; link.close(); return true",
+     "", "", CLEANUP, True),
+    ("cleanup_replace_input", "item=Entry{send,incoming,&ptr}; item=Entry{send,incoming,incoming}; return true",
+     "item=", "&ptr", CLEANUP, True),
+    ("cleanup_replace_other", "item=Entry{send,&ptr,incoming}; item=Entry{send,incoming,incoming}; return true",
+     "", "", CLEANUP, True),
+    ("cleanup_discard_input", "_=Entry{send,incoming,&ptr}; return true", "Entry{", "&ptr", CLEANUP, True),
+    ("cleanup_discard_other", "_=Entry{send,&ptr,incoming}; return true", "", "", CLEANUP, True),
+    ("cleanup_index", "h=Holder{emit,[Entry{base,base},Entry{&ptr,base}],ix}; return true",
+     "h=", "&ptr", INDEXED, False),
+    ("cleanup_index_other", "h=Holder{emit,[Entry{&ptr,base},Entry{base,base}],ix}; return true",
+     "", "", INDEXED, False),
+    ("cleanup_variable", "h=Holder{emit,[Entry{base,base},Entry{&ptr,base}],ix}; return true",
+     "h=", "&ptr", VARIABLE, False),
+    ("cleanup_variable_other", "h=Holder{emit,[Entry{base,base},Entry{&ptr,base}],ix}; return true",
+     "", "", VARIABLE.replace("].left", "].right"), False),
 )
 CASES = (
     ("interface_argument", "iface Sink: put(p *uint) uses state\nf(s Sink) uses state:\n x=1; s.put(&x)", "s.put", "&x"),
