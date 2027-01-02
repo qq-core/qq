@@ -305,12 +305,18 @@ read(it *map_iter.MapRefIter<uint,uint>) uint:
 """)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}
     require(sites == {"map_iter.MapIter.next", "map_iter.MapRefIter.next"}, sites)
-    # Draining a live scalar pair needs no raw move from either slot.
+    # Draining these pairs reads initialized slots directly, including borrowed views and empty values.
     d = report("""import std/map
 import std/map_iter
 import std/vec
 move(it *map_iter.MapIntoIter<str,uint>) ?(str,uint): it.next()
 drain(m *map.Map<uint,str>) vec.Vec<(uint,str)> uses alloc: m.into_entries()
+enum Phase: Cold,Hot
+struct Empty{}
+phase(it *map_iter.MapIntoIter<uint,Phase>) ?(uint,Phase): it.next()
+pointer(it *map_iter.MapIntoIter<uint,const *uint>) ?(uint,const *uint): it.next()
+views(m *map.Map<uint,const []word>) vec.Vec<(uint,const []word)> uses alloc: m.into_entries()
+empty(m *map.Map<uint,Empty>) vec.Vec<(uint,Empty)> uses alloc: m.into_entries()
 """)
     require(d["root_unsafe_blocks"] == d["root_uses_mem"] == 0, d)
     sites = {r["fn"] for r in d["reachable_trust_sites"]}

@@ -499,7 +499,9 @@ Map<K,V>.into_entries() Vec<(K,V)> uses alloc:
     while lm!=0:
      os=ctz(lm)>>3;lm&=lm-1;sp=slots+((gi<<3)+os)*map_iter.Slot<K,V>.size
      out.push((sp.key.take_live(),
-      if V.kind in "int","uint","float","bool","str": sp.val.take_live() else: sp.val.take()))
+      if !V.has_close&&(V.kind in "int","uint","float","bool","str","ptr","slice","bytes"||
+       V.is_plain_enum||(V.kind=="struct"&&V.field_count==0)): sp.val.take_live()
+      else: sp.val.take()))
  cap=0;len=0;fill=0
  slots=storage.empty<map_iter.Slot<K,V>>();storage.dispose(&ctrl);out
 
