@@ -43,7 +43,7 @@ _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files 
  w(g,if frame==none: "/* MirV2 startup */\n" else: "/* MirV2 */\n")
  saved=g.cur_fn
  g.cur_fn=if id=frame: id else: ast.NO
- _body(g,m,local_types,required[..],reads[..],fallible_type,table.param_modes[params.first..params.first+params.count])
+ _body(g,m,local_types,required[..],reads[..],fallible_type,table,params)
  g.cur_fn=saved
  true
 
@@ -105,7 +105,7 @@ _abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *S
   tag=table.param_types[i]
   mode=table.param_modes[i]
   record=!types.numeric_or_bool_type(tag)
-  if record&&(!source||!(mode in SHARED,MUTABLE)): return false
+  if record&&(!source||!(mode in BY_VALUE,SHARED,MUTABLE)): return false
   if !source&&mode in BY_VALUE,SHARED: continue
   if start==ast.NO: return false
   ty=sm.fparams[start+(i-params.first)].ty
@@ -117,7 +117,10 @@ _abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *S
   value=if mode==BY_VALUE: ty else: sm.elem_ty(ty)
   if record:
    storage=layouts else: return false
-   if storage.layout_source(tag)!=value||value>=sm.tys.len||sm.tys[value].kind!=tys.K_STRUCT: return false
+   if storage.layout_source(tag)!=value||value>=sm.tys.len: return false
+   if mode==BY_VALUE:
+    if !mirv2_c11_place.compatible(sm,storage,value,tag): return false
+   elif sm.tys[value].kind!=tys.K_STRUCT: return false
   elif mirv2_bridge_expr.scalar(value)!=tag: return false
  true
 
@@ -160,7 +163,8 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
    call=m.calls[t.value]
    if !_invoke_abi(g,table,call.callee,layouts)||!_range_types(g,m,call): return false
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.OPT_BRANCH,ir.SWITCH): return false
- true
+ // A return may have no slot, including a body with only a trap.
+ m.result==types.VOID||mirv2_c11_place.mark(required,layouts,m.result)
 
 _word_builtin(op,ty byte) uint:
  match op:
@@ -180,7 +184,7 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
   ir.FNEG,ir.FLOAT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
-  ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
+  ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO,ir.ARG_COPY: true
   ir.TABLE_LOAD,ir.INIT_TABLE:
    id=if v.op==ir.TABLE_LOAD: v.x else: v.y
    (sm as uint)!=0&&mirv2_bridge_global.source_table(sm,id)==table.table(id)
@@ -197,6 +201,8 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
    src in ir.FN_REF,ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
+   // Validate the nested layout even for forwarded and discarded results.
+   if v.y!=0&&!mirv2_c11_place.mark(required,layouts,v.y): return false
    _abi(g,table,callee,layouts)&&!table.entries[callee].fallible
   ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE
   ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES,ir.BYTE_LOAD: true
@@ -214,7 +220,8 @@ _edge_temp(g *CGen,id uint) uses alloc mem:
  wu(g,id)
 
 _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,reads const []byte,
- fallible_type ?uint,inputs const []byte) uses alloc mem:
+ fallible_type ?uint,table const *signatures.Signatures,params ir.Span) uses alloc mem:
+ inputs=table.param_modes[params.first..params.first+params.count]
  mirv2_c11_place.declare(g,m,layouts,required)
  mirv2_c11_place.byte_names(g,m,reads)
  for bid in 1..m.blocks.len:
@@ -230,7 +237,7 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,reads
   if bid==0:
    id=0 as uint
    for ordinal,mode in inputs:
-    if mode!=BY_VALUE: continue
+    if mode!=BY_VALUE||!types.numeric_or_bool_type(table.param_types[params.first+ordinal]): continue
     decl(g,m.code[id].ty,id)
     wb(g,'=')
     mirv2_c11_place.formal(g,ordinal)
@@ -304,7 +311,7 @@ _inst(g *CGen,m const *ir.Mir,id uint,layouts const *Storage,inputs,reads const 
    wb(g,'=')
    name(g,v.y)
    w(g,";\n")
-  ir.STORE,ir.ZERO,ir.COPY: mirv2_c11_place.assign(g,m,v,layouts)
+  ir.STORE,ir.ZERO,ir.COPY,ir.ARG_COPY: mirv2_c11_place.assign(g,m,v,layouts)
 
 _call(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  if g.debug: cgen_trap.mark(g,v.loc.file,v.loc.line)
@@ -348,11 +355,8 @@ _edge(g *CGen,m const *ir.Mir,e ir.Edge,field byte=0,option ?uint=none,output ?u
   wb(g,'=')
   name(g,src)
   w(g,";\n")
- if slot=output:
-  mirv2_c11_place.slot(g,slot)
-  w(g,"=qqmr.v;\n")
- elif field!=0:
-  name(g,dst)
+ if field!=0:
+  if slot=output: mirv2_c11_place.slot(g,slot) else: name(g,dst)
   wb(g,'=')
   if id=option: name(g,id) else: w(g,"qqmr")
   wb(g,'.')
@@ -434,7 +438,7 @@ _term(g *CGen,m const *ir.Mir,t ir.Term,fallible_type ?uint) uses alloc mem:
    name(g,t.value)
    if t.kind==ir.OPT_BRANCH: w(g,".ok")
    wb(g,')')
-   if t.kind==ir.OPT_BRANCH: _edge(g,m,t.yes,'v',t.value)
+   if t.kind==ir.OPT_BRANCH: _edge(g,m,t.yes,'v',t.value,t.result_slot)
    else: _edge(g,m,t.yes)
    w(g,"else")
    _edge(g,m,t.no)

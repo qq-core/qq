@@ -31,13 +31,13 @@ pkg declare(sm *Sema,live const []bool,layouts *Storage,readonly const []byte=[]
 
 // Keep the program's free functions and globals in the same signature table.
 pkg register(sm *Sema,live const []bool,readonly const []byte,table *signatures.Signatures,
- layouts *Storage,pairs bool=false) uses alloc mem:
+ layouts *Storage,aggregate_values bool=false) uses alloc mem:
  for fid,needed in live:
   if !needed||sm.fns[fid].recv==NO: continue
   tag=_tag(sm,fid,layouts) else: continue
   mode=mirv2_bridge_static_close.mode(readonly,fid)
   ret=mirv2_bridge_expr.scalar(sm.fns[fid].ret)
-  mirv2_bridge_calls.define(sm,fid,ret,layouts,table,pairs,tag,mode)
+  mirv2_bridge_calls.define(sm,fid,ret,layouts,table,aggregate_values,tag,mode)
 
 pkg receiver(b *Builder) bool uses alloc mem:
  layouts=b.layouts else: return false

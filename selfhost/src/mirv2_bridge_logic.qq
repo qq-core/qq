@@ -6,12 +6,15 @@ import mir2/types
 import mir2/storage
 import mirv2_bridge: Builder,Held
 
-pkg hold(b *Builder,value uint) uses alloc:
- b.held.push(Held{=value block=b.block slot=NO})
+pkg hold(b *Builder,value uint,tag uint=types.VOID) uses alloc:
+ b.held.push(Held{=value slot=NO =tag})
 
 pkg read(b *Builder,index uint,loc ir.SourceLoc) uint uses alloc:
  saved=b.held[index]
- if saved.block==b.block: return saved.value
+ if saved.slot==NO: return saved.value
+ if saved.tag>=storage.AGGREGATE_BASE:
+  root=b.m.root(saved.slot)
+  return b.m.capture(root)
  b.load_slot(saved.slot,loc)
 
 // Expression lowering nests the lifetimes of pending values. Its temporary
@@ -27,7 +30,9 @@ pkg spill(b *Builder,loc ir.SourceLoc) uses alloc:
  for i in 0..b.held.len:
   saved=b.held[i]
   if saved.slot!=NO: continue
-  slot=b.save_slot(saved.value,loc)
+  slot=if saved.tag>=storage.AGGREGATE_BASE:
+   mirv2_bridge_record.copy_slot(b,saved.value,saved.tag,loc)
+  else: b.save_slot(saved.value,loc)
   b.held[i].slot=slot
 
 // The right operand can split control flow. Read the left in the
@@ -129,12 +134,12 @@ _guarded(b *Builder,cond,first,count uint,ty byte,loc ir.SourceLoc) ?uint uses a
  other=b.begin()
  if !b.sequence(first,count,false)||b.block!=NO: return none
  b.initialized.len=live
- payload=b.m.code.len
- present=b.begin([ty])
+ if slot=s.output: b.initialize(slot)
+ present=if s.output!=none: b.begin() else: b.begin([ty])
  mirv2_bridge_option.finish(b,s,present,other,loc)
- payload
+ if slot=s.output: b.m.root(slot) else: b.m.blocks[present].first
 
-/// Carry a scalar value out of exactly one evaluated arm.
+/// Carry the value of exactly one evaluated arm.
 pkg select(b *Builder,id uint,ty byte,loc ir.SourceLoc,eid uint) ?uint uses alloc mem:
  ctx=b.sm.ctx
  d=ctx.ifs[id]

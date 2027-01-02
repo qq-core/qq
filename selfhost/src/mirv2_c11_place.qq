@@ -1,4 +1,4 @@
-/// Emit local C11 storage for verified records, fixed arrays and scalar optionals.
+/// Emit local C11 storage for verified records, fixed arrays and optionals.
 import cgen.*
 import mir2/ir
 import mir2/storage: Storage,AGGREGATE_BASE,RECORD,ARRAY,OPTIONAL,OWNER,FUNCTION
@@ -53,9 +53,7 @@ pkg select(required *Vec<bool>,m const *ir.Mir,layouts const *Storage,
     if layouts.function_inputs(ty,info.element)==none: return false
    OWNER:
     if !mirv2_c11_owner.compatible(g,layouts,table,info.element): return false
-   OPTIONAL:
-    if scalar(info.element).len==0: return false
-   ARRAY:
+   OPTIONAL,ARRAY:
     if !_member(required,ty,info.element): return false
    RECORD:
     for j in 0..info.fields.count:
@@ -322,6 +320,7 @@ pkg assign(g *CGen,m const *ir.Mir,v ir.Inst,layouts const *Storage) uses alloc 
    wb(g,'(')
    _type(g,layouts,m.places[m.code[v.x].x].ty)
    w(g,"){0}")
+  ir.ARG_COPY: formal(g,v.y)
   ir.COPY:
    if m.code[v.y].op in ir.FN_REF,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME: name(g,v.y)
    else: write(g,m,v.y)

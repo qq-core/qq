@@ -3,7 +3,7 @@ import ast.*
 import tys.*
 import mir2/ir
 import mir2/types
-import mir2/storage: Storage
+import mir2/storage: Storage,AGGREGATE_BASE
 import mir2/signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
@@ -17,14 +17,18 @@ pkg eligible(sm *Sema,fid uint,owners bool,method bool=false) bool:
  !drop_plan.fn_has_drops(sm,fid)||owners&&mirv2_bridge_static_close.eligible(sm,fid)
 
 pkg parameter(sm *Sema,source uint,layouts ?*Storage) (uint,byte):
+ if source<=T_F64: return (scalar(source) as uint,signatures.BY_VALUE)
  if sm.is_ptr(source):
   mode=if sm.is_const_ptr(source): signatures.SHARED else: signatures.MUTABLE
   return (mirv2_bridge_record.pointee(sm,layouts,source),mode)
  if sm.is_slice_like(source): return (scalar(sm.elem_ty(source)) as uint,view_mode(sm,source))
- (scalar(source) as uint,signatures.BY_VALUE)
+ if table=layouts:
+  if tag=table.source_layout(source):
+   if aggregate_result(sm,source,tag,false,table): return (tag,signatures.BY_VALUE)
+ (types.VOID as uint,signatures.BY_VALUE)
 
 pkg declare(sm *Sema,live const []bool,globals const []bool=[],
- owners bool=false,records ?*Storage=none,pairs bool=false) signatures.Signatures uses alloc:
+ owners bool=false,records ?*Storage=none,aggregate_values bool=false) signatures.Signatures uses alloc:
  table=signatures.new(sm.fns.len,global_count=globals.len)
  for id,needed in globals:
   if needed&&id<sm.globals.len: _=table.define_global(id,scalar(sm.globals[id].ty))
@@ -40,12 +44,12 @@ pkg declare(sm *Sema,live const []bool,globals const []bool=[],
   if f.par_n==0&&(ret!=types.VOID||f.ret==T_VOID):
    table.define(fid,[],ret,fallible=f.fallible)
    continue
-  define(sm,fid,ret,records,&table,pairs)
+  define(sm,fid,ret,records,&table,aggregate_values)
  table
 
 // A receiver occupies slot zero. Publish only a complete parameter list.
 pkg define(sm *Sema,fid,ret uint,records ?*Storage,table *signatures.Signatures,
- pairs bool,receiver uint=types.VOID,access byte=signatures.BY_VALUE) uses alloc:
+ aggregate_values bool,receiver uint=types.VOID,access byte=signatures.BY_VALUE) uses alloc:
  f=&sm.fns[fid]
  first,arity,fallible=(f.par_s,f.par_n,f.fallible)
  result,body_n=(f.ret,f.body_n)
@@ -53,11 +57,11 @@ pkg define(sm *Sema,fid,ret uint,records ?*Storage,table *signatures.Signatures,
   layouts=records else: return
   if result>=sm.tys.len: return
   if sm.is_opt(result):
-   if receiver!=types.VOID: return
+   if !aggregate_values&&(receiver!=types.VOID||scalar(sm.unwrap_opt(result))==types.VOID): return
    ret=mirv2_bridge_option.result(sm,result,layouts) else: return
-  elif pairs&&!fallible&&body_n!=0&&!drop_plan.fn_has_drops(sm,fid):
+  elif aggregate_values&&body_n!=0&&!drop_plan.fn_has_drops(sm,fid):
    ret=layouts.source_layout(result) else: return
-   if !mirv2_bridge_pair.matches_layout(sm,result,ret,layouts): return
+   if !mirv2_bridge_record.matches_result(sm,result,ret,layouts): return
   else: return
  start=table.param_types.len
  if receiver!=types.VOID:
@@ -66,8 +70,8 @@ pkg define(sm *Sema,fid,ret uint,records ?*Storage,table *signatures.Signatures,
   table.param_modes.push(access)
  for i..arity:
   source=sm.fparams[first+i].ty
-  tag,mode=if source<=T_F64: (scalar(source) as uint,signatures.BY_VALUE) else: parameter(sm,source,records)
-  if tag==types.VOID:
+  tag,mode=parameter(sm,source,records)
+  if tag==types.VOID||mode==signatures.BY_VALUE&&tag>=AGGREGATE_BASE&&!aggregate_values:
    table.param_types.truncate(start)
    table.param_modes.truncate(start)
    return
@@ -105,7 +109,9 @@ pkg result_matches(sm *Sema,source,result uint,fallible bool,layouts ?*Storage) 
 
 pkg aggregate_result(sm const *Sema,source,result uint,fallible bool,table const *Storage) bool:
  if tag=mirv2_bridge_option.result(sm,source,table): return tag==result
- !fallible&&mirv2_bridge_pair.matches_layout(sm,source,result,table)
+ // Only a direct native pair can use a layout without a registered return type.
+ if fallible&&table.layout_source(result)!=source: return false
+ mirv2_bridge_record.matches_result(sm,source,result,table)
 
 // Keep the address check before later arguments split the expression.
 _borrow(b *Builder,order *Vec<uint>,roots *Vec<Root>,root Root) uses alloc:
@@ -149,10 +155,17 @@ pkg arguments(b *Builder,call_id uint,loc ir.SourceLoc,order *Vec<uint>,fallible
   match mode:
    signatures.BY_VALUE:
     to=b.sm.fparams[b.sm.fns[fid].par_s+source].ty
-    arg=coerce(b,eid,to,loc) else: return none
-    if arg==NO||b.m.code[arg].ty!=ty: return none
+    arg uint
+    if ty>=AGGREGATE_BASE:
+     // The captured value outlives its source and any temporary receivers.
+     live,slots=(b.initialized.len,b.m.slots.len)
+     arg=mirv2_bridge_record.value(b,eid,to) else: return none
+     mirv2_bridge_expr.release_temporaries(b,live,slots)
+    else:
+     arg=coerce(b,eid,to,loc) else: return none
+     if arg==NO||b.m.code[arg].ty!=ty: return none
     order[pi]=b.held.len
-    mirv2_bridge_logic.hold(b,arg)
+    mirv2_bridge_logic.hold(b,arg,ty)
    signatures.SHARED,signatures.MUTABLE:
     root=mirv2_bridge_borrow.argument(b,eid,ty,pi,mode==signatures.MUTABLE) else return none
     _borrow(b,order,&roots,root)

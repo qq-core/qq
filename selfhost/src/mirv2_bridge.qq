@@ -10,7 +10,7 @@ import mir2/storage: Storage,AGGREGATE_BASE
 import mirv2_bridge_expr: scalar,scalar_tag,location
 import mirv2_bridge_loop: Scope,Transfer
 
-pkg struct Held: value,block,slot uint
+pkg struct Held: value,slot,tag uint
 pkg struct NominalStorage: source,layout uint
 
 pkg struct Builder:
@@ -72,14 +72,26 @@ Builder.lower(first,count uint,inputs ir.Span,loc ir.SourceLoc) bool uses alloc 
   ty,expected=mirv2_bridge_calls.parameter(sm,sm.fparams[f.par_s+lid].ty,layouts)
   if ty==types.VOID||ty!=declarations.param_types[i]||mode!=expected: return false
   if mode==signatures.VIEW_MUTABLE||(mode==signatures.MUTABLE&&ty>=AGGREGATE_BASE): may_split=true
-  if mode!=signatures.BY_VALUE: continue
-  param=scalar_tag(declarations.param_types[i])
+  if mode!=signatures.BY_VALUE||ty>=AGGREGATE_BASE: continue
+  param=scalar_tag(ty)
   if param==types.VOID: return false
   params.push(param)
  begin(params[..])
  value=0 as uint
  for lid in 0..f.par_n:
-  if declarations.param_modes[inputs.first+offset+lid]!=signatures.BY_VALUE: continue
+  // Only scalars consume entry block parameters. Copies use the full ABI ordinal.
+  ordinal=offset+lid
+  i=inputs.first+ordinal
+  if declarations.param_modes[i]!=signatures.BY_VALUE: continue
+  tag=declarations.param_types[i]
+  if tag>=AGGREGATE_BASE:
+   if lid>=slots.len||slots[lid]!=NO: return false
+   slot=m.slot(tag)
+   root=m.root(slot)
+   m.copy_arg(root,ordinal)
+   initialize(slot)
+   slots[lid]=slot
+   continue
   if !bind(lid,params[value],value,ir.SourceLoc{}): return false
   value++
  tail=result_type!=T_VOID

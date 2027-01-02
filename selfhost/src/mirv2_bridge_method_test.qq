@@ -404,12 +404,13 @@ main() int:
  wide=_target(&sm,&live,"triple","Point")
  for prepared in [false,true]:
   use layouts=Storage{}
-  assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,pairs=prepared,methods=true))
+  assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,aggregate_values=prepared,methods=true))
   use disabled=mirv2_bridge_method.declare(&sm,live.fn_live[..],&layouts)
-  assert(!disabled.has_entry(fid)&&!disabled.has_entry(wide))
-  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts,pairs=true)
-  mirv2_bridge_method.register(&sm,live.fn_live[..],[],&table,&layouts,pairs=true)
-  assert(table.has_entry(fid)==prepared&&table.has_entry(wide)==prepared&&!table.has_entry(other))
+  assert(!disabled.has_entry(fid)&&!disabled.has_entry(wide)&&!disabled.has_entry(other))
+  use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts,aggregate_values=true)
+  mirv2_bridge_method.register(&sm,live.fn_live[..],[],&table,&layouts,aggregate_values=true)
+  assert(table.has_entry(fid)==prepared&&table.has_entry(wide)==prepared&&table.has_entry(other))
+  assert(layouts.source_layout(sm.fns[other].ret)==table.entries[other].result)
   if !prepared: continue
   for id in [fid,wide]:
    sig=table.entries[id]

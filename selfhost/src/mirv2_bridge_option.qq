@@ -10,31 +10,40 @@ import mirv2_bridge_expr: scalar
 // An optional uses the same registered layout in caller and callee.
 pkg result(sm const *tys.Sema,source uint,table const *storage.Storage) ?uint:
  if source>=sm.tys.len||!sm.is_opt(source): return none
- inner=scalar(sm.unwrap_opt(source))
- if inner==types.VOID: return none
  tag=table.source_layout(source) else: return none
  layout=table.lookup(tag) else: return none
- if layout.kind==storage.OPTIONAL&&layout.element==inner: tag else: none
+ if layout.kind!=storage.OPTIONAL: return none
+ inner=sm.unwrap_opt(source)
+ code=scalar(inner)
+ if code!=types.VOID: return if layout.element==code: tag else: none
+ if table.source_layout(inner)!=layout.element: return none
+ if mirv2_bridge_record.matches_result(sm,inner,layout.element,table): tag else: none
 
 pkg wrap(b *Builder,eid,ty,tag uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if b.sm.ctx.exprs[eid].kind==EK_NONE:
   if b.sm.einfo[eid].rk!=RK_OPT_NONE: return none
   return b.m.add(ir.Inst{op=ir.OPT_NONE x=tag =loc})
- payload=mirv2_bridge_calls.coerce(b,eid,b.sm.unwrap_opt(ty),loc) else: return none
+ inner=b.sm.unwrap_opt(ty)
+ payload=if scalar(inner)==types.VOID: mirv2_bridge_record.value(b,eid,inner)
+ else: mirv2_bridge_calls.coerce(b,eid,inner,loc) else: return none
  b.m.add(ir.Inst{op=ir.OPT_SOME x=tag y=payload =loc})
 
-pkg struct Split: source,value uint,ty byte,guard ?mirv2_bridge_order.Comparison,payload ?uint
+pkg struct Split: source,value uint,ty byte,guard ?mirv2_bridge_order.Comparison,payload,output ?uint
 
 _split(b *Builder,eid uint,loc ir.SourceLoc) ?Split uses alloc mem:
  ty=b.sm.einfo[eid].ty
  if !b.sm.is_opt(ty): return none
- inner=scalar(b.sm.unwrap_opt(ty))
- if inner==types.VOID: return none
+ inner=b.sm.unwrap_opt(ty)
  mirv2_bridge_logic.spill(b,loc)
  live=b.initialized.len
  value=mirv2_bridge_record.value(b,eid,ty) else: return none
  b.initialized.len=live
- Split{source=b.block =value ty=inner}
+ // Only the present edge can initialize an aggregate payload.
+ s=Split{source=b.block =value ty=scalar(inner)}
+ if s.ty==types.VOID:
+  tag=mirv2_bridge_record.storage_type(b,inner) else: return none
+  s.output=b.m.slot(tag)
+ s
 
 // A scalar binding tests the value once and forwards it with its original type.
 _scalar(b *Builder,eid uint,ty byte,loc ir.SourceLoc) ?Split uses alloc mem:
@@ -58,13 +67,18 @@ pkg condition(b *Builder,eid uint,binds bool,loc ir.SourceLoc) ?Split uses alloc
  s
 
 pkg bind(b *Builder,s Split,lid uint,loc ir.SourceLoc,body ir.Span=ir.Span{},expr uint=NO) ?uint uses alloc:
+ if slot=s.output:
+  if lid>=b.slots.len||b.slots[lid]!=NO: return none
+  b.slots[lid]=slot
+  b.initialize(slot)
+  return b.begin()
  if s.ty==types.VOID: return mirv2_bridge_order.arm(b,s.guard,body,expr=expr)
  present=b.begin([s.ty])
  if !b.bind(lid,s.ty,b.m.blocks[present].first,loc): return none
  present
 
 pkg finish(b *Builder,s Split,yes,no uint,loc ir.SourceLoc) uses alloc:
- if s.ty==types.VOID:
+ if s.ty==types.VOID&&s.output==none:
   if s.guard!=none&&(b.m.blocks[yes].params!=0||b.m.blocks[no].params!=0):
    cmp=b.m.code[s.value]
    args uint[2]=[cmp.x,cmp.y]
@@ -76,7 +90,7 @@ pkg finish(b *Builder,s Split,yes,no uint,loc ir.SourceLoc) uses alloc:
   return
  present=b.m.edge(yes,[])
  empty=b.m.edge(no,[])
- b.m.finish(s.source,b.m.option_branch(s.value,present,empty,loc))
+ b.m.finish(s.source,b.m.option_branch(s.value,present,empty,loc,result_slot=s.output))
 
 pkg coalesce(b *Builder,left,right uint,ty byte,loc ir.SourceLoc) ?uint uses alloc mem:
  s=_split(b,left,loc) else: return none
@@ -92,7 +106,7 @@ pkg coalesce(b *Builder,left,right uint,ty byte,loc ir.SourceLoc) ?uint uses all
 
 pkg presence(b *Builder,eid uint,loc ir.SourceLoc,negate bool) ?uint uses alloc mem:
  s=_split(b,eid,loc) else: return none
- present=b.begin([s.ty])
+ present=if s.output!=none: b.begin() else: b.begin([s.ty])
  yes=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=(!negate) as uint =loc})
  empty=b.begin()
  no=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=negate as uint =loc})

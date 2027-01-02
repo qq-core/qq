@@ -57,7 +57,7 @@ test "MirV2 C11 emits nested local storage with bounds checks in evaluation orde
  assert(first < observed&&observed < second&&second < code.len)
  assert(str.contains(code,"qqms_1=qqms_0;\nqqms_0=(qqmt_258){0};"))
 
-test "MirV2 C11 declines an unsupported nested layout without adding trap sites":
+test "MirV2 C11 checks nested optional storage before adding trap sites":
  use layouts=Storage{}
  use m=_fixture(&layouts) else:
   assert(false)
@@ -68,7 +68,14 @@ test "MirV2 C11 declines an unsupported nested layout without adding trap sites"
  optional=layouts.optional(array) else:
   assert(false)
   return
- _=m.slot(optional)
+ // A unit payload has no C field type. Check it even through an array.
+ unit=layouts.optional(VOID) else:
+  assert(false)
+  return
+ nested=layouts.array(unit,2) else:
+  assert(false)
+  return
+ slot=m.slot(nested)
  use table=_table()
  assert(verify.check_body(&m,&table,0,&layouts)==none)
  g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
@@ -78,6 +85,9 @@ test "MirV2 C11 declines an unsupported nested layout without adding trap sites"
  assert(!mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
  assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
  assert(!g.need_idx&&!g.need_trap&&!g.usage.builtins[tys.BI_TRAP]&&g.traps.sites.len==0)
+ m.slots[slot]=optional
+ assert(mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
+ assert(g.traps.sites.len==3)
 
 test "MirV2 C11 skips the fixed array check only for literals below the length":
  for last in [0,2,3,~0]:

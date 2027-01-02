@@ -45,6 +45,195 @@ _optional(sm *tys.Sema) uses alloc mem:
  assert(str.contains(text,"if(qqmr.e==0U){\nqqms_"))
  assert(str.contains(text,"=qqmr.v;"))
 
+test "a fallible method keeps its receiver separate from the optional output":
+ src=r"struct Counter: n int
+Counter.read(k int) ?int!bad:
+ n+=1
+ if k<0: fail bad
+ if k==0: return none
+ n+k
+main() int!bad:
+ c=Counter{0}
+ v=c.read(40)? else: return 1
+ v+c.n
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="counter.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,methods=true))
+ use table=mirv2_bridge_method.declare(&sm,live.fn_live[..],&layouts)
+ for fid,needed in live.fn_live:
+  if needed&&sm.fns[fid].recv!=ast.NO: assert(!table.entries[fid].present)
+ _=_strict_c(&sm,2)
+
+test "an optional record initializes only the present edge":
+ src=r"struct Row: a,b int
+next(k int) ?Row:
+ if k<0: return none
+ Row{k,k+2}
+main() int:
+ p=next(20) else: return 7
+ p.a+p.b
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="row.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ fid=mirv2_bridge_fixture.named(&sm,&live,"next")
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,aggregate_values=true))
+ use native=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts)
+ assert(!native.has_entry(fid))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts,aggregate_values=true)
+ layouts.begin_body()
+ use body=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table,&layouts)
+ t=body.blocks[0].term
+ assert(t.kind==ir.OPT_BRANCH&&t.result_slot!=none&&body.calls.len==1)
+ yes=body.blocks[t.yes.target]
+ assert(yes.params==0&&yes.init.count==1&&body.init_slots[yes.init.first]==t.result_slot)
+ assert(body.blocks[t.no.target].init.count==0)
+ _=_strict_c(&sm,2)
+
+test "fallible records keep nested fields through propagation and catch":
+ src=r"struct Packet: n int,data int[2]
+read(k int) Packet!bad:
+ if k<0: fail bad
+ Packet{k,[1,2]}
+relay(k int) Packet!bad: read(k)?
+main() int:
+ p=relay(39) catch {bad: Packet{3,[4,5]}}
+ q=relay(-1) catch {bad: p}
+ q.n+q.data[0]+q.data[1]
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="packet.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _=_strict_c(&sm,3)
+
+test "MirV2 C11 validates a nested result even when forwarded without a slot":
+ src=r"struct Point: x,y int
+struct Row: p Point,values int[2]
+struct Same: p Point,values int[2]
+point(n int) Point: Point{n,n+1}
+Point.shift(k int) Point: Point{x+k,y+k}
+Point.parts() (int,int): (x,y)
+Point.choose(left bool) ?int:
+ if left: return x
+ none
+items(n int) int[2]: [n,n+2]
+row(n int) Row: Row{p=point(n) values=items(n)}
+relay() Row:
+ _=other()
+ row(13)
+other() Same: Same{p=point(1) values=items(0)}
+main() int:
+ r=relay()
+ a,b=r.p.parts()
+ v=r.p.choose(true) else: return 1
+ if v!=a: return 2
+ r.p.shift(1).x+items(13)[1]+relay().p.x+other().p.x+v-(r.p.choose(false)??b)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="results.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _=_strict_c(&sm,9)
+ _forwarded(&sm)
+
+_forwarded(sm *tys.Sema) uses alloc mem:
+ use live=reach.compute(sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,aggregate_values=true))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts,aggregate_values=true)
+ relay=mirv2_bridge_fixture.named(sm,&live,"relay")
+ row=mirv2_bridge_fixture.named(sm,&live,"row")
+ other=mirv2_bridge_fixture.named(sm,&live,"other")
+ use m=mirv2_bridge_fixture.lower(sm,relay,&table,&layouts)
+ assert(m.slots.len==0&&m.calls.len==2)
+ assert(m.calls[0].callee==other&&m.calls[1].callee==row)
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ cgen.w(&g,"keep")
+ ty=sm.fns[relay].ret
+ for id in [row,relay]:
+  sm.fns[id].ret=sm.fns[other].ret
+  assert(!mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+  sm.fns[id].ret=ty
+ // The discarded result has its own declaration and no local slot.
+ discarded=sm.structs[sm.tys[sm.fns[other].ret].a].f_s
+ original=sm.sfields[discarded].ty
+ sm.sfields[discarded].ty=tys.T_I64
+ assert(!mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+ sm.sfields[discarded].ty=original
+ start=sm.structs[sm.tys[ty].a].f_s
+ point=sm.sfields[start].ty
+ field=sm.structs[sm.tys[point].a].f_s
+ saved=sm.sfields[field].ty
+ sm.sfields[field].ty=tys.T_U64
+ assert(!mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+ sm.sfields[field].ty=saved
+ array=sm.sfields[start+1].ty
+ sm.tys[array].b++
+ assert(!mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+ sm.tys[array].b--
+ assert(g.out.as_str()=="keep"&&g.eb.len==0)
+ assert(mirv2_c11.emit(&g,&m,&table,relay,1,&layouts))
+
+test "MirV2 C11 captures value arguments across a later branch in source order":
+ src=r"struct Pair: x,y int
+struct Same: x,y int
+take(k int,p Pair,n ?int,a int[2],z int) int:
+ p.x+=k
+ a[1]+=z
+ p.x+a[1]+(n??p.y)
+step(p *Pair) int:
+ p.x+=4
+ 1
+run(flag bool) int:
+ p=Pair{16,3}
+ a int[2]=[2,3]
+ take(p=p,n=2,a=a,z=if flag: step(&p) else: 9,k=1)+p.x+a[1]
+other(p Same) int: p.x
+main() int: run(true)+other(Same{})
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="arguments.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _=_strict_c(&sm,5)
+ _parameter_copies(&sm)
+
+_parameter_copies(sm *tys.Sema) uses alloc mem:
+ use live=reach.compute(sm,sm.main_fn,false)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,aggregate_values=true))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts,aggregate_values=true)
+ target=mirv2_bridge_fixture.named(sm,&live,"take")
+ caller=mirv2_bridge_fixture.named(sm,&live,"run")
+ other=mirv2_bridge_fixture.named(sm,&live,"other")
+ for fid in [target,caller]:
+  layouts.begin_body()
+  use m=mirv2_bridge_fixture.lower(sm,fid,&table,&layouts)
+  if fid==target:
+   assert(m.blocks[0].params==2)
+   copies=0
+   for inst in m.code:
+    if inst.op!=ir.ARG_COPY: continue
+    copies++
+    assert(inst.y==copies)
+   assert(copies==3)
+  // Same fields do not make the two parameter types interchangeable.
+  key=sm.fns[target].par_s+1
+  saved=sm.fparams[key].ty
+  sm.fparams[key].ty=sm.fparams[sm.fns[other].par_s].ty
+  _mismatched_parameter(sm,&m,&table,fid,&layouts)
+  sm.fparams[key].ty=saved
+
+_mismatched_parameter(sm *tys.Sema,m const *ir.Mir,table const *signatures.Signatures,
+ fid uint,layouts const *Storage) uses alloc mem:
+ use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new()}
+ assert(!mirv2_c11.emit(&g,m,table,fid,1,layouts))
+ assert(g.out.len==0&&g.eb.len==0)
+
 test "MirV2 C11 preserves nominal identity through nested field borrows":
  src=r"enum State: pending,done
 struct Pair: left,right uint

@@ -37,6 +37,8 @@ pkg declare(sm *Sema,fid uint,table *Signatures,layouts *Storage) bool uses allo
  true
 
 pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
+ if registered=table.layout_source(result):
+  if registered!=source: return false
  layout=table.lookup(result) else: return false
  span=fields(sm,source) else: return false
  if layout.kind!=RECORD||layout.fields.count!=span.count: return false
@@ -57,7 +59,7 @@ pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  ex=sm.ctx.exprs[eid]
  slot uint
  if ex.kind==EK_CALL:
-  if sm.einfo[ex.a].rk!=RK_FN: return false
+  if !(sm.einfo[ex.a].rk in RK_FN,RK_METHOD): return false
   call=mirv2_bridge_calls.lower(b,eid,loc) else: return false
   slot=mirv2_bridge_record.copy_slot(b,call,b.m.code[call].y,loc)
  else:

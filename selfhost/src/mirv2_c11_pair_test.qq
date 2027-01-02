@@ -83,8 +83,8 @@ _borrowed(sm *tys.Sema) uses alloc mem:
  assert(text.len!=0&&count==3)
  use live=reach.compute(sm,entry,false)
  use layouts=Storage{}
- assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,pairs=true))
- use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts,pairs=true)
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,aggregate_values=true))
+ use table=mirv2_bridge_calls.declare(sm,live.fn_live[..],records=&layouts,aggregate_values=true)
  step=ast.NO
  relay=ast.NO
  for id,item in sm.fns:
@@ -147,7 +147,7 @@ main() int:
  assert(helper!=ast.NO)
  use layouts=Storage{}
  assert(!mirv2_bridge_pair.declare(&sm,helper,&f.table,&layouts))
- assert(mirv2_bridge_record.prepare(&sm,f.live.fn_live[..],&layouts,pairs=true))
+ assert(mirv2_bridge_record.prepare(&sm,f.live.fn_live[..],&layouts,aggregate_values=true))
  ty=sm.fns[helper].ret
  tag=layouts.source_layout(ty) else:
   assert(false)
