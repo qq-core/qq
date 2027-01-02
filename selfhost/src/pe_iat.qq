@@ -332,11 +332,11 @@ pkg Plan.emit(w *bytes.Writer,rva uint) uses alloc:
  for d..dlls.len:
   for n in dlls[d].names {w.u16_le(0);_name(&w.buf,n)}
 
-pkg emit(g *XGen,errors *pool.Pool,rt *RtOut,entry,rt_start uint,
+pkg emit(g *XGen,rt *RtOut,entry,rt_start uint,
  link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses io alloc mem:
  use scratch=pool.pool_new()
  use dlls=_plan(&g.a,rt_start,g.sm,&scratch,link,k32,bc,ws)
- if dlls.err.len>0: return X64Out{err=errors.dup(dlls.err)}
+ if dlls.err.len>0: return X64Out{data=str.buf_from(dlls.err)}
  lay=pe.compute_layout(g.a.pos(),g.ro.len,0,rt.data_sz,&dlls) !_:
   return X64Out{err="x86_64-windows PE32+ layout overflow"}
  if !patch_windows(g,&rt.rt_pos,rt.chkstk_pos,&lay):

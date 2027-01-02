@@ -21,8 +21,7 @@ _call(win bool,form,reg uint,offset int,replace bool=false,join bool=false,xmm b
  return _emit(&sm,win,form,reg,offset,replace,join,xmm)
 
 _emit(sm *tys.Sema,win bool,form,reg uint,offset int,replace,join,xmm bool) str uses io alloc mem:
- use g=x64_gen.XGen{=sm a=asm_new() is_win=win}
- a=&g.a
+ a=asm_new()
  a.ret_()
  entry=a.pos()
  a.push(RBP)
@@ -31,28 +30,29 @@ _emit(sm *tys.Sema,win bool,form,reg uint,offset int,replace,join,xmm bool) str 
  if save: a.push(reg)
  space int=if save: 72 elif win: 64 else: 56
  a.sub_i(RSP,space)
- if xmm: st_ups(a,RBP,-16,6)
- if join: _buffers(a,offset)
+ if xmm: st_ups(&a,RBP,-16,6)
+ if join: _buffers(&a,offset)
  else: a.lea(RAX,RBP,offset)
  a.mov_rr(reg,RAX)
  if replace: a.xor32(reg,reg)
  use imps=vec.new<str>()
  if form==0: a.call_pos(0)
  elif form==1: a.call_r(R11)
- else: x64_rt_win.k32(a,&imps,"GetSystemTime")
- if xmm: ld_ups(a,6,RBP,-16)
+ else: x64_rt_win.k32(&a,&imps,"GetSystemTime")
+ if xmm: ld_ups(&a,6,RBP,-16)
  a.add_i(RSP,space)
  if save: a.pop(reg)
  a.pop(RBP)
  a.ret_()
+ use g=x64_gen.XGen{=sm =a is_win=win}
  if !win:
-  use b=emit_elf64(EM_X86_64,BASE_VA,PAGE_X64,entry,a.code.as_str(),"","",0)
+  use b=emit_elf64(EM_X86_64,BASE_VA,PAGE_X64,entry,g.a.code.as_str(),"","",0)
   return verify_mc_x64.verify_elf64(b.as_str()).err
  use bc=vec.new<str>()
  use ws=vec.new<str>()
  use rt=x64_rt_linux.RtOut{}
- rt_start=a.fixes.len
- use out=pe_iat.emit(&g,&sm.ctx.sp,&rt,entry,rt_start,none,&imps,&bc,&ws)
+ rt_start=g.a.fixes.len
+ use out=pe_iat.emit(&g,&rt,entry,rt_start,none,&imps,&bc,&ws)
  if !out.ok: return "image failed"
  verify_mc_x64.verify_pe(out.data.as_str()).err
 
