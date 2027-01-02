@@ -61,3 +61,27 @@ main() uses io:
   assert(out.ok&&n==1&&out.data.len<=size)
   assert(str.contains(out.data.as_str(),"\x48\x8b\x07\x8b\x00\xc3"))
   assert(receipt.verify_bytes("x86_64-linux",out.data.as_str()).ok)
+
+test "MirV2 reads to the last byte of a packed field at a fixed or variable offset":
+ src=r"head(s str) uint: ((s[0] as uint)<<16)|((s[1] as uint)<<8)|(s[2] as uint)
+body(s str,i uint) uint:
+ ((s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)|
+  ((s[i+4] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+6] as uint)<<48))
+main() uses io:
+ f fn(str) uint=head
+ g fn(str,uint) uint=body
+ print_u(f(arg(1)))
+ print_u(g(arg(1),arg(2).len))
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="packed.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ for release in [false,true]:
+  n=0
+  use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
+  assert(out.ok&&n==2)
+  code=out.data.as_str()
+  assert(receipt.verify_bytes("x86_64-linux",code).ok)
+  // Read the third byte separately. The two word reads overlap at byte three.
+  assert(str.contains(code,"\x0f\xb6\x50\x02\x0f\xb7\x00"))
+  assert(str.contains(code,"\x8b\x54\x30\x03\x8b\x04\x30"))

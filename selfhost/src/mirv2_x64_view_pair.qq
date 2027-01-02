@@ -168,8 +168,8 @@ Value.same(other Value) bool: kind==other.kind&&n==other.n
 
 Value.emit(a *Asm,dst uint) bool uses alloc:
  if kind==NUMBER: a.mov_ri64(dst,n)
- elif kind==FRONT: a.load(dst,RDX,0,n)
- elif kind==BACK: a.load_idx(dst,RDX,RCX,0,-(n as int),n)
+ elif kind==FRONT: mirv2_x64_pack.packed(a,dst,R9,RDX,NO,0,n)
+ elif kind==BACK: mirv2_x64_pack.packed(a,dst,R9,RDX,RCX,-(n as int),n)
  elif kind==BYTES:
   first=true
   for i..8:

@@ -1,5 +1,6 @@
-/// Replace a verified, straight-line assembly of consecutive bytes with
-/// one unaligned read. Keep the first failing source location on short input.
+/// Read only the consecutive bytes proved by the verified body.
+/// Keep the first failing source location on short input.
+import ast: NO
 import mir2/ir
 import mir2/types: U8,U64
 import mir2/signatures: Signatures
@@ -112,29 +113,46 @@ Read.emit(a *Asm,view uint) uses alloc:
   if dynamic&&i==0: continue
   a.cmp_i(RCX,(i+1) as int)
   _guard(a,CC_B,keys[i])
- word(a,src,offset,width,big,dynamic)
+ word(a,src,if dynamic: offset else: NO,width,big)
  a.ret_()
 
-pkg word(a *Asm,src,offset,width uint,big,dynamic bool) uses alloc:
+_part(a *Asm,dst,base,idx uint,disp int,width uint) uses alloc:
+ if idx==NO: a.load(dst,base,disp,width)
+ else: a.load_idx(dst,base,idx,0,disp,width)
+
+// The destination can also hold the base address. Read the tail first.
+pkg packed(a *Asm,dst,tmp,base,idx uint,disp int,width uint,big bool=false) uses alloc:
+ if width==3:
+  _part(a,tmp,base,idx,disp+2,1)
+  _part(a,dst,base,idx,disp,2)
+  if big:
+   a.bswap32(dst)
+   a.shr_i(dst,8)
+  else: a.shl_i(tmp,16)
+  a.or_(dst,tmp)
+  return
+ if width>4&&width<8:
+  // The two four-byte reads overlap. Align identical bytes before OR.
+  tail=width-4
+  _part(a,tmp,base,idx,disp+(tail as int),4)
+  _part(a,dst,base,idx,disp,4)
+  a.shl_i(tmp,8*tail)
+  a.or_(dst,tmp)
+ else: _part(a,dst,base,idx,disp,width)
+ if !big: return
+ if width>4:
+  a.bswap64(dst)
+  if width<8: a.shr_i(dst,8*(8-width))
+ else:
+  a.bswap32(dst)
+  if width<4: a.shr_i(dst,8*(4-width))
+
+pkg word(a *Asm,src,offset,width uint,big bool) uses alloc:
  a.load(RAX,src,0,8)
- if width==3:
-  // Read exactly three bytes, even at the end of a page.
-  a.load_idx(RDX,RAX,offset,0,2,1)
-  a.load_idx(RAX,RAX,offset,0,0,2)
- elif dynamic: a.load_idx(RAX,RAX,offset,0,0,width)
- else: a.load(RAX,RAX,0,width)
- if big:
-  if width==8: a.bswap64(RAX)
-  else:
-   a.bswap32(RAX)
-   if width<4: a.shr_i(RAX,8*(4-width))
- if width==3:
-  // After swapping the first two bytes, the low byte is clear for the third.
-  if !big: a.shl_i(RDX,16)
-  a.or_(RAX,RDX)
+ packed(a,RAX,RDX,RAX,offset,0,width,big)
 
 _read(m const *ir.Mir,t const *Signatures,fid,view uint,fixes const []Fix) ?Read uses alloc:
- if m.blocks.len!=1||m.result!=U64||m.fallible||!(m.views.len in 2,4,8): return none
+ if m.blocks.len!=1||m.result!=U64||m.fallible||m.views.len<2||m.views.len>8: return none
  if m.calls.len!=0||verify.check_body(m,t,fid)!=none: return none
  if t.entries[fid].params.count!=m.blocks[0].params+1: return none
  r=Reader{=m}

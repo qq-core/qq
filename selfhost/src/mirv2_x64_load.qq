@@ -120,7 +120,7 @@ _order(m const *ir.Mir,view,width uint) ?bool uses alloc:
 pkg emit(a *Asm,m const *ir.Mir,t const *Signatures,fid,view uint) bool uses alloc:
  // The place count only proposes a width. Require every output lane to match it.
  width=m.places.len
- if !(width in 2,3,4,8)||m.blocks.len<2||m.blocks.len>16||m.code.len>160: return false
+ if width<2||width>8||m.blocks.len<2||m.blocks.len>16||m.code.len>160: return false
  if view>1||m.result!=U64||m.calls.len!=0||m.fallible||verify.check_body(m,t,fid)!=none: return false
  if t.entries[fid].params.count!=2||m.blocks[0].params!=1||m.code[0].ty!=U64: return false
  big=_order(m,view,width) else: return false
@@ -134,7 +134,7 @@ pkg emit(a *Asm,m const *ir.Mir,t const *Signatures,fid,view uint) bool uses all
  a.cmp_i(RCX,width as int)
  a.jcc_rel8(CC_B,0)
  second=a.pos()
- mirv2_x64_pack.word(a,src,offset,width,big,true)
+ mirv2_x64_pack.word(a,src,offset,width,big)
  a.ret_()
  a.code[first-1]=(a.pos()-first) as byte
  a.code[second-1]=(a.pos()-second) as byte
