@@ -29,17 +29,16 @@ _array_targets(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,a
  // An inline record adds a field to the path. Stop at the evaluated
  // pointer so a load through another record retains its own address.
  path=typed_path_field(ScfgTypedPath{},sm.einfo[op.origin_expr].r2)
- if !pointer_expr(sm,base):
-  storage=Storage{=sm cfg budget=4096}
-  while !pointer_expr(sm,base):
-   if base>=sm.einfo.len||sm.einfo[base].rk!=RK_FIELD: return false
-   path=typed_path_append(typed_path_field(ScfgTypedPath{},sm.einfo[base].r2),path)
-   if path.unknown: return false
-   at=storage.evaluated(base,at)
-   if at==NO||cfg.ops[at].dst!=op.src: return false
-   op=cfg.ops[at]
-   if op.kind!=SC_COPY||op.flags!=0||op.src==NO: return false
-   base=sm.ctx.exprs[base].a
+ storage=Storage{=sm cfg budget=4096}
+ while !pointer_expr(sm,base):
+  if base>=sm.einfo.len||sm.einfo[base].rk!=RK_FIELD: return false
+  path=typed_path_append(typed_path_field(ScfgTypedPath{},sm.einfo[base].r2),path)
+  if path.unknown: return false
+  at=storage.evaluated(base,at)
+  if at==NO||cfg.ops[at].dst!=op.src: return false
+  op=cfg.ops[at]
+  if op.kind!=SC_COPY||op.flags!=0||op.src==NO: return false
+  base=sm.ctx.exprs[base].a
  complete=resolve(sm,cfg,st,sum,base,place_key(cfg,op.src),owners,at)
  for i..owners.len:
   target=project_write(owners[i].target,path.key)
@@ -205,6 +204,7 @@ pkg alias_inputs(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum
  complete&&n!=0
 
 import scfg_alias_read_fields
+import scfg_state_sets: add_key,key_index
 import scfg_sum_field_writes: access_base
 import scfg_sum_copies
 
@@ -217,7 +217,8 @@ _follow(storage *Storage,st const *ScfgState,sum const *ScfgSum,inputs *Vec<Scfg
  pos=field_suffix(&tag,fields[..])
  if tag!=0: return false
  use current=vec.new<uint>()
- use next=vec.new<ScfgDep>()
+ use owners=vec.new<uint>()
+ use loaded=vec.new<ScfgDep>()
  current.push(base)
  for step in 1..path.len:
   if t>=storage.sm.tys.len||!storage.spend(current.len+1): return false
@@ -225,19 +226,16 @@ _follow(storage *Storage,st const *ScfgState,sum const *ScfgSum,inputs *Vec<Scfg
    if !storage.sm.is_ptr(t): return false
    // A preceding unconditional assignment already evaluated the source.
    // Loading this slot again must not add its previous value to the call.
-   if current.len==1&&key_root_only(current[0])==base:
-    for key in *replaced: if key_field_tag(current[0])==key: return true
-   use owners=vec.new<ScfgDep>()
+   if current.len==1&&key_root_only(current[0])==base&&key_index(replaced,key_field_tag(current[0]))!=NO: return true
+   owners.clear()
    for place in current:
-    next.clear()
-    if !scfg_call_origins.loaded(storage,st,sum,place,t,&next): return false
-    for d in next:
+    loaded.clear()
+    if !scfg_call_origins.loaded(storage,st,sum,place,t,&loaded): return false
+    for d in loaded:
      if !scfg_call_bindings.stable_owner(storage.sm,storage.cfg,d,t): return false
-     scfg_call_bindings.target_dep(&owners,key,d.target)
-   current.clear()
-   for d in owners:
-    scfg_call_bindings.target_dep(inputs,key,d.target)
-    current.push(d.target)
+     add_key(&owners,d.target)
+   mem.swap(&current,&owners)
+   for target in current: scfg_call_bindings.target_dep(inputs,key,target)
    t=storage.sm.tys[t].a
    continue
   if storage.sm.tys[t].kind!=K_STRUCT||pos>=fields.len: return false
