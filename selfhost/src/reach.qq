@@ -20,7 +20,7 @@ struct Usage:
  costs []InlineCost
  builtins bool[BI_COUNT]
  addressed Vec<bool>
- divide,index,slice,catches,contract,invariant,fallible,crc32_ieee bool
+ divide,index,empty_index,slice,catches,contract,invariant,fallible,crc32_ieee bool
 
 // Impact assigns globals IDs after the functions. Tree shaking follows their initializers directly.
 struct Walk:
@@ -207,7 +207,12 @@ _walk_e(w *Walk, id uint) bool:
    arg = &sm.einfo[ex.a]
    // A global initializer traps even on a declared error.
    if arg.fallible && (arg.err_n == 0 || sm.globals.len > 0): u.catches = true
-  elif k == EK_INDEX && !ex.flag && !u.index: u.index = bk_util.seq_check(sm, ex.kind, ex.a, ex.b)
+  elif k==EK_INDEX&&!ex.flag&&!u.empty_index:
+   // An ordinary index can precede a mandatory check on a length-zero array.
+   if ex.a<sm.einfo.len:
+    bt=sm.einfo[ex.a].ty
+    u.empty_index=bt<sm.tys.len&&bk_util.empty_array(sm.tys[bt])
+   if !u.index: u.index=bk_util.seq_check(sm,k,ex.a,ex.b)
   elif k == EK_SLICE && !u.slice: u.slice = bk_util.seq_check(sm, ex.kind, ex.a, ex.b)
  if w.current==0&&(k in EK_STRUCT,EK_CALL):
   cf=drop_plan.pending_cf(sm,id)

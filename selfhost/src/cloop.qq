@@ -139,6 +139,10 @@ emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  idx_rk=if st.flag: 1 else: 2
  idx_id=if st.flag: si.var2_id else: next_tmp(g)
  ity=g.sm.tys[hd]
+ if bk_util.empty_array(ity):
+  w(g,"(void)");w_tm(g,it_t);w(g,";}\n")
+  cov_emit.loop(g,sid,false)
+  return
  pt_v = NO; ln_v = NO
  if vbe != NO:
   sep = if ity.kind == tys.K_PTR: "->qqm_" else: ".qqm_"

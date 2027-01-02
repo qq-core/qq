@@ -247,6 +247,10 @@ _end_storage(g *CGen,size,align uint):
  _storage(g,size,align)
  w(g,"};\n#endif\n")
 
+// C needs a complete object even when qq needs only an aligned address.
+_empty(g *CGen,align uint):
+ w(g,"uint");wu(g,if align<1: 8 else: align*8);w(g,"_t _e;")
+
 _dfs_ty(g *CGen, tid uint, svis, evis, tvis *Vec<byte>):
  if tid >= g.sm.tys.len: return
  t = g.sm.tys[tid]
@@ -257,9 +261,13 @@ _dfs_ty(g *CGen, tid uint, svis, evis, tvis *Vec<byte>):
  _dfs_ty(g, t.a, svis, evis, tvis)
  if t.kind == K_ARRAY:
   w(g, "struct qqa_"); wu(g, tid); w(g, " { ")
+  // Scalar constant tables use a typed cell for checked reads, even at length zero.
+  n=t.b
+  if n==0&&g.sm.tys[t.a].kind in K_BOOL,K_INT,K_FLOAT: n=1
   // Inference can intern unused arrays before their element types resolve.
-  if t.a in T_VOID,T_ERR: w(g, "uint8_t _e;")
-  else { w(g, cty(g, t.a)); w(g, " d["); wu(g, if t.b == 0: 1 else: t.b); w(g, "];") }
+  if t.a in T_VOID,T_ERR: _empty(g,1)
+  elif n==0||g.sm.ty_size(t.a)==0: _empty(g,g.sm.ty_align(t.a))
+  else {w(g,cty(g,t.a));w(g," d[");wu(g,n);w(g,"];")}
   w(g, " };\n")
   if g.bare:
    tag=_Tag{prefix="qqa_" id=tid}
@@ -302,7 +310,7 @@ _dfs_struct(g *CGen, sid uint, svis, evis, tvis *Vec<byte>):
  w(g, if si.is_packed: "struct QQ_PACKED qqs_" else: "struct qqs_")
  wu(g, sid); w(g, " { ")
  if si.size == 0:
-  w(g,"uint");wu(g,sal*8);w(g,"_t _e;")
+  _empty(g,sal)
  else:
   if storage: _begin_storage(g,sal)
   cur=0

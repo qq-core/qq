@@ -246,6 +246,8 @@ pkg slice_checks(sm const *Sema,eid uint,has_len,checked bool) SliceChecks:
  ex=sm.ctx.exprs[eid]
  SliceChecks{order=slice_order(sm,ex.b),upper=has_len&&ex.c!=NO}
 
+pkg empty_array(t Ty) bool: t.kind==K_ARRAY&&t.b==0
+
 pkg seq_check(sm *Sema,kind,base,idx uint,proof bool=false) bool:
  if base >= sm.einfo.len: return false
  bt = sm.einfo[base].ty; if bt >= sm.tys.len: return false

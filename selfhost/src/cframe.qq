@@ -45,8 +45,8 @@ temp_lhs(g *CGen, ty uint, frame bool) uint uses alloc mem:
 // Capture a deferred C expression before a later operand can change its value.
 pkg save_arg(g *CGen,m,ty uint,ptr bool=false,ro bool=false) uses alloc mem:
  tm=next_tmp(g)
- if ro: w(g,"const ")
  cgen_cty.write(g,ty)
+ if ro: w(g," const")
  w(g,if ptr: " *" else: " ");w_tm(g,tm);wb(g,'=')
  eb_flush(g,m);w(g,";\n")
  ew_tm(g,tm)
@@ -73,9 +73,7 @@ array_data(g *CGen,eid,to uint,local bool=false) uses alloc mem:
  ro=local||!sm.is_mut_slice(to)
  // Byte views share a single address slot in qqt_str. Preserve const until that ABI boundary.
  if ro&&!local&&elem==T_U8: ew(g,"(uintptr_t)")
- if sm.ty_size(ty)==0:
-  pt=sm.mk_ptr(ro,elem)
-  if cgen_zero.address(g,eid,pt): return
+ if sm.ty_size(ty)==0&&cgen_zero.address_as(g,eid,elem,ro): return
  backing(g,eid,false);ew(g,".d")
 
 /// Materialize an implicit `Buf -> str` / `Vec<T> -> const []T` view coercion in C11.
@@ -102,9 +100,7 @@ pkg receiver(g *CGen,base,rt uint,ro bool) bool uses alloc mem:
  ei=sm.einfo[base]
  k=sm.ctx.exprs[base].kind
  ptr=sm.is_ptr(ei.ty)
- if !ptr&&sm.ty_size(rt)==0:
-  pt=sm.mk_ptr(ro,rt)
-  if cgen_zero.address(g,base,pt): return true
+ if !ptr&&sm.ty_size(rt)==0&&cgen_zero.address_as(g,base,rt,ro): return true
  addr=ptr||is_addr(g,base)
  if !addr&&(drop_plan.pending_cf(g.sm,base)!=NO||k==EK_FSTR&&ei.r3>=fstr.FSTR_VIEW):
   ewb(g,'&');cval.emit_expr(g,base)

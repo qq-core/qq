@@ -35,6 +35,62 @@ _check_arrays(sm *tys.Sema) uses alloc mem:
  assert(str.contains(text,"uint8_t b[2]")&&str.contains(text,"{0,1}"))
  assert(str.contains(text,"uint8_t b[1]")&&str.contains(text,"{0}"))
 
+test "C11 arrays without payload keep alignment without reserving elements":
+ src=r"struct Marker: aligner uint[0]
+main() int uses mem:
+ a Marker[4097]
+ b byte[131071][0]
+ c byte[0][4093]
+ if a.ptr!=&a[4096]||b[..].len!=0||c[17].len!=0: return 1
+ for row in b: return row[0] as int
+ if b.len!=0: return b[a.len][0] as int
+ 0
+"
+ use ctx=ast.ctx_new()
+ use sm=_checked(&ctx,"empty_arrays.qq",src)
+ types=sm.tys.len
+ text=cgen.emit_c_ex(&sm,sm.main_fn,false,false,false)
+ assert(sm.tys.len==types)
+ assert(str.contains(text,"uint8_t d[131071]"))
+ assert(!str.contains(text," d[4097]")&&!str.contains(text," d[4093]"))
+ // Only the scalar alignment field and the innermost byte array need typed cells.
+ assert(str.count(text," d[1]")==2)
+ assert(str.count(text,"uint64_t _e;")==2)
+ assert(str.contains(text,"qq_idx(")&&!str.contains(text,"{0})).d["))
+
+// Index lowering can schedule C statements even with bounds checks disabled.
+test "C11 keeps empty array indices inside short circuit branches":
+ src=r"probe(enable,skip bool,divisor uint) int:
+ a byte[32][0]
+ if enable && a[12 / divisor][0] == 1: return 1
+ if skip || a[24 / divisor][0] == 1: return 0
+ 2
+main() int: probe(false,true,3)
+"
+ use ctx=ast.ctx_new()
+ use sm=_checked(&ctx,"branch_arrays.qq",src)
+ text=cgen.emit_c_ex(&sm,sm.main_fn,true,false,true)
+ both=str.find(text,"if(qqv_0){\n")??ast.NO
+ first=str.find(text,"(uint64_t)(12ULL)")??ast.NO
+ either=str.find(text,"if(!(qqv_1)){\n")??ast.NO
+ second=str.find(text,"(uint64_t)(24ULL)")??ast.NO
+ assert(both<first&&first<either&&either<second&&second!=ast.NO)
+
+test "C11 debug frames cover mandatory indices after unchecked reads":
+ src=r"read(i uint) int:
+ a byte[2]
+ b byte[0]
+ if a[i]!=0: return b[i] as int
+ 0
+main() int: read(0)
+"
+ use ctx=ast.ctx_new()
+ use sm=_checked(&ctx,"debug_arrays.qq",src)
+ text=cgen.emit_c_ex(&sm,sm.main_fn,true,false,true,debug=true)
+ assert(str.contains(text,"uint64_t qq_idx("))
+ assert(str.count(text,"qq_idx(")==2)
+ assert(str.contains(text,"qq_top=&qq_here")&&str.contains(text,"qq_top=qq_here.prev"))
+
 const _SOURCE=r"struct Cell: value uint
 
 Cell.forward() uint: self.left() + self.right()

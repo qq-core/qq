@@ -284,9 +284,15 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
  if k == EK_ARRAY:
   cb = g.clean.len; aty = g.sm.tys[ei.ty]; tm = next_tmp(g)
   w(g, cty(g, ei.ty)); wb(g, ' '); w_tm(g, tm); w(g, "={0};\n")
+  empty=g.sm.ty_size(aty.a)==0
   for i..ex.b:
    m = g.eb.len; emit_coerce(g, g.sm.ctx.ids[ex.a + i], aty.a)
-   w_tm(g, tm); w(g, ".d["); wu(g, i); w(g, "]="); eb_flush(g, m); w(g, ";\n")
+   if empty:
+    if g.eb.len>m {w(g,"(void)(");eb_flush(g,m);w(g,");\n")}
+   else:
+    w_tm(g,tm);w(g,".d[")
+    wu(g,i);w(g,"]=")
+    eb_flush(g,m);w(g,";\n")
   if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
   emit_expr_acts(g,eid);ew_tm(g,tm);return
  if k==EK_IF&&ei.ty!=T_VOID&&g.coverage==none:

@@ -63,6 +63,7 @@ can_inline_c(g *CGen, eid uint) bool:
  if k == EK_DEREF: return sm.ty_size(trust { sm.einfo.ptr[eid].ty }) > 0 && can_inline_c(g, trust { sm.ctx.exprs.ptr[eid].a })
  if k == EK_INDEX && !(trust { sm.ctx.exprs.ptr[eid].flag }):
   ex = sm.ctx.exprs[eid]; bt = trust { sm.einfo.ptr[ex.a].ty }; tk = sm.tys[bt].kind
+  if cgen_zero.index_without_storage(sm,eid,bt): return false
   return sm.vec_buf_elem(bt) == NO && (tk == K_PTR || (tk == K_ARRAY && !cgen_rt.idx_needs_chk(g, eid, ex))) && can_inline_c(g, ex.a) && can_inline_c(g, ex.b)
  false
 
@@ -147,7 +148,9 @@ pkg emit_with_abi(sm *Sema,abi cgen_extern.Abi,entry uint,release,is_test,unchec
  if debug||profile: g.debug_paths=cgen_line_rows.debug_paths(sm.ctx)
  if debug:
   // Debug frames precede the operations that can trap.
-  g.need_div = g.usage.divide; g.need_idx = !unchecked && g.usage.index; g.need_slice = !unchecked && g.usage.slice
+  g.need_div=g.usage.divide
+  g.need_idx=g.usage.empty_index||(!unchecked&&g.usage.index)
+  g.need_slice=!unchecked&&g.usage.slice
   _runtime_needs(&g, is_test)
  // Lowering fills the type-name cache and records the checks left after proof and folding.
  cgen_extern.signatures(&g)

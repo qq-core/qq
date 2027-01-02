@@ -325,6 +325,7 @@ emit_index(g *CGen, eid uint, ex ast.Expr, keep, pin bool) uses alloc mem:
   ewb(g, '('); cframe.emit_operand(g, ex.a, freeze)
   ew(g, ")["); cframe.emit_operand(g, ex.b, pin); ewb(g, ']'); return
  if bty.kind == K_ARRAY:
+  if cgen_zero.index_without_storage(g.sm,eid,bt) {cgen_zero.index(g,eid,ex,bty.a);return}
   // Inline indices must stay inside a short-circuit expression.
   freeze = pin || (g.sm.einfo[ex.a].rk != RK_LOCAL && !can_inline_c(g, ex.b))
   ewb(g, '('); emit_base(g,ex.a,keep,freeze); ew(g, ").d[")
@@ -367,7 +368,11 @@ emit_chk_idx(g *CGen, ex ast.Expr, ty uint) uses alloc mem:
   if pt != ast.NO { w_tm(g, ln); w(g, "){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, pt); wb(g, '['); w_tm(g, itm); w(g, "];") } }
   else { w_tm(g, btm); w(g, ".qqm_len){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, btm); w(g, ".qqm_ptr["); w_tm(g, itm); w(g, "];") } }
  elif bty.kind == K_ARRAY:
-  wu(g, bty.b); w(g, "ULL){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, btm); w(g, ".d["); w_tm(g, itm); w(g, "];") }
+  wu(g,bty.b);w(g,"ULL){")
+  if !zval&&bty.b!=0:
+   w_tm(g,otm);w(g,".v=")
+   w_tm(g,btm);w(g,".d[")
+   w_tm(g,itm);w(g,"];")
  else:
   w_tm(g,btm);w(g,".len){")
   if !zval:
@@ -451,7 +456,7 @@ pkg slice_temp(g *CGen,eid uint,ex ast.Expr,ty uint,local bool) uint uses alloc 
  else {w(g,"={");w(g,cval_slots.member(g.sm,ty));w(g,"=(")}
  cgen_cty.write(g,et)
  w(g,if ro: " const*)(" else: "*)(")
- if g.sm.ty_size(et) == 0:
+ if g.sm.ty_size(et)==0||bkind==3&&alen==0:
   if bkind == 1: w_tm(g, pt)
   elif bkind == 2 || bkind == 3: eb_span_w(g, mbp, nbp)
   else {w_tm(g,pt);w(g,cval_slots.member(g.sm,bt))}

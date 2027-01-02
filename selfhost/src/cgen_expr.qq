@@ -38,6 +38,7 @@ is_pure_expr(g *CGen,eid uint) bool:
  if k==EK_INDEX&&!(trust {sm.ctx.exprs.ptr[eid].flag}):
   ex=sm.ctx.exprs[eid]
   bt=trust {sm.einfo.ptr[ex.a].ty}
+  if cgen_zero.index_without_storage(sm,eid,bt): return false
   tk=sm.tys[bt].kind
   return ((tk==K_ARRAY||(tk==K_PTR&&sm.vec_buf_elem(bt)==NO)||g.unchecked)&&
    !cgen_rt.idx_needs_chk(g,eid,ex)&&is_pure_expr(g,ex.a)&&is_pure_expr(g,ex.b))

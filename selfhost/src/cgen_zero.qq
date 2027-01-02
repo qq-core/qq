@@ -4,26 +4,32 @@ import ast.*;import cgen.*;import tys.*
 _field(rk uint) bool: rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD
 
 pkg address(g *CGen,eid,ptr uint) bool uses alloc mem:
+ t=g.sm.tys[ptr]
+ address_as(g,eid,t.a,t.flag)
+
+// The emitted pointer may have no source type. Keep the checked type table unchanged.
+pkg address_as(g *CGen,eid,elem uint,ro bool) bool uses alloc mem:
  sm=g.sm
  k=sm.ctx.exprs[eid].kind
- if k!=EK_DEREF&&!_field(sm.einfo[eid].rk):
+ ty=sm.einfo[eid].ty
+ // Empty arrays have no data member. Their views start at the backing address.
+ if k!=EK_DEREF&&!_field(sm.einfo[eid].rk)&&sm.tys[ty].kind!=K_ARRAY:
   if k!=EK_CAST&&k!=EK_INDEX: return false
   base=bk_util.storage_step(sm,eid)
   if base==NO||base==eid: return false
- if sm.ty_size(sm.einfo[eid].ty)!=0: return false
- ro=!sm.is_const_ptr(ptr)&&cgen_self.const_self_place(g,eid)
- _place(g,eid,ptr,ro,false)
+ if sm.ty_size(ty)!=0: return false
+ _place(g,eid,elem,ro||cgen_self.const_self_place(g,eid),false)
  true
 
 // Empty fields have no C member. Their address belongs to the first enclosing storage.
-_place(g *CGen,id,ptr uint,ro,pin bool) uses alloc mem:
+_place(g *CGen,id,elem uint,ro,pin bool) uses alloc mem:
  sm=g.sm
  while true:
   base=bk_util.storage_step(sm,id)
   if base==NO||base==id||sm.ty_size(sm.einfo[base].ty)!=0: break
   if sm.ctx.exprs[id].kind==EK_INDEX:
    // All dimensions share one address. Evaluate and check the indices from the inside out.
-   _place(g,base,ptr,ro,true)
+   _place(g,base,elem,ro,true)
    _check(g,id,NO,NO)
    return
   id=base
@@ -34,7 +40,7 @@ _place(g *CGen,id,ptr uint,ro,pin bool) uses alloc mem:
  if _field(ei.rk):
   sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
   off=sm.sfields[sm.structs[sid].f_s+ei.r2].off
- _begin(g,ptr,off,ro)
+ _begin(g,elem,off,ro)
  if ei.rk==RK_SELF_FIELD: ew(g,"qqv_self")
  elif ei.rk==RK_WITH_FIELD:
   if ei.r3==0: ewb(g,'&')
@@ -45,26 +51,28 @@ _place(g *CGen,id,ptr uint,ro,pin bool) uses alloc mem:
   if sm.ctx.exprs[base].kind==EK_DEREF: cval.emit_expr(g,sm.ctx.exprs[base].a)
   else {ew(g,"&(");cval.emit_base(g,base,true);ewb(g,')')}
  _end(g,off)
- if pin: cframe.save_arg(g,m,ptr,ro=ro)
+ if pin: cframe.save_arg(g,m,elem,true,ro)
 
 // A discarded field can own cleanup even when it occupies no bytes.
 pkg temp_field(g *CGen,tm,ty,off uint) uses alloc mem:
  m=g.eb.len
- ptr=g.sm.mk_ptr(false,ty)
- _begin(g,ptr,off,false)
+ _begin(g,ty,off,false)
  ewb(g,'&');ew_tm(g,tm)
  _end(g,off)
  eb_flush(g,m)
 
-_begin(g *CGen,ptr,off uint,ro bool) uses alloc mem:
+_begin(g *CGen,elem,off uint,ro bool) uses alloc mem:
  ew(g,"((")
- if ro: ew(g,"const ")
- cgen_cty.write_expr(g,ptr)
+ cgen_cty.write_expr(g,elem)
+ ew(g,if ro: " const*" else: "*")
  ew(g,if off==0: ")(" else: ")((uintptr_t)(")
 
 _end(g *CGen,off uint) uses alloc mem:
  if off!=0 {ew(g,")+");ewu(g,off);ew(g,"ULL))")}
  else: ew(g,"))")
+
+pkg index_without_storage(sm *Sema,eid,base uint) bool:
+ sm.ty_size(sm.einfo[eid].ty)==0||bk_util.empty_array(sm.tys[base])
 
 pkg index(g *CGen,eid uint,ex Expr,ty uint) uses alloc mem:
  bt=g.sm.einfo[ex.a].ty
@@ -73,21 +81,32 @@ pkg index(g *CGen,eid uint,ex Expr,ty uint) uses alloc mem:
  btm=cframe.temp_lhs(g,hd,false)
  eb_flush(g,mb);w(g,";\n")
  _check(g,eid,btm,hd)
- ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,"){0})")
+ if g.sm.ty_size(ty)==0:
+  if g.sm.tys[bt].kind==K_ARRAY {w(g,"(void)");w_tm(g,btm);w(g,";\n")}
+  ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,"){0})")
+  return
+ // The zero-length base has no element. The check exits before this
+ // expression can read or write the placeholder.
+ pt=next_tmp(g)
+ cgen_cty.write(g,ty);w(g," *")
+ w_tm(g,pt);w(g,"=(void*)&")
+ w_tm(g,btm);w(g,";\n")
+ ew(g,"(*");ew_tm(g,pt);ewb(g,')')
 
 _check(g *CGen,eid,btm,hd uint) uses alloc mem:
  mi=g.eb.len
  cval.emit_expr(g,g.sm.ctx.exprs[eid].b)
  ex=g.sm.ctx.exprs[eid]
- if !cgen_rt.idx_needs_chk(g,eid,ex):
+ bt=g.sm.einfo[ex.a].ty
+ bty=g.sm.tys[bt]
+ // A length-zero array has no element even when dynamic checks are off.
+ if !bk_util.empty_array(bty)&&!cgen_rt.idx_needs_chk(g,eid,ex):
   w(g,"(void)(");eb_flush(g,mi);w(g,");\n")
   return
- bt=g.sm.einfo[ex.a].ty
  if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
  g.need_idx=true
  w(g,"(void)qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
  cgen_rt.write_index(g,ex.b,mi);wb(g,',')
- bty=&g.sm.tys[bt]
  if bty.kind==K_ARRAY {wu(g,bty.b);w(g,"ULL")}
  elif g.sm.vec_buf_elem(bt)!=NO {w_tm(g,btm);w(g,if g.sm.is_ptr(hd): "->qqm_len" else: ".qqm_len")}
  else {w_tm(g,btm);w(g,".len")}
