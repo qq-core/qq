@@ -58,7 +58,7 @@ def exercise(qq, base, ar):
         require(proc.returncode == int(value is None), proc)
         require(proc.stderr.count(diagnostic) == 1 if diagnostic else not proc.stderr, proc)
         if value is None:
-            return
+            return proc.stderr
         app = run([image])
         require((app.returncode, app.stdout, app.stderr) == (value, b"", b""), app)
         return image.read_bytes()
@@ -172,6 +172,20 @@ def exercise(qq, base, ar):
     build(None, diagnostic=b"error: bundle_changed")
     require(records() == before and image.read_bytes() == warned,
             "a failed build changed the last successful image or its object records")
+
+    # A warning from a worker must follow the ordinary driver and precede the next error.
+    left.write_text("#warning first_unit\n" + LEFT)
+    write("right.c", "int right(void) { char x = 300; return x; }\n")
+    third = root / BUNDLE[2]
+    original = third.read_bytes()
+    third.write_text("#error third_unit\n")
+    first, last = b"warning: first_unit", b"error: third_unit"
+    log = build(None, diagnostic=last, QQ_CLANG_JOBS="2")
+    require(log.count(first) == log.count(diagnostic) == 1
+            and log.index(first) < log.index(diagnostic) < log.index(last),
+            "mixed C diagnostics were repeated, missing or out of order")
+    require(records() == before and image.read_bytes() == warned, "failed C batch changed the image or object records")
+    third.write_bytes(original)
 
     # Two units reach one header and the last unit finds the same basename through -I.
     shared = write("shared/adjust.h", '#include "amount.h" // shared\n')

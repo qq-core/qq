@@ -241,7 +241,7 @@ pkg object_args(h *crypto.Sha256,root str,argv const []str) ?Vec<str> uses io al
 struct PendingObject: key,path,root str
 
 pkg struct Bundles:
- pending,unverified,ordinary bool
+ pending,unverified bool
  tool mod_cache_c_tool.Toolchain
  records check_cache.Entry
  writes Vec<PendingObject>
@@ -281,7 +281,6 @@ pkg Bundles.before_driver() BundleResult uses io alloc mem sync:
  status=ready()
  if status!=.Ready: return status
  scan.clear()
- ordinary=true
  .Ready
 
 pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool.ImageKey) bool uses io alloc mem sync:
@@ -314,22 +313,13 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool
  key=mod_cache_io.digest(&sp,&h)
  use cached=mod_cache_io.read(&sp,key,"obj",_MAX_INPUT,&records)
  if cached.len>0&&_restore(obj,cached.as_str()):
-  // After showing driver output, validate each hit so an earlier command never repeats.
-  if ordinary:
-   if tool.current(&sp): return true
-   fs.remove(obj) !_: _=0
-   return false
   unverified=true
   return true
- if (ordinary||tool.pending)&&!tool.current(&sp): return false
+ if tool.pending&&!tool.current(&sp): return false
  // The toolchain probe admitted the standard driver options. Use those options on a miss.
- if !jobs.run(argv,tool.path,writes.len,!ordinary): return false
- if ordinary:
-  if !tool.current(&sp): return false
-  _save(&sp,PendingObject{=key path=obj =root})
- else:
-  unverified=true
-  writes.push(PendingObject{key=owner.dup(key) path=owner.dup(obj) root=owner.dup(root)})
+ if !jobs.run(argv,tool.path,writes.len): return false
+ unverified=true
+ writes.push(PendingObject{key=owner.dup(key) path=owner.dup(obj) root=owner.dup(root)})
  true
 
 _restore(obj,data str) bool uses io alloc mem:

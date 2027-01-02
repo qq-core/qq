@@ -75,7 +75,7 @@ _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
 
 _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,stage_dir str,
  is_win,is_sh,is_dll,is_st,need_pth,debug,reuse bool,out *Vec<str>,
- images *mod_cache_c_tool.ImageKey) mod_cache_c.BundleResult uses io alloc mem sync:
+ images *mod_cache_c_tool.ImageKey,completed *uint) mod_cache_c.BundleResult uses io alloc mem sync:
  use cache_pool=pool_new()
  prior=mod_cache_c_tool.ImageKey{compiler=cache_pool.dup(images.compiler)}
  use cache=mod_cache_c.Bundles{pending=reuse&&mod_cache_c.worth_probing(groups)}
@@ -83,6 +83,9 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
  for group_i in 0..groups.len:
   group = &groups[group_i]
   for source in group.sources:
+   if index<*completed:
+    index++
+    continue
    suffix=f"{index}.o"
    object=join3(sp,stage_dir,"/qq_bundle_",suffix.as_str())
    use av=vec.with_cap<str>(32+group.include_dirs.len*2)
@@ -102,6 +105,8 @@ _compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,
     status=cache.before_driver()
     if status!=.Ready: return status
     if !handled&&_run_c_driver(av[..],is_dll&&!is_win)!=0: return .Failed
+    // Keep the verified prefix and any diagnostics already shown if the toolchain changes later.
+    *completed=out.len
    index++
  status=cache.ready()
  if status!=.Ready: return status
@@ -258,17 +263,18 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
  if reuse:
   reuse=if is_st||is_sh: release&&groups.len>0&&check_cache.available() else: bundles
  images=mod_cache_c_tool.ImageKey{compiler=if sm=owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
+ completed=0
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
-  need_pth,debug,reuse,&bundle_objects,&images)
+  need_pth,debug,reuse,&bundle_objects,&images,&completed)
  if bundled==.Retry:
-  for object in bundle_objects:
+  for object in bundle_objects[completed..]:
    if fs.path_kind(object)==fs.PK_MISSING: continue
    fs.remove(object) !_:
     fs.remove_all(stage_dir) !_: _=0
     return false
-  bundle_objects.clear()
+  bundle_objects.truncate(completed)
   bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
-   need_pth,debug,false,&bundle_objects,&images)
+   need_pth,debug,false,&bundle_objects,&images,&completed)
  if bundled!=.Ready:
   fs.remove_all(stage_dir) !_: _ = 0
   return false

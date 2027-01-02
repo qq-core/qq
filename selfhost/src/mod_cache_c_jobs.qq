@@ -59,19 +59,18 @@ pkg Batch.replay(index uint) ?bool uses io alloc:
  use av=_view(&cmd.args)
  os.exec(av[..])==0
 
-pkg Batch.run(args const []str,path str,index uint,parallel bool) bool uses io alloc sync:
- if parallel:
-  if width==0: width=limit(16)
-  if pending.len+1<width:
-   owned=vec.with_cap<Buf>(args.len)
-   for arg in args: owned.push(str.buf_from(arg))
-   cmd=_Command{=index path=str.buf_from(path) args=owned}
-   task=par.go(_compile,cmd) !_:
-    // A worker may already have diagnostics. Keep the batch bounded.
-    finish()
-    return quiet(args,path)
-   pending.push(task)
-   return true
+pkg Batch.run(args const []str,path str,index uint) bool uses io alloc sync:
+ if width==0: width=limit(16)
+ if pending.len+1<width:
+  owned=vec.with_cap<Buf>(args.len)
+  for arg in args: owned.push(str.buf_from(arg))
+  cmd=_Command{=index path=str.buf_from(path) args=owned}
+  task=par.go(_compile,cmd) !_:
+   // A worker may already have diagnostics. Keep the batch bounded.
+   finish()
+   return quiet(args,path)
+  pending.push(task)
+  return true
  ok=quiet(args,path)
  finish()
  ok
