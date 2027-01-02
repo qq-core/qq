@@ -11,11 +11,13 @@ import time
 if __package__:
     from .suite import check_kernel, check_product
     from .suite_v3_kernels import EXTRA, PARALLEL
-    from .measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
+    from .measure import (ROOT, RUST_OPT, bench_kernel, fmt_rss, go_build_env, go_runtime_env,
+                          host, peak_rss, require_tools, run)
 else:
     from suite import check_kernel, check_product
     from suite_v3_kernels import EXTRA, PARALLEL
-    from measure import ROOT, RUST_OPT, bench_kernel, fmt_rss, host, peak_rss, require_tools, run
+    from measure import (ROOT, RUST_OPT, bench_kernel, fmt_rss, go_build_env, go_runtime_env,
+                         host, peak_rss, require_tools, run)
 
 QQ = os.environ.get("QQ_BIN", os.path.join(ROOT, "bin", "qq"))
 
@@ -27,9 +29,10 @@ def worker_count():
 
 
 def go_builds(gmod, runs=5):
+    go_env = go_build_env()
     hello, stripped = gmod / "hello_go", gmod / "hello_go_s"
-    run(["go", "build", "-o", hello, "hello.go"], cwd=gmod)
-    run(["go", "build", "-ldflags=-s -w", "-o", stripped, "hello.go"], cwd=gmod)
+    run(["go", "build", "-o", hello, "hello.go"], cwd=gmod, env=go_env)
+    run(["go", "build", "-ldflags=-s -w", "-o", stripped, "hello.go"], cwd=gmod, env=go_env)
     products = [(hello, "hello"), (stripped, "hello")]
 
     # Keep a warm Go cache but use a distinct source and output for each run.
@@ -41,7 +44,7 @@ def go_builds(gmod, runs=5):
             cur.write_text(f"// iter {i}\n" + source)
             out = gmod / f"out_{i}_{src}"
             start = time.perf_counter()
-            run(["go", "build", "-o", out, cur], cwd=gmod)
+            run(["go", "build", "-o", out, cur], cwd=gmod, env=go_env)
             elapsed = (time.perf_counter() - start) * 1e3
             if i:
                 times.append(elapsed)
@@ -52,13 +55,14 @@ def go_builds(gmod, runs=5):
     small = sample("hello.go", "hello")
     large = sample("s5.go", checksum)
     rss_exe = gmod / "rss_go"
-    rss = peak_rss(["go", "build", "-o", rss_exe, "s5.go"], cwd=gmod)
+    rss = peak_rss(["go", "build", "-o", rss_exe, "s5.go"], cwd=gmod, env=go_env)
     if rss is not None or rss_exe.exists():
         products.append((rss_exe, checksum))
 
     # Check every product, including warmups, after the last compile measurement.
+    child = go_runtime_env()
     for exe, expected in products:
-        check_product(f"go build {exe.name}", exe, expected)
+        check_product(f"go build {exe.name}", exe, expected, env=child)
     return small, large, rss, hello.stat().st_size, stripped.stat().st_size
 
 
@@ -73,14 +77,16 @@ def main():
     compiler = os.path.abspath(shutil.which(QQ) or QQ)
     require_tools(compiler, "clang", "rustc", "go")
     version = run([compiler, "--version"]).stdout.strip()
-    gover = run(["go", "version"]).stdout.strip()
-    print(f"# qq Extended Benchmark (vs Go, Rust, Clang)\n- Host: {host()}")
-    print(f"- `{version}` with `qq build --release` | `{gover}`\n")
     with tempfile.TemporaryDirectory(prefix="qq_v3b_") as tmp:
         # Go compile time & hello size & 5k LOC compile time
         gmod = Path(tmp) / "gomod"
         gmod.mkdir()
         (gmod / "go.mod").write_text("module bench\ngo 1.22\n")
+        go_env = go_build_env()
+        child = go_runtime_env()
+        gover = run(["go", "version"], cwd=gmod, env=go_env).stdout.strip()
+        print(f"# qq Extended Benchmark (vs Go, Rust, Clang)\n- Host: {host()}")
+        print(f"- `{version}` with `qq build --release` | `{gover}`\n")
         if not only:
             (gmod / "hello.go").write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("hello")}\n')
             g5 = ['package main\nimport "fmt"\n']
@@ -102,8 +108,8 @@ def main():
             for k in ("go_mix_work", "go_fib_rec", "go_quicksort", "go_matmul"):
                 p = f"{gmod}/{k}.go"; b = f"{gmod}/{k}"
                 open(p, "w").write(EXTRA[k]["go"])
-                run(["go", "build", "-o", b, p], cwd=gmod)
-                times, chk = bench_kernel(k[3:], {"go": b})
+                run(["go", "build", "-o", b, p], cwd=gmod, env=go_env)
+                times, chk = bench_kernel(k[3:], {"go": b}, env=child)
                 print(f"- `{k[3:]}`: **{times['go']} ms** (`{chk}`)")
             print()
 
@@ -128,9 +134,10 @@ def main():
             run([compiler, "build", "--release", "-o", bq, pq])
             run(["clang", "-O3", "-pthread", pc, "-o", bc])
             run([*RUST_OPT, pr, "-o", br])
-            run(["go", "build", "-o", bg, pg], cwd=gmod)
+            run(["go", "build", "-o", bg, pg], cwd=gmod, env=go_env)
             binaries = {"qq": bq, "c": bc, "r": br, "g": bg}
-            res, chk = bench_kernel(name, binaries, runs=rounds, args=(str(workers),) if name in PARALLEL else ())
+            args = (str(workers),) if name in PARALLEL else ()
+            res, chk = bench_kernel(name, binaries, runs=rounds, args=args, env=child)
             print(f"| `{name}` | {res['qq']} | {res['c']} | {res['r']} | {res['g']} | `{chk}` |")
         print()
 

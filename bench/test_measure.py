@@ -2,6 +2,7 @@
 """Check benchmark outputs and peak memory measurements."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -19,7 +20,9 @@ def check_go_builds(root):
     (root / "s5.go").write_text("1930759")
     events = root / "go-runs"
 
-    def compile_go(cmd, cwd):
+    def compile_go(cmd, cwd, env=None):
+        if env is None or env.get("GOFLAGS") != "" or env.get("GOWORK") != "off" or "GODEBUG" in env:
+            raise AssertionError("inherited Go settings reached a build")
         if events.exists():
             raise AssertionError("ran a product before all Go builds finished")
         exe = cmd[cmd.index("-o") + 1]
@@ -27,12 +30,14 @@ def check_go_builds(root):
         result = (cwd / cmd[-1]).read_text().splitlines()[-1]
         if len(built) == bad_build:
             result = "wrong"
-        exe.write_text('#!/bin/sh\necho "$0" >> "${0%/*}/go-runs"\n' + f"echo {result}\n")
+        exe.write_text('#!/bin/sh\n[ -z "$GODEBUG" ] || exit 1\n'
+                       'echo "$0" >> "${0%/*}/go-runs"\n' + f"echo {result}\n")
         exe.chmod(0o755)
         return 1024
 
     # Two size builds, two warmups, four samples and the RSS build.
-    with patch("suite_v3.run", compile_go), patch("suite_v3.peak_rss", compile_go):
+    overrides = dict(GOFLAGS="-ldflags=-s", GOWORK="elsewhere", GODEBUG="inittrace=1")
+    with patch.dict(os.environ, overrides), patch("suite_v3.run", compile_go), patch("suite_v3.peak_rss", compile_go):
         built, bad_build = [], None
         go_builds(root, runs=2)
         ran = list(map(Path, events.read_text().splitlines()))

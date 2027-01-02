@@ -203,8 +203,8 @@ def product_size(exe):
     return size
 
 
-def check_product(label, exe, expected):
-    out = subprocess.run([exe], cwd=ROOT, capture_output=True, check=True, timeout=60).stdout
+def check_product(label, exe, expected, *, env=None):
+    out = subprocess.run([exe], cwd=ROOT, env=env, capture_output=True, check=True, timeout=60).stdout
     if out != (expected + "\n").encode():
         raise RuntimeError(f"{label} printed {out!r}, expected {expected}")
 
