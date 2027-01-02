@@ -2,13 +2,13 @@
 name: qq
 description: Write, review, debug and test qq programs.
 ---
-File scope `const LIMIT:uint=8`, local `n uint=LIMIT`. Check `qq --version`. Start at the file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
+File scope `const LIMIT uint=8`, local `n uint=LIMIT`. Check `qq --version`. Start at the file or `qq.toml`. Add `test "..."`. Split apps over 600 lines. `import parse` loads a sibling.
 
 ## Syntax
 
-- `//` comments. Top-level `import std/fs`. `use f=fs.open(path)?` closes on exit. At column zero `struct Pt: x int` and `Pt.get() int: x`. Effects follow results. Signed exit `rc int=0`.
+- `//` comments. Column zero `import std/fs`, `struct Pt: x int`, `Pt.get() int: x`. Effects follow results. `use f=fs.open(path)?` closes on exit. Signed exit `rc int=0`.
 - Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. Writable `[]T`, `bytes`. Read-only `const []T`. `str` and `const []byte` coerce both ways. Bytes `'a'` and `'\n'`.
-- After `:` write one statement or indent one space. Inside braces use `if ok { ... }`, `for i..n { ... }`, match `pat { ... }`, catch `tag: { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}`, `p Pt=.{1,2}`. Indent after `move ||:`. Brace multiline closure arguments.
+- After `:` indent one space or write one statement. In braces use `if ok { ... }`, `for i..n { ... }`, match `pat { ... }`, catch `tag: { ... }`. Scope with `if true:`. Bind `v=if ok: a else: b`. Unwrap `x=opt else return 0`. Fields omit `pub`. Use record literals `Pt{1,2}`, `p Pt=.{1,2}`. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain `elif`. Re-export `pub import parse: decode`.
 - `rbuf byte[16384]` starts zeroed. List each array element.
 - `opt ?? v` defaults to `v`. After `??` use `return v`, `fail tag`, `break`, `continue` or `{ ... }` ending in an exit.
@@ -32,6 +32,7 @@ File scope `const LIMIT:uint=8`, local `n uint=LIMIT`. Check `qq --version`. Sta
 - `json.push_str(&buf,s)` quotes UTF-8, keeps `<>&/` and non-ASCII, escapes quotes, backslashes and controls (short or lowercase `\u00xx`). With `p=json.parser(s)`, `p.parse_u64()` reads `12` from `12x`. For full input `p.skip_ws()` then require `p.pos==s.len`.
 - For JSON Lines (`str.lines(s)`) use `p=json_pull.pull(line)`, read one value, check `p.finish()`.
 - On POSIX check `signal.install()` before `p.wait(-1)?`. Stop on `p.interrupted()` even with ready sockets. One `signal.take()` gets the number. Windows console events cannot wake pollers.
+- Buffered TCP via `std/bufio_tcp`.
 - For HTTP shutdown use `p,w=net.poller_with_waker()?`. Keep `p` empty on this thread. Send `w` to the controller. Set the stop flag before `w.wake()`. Idle `c.read_req_wakeable(&p,n)` fails with `canceled`. Check the flag between requests.
 - `s=owned_set.new()` (`std/owned_set`). `s.add(k)` copies new keys.
 - Vectors `v.sort_by(cmp)`, slices `sort.sort_by_ref(xs,cmp)`. `cmp` takes two `const *T`.
@@ -130,4 +131,4 @@ test "drain queued work":
 - `qq fmt --check FILE` checks. `-w` writes. `--no-cache` rebuilds. `qq safety --json FILE` lists obligations.
 - `qq add SOURCE --dry-run --json`, `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
 
-[`qq profile` and `qq dap`](../../ai.txt) | [Language rules](../../SPEC.md) | [Module contracts](../../STABILITY.md)
+[`qq profile`, `qq dap`](../../ai.txt) | [Language](../../SPEC.md) | [Contracts](../../STABILITY.md)

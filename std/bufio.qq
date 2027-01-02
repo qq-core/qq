@@ -1,5 +1,6 @@
 /// Buffered I/O over files, standard streams and in-memory slices.
 /// Use `Reader.read_line_into` to append each line to a buffer you can reuse.
+/// For TCP, use `bufio_tcp.reader(stream)` from `std/bufio_tcp`. It keeps unread bytes across replies.
 
 import std/bytes
 import std/fs
