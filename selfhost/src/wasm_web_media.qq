@@ -10,7 +10,7 @@ pkg push_helpers(sb *Buf) uses alloc:
  sb.push("  state.audio=new C();voices=0;gains.length=0;resuming=null;return state.audio;\n")
  sb.push(" };\n")
 
-pkg push_imports(sb *Buf, features *wasm_web_features.Features) uses alloc:
+pkg push_imports(sb *Buf,features const *wasm_web_features.Features) uses alloc:
  if features.stop_tones:
   sb.push("  web_stop_tones(){const a=state.audio;if(!a)return;state.audio=null;\n")
   if features.audio: sb.push("   voices=0;gains.length=0;resuming=null;\n")

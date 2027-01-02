@@ -393,6 +393,7 @@ fn assign_origins(modules: &mut [Module], sm: &SourceMap, sdk: Option<&Path>, or
 #[derive(Clone, Copy, Default)]
 pub struct CompileOpts<'a> {
     pub executable: bool,
+    pub(super) output: Option<&'a Path>,
     pub(super) sdk: SdkLookup<'a>,
     pub test_filter: Option<&'a str>,
     pub release: bool,
@@ -413,6 +414,10 @@ pub fn compile_mir(files: &[PathBuf], co: CompileOpts<'_>, mut timings: Option<&
     let probe = co.test_filter.is_some() && files.len() > 1;
     match input.and_then(|input| check_inputs(input, opts, timings.as_deref_mut(), false)) {
         Ok((sm, mut checked, diags)) => {
+            if let Some(out) = co.output && super::project::replaces_source(&sm, out) {
+                eprintln!("qqc build: output would replace a source file: {}", out.display());
+                return Err(2);
+            }
             // A sibling test probe never publishes diagnostics. Replay roots separately on failure.
             if probe && (!diags.items.is_empty() || !packages.is_empty() || !super::test::can_share(&checked, files.len())) {
                 return Err(1);

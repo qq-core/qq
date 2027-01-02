@@ -223,6 +223,17 @@ pub(super) fn explicit_project(src: &Path) -> Option<String> {
     (src.canonicalize().ok()? == entry.canonicalize().ok()?).then_some(text)
 }
 
+pub(super) fn replaces_source(sm: &crate::span::SourceMap, out: &Path) -> bool {
+    let fold = cfg!(any(windows, target_os = "macos"));
+    let mut sources = sm.files.iter().filter_map(|f| f.path.as_deref())
+        .filter(|src| fold || out.file_name() == src.file_name()).peekable();
+    if sources.peek().is_none() || !fs::symlink_metadata(out).is_ok_and(|m| m.is_file()) { return false; }
+    let Ok(key) = out.canonicalize() else { return true };
+    sources.any(|src| src.canonicalize().is_ok_and(|path| {
+        path == key || fold && path.as_os_str().eq_ignore_ascii_case(key.as_os_str())
+    }))
+}
+
 pub(super) fn build_output(mut name: String) -> Result<PathBuf, String> {
     if cfg!(windows) { name.push_str(".exe"); }
     let usable = !(cfg!(windows) && is_win_dev_seg(&name)) && match fs::symlink_metadata(&name) {

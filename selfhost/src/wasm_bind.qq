@@ -119,7 +119,8 @@ pkg write_section(b const *Bindings,out,sec *Buf) uses alloc:
  if b.abi.len==0: return
  sec.clear();put_str(sec,"qq.abi");sec.push(b.abi.as_str());section(out,0,sec)
 
-pkg write_module(sp *pool.Pool,out str,r const *wasm_gen.WasmOut,rpath str="") int uses io alloc mem:
+pkg write_module(sp *pool.Pool,inputs receipt.Inputs,out str,r const *wasm_gen.WasmOut,
+ rpath str="") int uses io alloc mem:
  if !r.ok {io.eprint("qq: ");io.eprintln(r.err);return 1}
  b=&r.bindings
  if b.abi.len==0: return if cli_aux.write_file_out(out,r.data.as_str(),false): 0 else: 1
@@ -132,6 +133,7 @@ pkg write_module(sp *pool.Pool,out str,r const *wasm_gen.WasmOut,rpath str="") i
  abi=c_hdr.replace_ext(sp,out,".abi.json",win)
  mts=c_hdr.replace_ext(sp,out,".d.mts",win);ts=c_hdr.replace_ext(sp,out,".d.ts",win)
  paths str[4]=[abi,js,mts,ts]
+ if !inputs.check(sp,paths[..]): return 2
  if !receipt.outputs_ok(sp,paths[..],rpath,win,mac): return 2
  for p in paths:
   if !cli_aux.valid_output(p,fs.path_kind(p)): return 1

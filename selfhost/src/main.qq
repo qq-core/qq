@@ -166,7 +166,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  exports const []str,link_dirs const []str,libs const []str,groups const []SourceGroup,stage_root str,
  trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false,
  verify_out bool=false,link ?const *pkg_link.Direct=none,coverage ?const *cli_cov.Plan=none,
- cpu str="") int:
+ cpu str="",roots const []str=[]) int:
  opts=debug ??trap_table.Options{}
  if receipt.is_native(tgt):
   use files=vec.new<str>()
@@ -188,7 +188,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
   if verify_out&&r.ok:
    vres=receipt.verify_wasm(r.data.as_str())
    if !vres.ok {receipt.print_verify_err(vres);return 1}
-  rc=wasm_bind.write_module(sp,out,&r)
+  rc=wasm_bind.write_module(sp,receipt.Inputs{sm.ctx,roots},out,&r)
   if rc!=0: return rc
   if path = runner:
    *path=_write_wasm_runner(sp,out,*path,is_test,_is_web(tgt),trace,&r.web)
@@ -223,6 +223,9 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  fl.debug.x64_opt_reuse=cache&&!fl.verify_out&&fl.receipt.len==0
  use checked=mod_cache_check.checked(&ctx,cache)
  t1=mod_cache_build.prepare(paths,fl,&checked,cache,_is_clib(fl.target)) else return 1
+ if cmd=="build":
+  inputs=receipt.Inputs{&ctx,fl.files[..]}
+  if !inputs.check(paths,[out],fl.receipt): return 2
  if checked.executable.len>0: return mod_cache_build.write(&checked.executable,out,fl.timings,t0,t1)
  with &checked.live
  t2=os.now_ns()
@@ -270,11 +273,11 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  nmir=0
  rc=if selected=mirv2_driver.build(paths,&sm,fl,cmd,out,&nmir,&direct): selected
  elif cmd=="build" && _is_web(fl.target):
-  wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
+  wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,fl.files[..],fl.exports[..],fl.simd)
  elif cmd=="build"&&_is_clib(fl.target): cli_clib.emit(paths,&sm,fl,out)
  else: _emit_target(paths,&sm,sm.main_fn,fl.target,fl.opt,fl.release,false,fl.unchecked,out,fl.exports[..],
   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,runner=runner,simd=fl.simd,
-  debug=fl.debug,link=&direct,cpu=fl.codegen.flag)
+  debug=fl.debug,link=&direct,cpu=fl.codegen.flag,roots=fl.files[..])
  if rc==0&&sm.reach_state.parts.saved.len!=0: mod_cache_x64_plan.finish(paths,&sm)
  if rc==0&&fl.debug.record==2&&!prof_native.write_labels(paths,&sm,out): return 1
  if cmd=="build" && rc==0 && fl.receipt.len>0 && !receipt.can_verify(fl.target):

@@ -104,6 +104,38 @@ pkg build_output(sp *Pool,manifest str,win bool) ?str uses io alloc mem:
  io.eprintln(f"qq build: cannot use '{file}' as the package executable. Choose a path with -o.")
  none
 
+// A directory link followed by .. can name a different file after lexical normalization.
+// Protect both the command line arguments and the modules that were actually loaded.
+pkg struct Inputs: ctx const *Ctx,roots const []str
+
+// Publishing replaces the final directory entry, including a link at that entry.
+Inputs._conflicts(sp *Pool,dest str,fold bool) bool uses io alloc mem:
+ if dest.len==0: return false
+ // On a case-sensitive host only a matching file name needs directory resolution.
+ name=path_base(dest)
+ key=""
+ for i..ctx.files.len+roots.len:
+  path=if i<ctx.files.len: ctx.files[i].path else: roots[i-ctx.files.len]
+  if dest==path: return true
+  if !fold&&name!=path_base(path): continue
+  if key.len==0:
+   if fs.path_kind(dest)!=fs.PK_FILE: return false
+   key=pkg_cache.canon(sp,dest)
+   if key.len==0: return true
+  src=pkg_cache.canon(sp,path)
+  if key==src||fold&&str.eq_ignore_ascii(key,src): return true
+ false
+
+pkg Inputs.check(sp *Pool,dests const []str,rpath str="") bool uses io alloc mem:
+ fold=source_path.on_windows()||source_path.on_macos()
+ for i..dests.len+1:
+  if i==dests.len&&rpath=="-": break
+  p=if i<dests.len: dests[i] else: rpath
+  if _conflicts(sp,p,fold):
+   io.eprintln(f"qq build: output would replace a source file: {p}")
+   return false
+ true
+
 pkg outputs_ok(sp *Pool,outs const []str,rpath str,win,mac bool) bool uses io alloc mem:
  if rpath.len==0||rpath=="-": return true
  key=clib_output_key(sp,rpath,win)
@@ -386,7 +418,9 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
   if !r.ok { io.eprint("qq: "); io.eprintln(r.err); return 1 }
   vres = McVerifyRes{}
   if verify_out { vres = verify_bytes(tgt, r.data.as_str()); if !vres.ok { print_verify_err(vres); return 1 } }
-  rc=if web: wasm_web.write_bundle(sp,&r,out,str.path_stem(files[0]),rpath) else: wasm_bind.write_module(sp,out,&r,rpath)
+  inputs=Inputs{sm.ctx,files_sl}
+  rc=if web: wasm_web.write_bundle(sp,inputs,&r,out,str.path_stem(files[0]),rpath)
+  else: wasm_bind.write_module(sp,inputs,out,&r,rpath)
   if rc!=0: return rc
   if rpath.len > 0 && !write_receipt(sp, sm, &files, tgt, release, verify_out, vres, r.data.as_str(), rpath, &r.roots): return 1
   return 0

@@ -2,9 +2,11 @@
 import cli_aux: clib_output_key,valid_side_output,write_file_out
 import pool.*
 
-pkg check_destinations(sp *Pool,out,hdr,def,rpath str,dll,source_only,win,fold bool) int:
+pkg check_destinations(sp *Pool,inputs receipt.Inputs,out,hdr,def,rpath str,
+ dll,source_only,win,fold bool) int:
  imp=if win&&dll&&!source_only: c_hdr.replace_ext(sp,out,".lib",true) else: ""
  dests str[4]=[out,hdr,def,imp]
+ if !inputs.check(sp,dests[1..]): return 2
  for p in dests[1..]:
   if p.len>0&&!valid_side_output(p,win): return 1
  if !receipt.outputs_ok(sp,dests[1..],rpath,win,fold): return 2
@@ -26,7 +28,8 @@ pkg emit(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str) int uses io alloc m
  win=source_path.on_windows()
  hdr_p=if !fl.emit_hdr: "" elif fl.hdr_out.len > 0: fl.hdr_out else: c_hdr.default_hdr_out(sp,out,win)
  def_p=if !is_dll: "" elif fl.def_out.len > 0: fl.def_out else: c_hdr.replace_ext(sp,out,".def",win)
- status=check_destinations(sp,out,hdr_p,def_p,fl.receipt,is_dll,just_c,win,win||source_path.on_macos())
+ inputs=receipt.Inputs{sm.ctx,fl.files[..]}
+ status=check_destinations(sp,inputs,out,hdr_p,def_p,fl.receipt,is_dll,just_c,win,win||source_path.on_macos())
  if status!=0: return status
  use plan=c_hdr.build_plan(sm)
  if plan.fids.len==0:

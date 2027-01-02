@@ -1,5 +1,5 @@
 /// A canvas has one owner, either a blitter or an explicit WebGL2 context.
-pkg push_canvas(sb *Buf, features *wasm_web_features.Features, blitter bool) uses alloc:
+pkg push_canvas(sb *Buf,features const *wasm_web_features.Features,blitter bool) uses alloc:
  sb.push(" const glCvs=new WeakMap();\n")
  // Firefox can leave the compositor blank after loss between a resize and its first paint.
  // Recreate the backing surface before the app redraws. OffscreenCanvas has no DOM attributes.
@@ -76,7 +76,7 @@ pkg push_helpers(sb *Buf, rect bool) uses alloc:
   _present(sb, true)
   sb.push(" };\n")
 
-pkg push_imports(sb *Buf, features *wasm_web_features.Features, blitter bool) uses alloc:
+pkg push_imports(sb *Buf,features const *wasm_web_features.Features,blitter bool) uses alloc:
  if features.gl_init: sb.push("  web_gl_init(id,alpha){try{return (alpha>>>0)<=2&&ensureGl(id,alpha>>>0)?1:0;}catch(_){return 0;}},\n")
  if features.gl_release && !blitter: sb.push("  web_gl_release(id){},\n")
  elif features.gl_release:

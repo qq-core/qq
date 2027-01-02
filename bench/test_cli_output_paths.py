@@ -161,6 +161,56 @@ def check_incomplete(run, source, work):
     run("build", "-t", "dll", "--header", "", source, expected=2, diagnostic=b"missing value for --header")
 
 
+def check_sources(run, work, linked):
+    package = work / "sources"
+    package.mkdir()
+    entry = package / "main.qq"
+    peer = package / "helper.qq"
+    entry.write_text("import helper\nmain() int: helper.answer()\n", encoding="utf-8")
+    peer.write_text("answer() int: 0\n", encoding="utf-8")
+    other = linked / package.name
+    output = package / "app"
+    snapshot = {p.name: p.read_bytes() for p in package.iterdir()}
+    message = b"output would replace a source file"
+    for args in (("-o", other / peer.name), ("-o", output, "--receipt", other / entry.name),
+                 ("-t", "dll", "-o", output.with_suffix(".c"), "--header", other / peer.name)):
+        run("build", "--release", *args, entry, expected=2, diagnostic=message)
+        if {p.name: p.read_bytes() for p in package.iterdir()} != snapshot:
+            raise RuntimeError(f"build changed inputs or created partial output for {args}")
+
+    if os.name == "posix":
+        sub = package / "project" / "sub"
+        sub.mkdir(parents=True)
+        link = package / "link"
+        link.symlink_to(sub, target_is_directory=True)
+        target = sub.parent / entry.name
+        target.write_bytes(b"main() {}\n")
+        for dest in (entry, target):
+            run("build", "-t", "c11", "-o", dest, link / ".." / entry.name, expected=2, diagnostic=message)
+        if entry.read_bytes() != snapshot[entry.name] or target.read_bytes() != b"main() {}\n":
+            raise RuntimeError("build wrote through a directory alias followed by ..")
+
+    # Creating the output directory can make a previously missing receipt path resolve.
+    bundle = package / "site"
+    run("build", "-t", "web", "-o", bundle, "--receipt", bundle / ".." / peer.name,
+        entry, expected=2, diagnostic=message)
+    if peer.read_bytes() != snapshot[peer.name] or bundle.exists() and any(bundle.iterdir()):
+        raise RuntimeError("first web build wrote files before checking the resolved receipt")
+
+    # Roots can have any extension, including a generated binding or a bundle page.
+    for target, name in (("wasm32", "app.mjs"), ("web", "index.html")):
+        site = package / target
+        site.mkdir()
+        src = site / name
+        data = b"inc(x word) word: x+1\nmain() {}\n"
+        src.write_bytes(data)
+        dest = other / target
+        run("build", "-t", target, "--export", "inc", "-o", dest if target == "web" else dest / "app.wasm",
+            src, expected=2, diagnostic=message)
+        if list(site.iterdir()) != [src] or src.read_bytes() != data:
+            raise RuntimeError(f"generated files changed the input for {target}")
+
+
 def check_outputs(compiler, root):
     real = root / "real tmp"
     work = real / "nested"
@@ -184,6 +234,7 @@ def check_outputs(compiler, root):
     def build(path, *, expected=0):
         run("build", "-t", "c11", "-o", path, source, expected=expected)
 
+    check_sources(run, work, linked)
     exports = check_bindings(run, root, work, linked)
     check_receipts(run, exports, work, linked)
     check_web_directory(run, exports, work)

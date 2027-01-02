@@ -340,6 +340,7 @@ fn load_entry(
     let mut tm = Timings::default();
     let co = CompileOpts {
         executable: true,
+        output: (cmd == "build").then(|| build_output(&f)),
         sdk: f.sdk,
         test_filter: None,
         release: f.release,
@@ -407,6 +408,13 @@ fn cmd_ir(args: &[String], stdout: &mut Output) -> i32 {
     }
 }
 
+fn build_output(f: &BuildFlags) -> &Path {
+    f.out.as_deref().unwrap_or(match f.target {
+        Target::Native | Target::Interp => Path::new("a.out"),
+        Target::C11 => Path::new("a.c"),
+    })
+}
+
 fn cmd_build(args: &[String], stdout: &mut Output) -> i32 {
     let (f, _, mir, entry, mut tm) = match load_entry(args, true, "build", true) {
         Ok(x) => x,
@@ -416,24 +424,19 @@ fn cmd_build(args: &[String], stdout: &mut Output) -> i32 {
         eprintln!("qqc build: -L and -l require -t native");
         return 2;
     }
-    let out = f.out.unwrap_or_else(|| {
-        PathBuf::from(match f.target {
-            Target::Native | Target::Interp => "a.out",
-            Target::C11 => "a.c",
-        })
-    });
+    let out = build_output(&f);
     let te = Instant::now();
     let rc = match f.target {
         Target::C11 => {
             let s = c11::emit_c(&mir, Some(entry), false);
             tm.emit = te.elapsed();
-            write_file(&out, s.as_bytes(), "build")
+            write_file(out, s.as_bytes(), "build")
         }
         Target::Native => {
             let unit = c11::emit_native(&mir, Some(entry), false);
             tm.emit = te.elapsed();
             let tl = Instant::now();
-            let r = unit.compile(&out, &f.opt, &f.link_args).map_or_else(
+            let r = unit.compile(out, &f.opt, &f.link_args).map_or_else(
                 |e| {
                     eprintln!("qqc build: {e}");
                     1
@@ -457,7 +460,7 @@ fn cmd_build(args: &[String], stdout: &mut Output) -> i32 {
         }
     }
     if f.json && rc == 0 {
-        let bytes = fs::metadata(&out).map_or(0, |m| m.len());
+        let bytes = fs::metadata(out).map_or(0, |m| m.len());
         stdout.print(format_args!(
             "{{\"ok\":true,\"target\":\"{}\",\"out\":\"{}\",\"bytes\":{},\"traps_elided\":{}}}\n",
             json_esc(&tname),
