@@ -65,9 +65,9 @@ pkg split_hull(a, b ScfgSplit) ?ScfgSplit:
 
 /// `end` is a byte offset when `has_end` is set. The AST currently omits it
 /// for most expressions, so the lowerer preserves the known start and flag.
-struct ScfgSpan: file, line, col, start, end uint, has_end bool
-struct ScfgProjection: kind byte, value, origin_expr uint
-struct ScfgPlace: root_kind byte, root, generation, projection_s, projection_n uint
+struct ScfgSpan: file,line,col,start,end uint,has_end bool
+struct ScfgProjection: kind byte,value,origin_expr uint
+struct ScfgPlace: root_kind byte,receiver_load bool,root,generation,projection_s,projection_n uint
 struct ScfgOp:
  kind byte
  subkind, block, origin_expr uint
@@ -168,6 +168,7 @@ pkg place_key(c const *Scfg, pid uint) uint:
  p=c.places[pid]
  base=((p.root_kind as uint) << 56) | (p.root & 0x00ffffff)
  if p.projection_n==0: return base
+ if p.receiver_load: return project_key(c,base,p.projection_s+1,p.projection_n-1,true)
  project_key(c,base,p.projection_s,p.projection_n,true)
 
 // A place stops at indexed storage. A pointer prefix includes later fields.

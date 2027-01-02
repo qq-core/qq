@@ -5,6 +5,7 @@ import scfg_ir.*
 import scfg_lower_util.*
 import scfg_sum_util.*
 import scfg_lower_ast.*
+import scfg_lower_place as access
 
 _address_argument(sm *Sema,id uint) uint:
  while id<sm.einfo.len:
@@ -77,6 +78,15 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
   w.cfg.values[st+i]=val
  st
 
+// A projection reads its base from the evaluated operand, including joins.
+_receiver_source(cfg const *Scfg,slot,first uint) uint:
+ i=cfg.ops.len
+ while i>first:
+  i--
+  o=cfg.ops[i]
+  if o.kind==SC_COPY&&o.origin_expr==slot: return o.src
+ NO
+
 // Resolve an inline slice to the evaluated descriptor. An indexed local
 // array keeps the place of its container.
 _indexed_receiver(w *LowerWalk,id,first uint) uint uses alloc:
@@ -84,8 +94,7 @@ _indexed_receiver(w *LowerWalk,id,first uint) uint uses alloc:
  if w.cfg.failed||id>=sm.einfo.len: return NO
  base=id
  slot=id
- // Follow the expression limit. Place keys stop at the first index from
- // the root, so only rebuild that prefix for a named container.
+ // Keep the full path until we know which projections are inline.
  for depth..512:
   if base>=sm.einfo.len: return NO
   ex=sm.ctx.exprs[base]
@@ -96,18 +105,13 @@ _indexed_receiver(w *LowerWalk,id,first uint) uint uses alloc:
     // A named slice identifies its storage directly. A computed slice
     // keeps the evaluated descriptor read by this index, including joins.
     if sm.ctx.exprs[base].kind==EK_IDENT: return receiver_place(w,base)
-    i=w.cfg.ops.len
-    while i>first:
-     i--
-     o=w.cfg.ops[i]
-     if o.kind==SC_COPY&&o.origin_expr==slot: return o.src
-    return NO
+    return _receiver_source(w.cfg,slot,first)
    continue
   if ex.kind in EK_FIELD,EK_DEREF:
    base=ex.a
    continue
   if ex.kind!=EK_IDENT||sm.ctx.exprs[id].kind!=EK_INDEX: return NO
-  p=receiver_place(w,slot)
+  p=receiver_place(w,id)
   if p>=w.cfg.places.len: return NO
   root=w.cfg.places[p]
   ty=w.sm.einfo[base].ty
@@ -120,6 +124,62 @@ _indexed_receiver(w *LowerWalk,id,first uint) uint uses alloc:
   if root.root_kind==SC_ROOT_PARAM&&root.root!=0&&(ty>=w.sm.tys.len||!(w.sm.tys[ty].kind in K_PTR,K_SLICE)): return NO
   return p
  NO
+
+// Rebase a projection suffix on the value read by its first operation.
+_receiver_slot(cfg const *Scfg,p ScfgPlace,first uint) ?ScfgPlace:
+ src=_receiver_source(cfg,cfg.projections[p.projection_s].origin_expr,first)
+ if src>=cfg.places.len: return none
+ slot=cfg.places[src]
+ if slot.root_kind!=SC_ROOT_TEMP||slot.projection_n!=0: return none
+ slot.projection_s=p.projection_s
+ slot.projection_n=p.projection_n
+ slot
+
+// Keep a computed pointer's field path on the slot that holds its value.
+// A named receiver excluded by the indexing rules still uses the callee.
+_evaluated_receiver(w *LowerWalk,id,pid,val,first uint) uint uses alloc:
+ if pid==NO: pid=lower_place(w,id)
+ if pid>=w.cfg.places.len: return val
+ p=w.cfg.places[pid]
+ if p.root_kind!=SC_ROOT_TEMP||p.projection_n==0: return val
+ if !pointer_expr(w.sm,p.root): return projected_owner(w,id,pid,val)
+ slot=_receiver_slot(w.cfg,p,first) else return val
+ w.cfg.add_place(slot)
+
+// A load below an index can leave the containing array. Keep the
+// projections on the evaluated pointer after the last such load.
+_receiver_field(w *LowerWalk,id,pid,first uint) uint uses alloc:
+ if pid>=w.cfg.places.len: return pid
+ p=w.cfg.places[pid]
+ if p.projection_n==0: return pid
+ if p.projection_n==1&&w.cfg.projections[p.projection_s].kind!=SC_PROJ_INDEX: return pid
+ index=NO
+ load=NO
+ for j..p.projection_n:
+  pr=w.cfg.projections[p.projection_s+j]
+  if pr.kind==SC_PROJ_INDEX:
+   if index==NO: index=j
+  elif (index!=NO||load!=NO)&&(pr.kind in SC_PROJ_FIELD,SC_PROJ_DEREF):
+   if pr.origin_expr<w.sm.ctx.exprs.len&&pointer_expr(w.sm,w.sm.ctx.exprs[pr.origin_expr].a):
+    load=j
+    index=NO
+ if load!=NO:
+  p.projection_s+=load
+  p.projection_n-=load
+  p=_receiver_slot(w.cfg,p,first) else return pid
+  if index!=NO: index-=load
+ // Explicit and implicit pointer fields use the same key. Preserve the
+ // physical load so address selection can still follow the pointer.
+ i=p.projection_s
+ if p.projection_n>=2&&w.cfg.projections[i].kind==SC_PROJ_DEREF:
+  field=w.cfg.projections[i+1]
+  if field.kind==SC_PROJ_FIELD&&field.origin_expr<w.sm.einfo.len:
+   ei=w.sm.einfo[field.origin_expr]
+   p.receiver_load=ei.rk==RK_FIELD&&ei.r3==0
+ if index!=NO&&!pointer_expr(w.sm,id)&&access.inline_suffix(w.sm,w.cfg,p,index):
+  p.projection_n=index
+  return w.cfg.add_place(p)
+ if p.receiver_load||load!=NO: w.cfg.add_place(p) else: pid
 
 // An explicit close consumes this operand's own cleanup entry in evaluation order.
 _take_close_temp(w *LowerWalk,eid uint) uint:
@@ -157,7 +217,8 @@ pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
   is_m_call=recv_p==NO&&ex.a<w.sm.einfo.len&&(w.sm.einfo[ex.a].rk in RK_METHOD,RK_IFACE_CALL)
   if is_tmp_r||is_m_call:
    indexed=_indexed_receiver(w,recv,first)
-   recv_p=if indexed!=NO: indexed else: projected_owner(w,recv,recv_p,cal)
+   recv_p=if indexed!=NO: indexed else: _evaluated_receiver(w,recv,recv_p,cal,first)
+  if recv_p!=NO: recv_p=_receiver_field(w,recv,recv_p,first)
  arg_s=_args(w,eid)
  dst=mk_temp(w)
  nm=if plain: "" else: callee_name(w.sm,ce_id)

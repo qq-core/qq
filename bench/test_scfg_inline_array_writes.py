@@ -401,6 +401,32 @@ read(s,t *Row,c bool) uint:
 
 
 def checks():
+    for target, owner in (("p", False), ("&local", True)):
+        source = f"""struct Cell: count uint
+struct Row: items Cell[2]
+struct Link: row *Row
+struct Map: links Link[1]
+mut saved ?*uint=none
+Cell.save() uses state: saved=&count
+sample(p *Row,i uint) uses state:
+ local=Row{{[Cell{{0}},Cell{{1}}]}}
+ table=Map{{[Link{{{target}}}]}}
+ q=&table
+ (*q).links[0].row.items[i].save()
+"""
+        yield f"receiver_storage_{owner}", source, "E122" if owner else None
+    for mode, binding, ptr in (("direct", "", "p"), ("copy", "q=p\n ", "q"), ("result", "", "select(p)")):
+        for field in ("west", "east"):
+            source = f"""import std/str
+struct Pair: west,east str.Buf[2]
+select(p *Pair) *Pair: p
+sample(p *Pair,i uint) uint uses alloc:
+ {binding}v=p.{field}[0].as_str()
+ (*{ptr}).west[i].clear()
+ v.len
+"""
+            yield f"receiver_field_{mode}_{field}", source, "E130" if field == "west" else None
+
     for name, source, rejects in cases():
         yield name, source, "E130" if rejects else None
 

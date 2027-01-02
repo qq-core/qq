@@ -34,8 +34,10 @@ pkg scalar_local(sm *Sema,fid,eid,depth uint,value_read bool) ?bool:
  none
 
 pkg inline_owner(sm *Sema,cfg const *Scfg,p ScfgPlace) bool:
- if p.root_kind!=SC_ROOT_TEMP||p.projection_n==0: return false
- for i in p.projection_s..p.projection_s+p.projection_n:
+ p.root_kind==SC_ROOT_TEMP&&p.projection_n!=0&&inline_suffix(sm,cfg,p,0)
+
+pkg inline_suffix(sm *Sema,cfg const *Scfg,p ScfgPlace,start uint) bool:
+ for i in p.projection_s+start..p.projection_s+p.projection_n:
   ex=sm.ctx.exprs[cfg.projections[i].origin_expr]
   if ex.a>=sm.einfo.len: return false
   ty=sm.einfo[ex.a].ty
