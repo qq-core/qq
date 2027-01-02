@@ -36,6 +36,9 @@ ACCEPT_RACE = r'''#define _GNU_SOURCE
 #include <netinet/in.h>
 #include <arpa/inet.h>
 static void qq_nosigpipe(int fd) {(void)fd;}
+static bool close_accepted(uint64_t fd) {
+ return fd<=INT32_MAX&&close((int)fd)==0;
+}
 '''
 
 ACCEPT_RACE_MAIN = r'''
@@ -72,7 +75,12 @@ int main(void) {
  if(kill(getpid(),SIGTERM))return 7;
  for(int i=0;i<3;i++)pthread_join(t[i],NULL);
  int count=0,signals=0,ok=1;
- for(int i=0;i<3;i++){if(accepted[i]!=UINT64_MAX){count++;close((int)accepted[i]);}else if(takes[i]==SIGTERM)signals++;else if(takes[i]!=0)ok=0;}
+ for(int i=0;i<3;i++){
+  if(close_accepted(accepted[i]))count++;
+  else if(accepted[i]!=UINT64_MAX)ok=0;
+  else if(takes[i]==SIGTERM)signals++;
+  else if(takes[i]!=0)ok=0;
+ }
  ok=ok&&count==1&&signals==1;
  close(client);close(listener);return ok?0:8;
 }
@@ -97,7 +105,12 @@ int main(void) {
  pthread_t threads[3];for(int i=0;i<3;i++)if(pthread_create(&threads[i],NULL,wait_accept,(void*)(uintptr_t)i))return 4;
  while(atomic_load_explicit(&entered,memory_order_acquire)!=3)sched_yield();
  int clients[3];for(int i=0;i<3;i++){clients[i]=socket(AF_INET,SOCK_STREAM,0);if(clients[i]<0||connect(clients[i],(struct sockaddr*)&a,sizeof(a)))return 5;}
- int ok=1;for(int i=0;i<3;i++){pthread_join(threads[i],NULL);if(accepted[i]==UINT64_MAX)ok=0;else close((int)accepted[i]);close(clients[i]);}
+ int ok=1;
+ for(int i=0;i<3;i++){
+  pthread_join(threads[i],NULL);
+  if(!close_accepted(accepted[i]))ok=0;
+  close(clients[i]);
+ }
  if(!ok||!qq_signal_install()||qq_signal_take()!=0)return 6;
  close(listener);return 0;
 }
@@ -141,8 +154,8 @@ int main(void) {
  int c1=connect_client(&a),c2=connect_client(&a);
  if(c1<0||c2<0)kill(getpid(),SIGTERM);
  for(int i=0;i<2;i++)pthread_join(t[i],NULL);
- int ok=!early&&c1>=0&&c2>=0&&accepted[0]!=UINT64_MAX&&accepted[1]!=UINT64_MAX&&qq_signal_take()==0;
- for(int i=0;i<2;i++)if(accepted[i]!=UINT64_MAX)close((int)accepted[i]);
+ int ok=!early&&c1>=0&&c2>=0&&qq_signal_take()==0;
+ for(int i=0;i<2;i++)if(!close_accepted(accepted[i]))ok=0;
  if(c1>=0)close(c1);
  if(c2>=0)close(c2);
  close(alias);close(listener);
