@@ -65,7 +65,10 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
    cgen_random.emit(g)
  else:
   w(g, "#if defined(__GNUC__) || defined(__clang__)\n")
-  if g.need_stdio: w(g, "#include <stdio.h>\n")
+  if g.need_stdio:
+   g.layout.reporters.stdio.start=g.out.len
+   w(g,"#include <stdio.h>\n")
+   g.layout.reporters.stdio.end=g.out.len
   w(g, "typedef __UINT8_TYPE__ uint8_t; typedef __UINT16_TYPE__ uint16_t; typedef __UINT32_TYPE__ uint32_t; typedef __UINT64_TYPE__ uint64_t;\n")
   w(g, "typedef __INT8_TYPE__ int8_t; typedef __INT16_TYPE__ int16_t; typedef __INT32_TYPE__ int32_t; typedef __INT64_TYPE__ int64_t;\n")
   w(g, "typedef __SIZE_TYPE__ size_t; typedef __UINTPTR_TYPE__ uintptr_t;\n")
@@ -86,12 +89,17 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  if n_crc: w(g, "#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && !defined(QQ_CRC32_SCALAR)\n#if !defined(_WIN32)\n#define QQ_X64_PCLMUL 1\n#elif defined(__has_include)\n#if __has_include(<malloc.h>)\n#define QQ_X64_PCLMUL 1\n#endif\n#endif\n#endif\n")
  if g.need_capture || (n_sp && !library): w(g, "#include <signal.h>\n")
  elif !library&&cgen_stdio.writes_output(g):
+  g.layout.reporters.signal.start=g.out.len
   w(g, "#if (__STDC_HOSTED__ || defined(_POSIX_VERSION)) && !defined(_WIN32)\n#include <signal.h>\n#endif\n")
+  g.layout.reporters.signal.end=g.out.len
  w(g, "#if defined(__GNUC__) || defined(__clang__)\n#define QQ_PACKED __attribute__((packed))\n#define QQ_COLD __attribute__((cold))\n#define QQ_MALLOC __attribute__((malloc))\n#define QQ_UNLIKELY(x) __builtin_expect(!!(x), 0)\n#else\n#define QQ_PACKED\n#define QQ_COLD\n#define QQ_MALLOC\n#define QQ_UNLIKELY(x) (x)\n#endif\n")
  if g.bare: w(g,"typedef struct { union { uint64_t _slot0; uint8_t *ptr; }; uint64_t len; } qqt_str;\n")
  else: w(g,"typedef struct { uint8_t *ptr; uint64_t len; } qqt_str;\n")
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
- if !library&&!g.bare&&cgen_stdio.needed(g): cgen_stdio.emit(g)
+ if !library&&!g.bare&&cgen_stdio.needed(g):
+  g.layout.reporters.streams.start=g.out.len
+  cgen_stdio.emit(g)
+  g.layout.reporters.streams.end=g.out.len
 
 _arg(g *CGen,id uint,text str) uses alloc mem:
  start=g.out.len

@@ -9,7 +9,7 @@ pkg limit(count uint) uint uses io:
   if cap>0&&cap<n: n=cap
  if n<count: n else: count
 
-_quiet(args const []str,path str) bool uses io alloc:
+pkg quiet(args const []str,path str) bool uses io alloc:
  use fixed=vec.with_cap<str>(args.len+1)
  fixed.extend_slice(args[..4])
  fixed.push(path)
@@ -32,7 +32,7 @@ _Command.close() uses alloc:
 // Keep the original driver command only when it needs to report diagnostics.
 _compile(cmd _Command) _Command uses io alloc:
  use av=_view(&cmd.args)
- if _quiet(av[..],cmd.path.as_str()): return _Command{}
+ if quiet(av[..],cmd.path.as_str()): return _Command{}
  cmd
 
 pkg struct Batch:
@@ -69,9 +69,9 @@ pkg Batch.run(args const []str,path str,index uint,parallel bool) bool uses io a
    task=par.go(_compile,cmd) !_:
     // A worker may already have diagnostics. Keep the batch bounded.
     finish()
-    return _quiet(args,path)
+    return quiet(args,path)
    pending.push(task)
    return true
- ok=_quiet(args,path)
+ ok=quiet(args,path)
  finish()
  ok

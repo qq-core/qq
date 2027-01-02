@@ -21,7 +21,7 @@ pkg struct Session:
  units Vec<Unit>
  command Vec<str>
  misses Vec<uint>
- groups uint
+ first,groups uint
  retry bool
 
 pkg Session.close() uses io alloc:
@@ -32,6 +32,13 @@ pkg Session.close() uses io alloc:
 
 pkg Session.active() bool: records.name.len!=0
 
+// Only the generated declaration can bind the shared failure reporter.
+_reporter(s str) bool uses alloc:
+ first="\nQQ_COLD _Noreturn void qq_fail(uint32_t)\n"
+ last="#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.fail\")\n#endif\n;\n"
+ before,rest=str.split_once(s,first) else return false
+ str.starts_with(rest,last)&&emitted.raw(before)&&emitted.raw(rest[last.len..])
+
 pkg open(sp *Pool,stage str,paths,objects const []str,reuse bool,
  prior mod_cache_c_tool.ImageKey) Session uses io alloc mem sync:
  if !reuse||paths.len==0||stage.len<=1||stage[0]!='/': return Session{}
@@ -39,18 +46,23 @@ pkg open(sp *Pool,stage str,paths,objects const []str,reuse bool,
  header=join2(sp,stage,"/qq_common.h")
  if fs.path_kind(header)!=fs.PK_FILE: return Session{}
  use raw=fs.read_limit(header,_MAX_SOURCE) !_: return Session{}
- if !emitted.raw(raw.as_str()): return Session{}
+ first=0
+ if str.starts_with(raw.as_str(),mod_cache_c_layout.SECONDARY):
+  if paths.len<2||!_reporter(raw.as_str()): return Session{}
+  first=1
+ elif !emitted.raw(raw.as_str()): return Session{}
  // A late unsupported source must not cause earlier units to compile twice.
  use plan=vec.with_cap<Unit>(paths.len)
- for path in paths:
+ for i,path in paths:
   if str.path_dir(path)!=stage||!str.ends_with(path,".c")||fs.path_kind(path)!=fs.PK_FILE: return Session{}
   use src=fs.read_limit(path,_MAX_SOURCE) !_: return Session{}
-  if !emitted.raw(src.as_str()): return Session{}
+  if i>=first&&!emitted.raw(src.as_str()): return Session{}
   plan.push(Unit{source=crypto.sha256_bytes(src.as_str())})
  tool=mod_cache_c_tool.open(sp,prior)
  if tool.key.len==0: return Session{}
  records=check_cache.directory(sp)
- Session{=tool =records =stage =header =paths =objects digest=crypto.sha256_bytes(raw.as_str()) units=plan.take()}
+ Session{=tool =records =stage =header =paths =objects =first
+  digest=crypto.sha256_bytes(raw.as_str()) units=plan.take()}
 
 Session._args(argv const []str,index uint) Vec<str> uses alloc:
  n=argv.len
@@ -168,23 +180,28 @@ pkg Session.prepare(sp *Pool,prefix const []str,workers uint) bool uses io alloc
  mod_cache_io.field(&h,tool.key)
  use dirs=mod_cache_c.object_args(&h,stage,prefix) else return false
  if dirs.len!=0: return false
- for i..paths.len:
+ for i in first..paths.len:
   if !_lookup(h,i): return false
  groups=misses.len
- if groups!=0&&tool.pending&&!tool.current(sp): return false
+ if (groups!=0||first!=0)&&tool.pending&&!tool.current(sp): return false
  if groups>=workers*_MIN_BATCH:
   drop_val(&command)
   use args=_args(prefix,misses[0])
   command=_batch_command(sp,args[..],tool.real,stage)
   if command.len>0: groups=workers
+ groups+=first
  true
 
 // A group owns its output paths. Join all workers before checking inputs and publishing.
 pkg Session.compile(argv const []str,index uint) bool uses io alloc mem:
  if retry: return units[index].done||os.exec(argv)==0
+ // The primary runtime can include system headers. Always compile it separately.
+ if index<first:
+  units[index].done=mod_cache_c_jobs.quiet(argv,tool.path)
+  return units[index].done
  use sp=pool_new()
- lo=index*misses.len/groups
- hi=(index+1)*misses.len/groups
+ lo=(index-first)*misses.len/(groups-first)
+ hi=(index-first+1)*misses.len/(groups-first)
  batch=false
  if command.len>0:
   work=misses[lo..hi]

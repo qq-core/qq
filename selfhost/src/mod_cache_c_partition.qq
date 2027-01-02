@@ -179,6 +179,26 @@ _header(src str,layout const *mod_cache_c_layout.Plan,hdr,first *Buf,
  hdr.push(rest)
  plan.root(rest,all,ids)
 
+// Remove only complete ranges recorded by the emitter. The primary unit
+// still sees its original includes, reporter definitions and source table.
+_secondary(hdr *Buf,prefix str,r mod_cache_c_layout.Reporters) bool uses io alloc:
+ if r.report.start==0||host_abi.current()!=host_abi.LINUX_X86_64: return false
+ if !str.ends_with(prefix,"\n"): return false
+ spans=[r.stdio,r.signal,r.streams,r.trap,r.report]
+ pos=0
+ for part in spans:
+  if pos>part.start||part.start>=part.end||part.end>prefix.len: return false
+  if part.start==0||prefix[part.start-1]!='\n'||prefix[part.end-1]!='\n': return false
+  pos=part.end
+ hdr.push(mod_cache_c_layout.SECONDARY)
+ pos=0
+ for part in spans:
+  hdr.push(prefix[pos..part.start])
+  pos=part.end
+ hdr.push(prefix[pos..])
+ hdr.push("#endif\n")
+ true
+
 // Return the number of externally emitted definitions, zero for a single unit or minus one on a write error.
 pkg prepare(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,oflag str,
  c_paths,o_paths *Vec<str>,owner_source ?const *tys.Sema) int uses io alloc mem:
@@ -194,7 +214,10 @@ pkg prepare(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,oflag str,
  max_id=defs[defs.len-1].fid
  use hdr=str.buf_with_cap(131072)
  use u0_pre=str.buf_with_cap(4096)
- hdr.push(source[..layout.args[0].start])
+ can_move=mod_cache_c_inline.supported(source)
+ prefix=source[..layout.args[0].start]
+ split=owner_source!=none&&can_move&&_secondary(&hdr,prefix,layout.reporters)
+ if !split: hdr.push(prefix)
  for v in layout.args: _share(source,v,&hdr,&u0_pre)
  hdr.push(source[layout.args[1].end..layout.prefix])
 
@@ -212,7 +235,6 @@ pkg prepare(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,oflag str,
     is_inl[fi]=1;inl_id[defs[fi].fid]=1;inl_n++
     local_inline=local_inline&&mod_cache_c_inline.movable(body)
 
- can_move=mod_cache_c_inline.supported(source)
  local_inline=local_inline&&inl_n>0&&can_move
  use plan=if local_inline: mod_cache_c_inline.init(inl_id.len) else: mod_cache_c_inline.Plan{}
  _header(c_src,layout,&hdr,&u0_pre,is_inl[..],inl_id[..],&plan)
@@ -247,6 +269,7 @@ pkg prepare(sp *Pool,code const *mod_cache_c_layout.Code,stage_dir,oflag str,
  for ui..n_units:
   ubuf.clear()
   ubuf.push(if ui==0: "#define QQ_SHARED\n" else: "#define QQ_SHARED extern\n#define QQ_SECONDARY\n")
+  if ui==0&&split: ubuf.push(prefix)
   ubuf.push("#include \"qq_common.h\"\n")
   if local_inline:
    for fi..defs.len:

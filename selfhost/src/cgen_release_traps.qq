@@ -25,7 +25,13 @@ pkg declare(g *CGen,name str):
  w(g,"#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.")
  w(g,name);w(g,"\")\n#endif\n;\n")
 
-// C11 split compilation includes the preamble in every translation unit.
+// Only checks that call qq_fail may share the header without the output runtime.
+_only_checks(g *CGen) bool:
+ if !g.layout.enabled||!g.traps.on||g.need_cstr||g.need_capture||g.usage.catches||g.usage.fallible: return false
+ for i..tys.BI_COUNT:
+  if g.usage.builtins[i]&&!(i in tys.BI_ARGS_LEN,tys.BI_ARG,tys.BI_TRAP,tys.BI_ASSERT): return false
+ true
+
 // Only the primary one owns the table and the cold reporter.
 pkg emit(g *CGen,framed bool) uses alloc mem:
  if g.traps.sites.len==0: return
@@ -33,6 +39,7 @@ pkg emit(g *CGen,framed bool) uses alloc mem:
  w(g,"#else\n#define QQ_CHECK\n#endif\n")
  w(g,"#ifndef QQ_SHARED\nstatic\n#endif\n")
  declare(g,"fail")
+ if _only_checks(g): g.layout.reporters.report.start=g.out.len
  w(g,"#ifndef QQ_SECONDARY\nQQ_COLD _Noreturn void qq_fail(uint32_t id){\n")
 
  // Use relative offsets so a position-independent executable has no pointer relocations here.
@@ -65,6 +72,7 @@ pkg emit(g *CGen,framed bool) uses alloc mem:
   wu(g,if heads[i]==0: 0 else: heads[i]-1);wb(g,',')
  w(g,"};\n")
  _rows(g,files[..],last,file_high,high)
+ g.layout.reporters.report.end=g.out.len
 
 _width(bits uint) uint: if bits<=8: 1 elif bits<=16: 2 elif bits<=32: 4 else: 8
 

@@ -196,6 +196,56 @@ def check_link(clang, root, before, after, expected):
     print(f"PASS {after.name} changed {changed[0]}.c and relinking {len(sources) - 1} objects was byte-identical")
 
 
+def check_reporters(qq, std, root):
+    from test_mod_cache_bundle import supported
+    if not supported():
+        return
+    source = root / "checks"
+    source.mkdir()
+    entry, step = fixture(source)
+    program = entry.read_text().replace(" step.bump(v)&255", " a uint[2]=[17,91]\n a[step.pick(v-v,3)]")
+    entry.write_text(program)
+    cache = root / "cache"
+    app = root / "app"
+
+    def records():
+        return {p: p.stat().st_mtime_ns for p in cache.rglob("*.gco")}
+
+    def compare(status, message=b"", stdout=b""):
+        command = [qq, "build", "--release", "-t", "native", "-O1", "-o", app, entry]
+        settings = dict(PATH="/usr/bin:/bin", QQ_STD=str(std), HOME=str(root), TMPDIR=str(root / "tmp"),
+                        LC_ALL="C", QQ_CACHE_DIR=str(cache), QQ_CLANG_JOBS="2")
+        for mode in ({}, {"QQ_NO_CACHE": "1"}):
+            result = subprocess.run(command, cwd=source, env={**settings, **mode}, capture_output=True, timeout=90)
+            expect(not (result.returncode or result.stdout or result.stderr), result)
+            run = subprocess.run([app], capture_output=True, timeout=5)
+            expect((run.returncode, run.stdout, run.stderr) == (status, stdout, message), run)
+            if mode:
+                expect(app.read_bytes() == saved and records() == warm, "fresh reporter build differed")
+            else:
+                saved, warm = app.read_bytes(), records()
+        return warm
+
+    pick = "pub pick(n,next uint) uint: n\n"
+    step.write_text(pick)
+    initial = compare(17)
+    expect(len(initial) == 15, "only the primary reporter unit should use system headers")
+    step.write_text(pick.replace(": n", ": next"))
+    line = len(program.splitlines())
+    changed = compare(1, f"qq trap 0x05 (bounds) at main.qq:{line}\n".encode())
+    expect(changed.items() > initial.items() and len(changed) == 16, "private edit lost unrelated units")
+    step.write_text(pick)
+    expect(compare(17) == changed, "reverting the edit rebuilt a secondary unit")
+    step.write_text(pick.replace(": n", ": 1/n"))
+    divided = compare(1, b"qq trap 0x10 (div0) at step.qq:1\n")
+    expect(divided.items() > changed.items() and len(divided) == len(changed) + 15, "new division helpers lost units")
+    step.write_text("\n" + step.read_text())
+    expect(compare(1, b"qq trap 0x10 (div0) at step.qq:2\n") == divided, "a line edit lost secondary units")
+    entry.write_text(program.replace(" v=args_len()", " print_u(42)\n v=args_len()"))
+    expect(compare(1, b"qq trap 0x10 (div0) at step.qq:2\n", b"42\n") == divided, "cached a printing unit")
+    print("PASS 15 secondary objects, private edit, current bounds and division reports, output fallback")
+
+
 def main():
     root = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description=__doc__)
@@ -208,6 +258,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq-c11-inline-") as folder:
         check(args.qq.resolve(), Path(clang).absolute(), args.std.resolve(), Path(folder))
+        check_reporters(args.qq.resolve(), args.std.resolve(), Path(folder))
 
 
 if __name__ == "__main__":

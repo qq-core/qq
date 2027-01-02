@@ -8,9 +8,15 @@ pkg struct Definition: fid,proto,start,skip uint,addressed bool
 
 pkg struct Code: source str,layout Plan
 
+// The primary unit keeps the complete runtime in its original order.
+pkg const SECONDARY="#ifdef QQ_SECONDARY\n"
+pkg struct Span: start,end uint
+pkg struct Reporters: stdio,signal,streams,trap,report Span
+
 pkg struct Plan:
  enabled bool
  args Global[2]
+ reporters Reporters
  prefix,declarations,startup,defined uint
  arrays Vec<Array>
  globals Vec<Global>
