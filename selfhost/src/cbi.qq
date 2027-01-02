@@ -196,11 +196,11 @@ _emit_fn_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  g.aoff.len = ab; g.alen.len = ab; g.eb.len = eb_m
  if tm != ast.NO: ew_tm(g, tm)
 
-_a_eb(g *CGen, ex ast.Expr, i, to uint):
+_a_eb(g *CGen,ex ast.Expr,i,to uint,stage bool=false):
  if i >= ex.ival { ewb(g, '0'); return }
  av = g.sm.ctx.cargs[ex.d + i].val; m = g.eb.len
  cval.emit_coerce(g, av, to)
- if i + 1 < ex.ival && _deferred(g, av) && i + 1 < _last_effect(g, ex, i + 1):
+ if stage||(i+1<ex.ival&&_deferred(g,av)&&i+1<_last_effect(g,ex,i+1)):
   cframe.save_arg(g,m,if to==ast.NO: g.sm.einfo[av].ty else: to)
 
 _eb_call1(g *CGen, pre str, ex ast.Expr, t0 uint, suf str):
@@ -284,7 +284,8 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
   ew(g,pre)
   for i..sig.count:
    if i!=0: ewb(g,',')
-   _a_eb(g,ex,i,sig.inputs[i])
+   // Evaluate both names after the descriptor and operation, in order.
+   _a_eb(g,ex,i,sig.inputs[i],stage=bid==BI_FS_AT)
   ew(g,suf)
   if sig.result==T_VOID {eb_flush(g,m);w(g,";\n")}
   return
@@ -302,13 +303,6 @@ _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
  if bid == BI_FILE_SIZE { _eb_call1(g, "qq_file_size(", ex, T_U64, ")"); return }
  if bid == BI_FILE_STAT { _eb_call2(g, "qq_file_stat(", ex, T_U64, ",", ast.NO, ")"); return }
  if bid == BI_PATH_STAT { _eb_call2(g, "qq_path_stat(", ex, T_STR, ",", ast.NO, ")"); return }
- if bid == BI_FS_AT:
-  fd=next_tmp(g); op=next_tmp(g); nm=next_tmp(g); other=next_tmp(g)
-  m=g.eb.len;_a_eb(g,ex,0,T_I64);w(g,"int64_t ");w_tm(g,fd);w(g,"=");eb_flush(g,m);w(g,";\n")
-  m=g.eb.len;_a_eb(g,ex,1,T_U64);w(g,"uint64_t ");w_tm(g,op);w(g,"=");eb_flush(g,m);w(g,";\n")
-  m=g.eb.len;_a_eb(g,ex,2,T_STR);w(g,"qqt_str ");w_tm(g,nm);w(g,"=");eb_flush(g,m);w(g,";\n")
-  m=g.eb.len;_a_eb(g,ex,3,T_STR);w(g,"qqt_str ");w_tm(g,other);w(g,"=");eb_flush(g,m);w(g,";\n")
-  ew(g,"qq_fs_at((uint64_t)");ew_tm(g,fd);ewb(g,',');ew_tm(g,op);ewb(g,',');ew_tm(g,nm);ewb(g,',');ew_tm(g,other);ewb(g,')');return
  if bid == BI_ARG { _eb_call1(g, "qq_arg(", ex, T_U64, ")"); return }
  if bid == BI_SIGNAL_INSTALL { ew(g, "qq_signal_install()"); return }
  if bid == BI_SIGNAL_TAKE { ew(g, "qq_signal_take()"); return }

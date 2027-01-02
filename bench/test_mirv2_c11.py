@@ -26,6 +26,21 @@ directory(x Path) bool uses io panic state:
 
 main() int uses io panic state: if directory(Path{text="x.y"}): 42 else: 1
 """, 42, 3),
+    "descriptor_query": ("""mut digits uint=0
+
+mark(n,value uint) uint uses state:
+ digits=digits*10+n
+ value
+
+probe(s str) int uses io panic state:
+ abi=sys_fs_at(-(mark(1,1) as i8),mark(2,256) as u16,s[..mark(3,0)],s[mark(4,s.len)..])
+ if digits!=1234||abi<0||abi!=sys_fs_at(-1,256,"",""): return 1
+ if sys_fs_at(-1,256,s,"")!=-2||sys_fs_at(-1,256,"",s)!=-2: return 2
+ if sys_fs_at(-1,256|(1<<40),"","")!=-2: return 3
+ 42
+
+main() int uses io panic state: probe("abc")
+""", 42, 3),
     "time_calls": ("""measure(boot bool,delay u16) int uses io sync:
  start=clock_ns()
  sleep_ns(delay)

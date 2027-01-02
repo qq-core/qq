@@ -14,6 +14,7 @@ pkg io_call(bid uint) (str,str):
   BI_SEEK_FD: ("qq_seek_fd(",")")
   BI_TRUNCATE_FD: ("qq_truncate_fd(",")")
   BI_FILE_SYNC: ("qq_file_sync(",")")
+  BI_FS_AT: ("qq_fs_at((uint64_t)",")")
   BI_FS_LOCK_RANGE: ("qq_fs_lock_range(",")")
   BI_PUTS: ("qq_puts(",")")
   BI_EPUTS: ("qq_eputs(",")")
