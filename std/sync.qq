@@ -437,9 +437,10 @@ Pool.wait() uses sync:
 _empty_pool_state() *PoolState: trust {0 as *PoolState}
 pkg Pool.enter_state() (const *PoolState,bool) uses sync:
  while true:
-  cur=_life.load()
-  if (cur&_POOL_VALID_BIT)==0||(cur&_CLOSED_BIT)!=0: return (_empty_pool_state(),false)
-  if _life.cas(cur,cur+1)==cur: return (_state as const *PoolState,true)
+  cur=raw.word_load(&_life._v)
+  if (cur&_POOL_VALID_BIT)==0||cur>=_CLOSED_BIT: break
+  if raw.word_cas(&_life._v,cur,cur+1)==cur: return (_state as const *PoolState,true)
+ (_empty_pool_state(),false)
 pkg Pool.leave_state() uses sync:
  prev=_life.sub(1)
  if prev==(_CLOSED_BIT|_POOL_VALID_BIT|1):
