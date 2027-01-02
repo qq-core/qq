@@ -235,6 +235,20 @@ Buf.push(s str) uses alloc:
  assert(len<=cap)
  trust {src=if _can_copy(s.ptr,n): s.ptr else: _reserve_src(s.ptr,n,n);memcpy(ptr+len,src,n)}
  len+=n
+// Reserve once and fill the new tail with checked stores.
+pkg Buf.push_uint_le<T>(v T) uses alloc:
+ if !T.is_int||(T.size!=2&&T.size!=4&&T.size!=8): comptime_error("expected a 2, 4 or 8 byte integer")
+ assert(len<=cap)
+ n=len;if cap-n<T.size: reserve(T.size)
+ len=n+T.size
+ dst=self[n..]
+ assert(dst.len==T.size)
+ dst[0]=v as byte;dst[1]=(v>>8) as byte
+ if T.size>=4:
+  dst[2]=(v>>16) as byte;dst[3]=(v>>24) as byte
+ if T.size==8:
+  dst[4]=(v>>32) as byte;dst[5]=(v>>40) as byte
+  dst[6]=(v>>48) as byte;dst[7]=(v>>56) as byte
 /// Appends raw bytes from `b` without `uses mem` (safe when `b` aliases `self`).
 Buf.push_bytes(b const []byte) uses alloc: push(b)
 /// Appends a copy of `self[lo..hi]` onto the end of the buffer (bounds-checked, safe on reallocation).
