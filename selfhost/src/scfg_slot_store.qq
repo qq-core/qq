@@ -26,22 +26,24 @@ pkg Routes.close() uses alloc:
  edges.close()
  args.close()
 
-struct _Stack: rows ScfgProjection[32]
 struct _Origin:
  slot,ty,other uint
  path,alternate ScfgTypedPath
  indexed,local,address bool
 
 // Lowering records implicit field loads separately from explicit dereferences.
-_parameter(sm const *Sema,fid,slot uint,s const *_Stack,n uint) ?_Origin:
- f=&sm.fns[fid]
+_parameter(sm const *Sema,cfg const *Scfg,p const *ScfgPlace,tail const []ScfgProjection,address bool=false) ?_Origin:
+ f=&sm.fns[cfg.fn_id]
+ slot=p.root
  if slot==0||slot>f.par_n: return none
  ty=sm.fparams[f.par_s+slot-1].ty
  path=ScfgTypedPath{}
  indexed=false
- for i..n:
+ // Visit the parameter in place, then unwind the pending suffix.
+ steps=p.projection_n+tail.len
+ for i..steps:
   if ty>=sm.tys.len: return none
-  pr=s.rows[n-i-1]
+  pr=if i<p.projection_n: cfg.projections[p.projection_s+i] else: tail[steps-i-1]
   if pr.kind==SC_PROJ_INDEX:
    if i!=0||sm.tys[ty].kind!=K_SLICE: return none
    ty=sm.tys[ty].a
@@ -57,7 +59,7 @@ _parameter(sm const *Sema,fid,slot uint,s const *_Stack,n uint) ?_Origin:
   ty=sm.sfields[si.f_s+pr.value].ty
   path=typed_path_field(path,pr.value)
  if path.unknown||ty>=sm.tys.len: return none
- _Origin{=slot =ty =path =indexed}
+ _Origin{=slot =ty =path =indexed =address}
 
 // A join may choose two addresses in one argument or two incoming
 // pointers. Require every definition to agree on the type and form.
@@ -92,25 +94,24 @@ _joined(sm const *Sema,cfg const *Scfg,key uint) ?_Origin:
 _origin(sm const *Sema,cfg const *Scfg,pid,at uint,writing bool=false,join bool=true,fields uint=0) ?_Origin:
  block=cfg.ops[at].block
  end=at
- path=_Stack{}
+ path ScfgProjection[32]
  n=0
  if fields!=0:
   suffix=decode_path(fields)
-  if !suffix.ok||suffix.len>path.rows.len: return none
+  if !suffix.ok||suffix.len>path.len: return none
   n=suffix.len
-  for i..n: path.rows[i]=ScfgProjection{kind=SC_PROJ_FIELD value=suffix.fields[n-i-1]}
+  for i..n: path[i]=ScfgProjection{kind=SC_PROJ_FIELD value=suffix.fields[n-i-1]}
  for _..32:
   if pid>=cfg.places.len: return none
-  p=cfg.places[pid]
-  if p.projection_n>path.rows.len-n: return none
-  for j..p.projection_n:
-   path.rows[n]=cfg.projections[p.projection_s+p.projection_n-1-j]
-   n++
-  if p.root_kind==SC_ROOT_PARAM: return _parameter(sm,cfg.fn_id,p.root,&path,n)
+  p=&cfg.places[pid]
+  if p.projection_n>path.len-n: return none
+  if p.root_kind==SC_ROOT_PARAM: return _parameter(sm,cfg,p,path[..n])
   if !(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_TEMP): return none
+  for j..p.projection_n: path[n+j]=cfg.projections[p.projection_s+p.projection_n-1-j]
+  n+=p.projection_n
   // A write to a local copy ends there. Only a load through the copy
   // reaches the caller's storage.
-  if writing&&(n==0||path.rows[0].kind!=SC_PROJ_DEREF): return none
+  if writing&&(n==0||path[0].kind!=SC_PROJ_DEREF): return none
   key=root_key(cfg,pid)
   pid=NO
   while at>0:
@@ -127,7 +128,7 @@ _origin(sm const *Sema,cfg const *Scfg,pid,at uint,writing bool=false,join bool=
       if !join||p.root_kind!=SC_ROOT_TEMP: return none
       pair=_joined(sm,cfg,key) else return none
       if n==0: return pair
-      if !pair.address||n!=1||path.rows[0].kind!=SC_PROJ_DEREF: return none
+      if !pair.address||n!=1||path[0].kind!=SC_PROJ_DEREF: return none
       pair.address=false
       return pair
     block=op.block
@@ -139,8 +140,8 @@ _origin(sm const *Sema,cfg const *Scfg,pid,at uint,writing bool=false,join bool=
     same=true
     for j..q.projection_n:
      pr=cfg.projections[q.projection_s+j]
-     if pr.kind!=SC_PROJ_FIELD||path.rows[n-1-j].kind!=SC_PROJ_FIELD: return none
-     if pr.value!=path.rows[n-1-j].value: same=false
+     if pr.kind!=SC_PROJ_FIELD||path[n-1-j].kind!=SC_PROJ_FIELD: return none
+     if pr.value!=path[n-1-j].value: same=false
     if !same: continue
     n-=q.projection_n
    if op.kind==SC_BORROW:
@@ -149,31 +150,26 @@ _origin(sm const *Sema,cfg const *Scfg,pid,at uint,writing bool=false,join bool=
     addr=root_key(cfg,pid)
     for j in at+1..end:
      if root_key(cfg,cfg.ops[j].dst)==addr: return none
-    if n!=0:
-     if path.rows[n-1].kind==SC_PROJ_DEREF:
-      n--
-      if writing&&n==0&&cfg.places[pid].root_kind==SC_ROOT_LOCAL&&cfg.places[pid].projection_n==0:
-       return _Origin{local=true}
-     elif path.rows[n-1].kind!=SC_PROJ_FIELD: return none
-    else:
-     // A borrow of the final load passes its pointer to the callee.
-     v=cfg.places[pid]
-     if v.root_kind==SC_ROOT_LOCAL&&v.projection_n==0: return _Origin{local=true}
-     if v.root_kind!=SC_ROOT_PARAM||v.projection_n==0||v.projection_n>path.rows.len: return none
-     count=v.projection_n
-     load=cfg.projections[v.projection_s+count-1].kind==SC_PROJ_DEREF
-     if load: count--
-     for j..count: path.rows[j]=cfg.projections[v.projection_s+count-1-j]
-     arg=_parameter(sm,cfg.fn_id,v.root,&path,count) else return none
-     arg.address=!load
-     return arg
+    v=cfg.places[pid]
+    local=v.root_kind==SC_ROOT_LOCAL&&v.projection_n==0
+    if n==0:
+     if local: return _Origin{local=true}
+     if v.root_kind!=SC_ROOT_PARAM||v.projection_n==0||v.projection_n>path.len: return none
+     // Borrowing a final load forwards the original pointer.
+     load=cfg.projections[v.projection_s+v.projection_n-1].kind==SC_PROJ_DEREF
+     if load: v.projection_n--
+     return _parameter(sm,cfg,&v,path[..0],address=!load)
+    if path[n-1].kind==SC_PROJ_DEREF:
+     n--
+     if writing&&n==0&&local: return _Origin{local=true}
+    elif path[n-1].kind!=SC_PROJ_FIELD: return none
    elif op.kind==SC_COPY:
     if op.flags!=0||op.subkind!=0: return none
     // The declaration can have the same origin as its initializer.
     // Only the projection copy carries the index operand in place.
     if op.place!=NO&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_INDEX:
-     if n>=path.rows.len: return none
-     path.rows[n]=ScfgProjection{kind=SC_PROJ_INDEX origin_expr=op.origin_expr}
+     if n>=path.len: return none
+     path[n]=ScfgProjection{kind=SC_PROJ_INDEX origin_expr=op.origin_expr}
      n++
      pid=op.src
     else: pid=if op.place!=NO: op.place else: op.src
