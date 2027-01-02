@@ -46,7 +46,7 @@ block_rank(fc *FnCtx, bs, bn uint, has_bind bool) ?uint uses alloc mem io:
 
 best_if(fc *FnCtx, d IfData) uint uses alloc mem io:
  br = block_rank(fc, d.th_s, d.th_n, d.has_bind) else return 0
- if br==FIXED: return peer_hint.callback_seed(fc,0,d.el_n+2,d)
+ if br==FIXED: return peer_hint.callback_seed(fc,0,d.el_n+2,&d)
  best = 0
  for i..d.el_n:
   el = fc.sm.ctx.elifs[d.el_s + i]
@@ -103,11 +103,11 @@ check_if_ranked(fc *FnCtx, id, ct, best uint, rc, sv bool) uint uses alloc mem i
   res=optional_branch.include(fc,res,ebt,d.eb_s,d.eb_n,rc,sv,cex.file,cex.line,cex.col)
  optional_branch.finish_if(fc,res,d)
 
-arm_binds(ctx *Ctx, ar MatchArm) bool:
- for j..ar.p_n:
-  pt = ctx.pats[ar.p_s + j]
-  if pt.kind == PK_VAR:
-   for k..pt.b_n: if ctx.strs[pt.b_s + k] != "_": return true
+arm_binds(ctx const *Ctx,ar MatchArm,name str="") bool:
+ for pt in ctx.pats[ar.p_s..ar.p_s+ar.p_n]:
+  if pt.kind!=PK_VAR||pt.b_n==0: continue
+  for bind in ctx.strs[pt.b_s..pt.b_s+pt.b_n]:
+   if bind!="_"&&(name.len==0||bind==name): return true
  false
 
 check_bound(fc *FnCtx, id uint, what str) uses alloc mem io:

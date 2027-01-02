@@ -9,9 +9,13 @@ use super::*;
 use crate::span::Level;
 
 pub(super) fn pat_binds(pat: &Pattern) -> bool {
+    any_binding(pat, |name| name != "_")
+}
+
+pub(super) fn any_binding(pat: &Pattern, test: impl Fn(&str) -> bool + Copy) -> bool {
     match pat {
-        Pattern::Or(ps) => ps.iter().any(pat_binds),
-        Pattern::Variant { binds, .. } => binds.iter().any(|b| b != "_"),
+        Pattern::Or(ps) => ps.iter().any(|p| any_binding(p, test)),
+        Pattern::Variant { binds, .. } => binds.iter().any(|b| test(b)),
         _ => false,
     }
 }
@@ -28,7 +32,7 @@ impl Checker<'_> {
     pub(super) fn best_array_elem(&self, arena: &Arena, ctx: &FnCtx, elems: &[ExprId]) -> usize {
         let (mut best, mut br) = (0, self.rank(arena, ctx, elems[0]));
         if br == Rank::Fixed {
-            return self.callback_seed(arena, ctx, elems.iter().copied().map(Some));
+            return self.callback_seed(arena, ctx, elems.iter().map(|&id| (peer::Scope::Root, Some(id))));
         }
         for (i, &el) in elems.iter().enumerate().skip(1) {
             let r = self.rank(arena, ctx, el);
@@ -54,9 +58,10 @@ impl Checker<'_> {
     fn best_if_branch(&self, arena: &Arena, ctx: &FnCtx, p: &IfParts<'_>) -> usize {
         let Some(mut br) = self.block_rank(arena, ctx, p.then_body, p.cond_bind.is_some()) else { return 0 };
         if br == Rank::Fixed {
-            let head = std::iter::once((p.cond_bind.is_some(), p.then_body));
-            let middle = p.elifs.iter().map(|(bind, _, body)| (bind.is_some(), body.as_slice()));
-            return self.callback_branch(arena, ctx, head.chain(middle).chain([(false, p.else_body)]));
+            let root = peer::Scope::Root;
+            let head = std::iter::once((root.if_arm(p.cond_bind.as_deref()), p.then_body));
+            let middle = p.elifs.iter().map(|(bind, _, body)| (root.if_arm(bind.as_deref()), body.as_slice()));
+            return self.callback_branch(arena, ctx, head.chain(middle).chain([(root, p.else_body)]));
         }
         let mut best = 0;
         for (i, (eb, _, ebody)) in p.elifs.iter().enumerate() {
@@ -240,7 +245,7 @@ impl Checker<'_> {
             && let Some(mut br) = self.block_rank(arena, ctx, &arms[0].body, pat_binds(&arms[0].pat))
         {
             if br == Rank::Fixed {
-                let bodies = arms.iter().map(|arm| (pat_binds(&arm.pat), arm.body.as_slice()));
+                let bodies = arms.iter().map(|arm| (peer::Scope::Match(&peer::Scope::Root, &arm.pat), arm.body.as_slice()));
                 best = self.callback_branch(arena, ctx, bodies);
             } else {
                 for (i, arm) in arms.iter().enumerate().skip(1) {

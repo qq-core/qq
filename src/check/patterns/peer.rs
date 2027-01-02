@@ -1,4 +1,4 @@
-use super::{Arena, Checker, Expr, ExprId, FnCtx, FnSig, Rank, Stmt, StmtId, Ty, TyId, pat_binds};
+use super::{Arena, Checker, Expr, ExprId, FnCtx, FnSig, Pattern, Rank, Stmt, StmtId, Ty, TyId, any_binding};
 
 const FIT_SEED: u8 = 1;
 const FIT_INT: u8 = 2;
@@ -17,45 +17,70 @@ fn single_expr(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
     Some(*e)
 }
 
-// A single expression without a binding keeps the enclosing name lookup valid.
+// A callback may use the outer lookup unless this arm binds its name or module.
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Root,
+    If(&'a Self, &'a str),
+    Match(&'a Self, &'a Pattern),
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn if_arm(&'a self, bind: Option<&'a str>) -> Self {
+        bind.map_or(*self, |name| Self::If(self, name))
+    }
+
+    fn binds(&self, name: Option<&str>) -> bool {
+        match self {
+            Self::Root => false,
+            Self::If(parent, bind) => name.is_none_or(|key| *bind == key) || parent.binds(name),
+            Self::Match(parent, pat) => {
+                any_binding(pat, |n| n != "_" && name.is_none_or(|key| n == key)) || parent.binds(name)
+            }
+        }
+    }
+}
+
 fn visit_leaves(
-    arena: &Arena, id: ExprId, depth: u8, visit: &mut impl FnMut(ExprId) -> Option<()>,
+    arena: &Arena, id: ExprId, scope: &Scope<'_>, depth: u8,
+    visit: &mut impl FnMut(ExprId, &Scope<'_>) -> Option<()>,
 ) -> Option<()> {
     if depth > 32 { return None; }
-    let mut include = |body: &[StmtId]| {
-        visit_leaves(arena, single_expr(arena, body)?, depth + 1, visit)
+    let mut include = |body: &[StmtId], local: &Scope<'_>| {
+        visit_leaves(arena, single_expr(arena, body)?, local, depth + 1, visit)
     };
     match arena.get_expr(id).0 {
         Expr::IfExpr { cond_bind, then_body, elifs, else_body, .. } => {
-            if cond_bind.is_some() { return None; }
-            include(then_body)?;
+            include(then_body, &scope.if_arm(cond_bind.as_deref()))?;
             for (bind, _, body) in elifs {
-                if bind.is_some() { return None; }
-                include(body)?;
+                include(body, &scope.if_arm(bind.as_deref()))?;
             }
-            include(else_body)?;
+            include(else_body, scope)?;
         }
         Expr::MatchExpr { arms, .. } => {
             if arms.is_empty() { return None; }
             for arm in arms {
-                if pat_binds(&arm.pat) { return None; }
-                include(&arm.body)?;
+                include(&arm.body, &Scope::Match(scope, &arm.pat))?;
             }
         }
-        _ => return visit(id),
+        _ => return visit(id, scope),
     }
     Some(())
 }
 
 impl Checker<'_> {
-    fn named_function(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Option<&FnSig> {
+    fn named_function(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, scope: &Scope<'_>) -> Option<&FnSig> {
         let (mi, name) = match arena.get_expr(id).0 {
-            Expr::Ident(name) if !self.is_value_ident(ctx, name) => {
+            Expr::Ident(name) if !scope.binds(Some(name)) && !self.is_value_ident(ctx, name) => {
                 let mi = if self.has_value(ctx.module, name) { ctx.module }
                     else { self.find_imported_mod_ro(ctx.module, name, Self::has_value).ok()?? };
                 (mi, name)
             }
-            Expr::Field { base, name } => (self.as_mod_prefix(arena, ctx, *base, name)?.0, name),
+            Expr::Field { base, name } => {
+                let (mi, prefix) = self.as_mod_prefix(arena, ctx, *base, name)?;
+                if scope.binds(Some(prefix)) { return None; }
+                (mi, name)
+            }
             _ => return None,
         };
         let fid = self.fn_map[mi].get(name)?;
@@ -63,22 +88,26 @@ impl Checker<'_> {
     }
 
     pub(super) fn callback_branch<'a>(
-        &self, arena: &Arena, ctx: &FnCtx, bodies: impl Iterator<Item = (bool, &'a [StmtId])> + Clone,
+        &self, arena: &Arena, ctx: &FnCtx, bodies: impl Iterator<Item = (Scope<'a>, &'a [StmtId])> + Clone,
     ) -> usize {
-        let exprs = bodies.map(|(bound, body)| if bound { None } else { single_expr(arena, body) });
+        let exprs = bodies.map(|(scope, body)| (scope, single_expr(arena, body)));
         self.callback_seed(arena, ctx, exprs)
     }
 
     // Check the widest declared callback first so narrower functions get the right adapter.
-    pub(super) fn callback_seed(
-        &self, arena: &Arena, ctx: &FnCtx, exprs: impl Iterator<Item = Option<ExprId>> + Clone,
+    pub(super) fn callback_seed<'a>(
+        &self, arena: &Arena, ctx: &FnCtx, exprs: impl Iterator<Item = (Scope<'a>, Option<ExprId>)> + Clone,
     ) -> usize {
+        // Ordinary lambdas take their signature from a named peer. The lambda checker
+        // still validates parameters, captures, the result and the error set.
+        let deferred = |id| matches!(arena.get_expr(id).0, Expr::Lambda { move_captures: false, .. });
         let mut seed: Option<&FnSig> = None;
         let mut best = 0;
-        for (i, id) in exprs.clone().enumerate() {
+        for (i, (scope, id)) in exprs.clone().enumerate() {
             let Some(id) = id else { return 0 };
-            let found = visit_leaves(arena, id, 0, &mut |leaf| {
-                let f = self.named_function(arena, ctx, leaf)?;
+            let found = visit_leaves(arena, id, &scope, 0, &mut |leaf, local| {
+                if deferred(leaf) { return Some(()); }
+                let f = self.named_function(arena, ctx, leaf, local)?;
                 if seed.is_none_or(|s| f.errs.iter().len() > s.errs.iter().len()) {
                     seed = Some(f);
                     best = i;
@@ -89,10 +118,11 @@ impl Checker<'_> {
         }
         if best == 0 { return 0; }
         let Some(seed) = seed else { return 0 };
-        for id in exprs {
+        for (scope, id) in exprs {
             let Some(id) = id else { return 0 };
-            let fits = visit_leaves(arena, id, 0, &mut |leaf| {
-                let f = self.named_function(arena, ctx, leaf)?;
+            let fits = visit_leaves(arena, id, &scope, 0, &mut |leaf, local| {
+                if deferred(leaf) { return Some(()); }
+                let f = self.named_function(arena, ctx, leaf, local)?;
                 if f.ret != seed.ret || f.params.len() != seed.params.len()
                     || f.params.iter().zip(&seed.params).any(|(a, b)| a.1 != b.1)
                     || !f.errs.fits(&seed.errs) { return None; }
@@ -109,7 +139,8 @@ impl Checker<'_> {
         &self, arena: &Arena, ctx: &FnCtx, id: ExprId, (bits, signed): (u8, bool),
     ) -> Option<u8> {
         let mut fits = FIT_SEED | FIT_INT | FIT_UINT;
-        visit_leaves(arena, id, 0, &mut |leaf| {
+        visit_leaves(arena, id, &Scope::Root, 0, &mut |leaf, local| {
+            if local.binds(None) { return None; }
             let n = self.comparison_int(arena, ctx, leaf)?;
             if !n.fits(bits, signed) { fits &= !FIT_SEED; }
             if !n.fits(64, true) { fits &= !FIT_INT; }

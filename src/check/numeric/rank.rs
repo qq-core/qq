@@ -49,14 +49,6 @@ fn scalar_name(ty: Option<&TypeExpr>, optional: bool) -> Option<&String> {
     if let TypeExpr::Named(n) = ty { Some(n) } else { None }
 }
 
-fn binds(pat: &Pattern, name: &str) -> bool {
-    match pat {
-        Pattern::Or(ps) => ps.iter().any(|p| binds(p, name)),
-        Pattern::Variant { binds, .. } => binds.iter().any(|n| n == name),
-        _ => false,
-    }
-}
-
 impl Checker<'_> {
     // A shadow with unknown type still hides an outer constant or module.
     fn binding(&self, site: Site<'_>, name: &str, depth: u8, payload: bool) -> Option<TyId> {
@@ -99,7 +91,7 @@ impl Checker<'_> {
             }
             return Some(unknown);
         }
-        if let Some((pat, en)) = scope.pattern && binds(pat, name) {
+        if let Some((pat, en)) = scope.pattern && patterns::any_binding(pat, |n| n == name) {
             let mut result = unknown;
             if let Some(en) = en {
                 patterns::bindings(pat, en, &mut |_, n, ty| {

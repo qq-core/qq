@@ -9,22 +9,32 @@ FIT_SEED=1
 FIT_INT=2
 FIT_UINT=4
 
-_single_expr(ctx *Ctx,bs,bn uint) uint:
+_single_expr(ctx const *Ctx,bs,bn uint) uint:
  if bn!=1: return NO
- st=ctx.stmts[ctx.ids[bs]]
+ st=&ctx.stmts[ctx.ids[bs]]
  if st.kind==SK_EXPR: st.a else: NO
 
-_peer_expr(ctx *Ctx,start,i uint,cond ?IfData,array bool=false) uint:
- if array: return ctx.ids[start+i]
+struct Arm: value,pattern uint,bind str
+struct Scope: parent ?const *Scope,arm Arm
+
+Arm.binds(ctx const *Ctx,name str="") bool:
+ if pattern!=NO: return numeric.arm_binds(ctx,ctx.arms[pattern],name)
+ bind.len>0&&(name.len==0||bind==name)
+
+Scope.binds(ctx const *Ctx,name str) bool:
+ if arm.binds(ctx,name): return true
+ if outer=parent: return outer.binds(ctx,name)
+ false
+
+_peer_expr(ctx const *Ctx,start,i uint,cond ?const *IfData,array bool=false) Arm:
+ if array: return Arm{ctx.ids[start+i] NO ""}
  if d=cond:
-  if i==0: return if d.has_bind: NO else: _single_expr(ctx,d.th_s,d.th_n)
-  if i==d.el_n+1: return _single_expr(ctx,d.eb_s,d.eb_n)
-  el=ctx.elifs[d.el_s+i-1]
-  if el.has_bind: return NO
-  return _single_expr(ctx,el.b_s,el.b_n)
- ar=ctx.arms[start+i]
- if numeric.arm_binds(ctx,ar): return NO
- _single_expr(ctx,ar.b_s,ar.b_n)
+  if i==0: return Arm{_single_expr(ctx,d.th_s,d.th_n) NO if d.has_bind: d.bind else: ""}
+  if i==d.el_n+1: return Arm{_single_expr(ctx,d.eb_s,d.eb_n) NO ""}
+  el=&ctx.elifs[d.el_s+i-1]
+  return Arm{_single_expr(ctx,el.b_s,el.b_n) NO if el.has_bind: el.bind else: ""}
+ ar=&ctx.arms[start+i]
+ Arm{_single_expr(ctx,ar.b_s,ar.b_n) start+i ""}
 
 // Only exact leaves carry a width through branches. An arithmetic
 // expression can change value when evaluated at a different width.
@@ -33,14 +43,15 @@ _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
  ctx=fc.sm.ctx
  e=ctx.exprs[id]
  if e.kind==EK_IF||e.kind==EK_MATCH:
-  cond ?IfData=if e.kind==EK_IF: ctx.ifs[e.a] else: none
-  count=if d=cond: d.el_n+2 else: e.c
+  branch=if e.kind==EK_IF: e.a else: NO
+  count=if branch!=NO: ctx.ifs[branch].el_n+2 else: e.c
   if count==0: return none
   fits=FIT_SEED|FIT_INT|FIT_UINT
   for i..count:
-   value=_peer_expr(ctx,e.b,i,cond)
-   if value==NO: return none
-   mask=_nested_int_fits(fc,value,t,depth + 1) else return none
+   cond ?const *IfData=if branch!=NO: &fc.sm.ctx.ifs[branch] else: none
+   arm=_peer_expr(fc.sm.ctx,e.b,i,cond)
+   if arm.value==NO||arm.binds(fc.sm.ctx): return none
+   mask=_nested_int_fits(fc,arm.value,t,depth+1) else return none
    fits &= mask
   return fits
  n=numeric_bounds.exact_int(fc,id) else return none
@@ -64,8 +75,8 @@ _hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
  if peer!=ARRAY&&int_seed&&k in EK_IF,EK_MATCH:
   if fits=_nested_int_fits(fc,id,sm.tys[seed],0):
    if (fits&FIT_SEED)!=0: return seed
-   if (fits&FIT_UINT)!=0&&sm.can_widen(seed,T_U64): return T_U64
-   if (fits&FIT_INT)!=0&&sm.can_widen(seed,T_I64): return T_I64
+   if (fits&FIT_UINT)!=0&&fc.sm.can_widen(seed,T_U64): return T_U64
+   if (fits&FIT_INT)!=0&&fc.sm.can_widen(seed,T_I64): return T_I64
    return seed
  if (peer!=ARM||int_seed)&&numeric.compound(k):
   rank=numeric.rank(fc,id)
@@ -96,51 +107,79 @@ pkg inferred_arm(fc *FnCtx,bs,bn,seed uint,fallback uint=NO,has_peer bool=true) 
  if has_peer: _block_hint(fc,bs,bn,seed,ARM) else: seed
 
 _named_function(fc const *FnCtx,id uint) uint uses alloc mem io:
- ex=fc.sm.ctx.exprs[id]
+ ex=&fc.sm.ctx.exprs[id]
  mi=NO
  if ex.kind==EK_IDENT:
-  if fc.lookup(ex.s)!=NO||cexpr.shadows_type(fc,ex.s): return NO
-  mi=if imports.has_sym(fc.sm,fc.module,ex.s,imports.PK_VALUE): fc.module else: imports.imported(fc.sm,fc.module,ex.s,imports.PK_VALUE)
+  if fid=imports.lookup_fn(fc.sm,fc.module,"",ex.s): return fid
+  if imports.has_sym(fc.sm,fc.module,ex.s,imports.PK_VALUE): return NO
+  mi=imports.imported(fc.sm,fc.module,ex.s,imports.PK_VALUE)
  elif ex.kind==EK_FIELD: mi=reexport.prefix(fc,ex.a,ex.s)
  if mi==NO||mi==imports.IMP_AMBIG: return NO
  imports.lookup_fn(fc.sm,mi,"",ex.s) ??NO
 
-// Look through single-expression arms only. Check every leaf against the chosen signature.
-_callback_peer(fc *FnCtx,id uint,seed uint=NO,depth uint=0) uint uses alloc mem io:
- if id==NO||depth>32: return NO
+struct Choice: first,seed,best uint
+
+// Delay lookup until names differ or a leading lambda needs a signature.
+Choice._include(fc const *FnCtx,id,index uint,check bool) bool uses alloc mem io:
  sm=fc.sm
- e=sm.ctx.exprs[id]
- if e.kind in EK_IF,EK_MATCH:
-  cond ?IfData=if e.kind==EK_IF: sm.ctx.ifs[e.a] else: none
-  count=if d=cond: d.el_n+2 else: e.c
-  best=NO
-  for i..count:
-   value=_peer_expr(sm.ctx,e.b,i,cond)
-   candidate=_callback_peer(fc,value,seed,depth+1)
-   if candidate==NO: return NO
-   if best==NO||sm.fns[candidate].err_n>sm.fns[best].err_n: best=candidate
-  return best
+ if !check:
+  if first==NO {first=id;best=index;return true}
+  a=&sm.ctx.exprs[first]
+  b=&sm.ctx.exprs[id]
+  if a.kind==b.kind&&a.s==b.s:
+   if a.kind==EK_IDENT||sm.ctx.exprs[a.a].s==sm.ctx.exprs[b.a].s: return true
+ if seed==NO:
+  seed=_named_function(fc,first)
+  if seed==NO: return false
+  if id==first: return true
  fid=_named_function(fc,id)
- if fid==NO||seed==NO||fid==seed: return fid
+ if fid==NO: return false
+ if fid==seed: return true
  f=&sm.fns[fid]
  target=&sm.fns[seed]
- if f.ret!=target.ret||f.par_n!=target.par_n: return NO
- for j..f.par_n: if sm.fparams[f.par_s+j].ty!=sm.fparams[target.par_s+j].ty: return NO
- errors=erased.Contract{target.err_s target.err_n true}
- if erased.fits_contract(sm,f,errors): fid else: NO
+ if !check:
+  if f.err_n>target.err_n {seed=fid;best=index}
+  return true
+ if f.ret!=target.ret||f.par_n!=target.par_n: return false
+ for j..f.par_n: if sm.fparams[f.par_s+j].ty!=sm.fparams[target.par_s+j].ty: return false
+ erased.fits_contract(sm,f,erased.Contract{target.err_s target.err_n true})
+
+// Only a change of order needs proof that each name is visible.
+struct Peers: start,n uint,cond ?const *IfData,array bool
+
+Peers._callback_peer(fc const *FnCtx,pick *Choice,check bool,index uint=NO,depth uint=0,parent ?const *Scope=none) bool uses alloc mem io:
+ if n==0||depth>32: return false
+ ctx=fc.sm.ctx
+ for i..n:
+  arm=_peer_expr(ctx,start,i,cond,array)
+  if arm.value==NO: return false
+  e=&ctx.exprs[arm.value]
+  if e.kind==EK_LAMBDA:
+   if e.flag: return false
+   continue
+  root=if index==NO: i else: index
+  if e.kind in EK_IF,EK_MATCH:
+   branch ?const *IfData=if e.kind==EK_IF: &ctx.ifs[e.a] else: none
+   count=if d=branch: d.el_n+2 else: e.c
+   nested=Peers{e.b count branch false}
+   if check:
+    scope=Scope{parent arm}
+    if !nested._callback_peer(fc,pick,true,root,depth+1,&scope): return false
+   elif !nested._callback_peer(fc,pick,false,root,depth+1): return false
+   continue
+  if !(e.kind in EK_IDENT,EK_FIELD): return false
+  if e.kind==EK_FIELD&&ctx.exprs[e.a].kind!=EK_IDENT: return false
+  if check:
+   name=if e.kind==EK_FIELD: ctx.exprs[e.a].s else: e.s
+   if e.kind==EK_IDENT&&(fc.lookup(name)!=NO||cexpr.shadows_type(fc,name)): return false
+   if arm.binds(ctx,name): return false
+   if scope=parent: if scope.binds(ctx,name): return false
+  if !pick._include(fc,arm.value,root,check): return false
+ true
 
 // A wider error set can seed the result only if it covers every alternative.
-pkg callback_seed(fc *FnCtx,start,n uint,cond ?IfData=none,array bool=false) uint uses alloc mem io:
- sm=fc.sm
- best=0
- seed=NO
- for i..n:
-  id=_callback_peer(fc,_peer_expr(sm.ctx,start,i,cond,array))
-  if id==NO: return 0
-  if seed==NO||sm.fns[id].err_n>sm.fns[seed].err_n:
-   seed=id
-   best=i
- if best==0: return 0
- for i..n:
-  if _callback_peer(fc,_peer_expr(sm.ctx,start,i,cond,array),seed)==NO: return 0
- best
+pkg callback_seed(fc const *FnCtx,start,n uint,cond ?const *IfData=none,array bool=false) uint uses alloc mem io:
+ pick=Choice{NO NO 0}
+ peers=Peers{start n cond array}
+ if !peers._callback_peer(fc,&pick,false)||pick.best==0: return 0
+ if peers._callback_peer(fc,&pick,true): pick.best else: 0
