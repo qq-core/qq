@@ -51,7 +51,8 @@ _emit(sm *tys.Sema,win bool,form,reg uint,offset int,replace,join,xmm bool) str 
  use bc=vec.new<str>()
  use ws=vec.new<str>()
  use rt=x64_rt_linux.RtOut{}
- use out=pe_iat.emit(&g,sm,&rt,entry,none,&imps,&bc,&ws)
+ rt_start=a.fixes.len
+ use out=pe_iat.emit(&g,&sm.ctx.sp,&rt,entry,rt_start,none,&imps,&bc,&ws)
  if !out.ok: return "image failed"
  verify_mc_x64.verify_pe(out.data.as_str()).err
 
