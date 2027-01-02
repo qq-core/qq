@@ -1,29 +1,35 @@
 /// Bind only the names left live by native code emission.
+import std/bytes: read_u16_le,push_u16_le
 
 // The driver appends optional runtime definitions after explicit inputs.
 // A leading NUL distinguishes them from any -l name.
 pkg implicit(lib str) bool: lib.len!=0&&lib[0]==0
 pkg requested(libs const []str) bool: libs.len!=0&&!implicit(libs[0])
 
-// A direct link input holds :SONAME followed by NUL-separated records.
-// Each record has one flag byte, a name, a NUL and an optional version.
+// A direct link input holds :SONAME and a NUL, then flags and a terminated name per match.
+// A version follows as a terminated label on first use or its 16-bit index on reuse.
 pkg struct Query: soname str,ext const []tys.ExtInfo
 pkg struct Match: id uint,data,compat bool
 const _DATA=1
 const _COMPAT=2
 const _FIRST=4
+const _LABEL=8
+const _REF=16
 
-pkg Query.append(records *Buf,name,version str,m Match) uses alloc:
- if records.len==0: records.push(soname)
+pkg Query.append(records *Buf,name str,m Match,ordinal uint=0) uses alloc:
+ if records.len==0:
+  records.push(soname)
+  records.push_byte(0)
  flags=if m.data: _DATA else: 0
  if m.compat:
   flags|=_COMPAT
   if m.id==elf_verwrite.FIRST_VERSION: flags|=_FIRST
- records.push_byte(0)
+ if ordinal!=0: flags|=_REF
+ elif m.id>=elf_verwrite.FIRST_VERSION: flags|=_LABEL
  records.push_byte(flags as byte)
  records.push(name)
  records.push_byte(0)
- records.push(version)
+ if ordinal!=0: push_u16_le(records,ordinal-1)
 
 pkg split(input str) (str,str):
  if end=str.index_of_byte(input,0): return (input[..end],input[end+1..])
@@ -41,11 +47,23 @@ pkg Bindings.apply(image *elf_dyn.Image,seen const *map.StrMap,limit uint,lib,re
  // The caller just appended this provider. Keep its index through deferred alias checks.
  provider=image.needed.len-1
  while choices.len<limit: choices.push(Choice{})
+ // An unused declaration can introduce a label that a later call needs.
+ use labels=vec.new<str>()
  while records.len>0:
   flags=records[0]
-  name,tail=split(records[1..])
-  version,rest=split(tail)
+  name,rest=split(records[1..])
   if name.len==0: return false
+  version=""
+  if (flags&_LABEL)!=0:
+   version,rest=split(rest)
+   if version.len==0: return false
+   labels.push(version)
+  elif (flags&_REF)!=0:
+   if rest.len<2: return false
+   slot=read_u16_le(rest,0)
+   if slot>=labels.len: return false
+   version=labels[slot]
+   rest=rest[2..]
   if symbol=seen.get(name):
    if symbol<limit&&!choices[symbol].bound:
     if (flags&(_COMPAT|_DATA))!=0: pending.push(Candidate{=symbol =provider =version =flags})

@@ -82,9 +82,9 @@ Window.matches(f const *fs.File,s Span,at uint,name str) bool!bad_elf uses io al
   if part!=name[done..done+part.len]: return false
   done+=part.len
 
-struct Definition: pos,hash word,name str
+struct Definition: pos,hash word,ordinal half
 
-// Keep only the offsets until a declaration matches a default version.
+// Read each label only when a declaration matches its definition.
 Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
  entries *Vec<Definition>) uint!bad_elf uses io alloc:
  use buf=vec.zeros<byte>((1<<_MAX_SHIFT)+_ROW-1)
@@ -144,21 +144,20 @@ Window.definitions(f const *fs.File,defs Span,count uint,indices *Vec<half>,
   at+=next
  prefix
 
-Window.label(f const *fs.File,strings Span,def *Definition,sp *pool.Pool) !bad_elf uses io alloc:
+Window.label(f const *fs.File,strings Span,def Definition,records *Buf) !bad_elf uses io alloc:
  pos=def.pos as uint
  pos!=0 else bad_elf
- use text=str.buf_new()
+ start=records.len
  while true:
   part=tail(f,strings,pos,1)?
   if end=str.index_of_byte(part,0):
-   name=part[..end]
-   if text.len>0:
-    text.push(name)
-    name=text.as_str()
-   name.len!=0&&elf64.sysv_hash(name)==def.hash as uint else bad_elf
-   def.name=sp.dup(name)
+   records.push(part[..end])
+   text=records.as_str()
+   start<text.len else bad_elf
+   elf64.sysv_hash(text[start..])==def.hash as uint else bad_elf
+   records.push_byte(0)
    return
-  text.push(part)
+  records.push(part)
   pos+=part.len
 
 struct Index:
@@ -282,7 +281,6 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
  use pages=vec.filled(n,Page{})
  index=Index{=loads =strings cache=Window{data=&data pages=pages[..] =shift}}
  index._index(f,*self)?
- use sp=pool.pool_new()
  table Span
  if defs!=0||count!=0:
   defs!=0&&count!=0&&count<VERSION_LIMIT&&index.versym.size!=0 else bad_elf
@@ -292,6 +290,8 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
  use indices=vec.new<half>()
  use entries=vec.with_cap<Definition>(count)
  prefix=if count==0: 0 else: index.cache.definitions(f,table,count,&indices,&entries)?
+ // First-use ordinals fit in 16 bits because count is below VERSION_LIMIT.
+ assigned half
  use found=vec.new<elf_bind.Match>()
  // Adjacent declarations share one lookup in each library, even on a miss.
  for i..query.ext.len:
@@ -299,7 +299,7 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
   if i>0&&query.ext[i-1].link==name: continue
   index.find(f,name,&found)?
   for m in found:
-   if m.id<FIRST_VERSION: query.append(pairs,name,"",m)
+   if m.id<FIRST_VERSION: query.append(pairs,name,m)
    else:
     slot=m.id
     if slot>prefix:
@@ -307,5 +307,8 @@ pkg Tags.bind(f const *fs.File,loads const []Load,strings Span,query elf_bind.Qu
      slot=indices[slot] as uint
      slot!=0 else bad_elf
     def=&entries[slot-1]
-    if def.name.len==0: index.cache.label(f,strings,def,&sp)?
-    query.append(pairs,name,def.name,m)
+    query.append(pairs,name,m,def.ordinal as uint)
+    if def.ordinal==0:
+     index.cache.label(f,strings,*def,pairs)?
+     assigned++
+     def.ordinal=assigned

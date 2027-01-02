@@ -13,7 +13,9 @@ from test_direct_elf_image import LOADERS, _section_offset
 from test_direct_elf_search import ROOT, TARGETS, require, run
 
 
+# The first use of QQ_1 is dead. A later live symbol still needs that label.
 CLIENT = """\
+extern qq_seed() i32
 extern qq_number(n i32) i32
 extern qq_marker() i32
 extern qq_unused() i32
@@ -22,6 +24,7 @@ test "versioned library": assert(qq_number(40)==42)
 """
 
 PROVIDER = """\
+int qq_seed(void) { return 1; }
 int compat(int n) { return n + 1; }
 int current(int n) { return n + 2; }
 int qq_marker(void) { return 0; }
@@ -30,7 +33,7 @@ __asm__(".symver compat,qq_number@QQ_1,remove");
 __asm__(".symver current,qq_number@@QQ_2,remove");
 """
 MAP = """\
-QQ_1 { global: qq_marker; };
+QQ_1 { global: qq_seed; qq_marker; };
 QQ_2 {} QQ_1;
 QQ_3 { global: qq_unused; } QQ_2;
 """
@@ -148,7 +151,8 @@ def exercise(qq, target, work, sysroot):
         slots = {row.split()[4] for row in report.splitlines() if "JUMP_SLOT" in row}
         require(("qq_number@" + version if version else "qq_number") in slots, report)
         marker = "QQ_2" if label == "shared-label" else "QQ_1"
-        require(f"qq_marker@{marker}" in slots and "qq_unused" not in report and "QQ_3" not in report, report)
+        require(f"qq_marker@{marker}" in slots and "qq_seed" not in report, report)
+        require("qq_unused" not in report and "QQ_3" not in report, report)
         if label == "shared-label":
             require(report.count("Name: QQ_2 ") == 2, report)
         if runtime:
