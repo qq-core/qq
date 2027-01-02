@@ -215,7 +215,7 @@ _opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) us
   pts=if tid<m.type_ps.len: m.type_ps[tid] else: 0
   _run(&work,code_sec.as_str()[cpos..cpos+blen],np,&m.ptypes,pts,&m.bbuf)
   m.bs.push(s0);m.be.push(m.bbuf.len);cpos+=blen
- use saved=mirv2_wasm_capture.Saved{}
+ use saved=mirv2_wasm_local.SavedBody{}
  if b=body: saved.watch(&m,b.fid)
  _= prune_dead_fns(&m)
  // An unknown instruction can hide calls. Keep indices and signatures intact.

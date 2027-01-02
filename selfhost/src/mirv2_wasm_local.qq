@@ -9,6 +9,37 @@ pkg struct Work:
  bt,rcnt,ldef,keys,cnts,hloc,lmap Vec<uint>
  lvt,flg Vec<byte>
 
+// Type compaction reorders descriptors. The parameter and result bytes are
+// append-only, so the saved offsets still identify the original signature.
+pkg struct SavedBody:
+ raw Buf
+ ps,np,rs,nr uint
+
+pkg SavedBody.close() uses alloc: raw.close()
+
+pkg SavedBody.watch(m const *wasm_modopt.ModIR,fid uint) uses alloc mem:
+ if fid<m.n_imp||fid-m.n_imp>=m.fn_tid.len: return
+ f=fid-m.n_imp
+ t=m.fn_tid[f]
+ if t>=m.type_np.len: return
+ raw.push(m.bbuf.as_str()[m.bs[f]..m.be[f]])
+ ps=m.type_ps[t];np=m.type_np[t]
+ rs=m.type_rs[t];nr=m.type_nr[t]
+
+// Replacing a shared body would also change all its aliases.
+pkg SavedBody.find(m const *wasm_modopt.ModIR,fid uint) ?uint uses mem:
+ if raw.len==0||fid>=m.remap.len: return none
+ mapped=m.remap[fid]
+ if mapped<m.n_imp||mapped-m.n_imp>=m.fn_tid.len: return none
+ for i,v in m.remap: if i!=fid&&v==mapped: return none
+ f=mapped-m.n_imp
+ t=m.fn_tid[f]
+ if np!=m.type_np[t]||nr!=m.type_nr[t]: return none
+ for i..np: if m.ptypes[ps+i]!=m.ptypes[m.type_ps[t]+i]: return none
+ for i..nr: if m.rtypes[rs+i]!=m.rtypes[m.type_rs[t]+i]: return none
+ if raw.as_str()!=m.bbuf.as_str()[m.bs[f]..m.be[f]]: return none
+ f
+
 // Decode only the current body. Initial cleanup also discards dead arms.
 pkg Work.decode(raw str,np uint,ptypes const *Vec<byte>,pts uint,initial bool=false) bool uses alloc mem:
  pos=0;ng=r_uleb(raw.ptr,&pos,raw.len)
