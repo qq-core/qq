@@ -131,20 +131,27 @@ fn print_usage(stdout: Option<&mut Output>) {
            [--warn-leaks] [--freestanding] [--library] [--stack-limit <bytes>] [--timings] [files...]\n  \
            qq sigs [--pub] [--json] [--no-deps] [--no-std] [--layout] [--lines] [--timings] [files...]\n  \
            qq sym <Name> [--dense] [--json] [files...]\n  \
-           qq refs <Name> [--json] [files...]\n  \
+           qq refs <Name> [--count] [--json] [files...] (via bin/qq)\n  \
            qq impact <Name> [--tests] [--count] [--json] [files...]\n  \
            qq ownership <Name> [--full] [--json] [files...]\n  \
-           qq context <Name> [--json] [files...]\n  \
-           qq find [--json] <terms...> (via bin/qq)\n  \
+           qq context <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...] (via bin/qq)\n  \
+           qq find [--all] [--json] <query...> (via bin/qq)\n  \
            qq guide [std] [mod...] (via bin/qq)\n  \
-           qq std [module]\n  \
-           qq audit [--json] [files...]\n  \
+           qq std [mod...] [--all] [--lines] [--json] (via bin/qq)\n  \
+           qq audit [--no-deps] [--no-std] [--summary] [--json] [files...] (via bin/qq)\n  \
            qqc test -t interp --shared-image [files...] (allow siblings to share layout and IDs)\n  \
            qq cost [--fn Name] [--json] [files...]\n  \
-           qq safety [--json] [files...]\n  \
-           qq map [--json] [--summary] [--module m] [--no-verify] [--lines] [files...]\n  \
-           qq verify [--json|--brief] [--no-tests] [--smt-dir dir] [files...]\n  \
-           qq doc [-o out.md] [files...]\n  \
+           qq safety [--json] [--tests] [--require-proved] [--deny-extern] [--max-trust N] [files...] (via bin/qq)\n  \
+           qq map [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE] \
+           [--lines] [--json | --mermaid] [--timings] [files...] (via bin/qq)\n  \
+           qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] \
+           [files...] (via bin/qq)\n  \
+           qq verify (--snapshot | --baseline file) [--root-only] [--no-tests] [--json] [files...] (via bin/qq)\n  \
+           qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] (via bin/qq)\n  \
+           qq doc --compact [--all] <mod...> | qq doc --all <mod...> (via bin/qq)\n  \
+           qq doc (-b N|--bytes N) [--after K] <mod...> (via bin/qq)\n  \
+           qq doc --query <terms> [(-b N|--bytes N) [--after K]] [mod...] (via bin/qq)\n  \
+           qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...] (via bin/qq)\n  \
            qq api-check (--snapshot | --baseline file) [--] [files...] (via bin/qq)\n  \
            qq fmt [--canon|--pretty|--dense] [--check|-w|--write] [files...] (via bin/qq)\n  \
            qq lint [--fix] [--json] [--export Name]... [files...] (via bin/qq)\n  \

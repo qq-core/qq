@@ -349,15 +349,27 @@ def check_seed_codegen(pure, seed, root, run):
 
     usage = run(seed, "--help")[1]
     rows = [line.strip() for line in usage.splitlines()]
-    for cmd, flag in (("api-check", b"--baseline"), ("fmt", b"--write")):
+    delegated = ("refs", "context", "find", "std", "audit", "safety", "map", "verify", "doc", "api-check", "fmt")
+    required = {"api-check": b"--baseline", "fmt": b"--write", "doc": b"--bytes"}
+    for cmd in delegated:
         page = run(pure, "help", cmd)
         prefix = f"qq {cmd} ".encode()
         if page[0] or page[2] or not page[1].startswith(b"usage: " + prefix):
             raise AssertionError((cmd, page))
-        form = page[1].splitlines()[0].removeprefix(b"usage: ")
+        # Keep multi-line forms and continuations, omitting the alias legend.
+        forms = []
+        for line in page[1].splitlines():
+            if line.startswith((b"usage: ", b"       " + prefix)):
+                forms.append(line.strip().removeprefix(b"usage: ").partition(b"   ")[0])
+            elif line.startswith(b"  ["):
+                forms[-1] += b" " + line.strip().partition(b"   ")[0]
+            else:
+                break
         commands = [row for row in rows if row.startswith(prefix)]
-        if flag not in form or commands != [form + b" (via bin/qq)"]:
-            raise AssertionError(("delegated usage", form, commands))
+        if cmd in required and required[cmd] not in b" ".join(forms):
+            raise AssertionError((cmd, required[cmd], forms))
+        if commands != [form + b" (via bin/qq)" for form in forms]:
+            raise AssertionError(("delegated usage", cmd, forms, commands))
         for args in (("help", cmd), (cmd, "-h"), (cmd, "--help")):
             if run(seed, *args) != page:
                 raise AssertionError(args)
