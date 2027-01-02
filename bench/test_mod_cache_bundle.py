@@ -122,7 +122,10 @@ def exercise(qq, base):
     case = write("src/bundle_test.qq", EXTERN + 'test "links both objects": assert(l()+r()==42)\n')
     left = write("left.c", LEFT)
     right = write("right.c", RIGHT)
-    header = write("answer.h", '#ifndef ANSWER_H\n#define ANSWER_H\n#include "value.h"\n#endif\n')
+    guard = '#ifdef __cplusplus\nextern "C" {\n#endif\n'
+    end = "#ifdef __cplusplus\n}\n#endif\n"
+    included = guard + '#include "value.h"\n' + end
+    header = write("answer.h", "#ifndef ANSWER_H\n#define ANSWER_H\n" + included + "#endif\n")
     value = write("value.h", "enum { ANSWER = 19 };\n")
     write("other/answer.h", "enum { ANSWER = 17 };\n")
     write("extra/unused.h", "enum { UNUSED = 0 };\n")
@@ -253,6 +256,11 @@ def exercise(qq, base):
           "enum { ANSWER = 56 + sizeof(struct Packed) };\n#pragma pack(pop)\n")
     require(test(72) == test(72, "--no-cache") and rows() == prior,
             "a header pragma changed output or admitted object reuse")
+
+    # A linkage guard does not admit an unrelated predefined macro.
+    header.write_text(guard + "enum { ANSWER = __LINE__ > 0 ? 41 : 0 };\n" + end)
+    require(test(52) == test(52, "--no-cache") and rows() == prior,
+            "a predefined macro inside a linkage guard entered the cache")
 
     # Literal include fragments use the same cache rules as .h files.
     left.write_text(LEFT.replace('"answer.h"', '"values.inc"'))

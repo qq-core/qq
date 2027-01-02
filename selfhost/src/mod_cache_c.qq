@@ -125,7 +125,7 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
  use raw=fs.read_limit(src,*budget) !_: return none
  *budget-=raw.len
  data=raw.as_str()
- for token in ["??","%:","\0","__","asm","_Pragma","##"]:
+ for token in ["??","%:","\0","asm","_Pragma","##"]:
   if str.contains(data,token): return none
  if !_simple_escapes(data): return none
  h=crypto.sha256_init()
@@ -133,8 +133,10 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
   mod_cache_io.field(&h,name)
   mod_cache_io.field(&h,data)
  height=0
+ reserved=str.contains(data,"__")
  for line in str.lines(data):
-  if !str.contains(line,"#"): continue
+  marked=reserved&&str.contains(line,"__")
+  if !marked&&!str.contains(line,"#"): continue
   s=str.trim(line)
   if s.len==0||s[0]!='#': return none
   s=str.trim(s[1..])
@@ -142,6 +144,10 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
   while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
   tag=s[..n]
   rest=str.trim(s[n..])
+  if marked:
+   // Allow C++ linkage guards without admitting other predefined macros.
+   if (tag in "ifdef","ifndef")&&rest=="__cplusplus": continue
+   return none
   // Each named path is a distinct file in the private snapshot.
   if tag=="pragma"&&rest=="once": continue
   if tag in "if","ifdef","ifndef","else","elif","endif","define","undef":
