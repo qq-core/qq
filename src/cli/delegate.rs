@@ -50,6 +50,7 @@ pub(super) fn has_delegated_target(args: &[String]) -> bool {
             }
             "--verify-output" | "--receipt" | "--strict-borrows" | "--interleave"
             | "--profile" | "--strip-traps" | "--mir" | "--emit-header" | "--emit-def" | "--wasm-simd" => return true,
+            s if is_codegen_option(s) => return true,
             s if s.starts_with("--receipt=") || s.starts_with("--interleave=")
                 || s.starts_with("--emit-header=") || s.starts_with("--emit-def=") => return true,
             _ if target_arg(arg, &mut flags).is_some_and(is_delegated_target) => return true,
@@ -57,6 +58,10 @@ pub(super) fn has_delegated_target(args: &[String]) -> bool {
         }
     }
     false
+}
+
+pub(super) fn is_codegen_option(s: &str) -> bool {
+    s == "--cpu" || s.starts_with("--cpu=")
 }
 
 pub(super) fn target_arg<'a>(arg: &'a str, flags: &mut impl Iterator<Item = &'a str>) -> Option<&'a str> {
@@ -70,7 +75,7 @@ pub(super) fn target_arg<'a>(arg: &'a str, flags: &mut impl Iterator<Item = &'a 
 fn delegate_build_options_only_in_option_position() {
     for option in [
         "--profile", "--strip-traps", "--mir", "--emit-header", "--emit-header=out.h",
-        "--emit-def", "--emit-def=out.def", "--wasm-simd",
+        "--emit-def", "--emit-def=out.def", "--wasm-simd", "--cpu=host",
     ] {
         assert!(has_delegated_target(&["main.qq".into(), option.into()]), "{option}");
         for operand in ["-o", "--header", "--export", "--stack-limit", "-L", "-l", "-t", "--target", "--"] {

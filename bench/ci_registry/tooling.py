@@ -26,6 +26,7 @@ def suites(c):
         ("test_lsp_reexports", c.sh),
         ("test_lsp_partial_completion", c.sh),
         ("test_roots", [*c.sh, "--stage0", c.qqc]),
+        ("test_cpu_options", c.sh),
         ("test_stdin_link", c.sh),
         ("test_suite_all", []),
         ("test_view_syntax", c.sh),

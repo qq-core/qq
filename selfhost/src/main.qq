@@ -3,6 +3,7 @@
 import cli_aux.*;import pkg_link;import pkg_link_stage.*;import pool.*
 struct Flags:
  coverage cli_coverage_flags.Options
+ codegen cli_codegen.Options
  target, opt, out, hdr_out, def_out, filter, affected, receipt str
  debug trap_table.Options
  release,unchecked,has_out,emit_hdr,emit_def,timings,fail_only,as_json,diff,trace,has_tgt,warn_leaks bool
@@ -42,7 +43,6 @@ _is_web(t str) bool: t in "web","wasm-web"
 _is_clib(t str) bool: t in "dylib","so","dll","staticlib"
 _is_clink(t str) bool: t in "native","dylib","so","dll"
 _has_c_inputs(t str) bool: _is_clink(t) || t == "staticlib"
-_dll_source(t, out str) bool: t == "dll" && str.ends_with(out, ".c")
 _is_run_tgt(t str) bool:
  (t in "native","interp")||_is_wasm(t)||_is_web(t)||(receipt.is_native(t)&&(!_is_x64_win(t)||_win_host()))
 
@@ -74,6 +74,10 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
    elif a=="--header" {fl.hdr_out=value;fl.emit_hdr=true}
    elif a=="--receipt": fl.receipt=value
    else {fl.target=value;fl.has_tgt=true}
+  elif a=="--cpu"||str.starts_with(a,"--cpu="):
+   if !fl.codegen.parse(a):
+    fl.target="ERR"
+    return fl
   elif allow_out && a=="--export":
    if i+1>=n || os.argv(i+1).len==0 || str.starts_with(os.argv(i+1),"-"):
     _=err_arg(sub,a); fl.target="ERR"; return fl
@@ -139,6 +143,9 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
    else { _ = err_flag(sub, a); fl.target = "ERR"; return fl }
   else: fl.files.push(a)
   i++
+ if !cli_codegen.configure(&fl):
+  fl.target="ERR"
+  return fl
  if !is_test && !_check_link_flags(sub,fl.target,&fl): fl.target="ERR"
  if fl.mir&&!fl.has_tgt:
   io.eprintln("qq build --mir requires an explicit target, use -t native to link the C11 output")
@@ -154,33 +161,11 @@ _mac_host() bool: source_path.on_macos()
 pkg default_build_target() str: if source_path.native_target()=="aarch64": "aarch64" else: "native"
 _auto_c_link(fl const *Flags) bool: !fl.has_tgt&&fl.target=="aarch64"
 
-_emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
- is_dll = fl.target == "dll"
- source_only = _dll_source(fl.target,out)
- win = _win_host()
- hdr_p = if !fl.emit_hdr: "" elif fl.hdr_out.len > 0: fl.hdr_out else: c_hdr.default_hdr_out(sp, out,win)
- def_p = if !is_dll: "" elif fl.def_out.len > 0: fl.def_out else: c_hdr.replace_ext(sp, out, ".def",win)
- status=cli_clib.check_destinations(sp,out,hdr_p,def_p,fl.receipt,is_dll,source_only,win,win||_mac_host())
- if status!=0: return status
- use plan = c_hdr.build_plan(sm)
- if plan.fids.len == 0 { io.eprintln("qq build: no C-ABI exportable public functions found in root module"); return 1 }
- use lib=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug,win&&fl.target=="staticlib")
- use code=mod_cache_c_layout.Code{source=lib.body}
- if code.source.len==0 {io.eprintln("qq build: failed to generate C-ABI library source");return 1}
- if source_only {if !write_file_out(out,code.source,false) {return 1}}
- elif !c_link.compile_c(sp,&code,out,fl.opt,fl.target,_mac_host(),win,fl.link_dirs[..],fl.link_libs[..],
-  fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release,archive=&lib.win): return 1
- if def_p.len > 0:
-  lib_nm = c_hdr.replace_ext(sp, c_hdr.path_base(out,win), ".dll")
-  if !write_file_out(def_p,c_hdr_win.emit_def(sm,plan.fids[..],plan.win_prefix,lib_nm),false): return 1
- if hdr_p.len > 0:
-  if !write_file_out(hdr_p, c_hdr.emit_header(sm, &plan, is_dll), false): return 1
- 0
-
 _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,unchecked bool,out str,
  exports const []str,link_dirs const []str,libs const []str,groups const []SourceGroup,stage_root str,
  trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false,
- verify_out bool=false,link ?const *pkg_link.Direct=none,coverage ?const *cli_cov.Plan=none) int:
+ verify_out bool=false,link ?const *pkg_link.Direct=none,coverage ?const *cli_cov.Plan=none,
+ cpu str="") int:
  opts=debug ??trap_table.Options{}
  if receipt.is_native(tgt):
   use files=vec.new<str>()
@@ -213,7 +198,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
   if tgt=="c11": return if write_file_out(out,code.source,false): 0 else: 1
   objects=mod_cache_c_build.policy(tgt,release,is_test,runner!=none,reuse,sm)
   return c_link.native(sp,&code,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
-   trace||coverage!=none,opts.symbols(),release,objects)
+   trace||coverage!=none,opts.symbols(),release,objects,cpu)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
 _write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,features *wasm_web_features.Features) str:
@@ -275,7 +260,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
     return 2
    fl.target="native"
   if _has_c_inputs(fl.target):
-   source_only=_dll_source(fl.target,out)
+   source_only=cli_clib.source_only(fl.target,out)
    if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
   elif linux&&!elf_direct.link_libs(paths,&plan,fl.link_libs[..],fl.link_dirs[..],&direct,
@@ -286,14 +271,14 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  rc=if selected=mirv2_driver.build(paths,&sm,fl,cmd,out,&nmir,&direct): selected
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
- elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
+ elif cmd=="build"&&_is_clib(fl.target): cli_clib.emit(paths,&sm,fl,out)
  else: _emit_target(paths,&sm,sm.main_fn,fl.target,fl.opt,fl.release,false,fl.unchecked,out,fl.exports[..],
   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,runner=runner,simd=fl.simd,
-  debug=fl.debug,link=&direct)
+  debug=fl.debug,link=&direct,cpu=fl.codegen.flag)
  if rc==0&&sm.reach_state.parts.saved.len!=0: mod_cache_x64_plan.finish(paths,&sm)
  if rc==0&&fl.debug.record==2&&!prof_native.write_labels(paths,&sm,out): return 1
  if cmd=="build" && rc==0 && fl.receipt.len>0 && !receipt.can_verify(fl.target):
-  rc=receipt.emit_file_receipt(paths,&sm,fl.files[..],fl.target,fl.release,out,fl.receipt)
+  rc=receipt.emit_file_receipt(paths,&sm,fl.files[..],fl.target,fl.release,out,fl.receipt,fl.codegen)
  t3=os.now_ns()
  if fl.mir&&fl.timings: io.eprintln(f"mir: {nmir} functions")
  if fl.timings: print_timings(t1-t0,t2-t1,"emit",t3-t2,t3-t0)
@@ -321,6 +306,9 @@ _cmd_compile(cmd str,st,n uint) int:
   out=(if fl.has_out: fl.out else: _def_out(&paths,fl.target,fl.files[0],manifest.text)) else return 2
   if !receipt.outputs_ok(&paths,[out],fl.receipt,_win_host(),_mac_host()): return 2
   if fl.receipt.len!=0&&fl.receipt!="-"&&!_is_web(fl.target)&&!valid_side_output(fl.receipt,_win_host()): return 1
+  if fl.receipt.len!=0:
+   opt=fl.opt
+   if !fl.codegen.resolve(&paths,opt): return 1
   return _compile(&paths,&fl,cmd,out)
  if fl.target=="interp": return _compile(&paths,&fl,cmd,"")
  wasm=_is_wasm(fl.target)||_is_web(fl.target)
@@ -452,7 +440,7 @@ _cmd_test(st,n uint,cmd str) int:
   if redirected: io.eprintln("qq test: --verify-output requires the requested direct target")
   bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,fl.opt,fl.release,
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
-   verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
+   verify_out=fl.verify_out,link=&direct,cpu=fl.codegen.flag,coverage=if fl.coverage.enabled: &coverage else: none)==0
   if bok&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,fl.opt,fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],

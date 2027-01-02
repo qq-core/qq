@@ -213,7 +213,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
  link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
  release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none,
- archive ?const *c_hdr_win_static.Archive=none) bool uses io alloc mem sync state:
+ archive ?const *c_hdr_win_static.Archive=none,cpu str="") bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
  c_src=code.source
  policy=reuse_policy??mod_cache_c_build.Reuse{}
@@ -251,6 +251,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
   compiler.push(if debug: "-mno-omit-leaf-frame-pointer" else: "-momit-leaf-frame-pointer")
   // Keep callers visible at tail positions when collecting source-level stack traces.
   if debug: compiler.push("-fno-optimize-sibling-calls")
+ if cpu.len!=0: compiler.push(cpu)
  use bundle_objects=vec.with_cap<str>(groups.len)
  reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
  if reuse:
@@ -313,7 +314,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
   _generated_warnings(&av)
   if !is_st && save_temps: av.push("-save-temps=obj")
   av.push(tmp_c)
-  planned=if plain: c_link_plan.compile(sp,compiler[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none
+  planned=if plain: c_link_plan.compile(sp,av[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none
   if code = planned: rc = code
   elif is_st:
    av.push("-o"); av.push(tmp_o)
@@ -342,6 +343,7 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
 // Cache eligible objects and link using the current toolchain inputs.
 pkg native(sp *Pool,code const *mod_cache_c_layout.Code,out,opt str,mac,win bool,
  dirs,libs const []str,groups const []SourceGroup,stage_root str,
- trace,symbols,release bool,objects mod_cache_c_build.Reuse) int uses io alloc mem sync state:
+ trace,symbols,release bool,objects mod_cache_c_build.Reuse,
+ cpu str="") int uses io alloc mem sync state:
  if compile_c(sp,code,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
-  trace,symbols,release,objects): 0 else: 1
+  trace,symbols,release,objects,cpu=cpu): 0 else: 1

@@ -248,7 +248,8 @@ pkg bytes_sha256(sp *Pool, data str) str uses alloc:
 
 /// Writes canonical verification receipt JSON to `rpath` (or stdout when `rpath == "-"`).
 write_receipt(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verified bool,vres McVerifyRes,
- art str,rpath str,roots ?const *Vec<uint>=none,stack ?_StackReceipt=none) bool uses io alloc mem:
+ art str,rpath str,roots ?const *Vec<uint> =none,stack ?_StackReceipt=none,
+ codegen ?cli_codegen.Options=none) bool uses io alloc mem:
  src_hex = _source_sha256(sp, sm.ctx, files)
  art_hex = bytes_sha256(sp, art)
  use ax = safety_axioms.collect(sp, sm, files, roots)
@@ -263,6 +264,7 @@ write_receipt(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verified boo
  jb.push("{\n")
  jb.push("  \"schema\": 1,\n")
  jb.push("  \"compiler\": "); sigs.push_jstr(&jb, qq_version()); jb.push(",\n")
+ if opts=codegen: opts.write(&jb)
  jb.push("  \"target\": "); sigs.push_jstr(&jb, canon_target(tgt)); jb.push(",\n")
  jb.push("  \"release\": "); jb.push(if release: "true" else: "false"); jb.push(",\n")
  jb.push("  \"source_sha256\": "); sigs.push_jstr(&jb, src_hex); jb.push(",\n")
@@ -396,8 +398,9 @@ build_direct(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release,unchecke
  1
 
 /// Emits a verification receipt for non-direct targets (e.g. `c11`, `native`, libraries) from the written artifact file.
-emit_file_receipt(sp *Pool, sm *tys.Sema, files_sl const []str, tgt str, release bool, out, rpath str) int uses io alloc mem:
+emit_file_receipt(sp *Pool,sm *tys.Sema,files_sl const []str,tgt str,release bool,out,rpath str,
+ codegen cli_codegen.Options) int uses io alloc mem:
  use files = vec.with_cap<str>(files_sl.len)
  for f in files_sl: files.push(f)
  art = fs.read_all(out) !_ { io.eprint("qq: cannot read artifact for receipt: "); io.eprintln(out); return 1 }
- if write_receipt(sp, sm, &files, tgt, release, false, McVerifyRes{}, art.as_str(), rpath): 0 else: 1
+ if write_receipt(sp,sm,&files,tgt,release,false,McVerifyRes{},art.as_str(),rpath,codegen=codegen): 0 else: 1

@@ -1,0 +1,91 @@
+/// Requested code generation settings and the effective Clang target of a recorded build.
+pkg struct Options: cpu,flag,isa,features str
+
+pkg Options.parse(arg str) bool uses io:
+ if cpu.len!=0||arg.len<=6:
+  io.eprintln("qq: expected one --cpu=ISA or --cpu=host")
+  return false
+ name=arg[6..]
+ cpu=if name=="native": "host" else: name
+ true
+
+pkg configure(fl *main.Flags) bool uses io alloc mem:
+ name=fl.codegen.cpu
+ if name.len==0: return true
+ if !fl.has_tgt: fl.target="native"
+ dll=fl.target=="dll"&&source_path.on_windows()&&!cli_clib.source_only(fl.target,fl.out)
+ if fl.doc_tests||(!(fl.target in "native","dylib","so","staticlib")&&!dll):
+  io.eprintln("qq: --cpu requires a host C compiler target, use -t native")
+  return false
+ host=source_path.native_target()
+ x86=host in "x86_64-linux","x86_64-windows"
+ arm=host in "aarch64","aarch64-linux"
+ if name=="host"&&(x86||arm):
+  fl.codegen.flag=if x86: "-march=native" else: "-mcpu=native"
+ elif x86&&(name in "x86-64","x86-64-v2","x86-64-v3","x86-64-v4"):
+  fl.codegen.flag=match name:
+   "x86-64": "-march=x86-64"
+   "x86-64-v2": "-march=x86-64-v2"
+   "x86-64-v3": "-march=x86-64-v3"
+   _: "-march=x86-64-v4"
+ elif arm&&name=="armv8-a": fl.codegen.flag="-march=armv8-a"
+ elif host=="riscv64-linux"&&name=="rv64gc": fl.codegen.flag="-march=rv64gc"
+ else:
+  io.eprintln("qq: unsupported --cpu for this host")
+  return false
+ true
+
+_attribute(line,key str) str:
+ offset=str.find(line,key) else return ""
+ tail=line[offset+key.len..]
+ end=str.find(tail,"\"") else return ""
+ tail[..end]
+
+// Read the defaults and overrides together. A driver listing only shows the overrides.
+Options._probe(sp *pool.Pool,opt str) bool uses io alloc mem:
+ use dir=fs.temp_dir_new("qq_cpu_") !_: return false
+ defer _=fs.remove_all(dir.as_str())
+ path=pool.join2(sp,dir.as_str(),"/cpu.c")
+ fs.write_atomic(path,"int qq_cpu(void){return 0;}\n") !_: return false
+ cc=if source_path.on_windows(): source_path.resolve_win_tool(sp,"clang") else: "clang"
+ if cc.len==0: return false
+ use av=vec.with_cap<str>(11)
+ av.push(cc)
+ av.push("-std=c11")
+ av.push(pool.join2(sp,"-O",opt))
+ av.push("-fno-strict-aliasing")
+ av.push("-ffp-contract=off")
+ av.push(flag)
+ for arg in ["-S","-emit-llvm",path,"-o","-"]: av.push(arg)
+ use child=os.capture(av[..],65536) !_: return false
+ if !child.ok():
+  io.eprint(child.stderr.as_str())
+  return false
+ for line in str.lines(child.stdout.as_str()):
+  if !str.starts_with(line,"attributes #"): continue
+  target=_attribute(line,"\"target-cpu\"=\"")
+  enabled=_attribute(line,"\"target-features\"=\"")
+  if target.len==0||enabled.len==0: continue
+  isa=sp.dup(target)
+  features=sp.dup(enabled)
+  return true
+ false
+
+pkg Options.resolve(sp *pool.Pool,opt str) bool uses io alloc mem:
+ if cpu.len==0||_probe(sp,opt): return true
+ io.eprintln("qq build: cannot determine Clang CPU features for receipt")
+ false
+
+pkg Options.write(b *Buf) uses alloc:
+ if cpu.len==0: return
+ b.push("  \"cpu\": ")
+ sigs.push_jstr(b,cpu)
+ b.push(",\n  \"target_cpu\": ")
+ sigs.push_jstr(b,isa)
+ b.push(",\n  \"target_features\": [")
+ comma=false
+ for item in str.split_by(features,','):
+  if comma: b.push(",")
+  sigs.push_jstr(b,item)
+  comma=true
+ b.push("],\n")

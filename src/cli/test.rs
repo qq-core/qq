@@ -153,6 +153,7 @@ pub(super) fn should_delegate(args: &[String]) -> bool {
         match arg {
             "--workspace" | "--affected" | "--trace" | "--strict-borrows" | "--interleave" | "--doc" => return true,
             "--coverage" | "--min-coverage" | "--lcov" | "--wasm-simd" | "--verify-output" => return true,
+            s if super::delegate::is_codegen_option(s) => return true,
             s if s.starts_with("--interleave=") => return true,
             s if s.starts_with("--min-coverage=") || s.starts_with("--lcov=") => return true,
             "--" => break,
@@ -169,6 +170,7 @@ pub(super) fn should_delegate(args: &[String]) -> bool {
 #[test]
 fn delegate_test_options() {
     for option in [
+        "--cpu=host",
         "--wasm-simd", "--verify-output", "--coverage", "--min-coverage", "--min-coverage=0", "--lcov", "--lcov=a.info",
     ] {
         assert!(should_delegate(&["main.qq".into(), option.into()]));

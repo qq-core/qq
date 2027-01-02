@@ -1,5 +1,5 @@
 /// Validate the output paths for a C library before publishing any artifacts.
-import cli_aux: clib_output_key,valid_side_output
+import cli_aux: clib_output_key,valid_side_output,write_file_out
 import pool.*
 
 pkg check_destinations(sp *Pool,out,hdr,def,rpath str,dll,source_only,win,fold bool) int:
@@ -16,4 +16,35 @@ pkg check_destinations(sp *Pool,out,hdr,def,rpath str,dll,source_only,win,fold b
     io.eprint("qq build: conflicting library output paths: ")
     io.eprintln(dests[i])
     return 2
+ 0
+
+pkg source_only(t,out str) bool: t=="dll"&&str.ends_with(out,".c")
+
+pkg emit(sp *Pool,sm *tys.Sema,fl const *main.Flags,out str) int uses io alloc mem sync state:
+ is_dll=fl.target=="dll"
+ just_c=source_only(fl.target,out)
+ win=source_path.on_windows()
+ hdr_p=if !fl.emit_hdr: "" elif fl.hdr_out.len > 0: fl.hdr_out else: c_hdr.default_hdr_out(sp,out,win)
+ def_p=if !is_dll: "" elif fl.def_out.len > 0: fl.def_out else: c_hdr.replace_ext(sp,out,".def",win)
+ status=check_destinations(sp,out,hdr_p,def_p,fl.receipt,is_dll,just_c,win,win||source_path.on_macos())
+ if status!=0: return status
+ use plan=c_hdr.build_plan(sm)
+ if plan.fids.len==0:
+  io.eprintln("qq build: no C-ABI exportable public functions found in root module")
+  return 1
+ use lib=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug,win&&fl.target=="staticlib")
+ use code=mod_cache_c_layout.Code{source=lib.body}
+ if code.source.len==0:
+  io.eprintln("qq build: failed to generate C-ABI library source")
+  return 1
+ if just_c:
+  if !write_file_out(out,code.source,false): return 1
+ elif !c_link.compile_c(sp,&code,out,fl.opt,fl.target,source_path.on_macos(),win,fl.link_dirs[..],fl.link_libs[..],
+  fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release,archive=&lib.win,
+  cpu=fl.codegen.flag): return 1
+ if def_p.len > 0:
+  lib_nm=c_hdr.replace_ext(sp,c_hdr.path_base(out,win),".dll")
+  if !write_file_out(def_p,c_hdr_win.emit_def(sm,plan.fids[..],plan.win_prefix,lib_nm),false): return 1
+ if hdr_p.len > 0:
+  if !write_file_out(hdr_p,c_hdr.emit_header(sm,&plan,is_dll),false): return 1
  0
