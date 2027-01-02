@@ -53,9 +53,9 @@ pkg Literal.note(pair *mod_cache_check.TokenPair,i uint) uses alloc mem io:
   while i>=2&&pair.before[i-1].kind==tok.TK_COMMA&&pair.before[i-2].kind==tok.TK_STR: i-=2
   if i==0: return
   prev=pair.before[i-1].kind
-  // Keep the opening token for a single argument. Both source and decoded widths must match.
-  if prev==tok.TK_LPAREN&&i==first&&i>=2&&pair.before[i-2].kind==tok.TK_IDENT:
-   if i+1<pair.before.len&&pair.before[i+1].kind==tok.TK_RPAREN:
+  // The checked call must also match the changed token at its exact position.
+  if prev==tok.TK_LPAREN&&i>=2&&pair.before[i-2].kind==tok.TK_IDENT:
+   if first+1<pair.before.len&&pair.before[first+1].kind in tok.TK_COMMA,tok.TK_RPAREN:
     if t.len==next.len&&t.text.len==next.text.len&&t.text!=next.text: kind=prev
    return
   if prev==tok.TK_IN||first==i&&prev in tok.TK_COLON,tok.TK_RETURN,tok.TK_EQEQ,tok.TK_BANGEQ: kind=t.kind

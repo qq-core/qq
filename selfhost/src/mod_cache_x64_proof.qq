@@ -61,6 +61,21 @@ _strings(pair const *mod_cache_check.TokenPair) ?uint:
   return i
  none
 
+// For a list of positional string literals, match by location even if
+// several arguments have the same text. Width changes still need one argument.
+_argument(live const *serve_inc.Live,c const *Expr,token ?const *tok.Tok) ?uint:
+ sm=&live.sm
+ selected=NO
+ for i..c.ival:
+  arg=&sm.ctx.cargs[c.d+i]
+  if arg.has_name||arg.is_def||arg.val<live.counts.exprs||!_string(sm,arg.val,live.file): return none
+  if b=token:
+   e=&sm.ctx.exprs[arg.val]
+   if e.line!=b.line||e.col!=b.col: continue
+  selected=arg.val
+ if selected==NO: return none
+ selected
+
 // Follow the checked body so only the final expression of a returning
 // block can stand for a return. A loop body never inherits that position.
 _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,returns bool,returned ?*bool) bool:
@@ -92,8 +107,12 @@ _block(live const *serve_inc.Live,token ?const *tok.Tok,start,n uint,tail,return
   id=s.a
   c=&ctx.exprs[id]
   if s.kind==SK_EXPR&&c.kind==EK_CALL:
-   if c.ival!=1||sm.einfo[id].ty!=T_VOID||sm.einfo[c.a].rk!=RK_FN: continue
-   id=ctx.cargs[c.d].val
+   if sm.einfo[id].ty!=T_VOID||sm.einfo[c.a].rk!=RK_FN: continue
+   if c.ival==1: id=ctx.cargs[c.d].val
+   else:
+    if returned!=none: continue
+    arg=_argument(live,c,token) else continue
+    id=arg
   elif !returns||(s.kind==SK_EXPR&&!last): continue
   if id<live.counts.exprs: continue
   if !_string(sm,id,live.file): continue
