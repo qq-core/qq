@@ -81,6 +81,14 @@ pkg Session.branch(eid uint,taken bool): _mark(&hits,&branches,eid,taken)
 pkg Session.loop_input(eid uint): _mark(&hits,&loop_inputs,eid)
 pkg Session.loop(sid uint,taken bool): _mark(&hits,&loops,sid,taken)
 
+// Only a split propagation marker has a final site with a zero tag.
+pkg Session.success(eid uint):
+ if eid>=errors.len: return
+ group=errors[eid]
+ if group.count==0: return
+ id=group.start+group.count-1
+ if id<hits.len&&tags[id]==0: hits[id]=1
+
 pkg Session.error(eid,tag uint):
  if eid>=errors.len: return
  group=errors[eid]

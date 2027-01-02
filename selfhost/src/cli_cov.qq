@@ -371,6 +371,7 @@ Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses all
    decision(ex.a,rhs.line,rhs.col,"some","none",skip_if=true)
  elif k==EK_TRY&&sm.einfo[id].rk==tys.RK_OPT_TRY:
   ln,column=_location(src,lines,ex.line,ex.col,if ex.end==0: NO else: (ex.end as uint)-1)
+  if ln!=ex.line: input(ctx,ex.a,ex.file)
   decision(ex.a,ln,column,"some","none")
  else: errors_at(sm,id,src,lines)
 
@@ -378,6 +379,11 @@ Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses allo
  ex=sm.ctx.exprs[id]
  inner=sm.einfo[ex.a]
  if !inner.fallible||errors[id].count!=0: return
+ // Starting a call is independent of taking an error path.
+ input(sm.ctx,ex.a,ex.file)
+ // Chained calls can start at the same byte. Distinguish each propagation.
+ at=if ex.end==0: NO else: (ex.end as uint)-1
+ propagation=NO
  start=sites.len
  for j..inner.err_n:
   name=sm.strs[inner.err_s+j]
@@ -399,7 +405,11 @@ Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses allo
       if token==name {tag(src,lines,token,ex.line,ex.col,"catch");handled=true;break}
     if handled: break
   if !handled&&(ex.kind==EK_TRY||ex.flag):
-   // Chained calls can start at the same byte. Distinguish each propagation.
-   at=if ex.end==0: NO else: (ex.end as uint)-1
+   propagation=sites.len
    error_at(src,lines,name,ex.line,ex.col,"propagate",at)
+ // A separate question mark runs only when the operand produces a result.
+ // The success tag is zero. Propagated errors already cover this line.
+ if lcov&&propagation!=NO&&at<src.len&&src[at]=='?':
+  marker=sites[propagation]
+  if marker.line!=ex.line: _=add("subject",marker.line,marker.col,outcome="input")
  errors[id]=Errors{start sites.len-start}

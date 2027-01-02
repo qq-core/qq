@@ -47,6 +47,7 @@ pkg eval_try(vm *Vm, eid uint, ex const *Expr, ei const *ExprInfo, dst uint) uin
  if vm.flow==FL_RESULT_ERR:
   if vm.coverage.hits.len!=0: vm.coverage.error(eid,vm.err_tag)
   vm.flow=FL_FAIL
+ elif vm.flow==FL_NONE&&vm.coverage.inputs.len!=0: vm.coverage.success(eid)
  apply_expr_acts(vm,eid);r
 
 pkg eval_postconditions(vm *Vm, f const *FnInfo) uses alloc mem io sync net:
@@ -229,6 +230,7 @@ pkg eval_catch(vm *Vm,eid uint,ex const *Expr,ei const *ExprInfo,dst uint) uint 
  if vm.flow!=FL_NONE: return 0
  if vs!=NO: mem_zero(vm,vs,sm.ty_size(ty))
  if rty == T_VOID: _=eval_val(vm, ex.a, NO) else: eval_into(vm, ex.a, rty, vs)
+ if vm.flow==FL_NONE&&vm.coverage.inputs.len!=0: vm.coverage.success(eid)
  if vm.flow == FL_RESULT_ERR:
   origin=vm.tr_trap_line
   if vm.coverage.hits.len!=0: vm.coverage.error(eid,vm.err_tag)

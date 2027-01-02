@@ -91,3 +91,50 @@ test "done": assert(pick(2,1)==1)
             expected.extend(f'BRDA:3,1,{i},{outcome}' for i in range(2))
             if not set(expected).issubset(rows) or report['total'] != 11:
                 raise AssertionError((target, case, report, rows))
+
+    # The first call can propagate before the outer question mark or the next call.
+    source.write_text("""\
+fetch(ok bool) int!bad:
+ if !ok: fail bad
+ 7
+add(x int) int!bad: x+1
+total(ok bool) int!bad: return (
+ add(
+  fetch(ok)?
+ )
+ ?
+ +
+ fetch(true)?
+)
+test "success": assert(total(true)?==15)
+test "failure": assert((total(false) !bad: 9)==9)
+test "idle": assert(true)
+""", encoding='utf-8')
+    for target in ('native', 'interp'):
+        for case, entered, done, errors in (('success', 1, 1, 0), ('failure', 1, 0, 2), ('idle', 0, 0, 0)):
+            report, rows = records(case, target)
+            expected = (f'DA:6,{entered}', f'DA:7,{entered}', f'DA:9,{done}', f'DA:11,{done}')
+            if not set(expected).issubset(rows) or report['total'] != 14 or report['by_kind']['error']['hit'] != errors:
+                raise AssertionError((target, case, report, rows))
+
+    # The catch tag and the remaining propagation are distinct source locations.
+    source.write_text("""\
+read(code uint) int!bad|err:
+ if code==1: fail bad
+ if code==2: fail err
+ 7
+wrap(code uint) int!err: return (
+ read(code)
+ catch {bad: 9}
+ ?
+)
+test "success": assert(wrap(0)?==7)
+test "caught": assert(wrap(1)?==9)
+test "failure": assert((wrap(2) !err: 8)==8)
+""", encoding='utf-8')
+    for target in ('native', 'interp'):
+        for case in ('success', 'caught', 'failure'):
+            _, rows = records(case, target)
+            expected = ('DA:6,1', f'DA:7,{int(case == "caught")}', f'DA:8,{int(case != "caught")}')
+            if not set(expected).issubset(rows):
+                raise AssertionError((target, case, rows))

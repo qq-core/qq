@@ -40,7 +40,8 @@ pkg errors(g *CGen,plan const *cli_cov.Plan,eid,rt uint) uses alloc mem:
  w(g,"switch(");w_tm(g,rt);w(g,".e){\n")
  for j..group.count:
   id=group.start+j
-  w(g,"case ");wu(g,pool.fnv1a_32(plan.sites[id].error));w(g,"U:")
+  name=plan.sites[id].error
+  w(g,"case ");wu(g,if name.len==0: 0 else: pool.fnv1a_32(name));w(g,"U:")
   hit(g,id)
   w(g,"break;\n")
  w(g,"}\n")
