@@ -54,8 +54,8 @@ _arm_pad(src str,t Tok) ?str:
  for b in pad: if !(b in ' ','\t'): return none
  pad
 
-// Recovery can skip partial lines. Only wrap aligned calls and assignments
-// followed by a literal or a return. A leading minus can continue the previous expression.
+// Recovery can skip partial lines. Only wrap complete, aligned statements
+// ending in a literal, return or loop exit. A leading minus can extend an expression.
 pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
  if p.pos<2||p.file>=p.ctx.files.len: return none
  src=p.ctx.files[p.file].src
@@ -77,6 +77,15 @@ pkg braced_catch_fix(p *Parser,end uint) ?(uint,str) uses alloc:
   first=p.peek(i)
   pad=_arm_pad(src,first)?
   if pad!=body: return none
+  if first.kind in TK_BREAK,TK_CONTINUE:
+   i++
+   break
+  if first.kind==TK_IF:
+   if (i+4>=end||p.peek_kind(i+1)!=TK_IDENT||p.peek_kind(i+2)!=TK_COLON||
+    !(p.peek_kind(i+3) in TK_BREAK,TK_CONTINUE)||first.line!=p.peek(i+3).line): return none
+   i+=4
+   if p.peek_kind(i)==TK_NL: i++
+   continue
   assignment=first.kind==TK_IDENT&&p.peek_kind(i+1)==TK_EQ
   if first.kind==TK_IDENT&&!assignment:
    i++

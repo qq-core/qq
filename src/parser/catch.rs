@@ -296,8 +296,8 @@ impl Parser<'_> {
         }
     }
 
-    // Recovery can skip partial lines. Only wrap aligned calls and assignments
-    // followed by a literal or a return. A leading minus can continue the previous expression.
+    // Recovery can skip partial lines. Only wrap complete, aligned statements
+    // ending in a literal, return or loop exit. A leading minus can extend an expression.
     fn braced_catch_fix(&self, end: usize) -> Option<Fix> {
         use TokKind::*;
         let source = self.source?;
@@ -323,6 +323,15 @@ impl Parser<'_> {
         loop {
             let first = self.peek(i);
             if pad(first.span)? != body { return Option::None; }
+            if matches!(first.kind, Break | Continue) { i += 1; break; }
+            if first.kind == If {
+                if i + 4 >= end || !matches!(self.peek(i + 1).kind, Ident(_)) || self.peek(i + 2).kind != Colon
+                    || !matches!(self.peek(i + 3).kind, Break | Continue)
+                    || source.line_number(first.span.start) != source.line_number(self.peek(i + 3).span.start)
+                { return Option::None; }
+                i += 4 + usize::from(self.peek(i + 4).kind == Newline);
+                continue;
+            }
             let assignment = matches!(first.kind, Ident(_)) && self.peek(i + 1).kind == Eq;
             if matches!(first.kind, Ident(_)) && !assignment {
                 i += 1;

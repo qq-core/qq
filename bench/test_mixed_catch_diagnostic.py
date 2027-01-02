@@ -122,6 +122,40 @@ def early_return(compilers, path):
                 raise AssertionError((exe, tail, result))
 
 
+def loop_arm(compilers, path):
+    # Both loop exits must stay inside the handler. Stop on the second iteration.
+    source = """read() uint!bad: fail bad
+probe() uint:
+ n uint = 0
+ while n < 3:
+  n += 1
+  stop = n == 2
+  v = read() catch {
+   bad:
+    if stop: break
+    continue // next
+  }
+  return v
+ n
+main(): assert(probe() == 2)
+"""
+    expected = source.replace("   bad:", "   bad: {").replace("// next", "// next\n   }")
+    for exe in compilers:
+        path.write_text(source, encoding="utf-8")
+        applied = run(exe, path, "check", "--no-cache", "--json", "--fix", "--atomic")
+        if applied.returncode or applied.stderr or path.read_text(encoding="utf-8") != expected:
+            raise AssertionError(("loop catch edit", exe, applied))
+        result = run(exe, path, "run", "-t", "interp")
+        if result.returncode or result.stdout or result.stderr:
+            raise AssertionError(("loop catch result", exe, result))
+        for bad in ["if stop:\n     break", "if stop: break 1", "if stop: return"]:
+            path.write_text(source.replace("if stop: break", bad), encoding="utf-8")
+            checked = run(exe, path, "check", "--no-cache", "--json")
+            errors = json.loads(checked.stdout).get("errors", [])
+            if not errors or any("fix" in e for e in errors):
+                raise AssertionError(("ambiguous loop arm", exe, bad, checked))
+
+
 def braced_layout(compilers, path):
     prefix = """import std/io
 
@@ -294,6 +328,7 @@ def main():
         for exe in compilers:
             result = run(exe, path, "run", "-t", "interp")
             assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), (exe, result)
+        loop_arm(compilers, path)
         braced_layout(compilers, path)
         early_return(compilers, path)
         tag_bang(compilers, path)
