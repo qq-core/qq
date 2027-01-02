@@ -1,11 +1,11 @@
 /// Streaming and positional file I/O, metadata, atomic writes and directory walking.
-
 import std/_owned_buf as owned
 import std/fs_ops
 import std/fs_at
 import std/fs_walk
 import std/io
 import std/_fs_mkdir as fs_mkdir
+import std/_sort_core as sort
 import std/str
 import std/vec
 
@@ -58,7 +58,7 @@ DirList.kind(i uint) int {assert(i<_entries.len);e=_entries[i];e.kind as int}
 DirList.sort_names(): _sort_entries(&_entries,&_raw)
 _sort_entries(ents *vec.Vec<_DirEnt>,raw const *str.Buf):
  s=raw.as_str()
- ents.sort_by(|a,b| str.cmp(s[(a.off as uint)..(a.off as uint)+(a.len as uint)],s[(b.off as uint)..(b.off as uint)+(b.len as uint)]))
+ ents.sort_by(|a,b|sort.cmp_str(s[(a.off as uint)..(a.off as uint)+(a.len as uint)],s[(b.off as uint)..(b.off as uint)+(b.len as uint)]))
 /// Returns a zero-alloc borrowing iterator over `(name, kind)` entries.
 DirList.iter() DirIter: DirIter{_d=self _i=0}
 /// Advances to the next `(name, kind)` entry, or returns `none`.
@@ -473,24 +473,24 @@ WalkEntry.relative() str: _path.as_str()[_base..]
 /// Releases the path and invalidates borrowed names.
 WalkEntry.close() uses alloc: _path.close()
 /// Visits entries in lexicographic pre-order without following symlinks. Return false to stop.
-/// The root is depth zero and is never visited. Each entry belongs to the callback.
+/// The root is depth zero and is never visited. Each entry belongs to the callback. Returns the root prefix length in bytes, or zero at depth zero.
 /// Limits apply to pending work (1,000,000 entries and 16 MiB of names), each listing and each joined path.
 /// The total number and length of paths visited can exceed those limits.
-walk_each(root str,max_depth uint,visit Fn(WalkEntry) bool uses alloc io)!io uses io alloc:
- fs_walk.walk_each_impl(root,max_depth,fs_walk.STREAM,|p,r,k| visit(WalkEntry{_path=str.buf_from(p) _base=p.len-r.len kind=k as int}))?
+walk_each(root str,max_depth uint,visit Fn(WalkEntry) bool uses alloc io net sync) uint!io uses io alloc ..visit:
+ w=fs_walk.begin(root,max_depth,fs_walk.STREAM)?
+ while w.next()?:
+  if !visit(WalkEntry{_path=str.buf_from(w.path()) _base=w.base kind=w.kind as int}): break
+ w.base
 /// Lists descendants in lexicographic pre-order. Child symlinks appear as `PK_LINK`. Their targets are skipped.
 /// A symlink root returns `io`. On macOS, pinned directory operations accept `/tmp`, `/var` and `/etc`.
 /// For root `src`, `DirList.name` gives `src/lib.qq` and `DirList.relative` gives `lib.qq`. The root is omitted.
 /// Returns `io` past 128 levels, 1,000,000 entries or 16 MiB of joined paths including two bytes per entry.
 walk_dir(root str) DirList!io uses io alloc:
- d=DirList{}
- prefix=fs_walk.collect_dir(root,&d)?
- d._root_prefix=prefix
+ w=fs_walk.begin(root,128,fs_walk.COMPLETE)?;d=DirList{_root_prefix=w.base}
+ while w.next()?:
+  d._entries.push(_DirEnt{off=d._raw.len as word len=w.path().len as word kind=w.kind})
+  d._raw.push(w.path())
  d
-
-pkg DirList.append_walk(name str,kind byte) uses alloc:
- _entries.push(_DirEnt{off=_raw.len as word len=name.len as word kind})
- _raw.push(name)
 
 test "fs directory sorting preserves duplicate-name kinds":
  dup_raw=str.buf_new()

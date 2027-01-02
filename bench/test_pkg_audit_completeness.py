@@ -385,7 +385,7 @@ def main() -> None:
     _denied(old, new, 'import std/fs_at\ntest "fsat": _ = fs_at.supported()\n', "io", compile_check=False)
     _denied(old, new, 'import std/_fs_mkdir as fs_mkdir\ntest "fsmkdir": fs_mkdir.fallback("a") !_: {}\n', "io", compile_check=False)
     _pure(None, new, 'import std/fs_ops\ntest "fsops": _ = fs_ops.ok_path("a")\n', compile_check=False)
-    _denied(old, new, 'import std/fs_walk\ntest "fswalk": _ = fs_walk.walk_each_impl\n', "io", compile_check=False)
+    _denied(old, new, 'import std/fs_walk\ntest "fswalk": _ = fs_walk.begin\n', "io", compile_check=False)
     _denied(old, new,
         'import std/window_macos\ntest "wmac": _ = window_macos.available()\n', "io state sync", compile_check=False)
     _denied(old, new, 'import std/sync_pool\ntest "spool": _ = sync_pool.run\n', "mem sync", compile_check=False)

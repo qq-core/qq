@@ -24,17 +24,24 @@ _glob_suffix(out *str.Buf,full str,prefixes const []uint) str uses alloc:
   out.push(full[lo..off-1]); out.push_byte('/'); lo=off
  out.push(full[lo..]); out.as_str()
 
-enum _Sink: list(*fs.DirList),each(Fn(str,str,byte) bool uses alloc io)
+// Pending siblings share a parent handle. Read a child directory only
+// when the caller requests the entry after it.
+pkg struct Walker:
+ base uint
+ _mode,_limit,_parent,_entries,_left uint
+ _at,_namespace bool
+ kind byte
+ _sep byte
+ _cur,_stk str.Buf
+ _prefixes,_todo vec.Vec<uint>
+ _dirs vec.Vec<int>
 
-pkg collect_dir(root str,d *fs.DirList) uint!io uses io alloc:
- _walk(root,128,COMPLETE,_Sink.list(d))?
+pkg Walker.close() uses io alloc:
+ while _dirs.pop() as fd: fs_at.close(fd)
+ _dirs.close();_prefixes.close();_todo.close()
+ _cur.close();_stk.close()
 
-pkg walk_each_impl(root str,limit,mode uint,visit Fn(str,str,byte) bool uses alloc io) uint!io uses io alloc:
- _walk(root,limit,mode,_Sink.each(visit))?
-
-// Collectors charge full joined paths, streaming visitors only keep pending names.
-// Pending siblings share an open parent, so the handle count scales with depth.
-_walk(root str,limit,mode uint,sink _Sink) uint!io uses io alloc:
+pkg begin(root str,limit,mode uint) Walker!io uses io alloc:
  at=fs_at.supported()
  win=!at&&fs_at.windows_paths()
  trimmed=ops.trim_slash(root)
@@ -44,60 +51,74 @@ _walk(root str,limit,mode uint,sink _Sink) uint!io uses io alloc:
  // Inspect the final Windows entry without trailing separators. Keep r for the walk.
  if !at&&!fs.is_dir(if win: fs_mkdir.trim_path(r,true) else: r): fail io
  rootfd=if at: fs_at.open_dir(r)? else: -1
- defer fs_at.close(rootfd)
- if limit==0&&mode!=COMPLETE: return 0
+ w=Walker{_at=at _namespace=namespace _sep=sep _limit=limit _mode=mode _entries=_MAX_ENTRIES _left=_MAX_BYTES}
+ if at: w._dirs.push(rootfd)
+ if limit==0&&mode!=COMPLETE: return w
  r.len<_MAX_BYTES else io
- stk=str.buf_new(); cur=str.buf_new(); rel=str.buf_new()
- ops.push_child_prefix(&cur,r,win,sep)
- base=cur.len
- prefixes=vec.new<uint>();todo=vec.new<uint>();dirs=vec.new<int>()
- dirs.push(rootfd);todo.push(_pending(0,0,fs.PK_DIR as byte))
- entries=_MAX_ENTRIES; left=_MAX_BYTES
- defer:
-  while dirs.len>1: fs_at.close(dirs.pop() ?? -1)
- while todo.pop() as item:
-  off=item>>32;dep=(item>>8)&0xff_ffff;kind=item as byte
-  if dep>0:
-   while dirs.len>dep: fs_at.close(dirs.pop() ?? -1)
-   cur.truncate(prefixes[dep-1]); cur.push(stk.as_str()[off..]); stk.truncate(off)
-   cs=cur.as_str()
-   match sink:
-    list(d): d.append_walk(cs,kind)
-    each(visit):
-     suffix=if namespace&&mode==FILTER&&dep>1: _glob_suffix(&rel,cs,prefixes.as_slice()[..dep]) else: cs[base..]
-     if !visit(cs,suffix,kind): return base
-  // A complete walk must check the last directory even at the depth limit.
-  if kind!=fs.PK_DIR as byte||(mode!=COMPLETE&&dep>=limit): continue
-  fd=rootfd
-  if at&&dep>0:
-   fd=fs_at.open_dir_at(dirs[dep-1],cur.as_str()[prefixes[dep-1]..])
-   fd>=0 else io
-   dirs.push(fd)
-  d=if at: fs.list_dir_fd(fd)? else: fs.list_dir(if dep==0: r else: cur.as_str())?
-  i=d.len()
-  if i==0: continue
-  if mode==STREAM:
-   entries=_MAX_ENTRIES-todo.len
-   left=_MAX_BYTES-stk.len
-  dep<limit&&i<=entries else io
-  entries-=i
-  if dep>0: cur.push_byte(sep)
-  prefixes.truncate(dep); prefixes.push(cur.len)
-  d.sort_names()
-  while i>0:
-   i--
-   name=d.name(i); size=cur.len+name.len+2
-   if mode==STREAM:
-    size<=_MAX_BYTES else io
-    size=name.len
-   size<=left else io
-   left-=size
-   k=d.kind(i) as byte
-   if !at&&k==fs.PK_OTHER:
-    old=cur.len; cur.push(name); found=sys_path_kind(cur.as_str()); cur.truncate(old)
-    if found>0: k=found as byte
-   todo.push(_pending(stk.len,dep+1,k));stk.push(name)
- base
+ ops.push_child_prefix(&w._cur,r,win,sep)
+ w.base=w._cur.len
+ d=if at: fs.list_dir_fd(rootfd)? else: fs.list_dir(r)?
+ w._queue(d)?
+ w
+
+// Collectors charge full joined paths. Streaming charges only pending names.
+Walker._queue(d fs.DirList)!io uses io alloc:
+ i=d.len()
+ if i==0:
+  // No pending entries need this handle.
+  if _at: fs_at.close(_dirs.pop() ??-1)
+  return
+ if _mode==STREAM:
+  _entries=_MAX_ENTRIES-_todo.len
+  _left=_MAX_BYTES-_stk.len
+ depth=_prefixes.len
+ depth<_limit&&i<=_entries else io
+ _entries-=i
+ _todo.reserve(i)
+ if depth>0: _cur.push_byte(_sep)
+ _parent=_cur.len
+ _prefixes.push(_parent)
+ d.sort_names()
+ charge=_parent+2;left=_left
+ while i>0:
+  i--
+  name=d.name(i);size=charge+name.len
+  if _mode==STREAM:
+   size<=_MAX_BYTES else io
+   size=name.len
+  size<=left else io
+  left-=size
+  k=d.kind(i) as byte
+  if !_at&&k==fs.PK_OTHER:
+   old=_cur.len;_cur.push(name);found=sys_path_kind(_cur.as_str());_cur.truncate(old)
+   if found>0: k=found as byte
+  _todo.push(_pending(_stk.len,depth+1,k));_stk.push(name)
+ _left=left
+
+Walker._children()!io uses io alloc:
+ if !_at {_queue(fs.list_dir(path())?)?;return}
+ n=_prefixes.len-1
+ fd=fs_at.open_dir_at(_dirs[n],_cur[_parent..] as str)
+ fd>=0 else io
+ _dirs.push(fd)
+ _queue(fs.list_dir_fd(fd)?)?
+
+pkg Walker.next() bool!io uses io alloc:
+ // A complete walk must check the last directory even at the depth limit.
+ if kind==fs.PK_DIR as byte&&(_mode==COMPLETE||_prefixes.len<_limit): _children()?
+ item=_todo.pop() else {kind=0;return false}
+ off=item>>32;dep=(item>>8)&0xff_ffff;kind=item as byte
+ if dep<_prefixes.len:
+  while _dirs.len>dep: fs_at.close(_dirs.pop() ??-1)
+  _prefixes.truncate(dep);_parent=_prefixes[dep-1]
+ _cur.truncate(_parent);_cur.push(_stk[off..] as str);_stk.truncate(off)
+ true
+
+pkg Walker.path() str: _cur[..] as str
+pkg Walker.relative(scratch *str.Buf) str uses alloc:
+ full=path()
+ if _namespace&&_prefixes.len>1: return _glob_suffix(scratch,full,_prefixes.as_slice())
+ full[base..]
 
 test "glob normalizes inserted separators in Windows names":
  full="x:\\sub\x83\x5cdir\\leaf\x95\x5c.txt"
