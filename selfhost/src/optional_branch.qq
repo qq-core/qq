@@ -9,10 +9,48 @@ LIFT=4
 
 pkg struct Join: arm safety_chk.ArmRes,mode,payload,void_tail uint,live bool
 
-_bare_none(ctx *Ctx,bs,bn uint) uint:
- if bn==0: return NO
- st=ctx.stmts[ctx.ids[bs+bn - 1]]
- if st.kind==SK_EXPR&&ctx.exprs[st.a].kind==EK_NONE: st.a else: NO
+// An exit has no result. Any concrete tail settles the nested branch's payload.
+// Supply a type only after a read-only walk found no concrete tails.
+EXIT_ONLY=0
+ABSENT=1
+CONCRETE=2
+
+_walk_none(sm *Sema,bs,bn uint,ty uint=NO) uint:
+ if bn==0: return CONCRETE
+ st=sm.ctx.stmts[sm.ctx.ids[bs+bn-1]]
+ if st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT: return EXIT_ONLY
+ if st.kind==SK_TRUST: return _walk_none(sm,st.a,st.b,ty)
+ if st.kind==SK_IF: return _walk_if(sm,st.a,ty)
+ if st.kind==SK_MATCH: return _walk_match(sm,st.b,st.c,ty)
+ if st.kind!=SK_EXPR: return CONCRETE
+ ex=sm.ctx.exprs[st.a]
+ result=match ex.kind:
+  EK_NONE: ABSENT
+  EK_IF: _walk_if(sm,ex.a,ty)
+  EK_MATCH: _walk_match(sm,ex.b,ex.c,ty)
+  EK_TRUST: _walk_none(sm,ex.a,ex.b,ty)
+  _: CONCRETE
+ if result==ABSENT&&ty!=NO: sm.einfo[st.a].ty=ty
+ result
+
+_walk_if(sm *Sema,id,ty uint) uint:
+ d=sm.ctx.ifs[id]
+ result=_walk_none(sm,d.th_s,d.th_n,ty)
+ if result==CONCRETE: return result
+ for i..d.el_n:
+  el=sm.ctx.elifs[d.el_s+i]
+  result max=_walk_none(sm,el.b_s,el.b_n,ty)
+  if result==CONCRETE: return result
+ result max=_walk_none(sm,d.eb_s,d.eb_n,ty)
+ result
+
+_walk_match(sm *Sema,start,count,ty uint) uint:
+ result=EXIT_ONLY
+ for i..count:
+  arm=sm.ctx.arms[start+i]
+  result max=_walk_none(sm,arm.b_s,arm.b_n,ty)
+  if result==CONCRETE: return result
+ result
 
 // A trust block passes its result hint to the last statement.
 _fixed_none(ctx *Ctx,bs,bn uint) bool:
@@ -36,7 +74,7 @@ _live_void(arm safety_chk.ArmRes) bool: arm.ty==T_VOID&&!arm.div
 _tail_stmt(ctx *Ctx,bs,bn uint) uint: if bn>0: ctx.ids[bs+bn - 1] else: NO
 
 pkg start(sm *Sema,ty,bs,bn uint,infer bool) Join uses alloc:
- bare=infer&&_bare_none(sm.ctx,bs,bn)!=NO
+ bare=infer&&(ty==T_ERR||sm.is_opt(ty))&&_walk_none(sm,bs,bn)==ABSENT
  mode=if !infer: DISABLED elif bare: DEFAULTED else: TRACK
  arm=safety_chk.arm_init(sm,ty,bs,bn)
  vs=if _live_void(arm): _tail_stmt(sm.ctx,bs,bn) else: NO
@@ -56,7 +94,7 @@ pkg check_arm(fc *chk.FnCtx,bs,bn,hint uint,infer bool) uint uses alloc mem io:
    opt=sm.mk_opt(hint)
    ty=chk.check_block(fc,bs,bn,opt)
    return if safety_util.block_exits(fc.sm,bs,bn): T_VOID else: ty
-  if infer&&sm.is_iface(hint)&&_bare_none(sm.ctx,bs,bn)!=NO: return chk.check_block(fc,bs,bn,NO)
+  if infer&&sm.is_iface(hint)&&_walk_none(sm,bs,bn)==ABSENT: return chk.check_block(fc,bs,bn,NO)
  chk.check_block(fc,bs,bn,hint)
 
 pkg Join.check_block(fc *chk.FnCtx,bs,bn,hint uint) uint uses alloc mem io:
@@ -73,7 +111,7 @@ _compatible(sm *Sema,a,b uint) bool: sm.can_widen(a,b)||sm.can_widen(b,a)
 pkg include(fc *chk.FnCtx,result Join,arm_ty,bs,bn uint,rc,sv bool,fi,ln,col uint) Join uses alloc mem io:
  j=result;sm=fc.sm;ty=arm_ty
  if j.mode!=DISABLED:
-  if _bare_none(sm.ctx,bs,bn)!=NO:
+  if (ty==T_ERR||sm.is_opt(ty))&&_walk_none(sm,bs,bn)==ABSENT:
    if j.mode==LIFT: return j
    live=_live_tail(sm,bs,bn)
    if j.mode==TRACK: j.mode=SEEN
@@ -120,8 +158,7 @@ _result(fc *chk.FnCtx,j Join,at uint) uint uses alloc mem io:
  tuple_chk.checked_opt(fc.sm,ty,ex.file,ex.line,ex.col,fc.report)
 
 _retag(sm *Sema,bs,bn,ty uint):
- id=_bare_none(sm.ctx,bs,bn)
- if id!=NO: sm.einfo[id].ty=ty
+ if _walk_none(sm,bs,bn)==ABSENT: _=_walk_none(sm,bs,bn,ty)
 
 pkg finish_partial_if(fc *chk.FnCtx,cond,ty uint,is_expr bool) uint uses alloc mem io:
  if fc.report&&is_expr&&safety_util.has_nonnull_default0(fc.sm,ty):
@@ -133,7 +170,7 @@ pkg finish_if(fc *chk.FnCtx,j Join,d IfData) uint uses alloc mem io:
  ty=_result(fc,j,d.cond)
  sm=fc.sm
  if j.mode in DISABLED,TRACK||!sm.is_opt(ty): return ty
- // A widened nested option still interprets a bare none as absent at the outer level.
+ // A nested none means the outer option is absent.
  _retag(sm,d.th_s,d.th_n,ty)
  for i..d.el_n:
   arm=sm.ctx.elifs[d.el_s+i]

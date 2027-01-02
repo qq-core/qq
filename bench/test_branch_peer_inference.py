@@ -158,6 +158,36 @@ main() uses state:
  if inner = already_optional(2): assert(inner == none)
  else: assert(false)
 """
+NESTED_NONE = """struct Parcel: label str, count uint
+
+first(x,y bool):
+ site = if x:
+  trust:
+   if y: none else: none
+ else: Parcel{"live", 7}
+ site
+
+last(k uint):
+ site = match k:
+  0: Parcel{"live", 7}
+  _: (if k == 1: (trust { none }) else: (match k {2: none, _: none}))
+ site
+
+early(k uint):
+ site = if k == 0: Parcel{"head", 9} else:
+  match k:
+   1: return Parcel{"exit", 4}
+   _: none
+ site
+
+main():
+ assert(first(true, true) == none && first(true, false) == none)
+ assert((first(false, true) ?? Parcel{"", 0}).label == "live")
+ assert((last(0) ?? Parcel{"", 0}).count == 7)
+ assert(last(1) == none && last(2) == none && last(3) == none)
+ assert((early(0) ?? Parcel{"", 0}).label == "head")
+ assert((early(1) ?? Parcel{"", 0}).count == 4 && early(2) == none)
+"""
 OPTIONAL_PEERS = """iface Meter: value() uint
 struct Box: n uint
 Box.value() uint: n
@@ -242,7 +272,8 @@ def main() -> None:
         for exe in (args.qqc.resolve(), args.qq.resolve()):
             for name, text in (("recursive_if", RECURSIVE_IF), ("recursive_match", RECURSIVE_MATCH),
                                ("known_hints", KNOWN_HINTS), ("optional_record", OPTIONAL_RECORD),
-                               ("optional_nested", OPTIONAL_NESTED), ("optional_peers", OPTIONAL_PEERS)):
+                               ("optional_nested", OPTIONAL_NESTED), ("optional_peers", OPTIONAL_PEERS),
+                               ("nested_none", NESTED_NONE)):
                 source = project / f"{name}.qq"
                 source.write_text(text, encoding="utf-8")
                 for target in ("interp", "native"):

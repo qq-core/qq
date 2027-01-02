@@ -19,9 +19,36 @@ pub(super) struct Join {
     void_tail: Option<StmtId>,
 }
 
-fn bare_none(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
-    let Stmt::Expr(id) = arena.get_stmt(*body.last()?).0 else { return None };
-    matches!(arena.get_expr(*id).0, Expr::None).then_some(*id)
+// An exit has no result. Any concrete tail settles the nested branch's payload.
+// Retag only after a read-only walk confirmed every result is an untyped none.
+fn walk_none(arena: &Arena, body: &[StmtId], visit: &mut impl FnMut(ExprId)) -> Option<bool> {
+    let stmt = arena.get_stmt(*body.last()?).0;
+    let expr = if let Stmt::Expr(id) = stmt { Some((*id, arena.get_expr(*id).0)) } else { None };
+    let found = match (stmt, expr) {
+        (_, Some((_, Expr::None))) => true,
+        (Stmt::Return(_) | Stmt::Fail(_) | Stmt::Break | Stmt::Continue, _) => false,
+        (Stmt::Trust { body, .. }, _) | (_, Some((_, Expr::Trust { body, .. }))) =>
+            walk_none(arena, body, visit)?,
+        (Stmt::If { cond_bind, cond, then_body, elifs, else_body }, _)
+        | (_, Some((_, Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body }))) => {
+            let parts = super::IfParts { cond_bind, cond: *cond, then_body, elifs, else_body };
+            let mut any = false;
+            for arm in super::if_bodies(&parts) { any |= walk_none(arena, arm, visit)?; }
+            any
+        }
+        (Stmt::Match { arms, .. }, _) | (_, Some((_, Expr::MatchExpr { arms, .. }))) => {
+            let mut any = false;
+            for arm in arms { any |= walk_none(arena, &arm.body, visit)?; }
+            any
+        }
+        _ => return None,
+    };
+    if found && let Some((id, _)) = expr { visit(id); }
+    Some(found)
+}
+
+fn absent_tail(arena: &Arena, body: &[StmtId]) -> bool {
+    walk_none(arena, body, &mut |_| {}) == Some(true)
 }
 
 // A trust block passes its result hint to the last statement.
@@ -56,7 +83,7 @@ pub(super) fn check_arm(
             let result = check.check_block(arena, ctx, body, Some(opt));
             return if check.stmts_diverge(arena, body) { check.types.void } else { result };
         }
-        if infer && check.types.is_iface(ty) && bare_none(arena, body).is_some() {
+        if infer && check.types.is_iface(ty) && absent_tail(arena, body) {
             return check.check_block(arena, ctx, body, None);
         }
     }
@@ -80,7 +107,7 @@ impl Checker<'_> {
 
 impl Join {
     pub(super) fn new(check: &Checker<'_>, arena: &Arena, ty: TyId, body: &[StmtId], infer: bool) -> Self {
-        let bare = infer && bare_none(arena, body).is_some();
+        let bare = infer && (ty == check.types.error || check.types.is_opt(ty)) && absent_tail(arena, body);
         let div = ty == check.types.void && check.stmts_diverge(arena, body);
         let none = if !infer { NoneArms::Disabled }
             else if bare { NoneArms::Defaulted { payload: None, live: live_tail(check, arena, body) } }
@@ -106,7 +133,7 @@ impl Join {
     ) -> Self {
         if self.none != NoneArms::Disabled {
             let (void, error) = (check.types.void, check.types.error);
-            if bare_none(arena, body).is_some() {
+            if (ty == error || check.types.is_opt(ty)) && absent_tail(arena, body) {
                 if self.none == NoneArms::Lift { return self; }
                 let live = live_tail(check, arena, body);
                 if self.none == NoneArms::Track { self.none = NoneArms::Seen; }
@@ -165,9 +192,9 @@ impl Join {
             else if self.none == NoneArms::Lift { check.checked_opt(self.ty, arena.get_expr(at).1, ctx.report) }
             else { return self.ty };
         if ty == check.types.error { return ty; }
-        // A widened nested option still interprets a bare none as absent at the outer level.
-        for id in bodies.filter_map(|body| bare_none(arena, body)) {
-            check.expr_ty[id.0 as usize] = ty;
+        // A nested none means the outer option is absent.
+        for body in bodies.filter(|body| absent_tail(arena, body)) {
+            walk_none(arena, body, &mut |id| check.expr_ty[id.0 as usize] = ty);
         }
         ty
     }
