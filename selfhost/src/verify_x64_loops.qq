@@ -4,7 +4,7 @@ import verify_x64_decode.*
 import verify_x64_cmp: range_apply
 import verify_x64_state: range_cap,range_floor
 import verify_x64_scalar: XV_AVG,XV_CONST
-import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop
+import verify_x64_state: XSt,XMem,XJoin,XGrowth,XMEM_N,mem_find,range_drop,alias_span
 
 // Both text offsets fit a word. The direct displacement is signed.
 pkg struct XBr:
@@ -263,22 +263,51 @@ _alias_changes(a,b const *XSt) uint:
   if a.alias_off[r]!=b.alias_off[r]: changed|=1<<r
  changed
 
+// Keep possible stack offsets even if another path carries a non-stack
+// value. A moving pointer around a loop must reach a fixed point.
+_join_aliases(a *XSt,b const *XSt,moved uint,growth *XGrowth) bool:
+ exact=a.aliases&b.aliases&~moved
+ unknown=a.alias_unknown|b.alias_unknown|((a.aliases|b.aliases)&~exact)
+ old=a.aliases|a.alias_unknown
+ incoming=b.aliases|b.alias_unknown
+ if a.bp_ok!=b.bp_ok||a.bp_ok&&a.bp!=b.bp:
+  unknown|=1<<5
+  if a.bp_ok: old|=1<<5
+  if b.bp_ok: incoming|=1<<5
+ changed=exact!=a.aliases||unknown!=a.alias_unknown
+ bits=unknown
+ while bits!=0:
+  r=ctz(bits);bits&=bits-1
+  bit=1<<r
+  lo,hi=alias_span(a,r)
+  if (old&bit)==0: lo,hi=alias_span(b,r)
+  elif (incoming&bit)!=0&&lo<=hi:
+   left,right=alias_span(b,r)
+   if right<left {lo=1;hi=0}
+   elif left<lo||right>hi:
+    if left<lo: lo=left
+    if right>hi: hi=right
+    // A back edge can select more than one constant buffer. Bound the
+    // number of extensions per register, then stop assuming a finite span.
+    if b.backedge:
+     step=1<<(2*r)
+     if (growth.offsets&(3*step))==3*step {lo=1;hi=0}
+     else: growth.offsets+=step
+  if a.alias_off[r]!=lo||a.alias_hi[r]!=hi:
+   a.alias_off[r]=lo;a.alias_hi[r]=hi
+   changed=true
+ if (unknown&(1<<5))!=0: a.bp_ok=false
+ a.aliases=exact;a.alias_unknown=unknown
+ changed
+
 _merge_state(a *XSt,b const *XSt,growth *XGrowth,moved uint) bool:
- changed=false
+ changed=_join_aliases(a,b,moved,growth)
  if (b.dirty&~a.dirty)!=0 {a.dirty|=b.dirty;changed=true}
  if (b.xdirty&~a.xdirty)!=0 {a.xdirty|=b.xdirty;changed=true}
- if a.bp_ok&&(!b.bp_ok||a.bp!=b.bp):
-  a.bp_ok=false;a.aliases&=~(1<<5);a.alias_unknown|=1<<5;changed=true
- elif !a.bp_ok&&b.bp_ok&&((a.aliases&(1<<5))!=0||(a.alias_unknown&(1<<5))==0):
-  a.aliases&=~(1<<5);a.alias_unknown|=1<<5;changed=true
  if a.eax_ok&&(!b.eax_ok||a.eax!=b.eax) {a.eax_ok=false;changed=true}
  if (a.divisors&~b.divisors)!=0 {a.divisors&=b.divisors;changed=true}
  if a.cmp_kind!=0&&(a.cmp_kind!=b.cmp_kind||a.cmp_left!=b.cmp_left||a.cmp_right!=b.cmp_right||a.cmp_imm!=b.cmp_imm):
   a.cmp_kind=0;changed=true
- exact=a.aliases&b.aliases&~moved
- unknown=a.alias_unknown|b.alias_unknown|((a.aliases|b.aliases)&~exact)
- if exact!=a.aliases||unknown!=a.alias_unknown:
-  a.aliases=exact;a.alias_unknown=unknown;changed=true
  for r..16:
   peers=a.equal[r]&b.equal[r]
   if peers!=a.equal[r] {a.equal[r]=peers;changed=true}

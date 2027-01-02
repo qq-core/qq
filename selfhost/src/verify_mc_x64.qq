@@ -195,6 +195,8 @@ _check_fn(
     else:
      if (((st.rem as int)+st.sp)&15)!=0: return (false,"misaligned RSP at call site",text_off+pc)
      if is_pe&&!shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)
+     err=call_args(&st,saves,is_pe)
+     if err.len!=0: return (false,err,text_off+pc)
      if direct:
       if _bget(is_nr,t): break
       target=op_info[idx_of.at(t) - 1]
@@ -244,16 +246,19 @@ _check_fn(
     if meta.mem_value_kind==3&&((mb==5&&st.bp_ok)||(mb==4&&!st.did_and)):
      peer=reload_peer(ix,op_info,op_imm,op_meta)
      if peer<16: eq_copy(&st,meta.mem_value_reg as uint,peer)
-   alias_ok=false;alias_unknown=false;alias_value=0 as int
+   alias_ok=false;alias_unknown=false
+   lo=0 as int;hi=0 as int
    if ak!=0:
-    if ab==4&&!st.did_and {alias_ok=true;alias_value=st.sp}
-    elif ab==5&&st.bp_ok {alias_ok=true;alias_value=st.bp}
-    elif ab < 16&&(st.aliases&(1<<ab))!=0 {alias_ok=true;alias_value=st.alias_off[ab]}
-    elif ab < 16&&(st.alias_unknown&(1<<ab))!=0: alias_unknown=true
-    if ak==2: alias_value+=imm
+    alias_ok,lo=stack_addr(&st,ab,if ak==2: imm else: 0)
+    if !alias_ok&&ab<16&&(st.alias_unknown&(1<<ab))!=0:
+     alias_unknown=true
+     lo,hi=alias_span(&st,ab)
+     if ak==2&&lo<=hi {lo+=imm;hi+=imm}
    st.aliases&=~wm;st.alias_unknown&=~wm
-   if alias_ok&&ad < 16&&ad!=4 {st.aliases|=1<<ad;st.alias_off[ad]=alias_value}
-   elif alias_unknown&&ad < 16&&ad!=4: st.alias_unknown|=1<<ad
+   if alias_ok&&ad<16&&ad!=4 {st.aliases|=1<<ad;st.alias_off[ad]=lo}
+   elif alias_unknown&&ad<16&&ad!=4:
+    st.alias_unknown|=1<<ad
+    st.alias_off[ad]=lo;st.alias_hi[ad]=hi
    if (wm & 1)!=0: st.eax_ok=false
    if (wm & (1 <<5))!=0: st.bp_ok=false
    clob=wm & cs_mask & ~st.sv

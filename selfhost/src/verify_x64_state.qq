@@ -26,7 +26,9 @@ pkg struct XSt:
  xslot int[16]
  aliases uint
  alias_unknown uint
- alias_off int[16]
+ // Joined paths may differ or include a non-stack value. For these
+ // aliases keep the range of stack offsets. An inverted range is unbounded.
+ alias_off,alias_hi int[16]
  equal uint[16]
  eax u32
  range_valid uint
@@ -38,7 +40,8 @@ pkg struct XSt:
  mem XMem
 
 // Bits 0..15 track register ceilings, 16..47 spills and 48..63 floors.
-pkg struct XGrowth: seen,clipped uint
+// Offsets use two bits per register for back edges that extend a stack span.
+pkg struct XGrowth: seen,clipped,offsets uint
 pkg struct XJoin: st XSt,growth XGrowth,next uint
 
 pkg struct XSave: parent,reg uint,off,floor int,saved bool
@@ -55,6 +58,11 @@ pkg shadow_ok(st const *XSt,saves *Vec<XSave>) bool:
  floor=if st.layout==0: 0 else: saves[st.layout-1].floor
  if st.xfloor<floor: floor=st.xfloor
  floor-st.sp>=32
+
+pkg alias_span(st const *XSt,reg uint) (int,int):
+ if reg==5&&st.bp_ok: return (st.bp,st.bp)
+ lo=st.alias_off[reg]
+ (lo,if (st.alias_unknown&(1<<reg))!=0: st.alias_hi[reg] else: lo)
 
 pkg stack_addr(st const *XSt,mb uint,disp int) (bool,int):
  if mb==4&&!st.did_and: return (true,st.sp+disp)
@@ -294,6 +302,38 @@ pkg restore_xmm(st *XSt,reg uint,addr int,full bool):
   r=ctz(bits);bits&=bits-1
   if st.xslot[r]<st.xfloor: st.xfloor=st.xslot[r]
 
+_saved(st const *XSt,saves const *Vec<XSave>,addr,end int,xmm uint,indexed,is_pe,argument bool) str:
+ si=st.layout
+ while si!=0:
+  slot=saves[si-1]
+  if (!argument||slot.saved)&&addr<slot.off+8&&slot.off<end:
+   if argument: return "call argument points into saved register"
+   return "write overlaps saved register slot"
+  si=slot.parent
+ if is_pe:
+  bits=st.xsv
+  while bits!=0:
+   r=ctz(bits);bits&=bits-1
+   off=st.xslot[r]
+   if addr<off+16&&off<end:
+    if argument: return "call argument points into saved XMM register"
+    if indexed||xmm!=r||addr!=off||(st.xdirty&(1<<r))!=0: return "write overlaps saved XMM register slot"
+ ""
+
+// Check the address itself. An argument may designate a single local byte.
+// SysV also passes integers in RDI and RSI. Both ABIs use RCX, RDX, R8 and R9.
+pkg call_args(st const *XSt,saves const *Vec<XSave>,is_pe bool) str:
+ args=if is_pe: 0x306 else: 0x3c6
+ bits=(st.aliases|st.alias_unknown)&args
+ while bits!=0:
+  addr,last=alias_span(st,ctz(bits))
+  bits&=bits-1
+  if last<addr: return "call with unknown stack argument address"
+  if addr<8&&last>=0: return "call argument points into return address"
+  err=_saved(st,saves,addr,last+1,16,false,is_pe,true)
+  if err.len!=0: return err
+ ""
+
 pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexed,is_pe,track bool) str:
  end=addr+(width as int)
  if indexed:
@@ -306,18 +346,9 @@ pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexe
  if addr<8&&0<end: return "write overlaps return address"
  if end>0: return "write into caller frame"
  if addr<st.sp: return "stack write below RSP"
- si=st.layout
- while si!=0:
-  slot=saves[si-1]
-  if addr<slot.off+8&&slot.off<end: return "write overlaps saved register slot"
-  si=slot.parent
+ err=_saved(st,saves,addr,end,xmm,indexed,is_pe,false)
+ if err.len!=0: return err
  if is_pe:
-  bits=st.xsv
-  while bits!=0:
-   r=ctz(bits);bits&=bits-1
-   off=st.xslot[r]
-   if addr<off+16&&off<end:
-    if indexed||xmm!=r||addr!=off||(st.xdirty&(1<<r))!=0: return "write overlaps saved XMM register slot"
   if !indexed&&xmm>=6&&xmm<16&&width==16&&((st.xsv|st.xdirty)&(1<<xmm))==0:
    st.xsv|=1<<xmm;st.xslot[xmm]=addr
    if addr<st.xfloor: st.xfloor=addr

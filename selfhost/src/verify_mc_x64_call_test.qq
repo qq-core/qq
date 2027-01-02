@@ -1,0 +1,94 @@
+import elf64: BASE_VA,EM_X86_64,PAGE_X64,emit_elf64
+import x64_asm: Asm,asm_new,CC_E,RAX,RCX,RDX,RSP,RBP,RSI,RDI,R8,R9,R10,R11
+import x64_fp: st_ups,ld_ups
+
+// Five local buffers plus the tested address exceed the separate paths
+// retained at a join. Apply the final displacement after the merge.
+_buffers(a *Asm,offset int) uses alloc:
+ jumps uint[5]
+ for i..5:
+  a.lea(RAX,RBP,if i==0: offset-16 else: -48+(i as int)*4)
+  a.cmp_i(R10,i as int)
+  jumps[i]=a.jcc_rel32(CC_E)
+ a.lea(RAX,RBP,-48)
+ for j in jumps: a.patch_here(j)
+ a.lea(RAX,RAX,16)
+
+// The leaf returns immediately. The check depends on the caller's frame.
+_call(win bool,form,reg uint,offset int,replace bool=false,join bool=false,xmm bool=false) str uses io alloc mem:
+ use ctx=ast.ctx_new()
+ use sm=tys.sema_new(&ctx)
+ return _emit(&sm,win,form,reg,offset,replace,join,xmm)
+
+_emit(sm *tys.Sema,win bool,form,reg uint,offset int,replace,join,xmm bool) str uses io alloc mem:
+ use g=x64_gen.XGen{=sm a=asm_new() is_win=win}
+ a=&g.a
+ a.ret_()
+ entry=a.pos()
+ a.push(RBP)
+ a.mov_rr(RBP,RSP)
+ save=win&&reg in RDI,RSI
+ if save: a.push(reg)
+ space int=if save: 72 elif win: 64 else: 56
+ a.sub_i(RSP,space)
+ if xmm: st_ups(a,RBP,-16,6)
+ if join: _buffers(a,offset)
+ else: a.lea(RAX,RBP,offset)
+ a.mov_rr(reg,RAX)
+ if replace: a.xor32(reg,reg)
+ use imps=vec.new<str>()
+ if form==0: a.call_pos(0)
+ elif form==1: a.call_r(R11)
+ else: x64_rt_win.k32(a,&imps,"GetSystemTime")
+ if xmm: ld_ups(a,6,RBP,-16)
+ a.add_i(RSP,space)
+ if save: a.pop(reg)
+ a.pop(RBP)
+ a.ret_()
+ if !win:
+  use b=emit_elf64(EM_X86_64,BASE_VA,PAGE_X64,entry,a.code.as_str(),"","",0)
+  return verify_mc_x64.verify_elf64(b.as_str()).err
+ use bc=vec.new<str>()
+ use ws=vec.new<str>()
+ use rt=x64_rt_linux.RtOut{}
+ use out=pe_iat.emit(&g,sm,&rt,entry,none,&imps,&bc,&ws)
+ if !out.ok: return "image failed"
+ verify_mc_x64.verify_pe(out.data.as_str()).err
+
+test "check outgoing argument registers before clearing volatile registers":
+ for win in [false,true]:
+  for form..(if win: 3 else: 2):
+   for reg in [RCX,RDX,R8,R9,RDI,RSI,R10]:
+    arg=reg!=R10&&(!win||reg!=RDI&&reg!=RSI)
+    assert(_call(win,form,reg,8)==(if arg: "call argument points into return address" else: ""))
+    assert(_call(win,form,reg,7)==(if arg: "call argument points into saved register" else: ""))
+   assert(_call(win,form,RCX,-1)=="")
+   assert(_call(win,form,R9,8,replace=true)=="")
+
+test "preserve possible frame offsets across merged buffers":
+ for win in [false,true]:
+  for form..(if win: 3 else: 2):
+   reg=if win: RCX else: RDI
+   assert(_call(win,form,reg,-8,join=true)=="")
+   assert(_call(win,form,reg,15,join=true)=="call argument points into return address")
+   assert(_call(win,form,reg,0,join=true)=="call argument points into saved register")
+
+test "protect the full saved Win64 vector across calls":
+ for form..3:
+  assert(_call(true,form,RCX,-17,xmm=true)=="")
+  assert(_call(true,form,RCX,-16,xmm=true)=="call argument points into saved XMM register")
+  assert(_call(true,form,RCX,-1,xmm=true)=="call argument points into saved XMM register")
+
+test "a moving stack argument must stay bounded at a loop exit":
+ use a=asm_new()
+ a.sub_i(RSP,64)
+ a.mov_rr(RDI,RSP)
+ loop=a.pos()
+ a.lea(RDI,RDI,1)
+ a.test_(R10,R10)
+ a.jcc_pos(CC_E,loop)
+ a.call_r(R11)
+ a.add_i(RSP,64)
+ a.ret_()
+ use b=emit_elf64(EM_X86_64,BASE_VA,PAGE_X64,0,a.code.as_str(),"","",0)
+ assert(verify_mc_x64.verify_elf64(b.as_str()).err=="call with unknown stack argument address")
