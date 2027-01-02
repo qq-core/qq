@@ -141,7 +141,22 @@ struct ContractScope<'a> {
     active: Option<(Mark, bool)>,
 }
 
+// Receivers, captures and parameters outside the mask remain unknown.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct BoolInputs { known: u64, values: u64 }
+
+impl BoolInputs {
+    fn read(self, cfg: &Scfg, src: u32) -> Option<bool> {
+        if self.known == 0 { return None; }
+        let p = cfg.places.get(src as usize)?;
+        if p.root_kind != SC_ROOT_PARAM || p.projection_len != 0 { return None; }
+        let bit = 1u64.checked_shl(p.root.checked_sub(1)?)?;
+        (self.known & bit != 0).then_some(self.values & bit != 0)
+    }
+}
+
 struct Walker<'a> {
+    bool_inputs: BoolInputs,
     contract_scope: Option<ContractScope<'a>>,
     in_contract: bool,
     c: &'a Checked,

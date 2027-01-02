@@ -61,6 +61,7 @@ impl<'a> Walker<'a> {
             | Expr::None | Expr::DotIdent(_) => assign,
             Expr::Ident(_) => {
                 let src = self.place(id);
+                truth = self.bool_inputs.read(&self.cfg, src);
                 op(SC_COPY).data(dst, src, src)
             }
             // Checked constants do not evaluate the receiver used to resolve the field.

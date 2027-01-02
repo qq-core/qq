@@ -31,7 +31,9 @@ mod uninit;
 mod temp_receiver_tests;
 #[cfg(test)]
 mod tests;
-pub(crate) use solve_run::{diag_code, diag_msg, owner_message, solve_cfg, solve_with_inputs};
+#[cfg(test)]
+pub(crate) use solve_run::solve_cfg;
+pub(crate) use solve_run::{diag_code, diag_msg, owner_message};
 use call::{prop_slot, transfer_call};
 use helpers::*;
 use super::ir::*;

@@ -1,6 +1,7 @@
 //! Call provenance, mutation and storage effects for the Safety CFG solver.
 use super::*;
 pub(super) use receiver::{cell_reads, slot};
+pub(super) use effect::record_field;
 mod receiver;
 mod receiver_write;
 mod field_address;
@@ -477,7 +478,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             for &key in keys.iter() {
                 for edge in edges {
                     let dst = compose_field(key, edge.dst_fidx as u64);
-                    let _ = add_dep(st, Dep { place: dst, target: compose_field(key, edge.src_fidx as u64), origin: op.span, kind: edge.kind, ..Dep::default() });
+                    let target = if edge.src_path == 0 { compose_field(key, edge.src_fidx as u64) }
+                        else { super::super::summary::field_writes::project_write(key, edge.src_path) };
+                    let _ = add_dep(st, Dep { place: dst, target, origin: op.span, kind: edge.kind, ..Dep::default() });
                 }
             }
         }

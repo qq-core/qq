@@ -92,7 +92,7 @@ _bind(w *SumWalk,scrut uint,arm MatchArm,input SumMask,alt uint,values const *Ve
      if field!=NO&&enid!=NO: origin.payload|=(1<<payload_slot(sm,enid,sm.pinfo[pid].vid,field)) as u32
    w.loc[pb.var_id]=origin
 
-pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
+pkg scan(w *SumWalk,scrut,start,n,ty,previous,dst uint) SumMask uses alloc:
  sm=w.sm;local=_adjacent_ctor(w,scrut,previous);ctor=if local==NO: scrut else: local
  selected=select_enum(sm,ctor,start,n)
  if selected.arm!=NO:
@@ -106,14 +106,14 @@ pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
   if selected.arm>=n: return SumMask{}
   arm=sm.ctx.arms[start+selected.arm]
   _bind(w,scrut,arm,SumMask{},selected.alt,&values)
-  return scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
+  return scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty,dst)
  input=scfg_sum.scan_match_payload(w,scrut,NO);out=SumMask{}
  entry=w.closed;common=entry
  use empty=vec.new<SumMask>()
  for i..n:
   w.closed=entry
   arm=w.sm.ctx.arms[start+i];_bind(w,scrut,arm,input,NO,&empty)
-  value=scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
+  value=scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty,dst)
   out=sum_join(w,out,value)
   common=if i==0: w.closed else: scfg_sum_close.common_closes(w,common)
  // An uncovered case can skip both a close and a replacement.

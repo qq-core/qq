@@ -288,6 +288,7 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
    if ak!=NO {st.invalidate_deps_on(ak,op.span);st.kill_splits_touching(ak)}
    if bk!=NO {st.invalidate_deps_on(bk,op.span);st.kill_splits_touching(bk)}
   SC_CALL:
+   if emit&&st.trust_depth==0: inputs.calls.collect(sm,cfg,st,op)
    if emit&&st.trust_depth==0&&scfg_temp_receiver.unplanned(sm,sum,op):
     emit_diag(out,SC_DIAG_TEMP_RECEIVER as byte,cfg.fn_id,place_key(cfg,op.place),op.span,op.span,op.span)
    transfer_call(sm,cfg,st,sum,returned,op,emit,out)
@@ -361,10 +362,6 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
 
 _is_synth_helper(sm *Sema,fid uint) bool:
  fid<sm.fns.len&&(sm.fns[fid].erased_helper||(sm.drops.h_fids.len>0&&sm.drops.h_map.has(fid)))
-
-solve_cfg(sm *Sema,cfg const *Scfg,sum const *ScfgSum) ScfgSolveRes uses alloc mem:
- use inputs=scfg_inputs.inputs()
- solve_with_inputs(sm,cfg,sum,&inputs)
 
 // Only replay publishes loans to captured functions. For a body that can
 // publish them, retain the saturation check before replay starts.

@@ -291,7 +291,7 @@ shadow_run(sm *Sema,roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   }
   b.close()
   inputs.install(&a)
-  sr=solve_with_inputs(sm,&a,&sum,&inputs)
+  sr=inputs.solve(sm,&a,&sum)
   rep.fns_solved++
   rep.iters_total+=sr.iterations
   if sr.converged: rep.fns_converged++
@@ -317,7 +317,7 @@ shadow_run(sm *Sema,roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   rep.globals_lowered++
   rep.blocks_total+=a.blocks.len
   rep.ops_total+=a.ops.len
-  sr=solve_cfg(sm,&a,&sum)
+  sr=inputs.solve(sm,&a,&sum)
   rep.globals_solved++;rep.iters_total+=sr.iterations
   if sr.converged: rep.globals_converged++
   if sr.saturated: rep.state_saturated=true

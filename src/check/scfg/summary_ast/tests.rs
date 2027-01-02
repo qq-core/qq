@@ -94,6 +94,7 @@ fn field_mutations_and_intra_struct_bindings_preserve_projection() {
         assert_eq!(effect.mut_p, 1, "{name}");
         assert_eq!(effect.mut_self_fmask, fields, "{name}");
     }
+    use super::super::ir::compose_field;
     for (name, src) in [("bind", 0), ("explicit_bind", 1)] {
         let f = fid(&c, name);
         let effect = sum.fns[f as usize];
@@ -101,6 +102,7 @@ fn field_mutations_and_intra_struct_bindings_preserve_projection() {
         let edges: Vec<_> = sum.intra_edges.iter().filter(|e| e.fid == f).collect();
         assert_eq!(edges.len(), 1);
         assert_eq!((edges[0].dst_fidx, edges[0].src_fidx, edges[0].kind), (2, src, 0));
+        assert_eq!(edges[0].src_path, compose_field(compose_field(0, src.into()), 0));
     }
     let f = fid(&c, "bind_arena");
     let edge = sum.intra_edges.iter().find(|e| e.fid == f).unwrap();

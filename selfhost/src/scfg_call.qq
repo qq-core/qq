@@ -476,12 +476,11 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
   for iei..sum.intra_edges.len {if sum.intra_edges[iei].fid==dispatch_fid {has_ie=true;break}}
   if has_ie:
    if !has_rkeys {receiver_keys(sm,cfg,st,op,&rkeys);has_rkeys=true}
-   for ri..rkeys.len:
-    rk0=rkeys[ri]
-    for iei..sum.intra_edges.len:
-     ie=sum.intra_edges[iei]
+   for rk0 in rkeys:
+    for ie in sum.intra_edges:
      if ie.fid!=dispatch_fid: continue
-     _=st.add_dep(compose_field_key(rk0,ie.dst_fidx),compose_field_key(rk0,ie.src_fidx),0,op.span,ie.kind)
+     target=if ie.src_path==0: compose_field_key(rk0,ie.src_fidx) else: project_write(rk0,ie.src_path)
+     _=st.add_dep(compose_field_key(rk0,ie.dst_fidx),target,0,op.span,ie.kind)
  if swap&&op.place!=NO&&arg_n>0&&arg_s<cfg.values.len:
   if !shared: scfg_call_loans.swap_cell_deps(cfg,st,op,emit,out)
  elif has_call:

@@ -5,7 +5,7 @@ impl<'a> Walker<'a> {
     pub(super) fn new(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: Option<&'a FnSig>,
             source_span: Span, ret: TyId, cfg: Scfg) -> Self {
         Self {
-            contract_scope: None, in_contract: false,
+            contract_scope: None, in_contract: false, bool_inputs: BoolInputs::default(),
             c, sm, facts, sig, source_span, ret, cfg, block: 0, depth: 0, defer_sum: None,
             next_temp: c.program.arena.exprs.len() as u32,
             borrowed_payloads: Vec::new(), defers: Vec::new(), loops: Vec::new(), locals: Vec::new(), bindings: Vec::new(),
@@ -17,13 +17,22 @@ impl<'a> Walker<'a> {
     // Cleanup planning runs before summaries. The solver can also pin deferred helper arguments.
     pub(super) fn function(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: &'a FnSig,
             body: &'a [StmtId], sum: Option<&'a summary::Summary>, cutover: bool) -> Scfg {
+        Self::for_function(c, sm, facts, sig, sum, cutover).finish_function(body)
+    }
+
+    pub(super) fn for_function(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: &'a FnSig,
+            sum: Option<&'a summary::Summary>, cutover: bool) -> Self {
         let mut w = Self::new(c, sm, facts, Some(sig), sig.span, sig.ret, Scfg::new(sig.id.0));
         w.cfg.cutover = cutover;
         w.defer_sum = sum;
-        if let Some(&ty) = c.drops.helpers.get(&sig.id) { w.cleanup_body(ty); }
-        else { w.body(body); }
-        if let Some(sum) = sum { solve::capture_fields(c, &mut w.cfg, sum, facts); }
-        w.cfg
+        w
+    }
+
+    pub(super) fn finish_function(mut self, body: &'a [StmtId]) -> Scfg {
+        if let Some(&ty) = self.sig.and_then(|sig| self.c.drops.helpers.get(&sig.id)) { self.cleanup_body(ty); }
+        else { self.body(body); }
+        if let Some(sum) = self.defer_sum { solve::capture_fields(self.c, &mut self.cfg, sum, self.facts); }
+        self.cfg
     }
 
     pub(super) fn params(&self) -> &'a [(String, TyId, bool)] {

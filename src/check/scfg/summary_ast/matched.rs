@@ -97,7 +97,10 @@ impl Walk<'_> {
             && matches!(c.types.get(c.ty_of(a.value)), Ty::Ptr { .. }))
     }
 
-    pub(super) fn scan_match(&mut self, scrut: ExprId, arms: &[MatchArm], result: Option<TyId>, previous: Option<StmtId>) -> Mask {
+    pub(super) fn scan_match(
+        &mut self, scrut: ExprId, arms: &[MatchArm],
+        result: Option<ResultPlace>, previous: Option<StmtId>,
+    ) -> Mask {
         let c = self.c;
         // Overwriting a move value may run cleanup between the initializer and the match.
         let owner = previous.filter(|_| !self.facts.moves(c.ty_of(scrut)))
@@ -149,7 +152,7 @@ impl Walk<'_> {
         out
     }
 
-    fn match_arm(&mut self, scope: usize, body: &[StmtId], result: Option<TyId>) -> Mask {
+    fn match_arm(&mut self, scope: usize, body: &[StmtId], result: Option<ResultPlace>) -> Mask {
         let out = self.stmts(body, result);
         self.locals.truncate(scope);
         out

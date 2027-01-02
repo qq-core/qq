@@ -83,6 +83,7 @@ def cases():
     # A different field can hold a live view of the very vector that grows.
     yield "stored", source(entry=", saved const []uint", before="_=p.values.len", result="p.saved[0]",
                            setup="o.log.push(3)\n e.saved=o.log.as_const_slice()\n "), [(12, 2, 9, 11), (18, 2, 16, 18)]
+    # The copied view has a local use. The original sibling loan also reaches the call.
     yield "linked", f"""import std/vec
 struct Row: stored const []uint, {padding(63)} uint, data Vec<uint>
 grow(r *Row) uses alloc: r.data.push(1)
@@ -95,7 +96,7 @@ main() int uses alloc:
  row.data.push(3)
  row.stored=row.data.as_const_slice()
  inspect(&row) as int
-""", [(7, 2, 5, 6)]
+""", [(7, 2, 5, 6), (12, 2, 11, 12)]
 
 
 def main():

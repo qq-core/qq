@@ -1,9 +1,13 @@
-//! Rebase live loans at a closure literal onto the thunk's hidden parameters.
+//! Rebase live loans at a closure literal or a call onto the corresponding parameters.
+mod fields;
 use super::*;
 use crate::check::fx::FxMap;
 
 #[derive(Default)]
-pub(crate) struct Inputs(FxMap<u32, Seed>);
+pub(crate) struct Inputs {
+    closures: FxMap<u32, Seed>,
+    pub(super) calls: fields::Calls,
+}
 
 #[derive(Default)]
 struct Seed {
@@ -30,7 +34,7 @@ fn target(roots: &mut Vec<u64>, captures: usize, key: u64) -> u64 {
 
 impl Inputs {
     pub(crate) fn install(&mut self, cfg: &mut Scfg) {
-        if let Some(seed) = self.0.get_mut(&cfg.fn_id) {
+        if let Some(seed) = self.closures.get_mut(&cfg.fn_id) {
             cfg.inherited = std::mem::take(&mut seed.bindings);
         }
     }
@@ -46,7 +50,7 @@ impl Inputs {
             roots.push(root_key(cfg, op.place));
         }
         if roots.len() != count { return; }
-        let seed = self.0.entry(thunk.0).or_default();
+        let seed = self.closures.entry(thunk.0).or_default();
         let mut imported = FxMap::default();
         let mut head = 0;
         while head < roots.len() {
@@ -78,7 +82,8 @@ impl Inputs {
 
     pub(super) fn seed(&mut self, cfg: &Scfg, st: &mut State) {
         if cfg.is_global { return; }
-        let Some(Seed { deps, .. }) = self.0.remove(&cfg.fn_id) else { return };
+        self.calls.seed(st);
+        let Some(Seed { deps, .. }) = self.closures.remove(&cfg.fn_id) else { return };
         for &d in &deps {
             let _ = add_dep(st, d);
             // A field accessed through a pointer is read at the pointer's

@@ -345,7 +345,7 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
    msg=pool.join3(&sm.ctx.sp,"Safety CFG lowering failed for global '",sm.globals[gi].name,"'")
    err_code(sm.ctx,"E122",fallback.file,fallback.line,fallback.col,msg)
    continue
-  use sr=solve_with_inputs(sm,&cfg,&sum,&inputs)
+  use sr=inputs.solve(sm,&cfg,&sum)
   rep.globals_checked++
   rep.file_coverage[fallback.file].globals_checked++
   if !sr.converged:
@@ -368,7 +368,7 @@ run(sm *Sema,snapshot ?*scfg_sum_util.ScfgSum=none) CutoverReport uses alloc mem
    _emit_fn_failure(sm,fid,"Safety CFG lowering failed for")
    cfg.close(); continue
   inputs.install(&cfg)
-  sr=solve_with_inputs(sm, &cfg, &sum, &inputs)
+  sr=inputs.solve(sm,&cfg,&sum)
   rep.fns_checked++
   if declared: rep.file_coverage[file].bodies_checked++
   if !sr.converged:

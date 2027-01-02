@@ -9,6 +9,7 @@ struct Payload: local uint,kind byte
 pkg struct LocalEntry: place,ty,stmt uint,managed bool
 
 pkg struct LowerWalk:
+ bool_inputs BoolInputs
  sm *Sema
  cfg *Scfg
  lines const *sigs.LineIdx

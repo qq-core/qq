@@ -65,6 +65,7 @@ pub(crate) struct IntraEdge {
     pub fid: u32,
     pub dst_fidx: u32,
     pub src_fidx: u32,
+    pub src_path: u64,
     pub kind: u8,
 }
 

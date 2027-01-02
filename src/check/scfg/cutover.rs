@@ -301,7 +301,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             diags.error("E122", global.span, format!("Safety CFG lowering failed for global '{}'", global.name));
             continue;
         }
-        let solved = super::solve::solve_with_inputs(c, &cfg, &sums, &facts, &mut inputs);
+        let solved = inputs.solve(c, sm, &cfg, &sums, &facts);
         rep.globals_checked += 1;
         rep.file_coverage[global.span.file.0 as usize].globals_checked += 1;
         if !solved.converged {
@@ -328,7 +328,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             continue;
         }
         inputs.install(&mut cfg);
-        let solved = super::solve::solve_with_inputs(c, &cfg, &sums, &facts, &mut inputs);
+        let solved = inputs.solve(c, sm, &cfg, &sums, &facts);
         rep.fns_checked += 1;
         if declared { rep.file_coverage[sig.span.file.0 as usize].bodies_checked += 1; }
         if !solved.converged {

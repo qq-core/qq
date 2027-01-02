@@ -23,8 +23,8 @@ _returned(w *SumWalk, m SumMask) uses alloc:
  if (m.b & 2)!=0:
   w.cur.ret_p0_fmask|=if m.p0f!=0: m.p0f else: 1<<63
 
-_payload_masks(w *SumWalk, eid, expected uint) SumMask uses alloc:
- m=_expr_masks(w, eid)
+_payload_masks(w *SumWalk,eid,expected uint,dst uint=NO) SumMask uses alloc:
+ m=_expr_masks(w,eid,dst=dst)
  ty=if expected!=NO && expected!=T_VOID: expected elif eid<w.sm.einfo.len: w.sm.einfo[eid].ty else: NO
  if eid<w.sm.einfo.len && w.sm.einfo[eid].ty<w.sm.tys.len && w.sm.tys[w.sm.einfo[eid].ty].kind==K_ARRAY:
   ut=w.sm.unwrap_opt(ty)
@@ -32,11 +32,11 @@ _payload_masks(w *SumWalk, eid, expected uint) SumMask uses alloc:
    m=anchor_receiver(w, eid, m, false)
  if m.lambdas.end!=0 || is_view_ty(w.sm, ty) || is_owns_ty(w.sm, ty): m else: SumMask{}
 
-_expr_masks(w *SumWalk, eid uint, next_pos uint=0, next_n uint=0) SumMask uses alloc:
- value=_expr_value(w,eid,next_pos,next_n)
+_expr_masks(w *SumWalk,eid uint,next_pos uint=0,next_n uint=0,dst uint=NO) SumMask uses alloc:
+ value=_expr_value(w,eid,next_pos,next_n,dst)
  if value.interior: value.interior=interior_result(w.sm,w.fid,eid)
  value
-_expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
+_expr_value(w *SumWalk,eid,next_pos,next_n,dst uint) SumMask uses alloc:
  if eid==NO || eid>=w.sm.ctx.exprs.len || eid>=w.sm.einfo.len: return SumMask{}
  sm=w.sm; ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; k=ex.kind
  if k<=EK_NONE || k==EK_DOTIDENT: return SumMask{}
@@ -123,13 +123,13 @@ _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
    item=_payload_masks(w, lf.val, ft); out=sum_join(w,out,item)
   return out
  if k==EK_CALL: return _call_masks(w, eid, next_pos,next_n)
- if k==EK_IF: return _if_masks(w, ex.a, ei.ty)
- if k==EK_MATCH: return scfg_sum_match.scan(w,ex.a,ex.b,ex.c,ei.ty,NO)
+ if k==EK_IF: return scfg_sum_cleanup.if_masks(w,ex.a,ei.ty,dst)
+ if k==EK_MATCH: return scfg_sum_match.scan(w,ex.a,ex.b,ex.c,ei.ty,NO,dst)
  if k==EK_CATCH:
   out=_expr_masks(w, ex.a); entry=w.closed; common=entry; propagate_exit(w,eid,ex.a,true); success=catch_can_succeed(w,eid,ex.a)
   for i..ex.c { w.closed=entry; ar=sm.ctx.carms[ex.b+i]; item=_stmts_scan(w, ar.b_s, ar.b_n, ei.ty); out=sum_join(w,out,item); common=if i==0 && !success: w.closed else: common_closes(w,common) }
   w.closed=common; return out
- if k==EK_TRUST: return _stmts_scan(w, ex.a, ex.b, ei.ty)
+ if k==EK_TRUST: return scfg_sum_cleanup.stmts_scan(w,ex.a,ex.b,ei.ty,dst)
  if k==EK_FSTR:
   for i..ex.c { pe=sm.ctx.ids[ex.a+i]; if pe!=NO: _=_expr_masks(w, pe) }
   return SumMask{}
@@ -340,17 +340,16 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
 
 
 // The statement walker uses the same expression and return summaries.
-pkg expr_masks(w *SumWalk,eid uint,next_pos uint=0,next_n uint=0) SumMask uses alloc:
- _expr_masks(w,eid,next_pos,next_n)
-pkg payload_masks(w *SumWalk,eid,ty uint) SumMask uses alloc: _payload_masks(w,eid,ty)
+pkg expr_masks(w *SumWalk,eid uint,next_pos uint=0,next_n uint=0,dst uint=NO) SumMask uses alloc:
+ _expr_masks(w,eid,next_pos,next_n,dst)
+pkg payload_masks(w *SumWalk,eid,ty uint,dst uint=NO) SumMask uses alloc: _payload_masks(w,eid,ty,dst)
 pkg record_return(w *SumWalk,m SumMask) uses alloc: _returned(w,m)
 
-_if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc: scfg_sum_cleanup.if_masks(w,idx,ty)
 _stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
  scfg_sum_cleanup.stmts_scan(w,s,n,res_ty)
 
 pkg scan_match_payload(w *SumWalk, eid,ty uint) SumMask uses alloc: _payload_masks(w,eid,ty)
-pkg scan_match_body(w *SumWalk, start,n,ty uint) SumMask uses alloc: _stmts_scan(w,start,n,ty)
+pkg scan_match_body(w *SumWalk,start,n,ty,dst uint) SumMask uses alloc: scfg_sum_cleanup.stmts_scan(w,start,n,ty,dst)
 
 // The clause can run, but an unchecked build can skip it.
 _contract(w *SumWalk,eid uint) uses alloc:

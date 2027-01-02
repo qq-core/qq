@@ -1,6 +1,6 @@
 //! Bounded destination projections for retained call stores.
 use super::*;
-use super::super::ir::SC_NO;
+use super::super::ir::{DEEP_FIELD_LIMIT, SC_NO, compose_field, field_tag, saturated_path};
 use super::super::summary::StoreEdge;
 
 mod order;
@@ -30,14 +30,20 @@ pub(in crate::check::scfg) fn compose_path(prefix: u32, suffix: u32) -> u32 {
 }
 
 impl Walk<'_> {
-    pub(super) fn store_path(&self, mut id: ExprId, slot: u32) -> u32 {
-        let mut fields = [0; 6];
+    // Store edges still carry compact paths. Receiver loans use the full field key.
+    pub(super) fn store_path(&self, id: ExprId, slot: u32) -> u32 {
+        self.store_key(id, slot).map(|key| field_tag(key) as u32).filter(|&tag| tag <= MAX_PATH).unwrap_or(SC_NO)
+    }
+
+    pub(super) fn store_key(&self, mut id: ExprId, slot: u32) -> Option<u64> {
+        let mut fields = [0; DEEP_FIELD_LIMIT];
         let (mut len, mut deref) = (0, false);
         for _ in 0..16 {
             match self.c.program.arena.get_expr(id).0 {
                 Expr::Field { base, .. } => {
-                    let Some(ExprRes::FieldAccess(_, field) | ExprRes::SelfField(_, field)) = self.c.expr_res.get(&id) else { return SC_NO };
-                    if *field >= 31 || len == fields.len() { return SC_NO; }
+                    let Some(ExprRes::FieldAccess(_, field) | ExprRes::SelfField(_, field)) =
+                        self.c.expr_res.get(&id) else { return None };
+                    if len == fields.len() { return None; }
                     fields[len] = *field as u32; len += 1; id = *base;
                 }
                 Expr::AddrOf(inner) => id = *inner,
@@ -48,7 +54,7 @@ impl Walk<'_> {
                 Expr::Ident(_) => {
                     let root = match self.c.expr_res.get(&id) {
                         Some(ExprRes::SelfField(_, field)) if slot == 0 && self.receiver() => {
-                            if *field >= 31 || len == fields.len() { return SC_NO; }
+                            if len == fields.len() { return None; }
                             fields[len] = *field as u32; len += 1; true
                         }
                         Some(ExprRes::Capture(i, _)) => self.sig.params.len() + i + 1 == slot as usize,
@@ -57,14 +63,14 @@ impl Walk<'_> {
                             && self.locals.parameter(name),
                         _ => false,
                     };
-                    if !root { return SC_NO; }
-                    return fields[..len].iter().rev().try_fold(0u32, |tag, field|
-                        tag.checked_mul(31)?.checked_add(field + 1).filter(|tag| *tag <= MAX_PATH)).unwrap_or(SC_NO);
+                    if !root { return None; }
+                    let key = fields[..len].iter().rev().fold(0, |key, &field| compose_field(key, u64::from(field)));
+                    return (!saturated_path(key)).then_some(key);
                 }
-                _ => return SC_NO,
+                _ => return None,
             }
         }
-        SC_NO
+        None
     }
 
     pub(super) fn source_path(&self, id: ExprId, slot: u32, suffix: u32) -> u32 {

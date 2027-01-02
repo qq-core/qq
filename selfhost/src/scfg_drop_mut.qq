@@ -420,8 +420,13 @@ direct_view_site(cfg const *Scfg,current_op,k uint,loan ScfgDep,kind byte,
  if selected&&kind==SC_DIAG_VIEW_MUT: return !_failed_guard(cfg,key_root_only(k),at,kind,sp,origin,inv,out)
  o.subkind==0&&o.src==o.place&&k==place_key(cfg,o.src)&&!_failed_guard(cfg,k,at,kind,sp,origin,inv,out)
 
+pkg invalidation_span(cfg const *Scfg,st const *ScfgState,d ScfgDep,fallback ScfgSpan) ScfgSpan:
+ if d.gen>=2&&d.gen-2<cfg.ops.len: return cfg.ops[d.gen-2].span
+ idx=st.find_inval(key_root_only(d.target))
+ if idx!=NO: st.inval_spans[idx].span else: fallback
+
 pkg view(cfg const *Scfg,d ScfgDep,sp,inv ScfgSpan,kind byte,out *Vec<ScfgDiag>,
- current_op uint=0,checked_place uint=NO,selected bool=false) bool uses alloc:
+ current_op uint=0,checked_place uint=NO,selected bool=false,call_site bool=false) bool uses alloc:
  key=d.place; at=d.origin; mutation=inv
  if key_root_kind(d.target)==SC_ROOT_GLOBAL:
   key=key_root_only(d.target)
@@ -438,7 +443,7 @@ pkg view(cfg const *Scfg,d ScfgDep,sp,inv ScfgSpan,kind byte,out *Vec<ScfgDiag>,
    cursor=op.kind==SC_CALL&&op.subkind==4
    if out.len>0&&_rejected_iterable(cfg,current_op-1,sp,at,mutation,d.gen,out): return false
  start=out.len
- exact=cursor||direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out,selected)
+ exact=call_site||cursor||direct_view_site(cfg,current_op,checked_place,d,kind,sp,at,mutation,out,selected)
  emit_loan(out,kind,cfg.fn_id,key,d.target,sp,at,mutation,exact)
  if cursor&&out.len>start: out[start].iteration_read=true
  true

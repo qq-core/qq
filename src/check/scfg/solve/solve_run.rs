@@ -308,6 +308,7 @@ fn release_temps(cfg: &Scfg, st: &mut State, blocks: &[u32], base: usize, block:
     st.moved.retain(|e| keep_temp(e.key));
 }
 
+#[cfg(test)]
 pub(crate) fn solve_cfg(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts) -> SolveRes {
     solve_with_inputs(c, cfg, sum, facts, &mut Inputs::default())
 }
@@ -341,7 +342,9 @@ pub(super) fn postorder_from(cfg: &Scfg, start: u32, stop: u32) -> Vec<usize> {
     order
 }
 
-pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts, inputs: &mut Inputs) -> SolveRes {
+pub(super) fn solve_with_inputs(
+    c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts, inputs: &mut Inputs,
+) -> SolveRes {
     let mut res = SolveRes::default();
     if !sum.converged { res.widened = true; return res; }
     if cfg.failed || cfg.blocks.is_empty() { res.converged = true; return res; }
@@ -392,6 +395,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
     for (b, mut st) in states.into_iter().enumerate().filter(|(_, s)| s.reached) {
         for &i in &by_block[b] {
             let op = cfg.ops[i];
+            if op.kind == SC_CALL && st.trust == 0 { inputs.calls.collect(c, cfg, &st, op); }
             if op.kind == SC_BORROW && op.subkind == 3 && op.aux == 0 { inputs.collect(c, cfg, &st, &returned, i); }
             if st.trust == 0 && op.kind == SC_BORROW && op.subkind == 2 { drop_mut::replacement::with_owner(c, cfg, facts, op, &mut res.diags); }
             if op.kind == SC_EXIT && op.subkind == SC_RETURN { drop_mut::replacement::parameters(c, cfg, &st, facts, sum, op, &mut res.diags); }

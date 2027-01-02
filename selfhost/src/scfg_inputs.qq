@@ -5,10 +5,22 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_c
 
 struct _Seed: deps Vec<ScfgDep>, bindings Vec<ScfgBinding>
 _Seed.close() uses alloc { deps.close(); bindings.close() }
-pkg struct Inputs: rows Vec<_Seed>
 
-pkg inputs() Inputs uses alloc: Inputs{rows=vec.new<_Seed>()}
-pkg Inputs.close() uses alloc: rows.close()
+import scfg_call_fields
+import scfg_solve
+import scfg_sum_util
+
+pkg struct Inputs: rows Vec<_Seed>,calls scfg_call_fields.Calls
+
+pkg inputs() Inputs uses alloc: Inputs{rows=vec.new<_Seed>() calls=scfg_call_fields.new()}
+pkg Inputs.close() uses alloc:
+ rows.close()
+ calls.close()
+
+pkg Inputs.solve(sm *Sema,cfg const *Scfg,sum const *scfg_sum_util.ScfgSum) scfg_solve.ScfgSolveRes uses alloc mem io:
+ result=scfg_solve.solve_with_inputs(sm,cfg,sum,self)
+ calls.finish(sm,cfg,sum,&result)
+ return result
 
 pkg Inputs.install(cfg *Scfg) uses alloc:
  if cfg.fn_id<rows.len: cfg.inherited.extend_slice(rows[cfg.fn_id].bindings.as_slice())
@@ -70,6 +82,7 @@ pkg Inputs.collect(sm *Sema,cfg const *Scfg,st *ScfgState,returned const *scfg_c
    rows[ei.r1].deps.push(ScfgDep{=place =target origin=d.origin kind=d.kind flags=d.flags})
 
 pkg Inputs.seed(cfg const *Scfg, st *ScfgState) uses alloc:
+ calls.seed(st)
  if cfg.is_global || cfg.fn_id>=rows.len: return
  deps=&rows[cfg.fn_id].deps
  for d in *deps:

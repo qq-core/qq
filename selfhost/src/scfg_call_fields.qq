@@ -1,0 +1,218 @@
+/// Follow a view and its sibling owner through a call in evaluation order.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util.*
+import scfg_call_util
+import scfg_drop_mut
+import scfg_inputs
+import scfg_lower
+import scfg_solve
+import safety_util
+import std/vec
+import scfg_call_effect
+import scfg_assign
+import scfg_alias
+import scfg_sum_stability
+import scfg_lower_ast: BoolInputs
+
+struct _Input: fid uint,loan ScfgDep,flags BoolInputs
+struct _Site: index uint,loan ScfgDep,primary,mutation ScfgSpan
+struct _Job: key _Input,parents Vec<uint>,hit bool
+_Job.close() uses alloc: parents.close()
+pkg struct Calls: jobs Vec<_Job>,sites Vec<_Site>,keys Vec<uint>,input ScfgDep,flags BoolInputs,saturated bool
+pkg new() Calls uses alloc: Calls{jobs=vec.new<_Job>() sites=vec.new<_Site>() keys=vec.new<uint>()}
+pkg Calls.close() uses alloc:
+ jobs.close()
+ sites.close()
+ keys.close()
+
+pkg Calls.seed(st *ScfgState) uses alloc:
+ d=input
+ if d.place!=0: _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags)
+
+// Repeated calls share the analysis, even when their source columns differ.
+Calls.enqueue(key _Input) uint uses alloc:
+ if saturated: return NO
+ for i..jobs.len: if jobs[i].key==key: return i
+ if jobs.len>=SC_DEP_LIMIT:
+  saturated=true
+  return NO
+ jobs.push(_Job{=key parents=vec.new<uint>()})
+ jobs.len-1
+
+// Resolve forwarded arguments by their checked local so inner locals stay distinct.
+_argument(sm *Sema,outer BoolInputs,id uint) ?bool:
+ invert=false
+ while id<sm.ctx.exprs.len:
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_UNARY&&ex.a==UO_NOT:
+   invert=!invert
+   id=ex.b
+   continue
+  if ex.kind==EK_BOOL: return ex.flag!=invert
+  value=outer.read(sm,id) else return none
+  return value!=invert
+ none
+
+_inputs(sm *Sema,op ScfgOp,fid uint,outer BoolInputs) BoolInputs:
+ result BoolInputs
+ eid=op.origin_expr
+ ex=sm.ctx.exprs[eid]
+ f=sm.fns[fid]
+ for i..op.target:
+  if i>=ex.ival: break
+  pi=safety_util.arg_to_param(sm,eid,i)
+  if pi>=64||pi>=f.par_n||sm.fparams[f.par_s+pi].ty!=T_BOOL: continue
+  value=_argument(sm,outer,sm.ctx.cargs[ex.d+i].val) else continue
+  result.known|=1<<pi
+  if value: result.values|=1<<pi
+ result
+
+Calls.bind(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,
+ fid,slot,ty,pid,expr uint,ptr,read_only bool,start uint,incoming *?BoolInputs) uses alloc:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||pid>=cfg.places.len: return
+ // Follow only the loads in the argument. A pointer field in the selected
+ // record can carry its own loans on a different record.
+ keys.clear()
+ definite=false
+ first=scfg_assign.selection(sm,cfg,&st.deps,pid,&keys,&definite,indirect=ptr)
+ // A temporary can copy just the fields of an incoming argument, without
+ // an address for the entire record. Preserve its source prefix.
+ if expr!=NO&&key_root_kind(root_key(cfg,pid))==SC_ROOT_TEMP&&(first==NO||!ptr):
+  key=scfg_alias.expr_place_key(sm,cfg.fn_id,expr)
+  if ptr&&key_root_kind(key)==SC_ROOT_LOCAL&&input.place!=0:
+   // A forwarding local can carry a copy of the incoming field loan
+   // even if its pointer has no address edge of its own.
+   copy=copy_dep_place(input.place,place_key(cfg,pid),key_root_only(input.place))
+   for d in st.deps:
+    if d.place==copy&&d.target==input.target&&d.origin==input.origin:
+     key=key_root_only(input.place)
+     break
+  if key!=NO&&(key&(1<<52))==0&&(!ptr||key_root_kind(key) in SC_ROOT_PARAM,SC_ROOT_GLOBAL):
+   if first==NO: first=keys.len
+   if !safety_util.has_u(&keys,key,first): keys.push(key)
+ if first==NO: return
+ param=(SC_ROOT_PARAM<<56)|slot
+ for k in first..keys.len:
+  key=keys[k]
+  for j in start..st.deps.len:
+   d=st.deps[j]
+   if key_root_only(key)!=key_root_only(d.place)||j!=start&&!_candidate(d,input): continue
+   place=copy_dep_place(d.place,param,key)
+   target=copy_dep_place(d.target,param,key)
+   if place==NO||target==NO||keys_overlap(place,target): continue
+   if !scfg_call_effect.sibling_view(sm,ty,place,target,slot!=0&&!ptr&&d.gen==0): continue
+   // The reset index and storage path in the caller have no meaning in the callee.
+   loan=ScfgDep{=place target gen=if d.gen!=0: 1 else: 0 origin=d.origin kind=d.kind flags=d.flags}
+   // An unresolved callback may read a stale field or write through
+   // a mutable argument before reading the same view.
+   if fid==NO&&read_only&&d.gen==0: continue
+   if *incoming==none: *incoming=if fid==NO: BoolInputs{} else: _inputs(sm,op,fid,flags)
+   facts=*incoming else return
+   index=enqueue(_Input{=fid loan flags=facts})
+   if index==NO: return
+   if input.place==0:
+    inv=if d.gen==0: op.span else: scfg_drop_mut.invalidation_span(cfg,st,d,op.span)
+    sites.push(_Site{index d op.span inv})
+
+_candidate(d,input ScfgDep) bool:
+ if !dep_physical(d)||(d.flags&1)!=0: return false
+ if key_root_only(d.place)!=key_root_only(d.target)||keys_overlap(d.place,d.target): return false
+ input.place==0||d.origin==input.origin&&d.target==input.target
+
+// A live view may become stale before its first read. A stale view may be
+// overwritten before use. Collect the incoming state before applying call effects.
+pkg Calls.collect(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) uses alloc mem:
+ if saturated||st.deps.len==0||op.subkind!=0||op.target==0&&op.place==NO: return
+ start=0
+ while start<st.deps.len&&!_candidate(st.deps[start],input): start++
+ if start==st.deps.len: return
+ eid=op.origin_expr
+ if eid>=sm.ctx.exprs.len: return
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return
+ fid=resolved_callee_fid(sm,eid)
+ if fid==NO:
+  if sm.einfo[ex.a].rk in RK_BUILTIN,RK_ENUM_VAL: return
+ elif fid>=sm.fns.len||sm.fns[fid].body_n==0: return
+ incoming ?BoolInputs=none
+ if op.place!=NO&&fid!=NO&&sm.fns[fid].recv!=NO:
+  expr=scfg_call_util.call_receiver_expr(sm,op)
+  ptr=expr<sm.einfo.len&&sm.einfo[expr].ty<sm.tys.len&&sm.is_ptr(sm.einfo[expr].ty)
+  ty=sm.recv_ty(sm.fns[fid].recv)
+  bind(sm,cfg,st,op,fid,0,ty,op.place,expr,ptr,false,start,&incoming)
+ for i..op.target:
+  if i>=ex.ival||op.aux+i>=cfg.values.len: break
+  pi=safety_util.arg_to_param(sm,eid,i)
+  ty=call_param_ty(sm,eid,pi,fid)
+  if ty>=sm.tys.len: continue
+  ptr=sm.is_ptr(ty)
+  read_only=ptr&&sm.tys[ty].flag
+  if ptr: ty=sm.tys[ty].a
+  bind(sm,cfg,st,op,fid,pi+1,ty,cfg.values[op.aux+i],sm.ctx.cargs[ex.d+i].val,ptr,read_only,start,&incoming)
+
+Calls.mark(index uint,work *Vec<uint>) uses alloc:
+ if jobs[index].hit: return
+ jobs[index].hit=true
+ work.push(index)
+
+// Solve each incoming loan in isolation. Propagating the results back to callers
+// after collecting all edges also handles a read reached through a recursive call.
+pkg Calls.finish(sm *Sema,outer const *Scfg,sum const *ScfgSum,res *scfg_solve.ScfgSolveRes) uses alloc mem io:
+ if jobs.len==0: return
+ use work=vec.new<uint>()
+ i=0
+ while i<jobs.len&&res.converged&&!saturated:
+  job=jobs[i].key
+  if job.fid==NO:
+   mark(i,&work)
+   i++
+   continue
+  // Only scan the callee once for repeated calls with the same inputs.
+  remaining=job.flags.known
+  while remaining!=0:
+   pi=ctz(remaining)
+   remaining&=remaining-1
+   if !scfg_sum_stability.stable_binding(sm,job.fid,pi+1): job.flags.known&=~(1<<pi)
+  use cfg=scfg_lower.lower_fn(sm,job.fid,sum,offsets=false,inputs=job.flags)
+  use nested=scfg_inputs.inputs()
+  nested.calls.input=job.loan
+  nested.calls.flags=job.flags
+  use inner=scfg_solve.solve_with_inputs(sm,&cfg,sum,&nested)
+  res.iterations+=inner.iterations
+  if cfg.failed||!inner.converged||nested.calls.saturated:
+   saturated=inner.saturated||nested.calls.saturated
+   res.converged=false
+   break
+  for row in inner.diags:
+   if row.origin!=job.loan.origin||row.owner!=job.loan.target: continue
+   if row.kind in SC_DIAG_VIEW_MUT,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_CLOSED,SC_DIAG_ALIAS_MUT:
+    mark(i,&work)
+    break
+  if !jobs[i].hit:
+   for j..nested.calls.jobs.len:
+    child=enqueue(nested.calls.jobs[j].key)
+    if child==NO: break
+    jobs[child].parents.push(i)
+  i++
+ if saturated||!res.converged:
+  res.saturated=res.saturated||saturated
+  res.converged=false
+  res.widened=true
+  res.diags.clear()
+ else:
+  j=0
+  while j<work.len:
+   child=work[j]
+   j++
+   for k..jobs[child].parents.len:
+    parent=jobs[child].parents[k]
+    mark(parent,&work)
+  for s in sites:
+   if jobs[s.index].hit:
+    _=scfg_drop_mut.view(outer,s.loan,s.primary,s.mutation,SC_DIAG_VIEW_MUT as byte,&res.diags,call_site=true)
+ jobs.clear()
+ sites.clear()
+ saturated=false

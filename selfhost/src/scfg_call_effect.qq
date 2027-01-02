@@ -32,6 +32,16 @@ _addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
  ty=sm.tys[ty].a
  if ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT: ty else: NO
 
+// Dependency paths can include a different record reached through a pointer.
+// Only a view and storage within this argument can be rebound as siblings.
+pkg sibling_view(sm *Sema,ty,place,target uint,copied bool) bool:
+ view=_inline_field_type(sm,ty,key_field_tag(place))
+ if view>=sm.tys.len||!sm.is_slice_like(sm.unwrap_opts(view)): return false
+ owner=_inline_field_type(sm,ty,key_field_tag(target))
+ // A by-value copy has its own inline array. A moved allocation keeps its identity.
+ if owner>=sm.tys.len||sm.is_ptr(owner): return false
+ (!copied&&sm.tys[owner].kind==K_ARRAY)||sm.vec_buf_elem(owner)!=NO
+
 // Copied descriptors in siblings or subfields retain immutable input bytes.
 // Keep the exact selected field and actual address edges in the effect walk.
 _projected_input_string(sm *Sema,cfg const *Scfg,st const *ScfgState,ty,key uint,d ScfgDep) bool:

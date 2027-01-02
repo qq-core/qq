@@ -47,7 +47,7 @@ pkg struct ScfgInvokeArg:
 
 /// Intra-struct self-field binding recorded for methods (`S.bind(): view = b.as_str()`).
 struct ScfgIntraEdge:
- fid, dst_fidx, src_fidx uint
+ fid,dst_fidx,src_fidx,src_path uint
  kind byte
 
 struct ScfgSum:
@@ -166,13 +166,12 @@ pkg cell_write_elem(sm *Sema,efid uint,swap_only bool=false) uint:
 
 pkg is_view_ty(sm const *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
 
-pkg add_intra_edge(sum *ScfgSum, fid, dst_fidx, src_fidx uint, kind byte) bool uses alloc:
+pkg add_intra_edge(sum *ScfgSum,fid,dst_fidx,src_fidx,src_path uint,kind byte) bool uses alloc:
  // NO as source composes to a saturated field path.
  if dst_fidx==NO||dst_fidx==src_fidx: return false
- for i..sum.intra_edges.len:
-  e=sum.intra_edges[i]
-  if e.fid==fid && e.dst_fidx==dst_fidx && e.src_fidx==src_fidx && e.kind==kind: return false
- sum.intra_edges.push(ScfgIntraEdge{=fid dst_fidx src_fidx kind})
+ edge=ScfgIntraEdge{=fid dst_fidx src_fidx src_path kind}
+ for e in sum.intra_edges: if e==edge: return false
+ sum.intra_edges.push(edge)
  true
 
 pkg merged_vector(a,b uint) uint:

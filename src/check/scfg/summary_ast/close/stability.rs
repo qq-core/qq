@@ -100,18 +100,22 @@ pub(in crate::check::scfg::summary_ast) fn stable_binding(w: &Walk<'_>, slot: us
 
 fn binding_at(w: &Walk<'_>, slot: usize, sole_read: Option<ExprId>) -> bool {
     let Some((name, _, _)) = slot.checked_sub(1).and_then(|i| w.sig.params.get(i)) else { return false };
-    unchanged(w, name, sole_read, false)
+    unchanged(w.c, w.fid as usize, w.sig.id, name, sole_read, false)
 }
 
 // Reassignments later in the loop can reach an earlier write on the next iteration.
 pub(in crate::check::scfg::summary_ast) fn stable_local(w: &Walk<'_>, name: &str) -> bool {
-    !w.sig.params.iter().any(|(n, ..)| n == name) && unchanged(w, name, None, true)
+    !w.sig.params.iter().any(|(n, ..)| n == name) && unchanged(w.c, w.fid as usize, w.sig.id, name, None, true)
 }
 
-fn unchanged(w: &Walk<'_>, name: &str, sole_read: Option<ExprId>, local: bool) -> bool {
-    let Some((id, _, reqs, ensures, body)) = w.c.fn_bodies.get(w.fid as usize) else { return false };
-    if *id != w.sig.id { return false; }
-    let mut writes = Writes { c: w.c, name, locals: Vec::new(), found: false, sole_read, local, scalar_fields: false };
+pub(in crate::check::scfg) fn stable_input(c: &Checked, index: usize, fid: FnId, name: &str) -> bool {
+    unchanged(c, index, fid, name, None, false)
+}
+
+fn unchanged(c: &Checked, index: usize, fid: FnId, name: &str, sole_read: Option<ExprId>, local: bool) -> bool {
+    let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(index) else { return false };
+    if *id != fid { return false; }
+    let mut writes = Writes { c, name, locals: Vec::new(), found: false, sole_read, local, scalar_fields: false };
     writes.list(reqs);
     writes.block(body);
     writes.list(ensures);

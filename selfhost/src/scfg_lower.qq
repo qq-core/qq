@@ -114,6 +114,7 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,
    expr_op(w,SC_ASSIGN,0,eid,dst,NO,NO,0,0,0,0)
   EK_IDENT:
    src=lower_place(w,eid); usage=projection_use(w,eid,src,take,returning)
+   if w.bool_inputs.known!=0: truth=w.bool_inputs.read(w.sm,eid)
    expr_op(w,SC_COPY,0,eid,dst,src,src,0,0,0,usage)
    if eid<w.sm.einfo.len && w.sm.einfo[eid].rk==RK_FNVAL: expr_op(w,SC_CHECK_SEND,1,eid,NO,NO,NO,eid,0,0,0)
   EK_UNARY,EK_DEREF,EK_FIELD,EK_GENERIC_REF:
@@ -460,13 +461,14 @@ pkg lower_expr(w *LowerWalk,eid uint,take bool=false,returning bool=false) uint 
 pkg cleanup_scope(w *LowerWalk, skip_p uint=NO) uses alloc mem io:
  sp=w.source; _cleanup(w,0,0,NO,sp.file,sp.line,sp.col,skip_p)
 
-lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none,offsets bool=true) Scfg uses alloc mem io:
+lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none,offsets bool=true,inputs ?BoolInputs=none) Scfg uses alloc mem io:
  cfg=scfg_ir.new()
  if fid>=sm.fns.len||!root_slots_fit(&sm.fns[fid]) {cfg.failed=true;return cfg}
  cfg.fn_id=fid; f=sm.fns[fid]
  use lines=sigs.empty_lines()
  if offsets: sigs.build_lines_into(source_text(sm,f.file),&lines)
  w=new_walk(sm,&cfg,f.ret,ScfgSpan{file=f.file line=f.line col=f.col},&lines,drop_plan.is_helper(sm,fid));w.defer_sum=sum
+ if flags=inputs: w.bool_inputs=flags
  for pi..f.par_n { pt=sm.fparams[f.par_s+pi].ty; if check_send_decl(sm, pt): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,pt,0,0,0) }
  if check_send_decl(sm, f.ret): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,f.ret,0,0,0)
  if sm.drops.cutover&&f.req_n!=0: scfg_lower_exit.clauses(&w,f.req_s,f.req_n,NO)

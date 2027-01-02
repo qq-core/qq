@@ -1,5 +1,5 @@
 use super::{Facts, Scfg, Walker, lower_global};
-use super::solve::{diag_code, diag_msg, solve_cfg, Diag};
+use super::solve::{diag_code, diag_msg, Diag};
 use super::summary::{build_summaries, selected_erased_findings};
 use crate::check::fx::FxSet;
 use crate::check::Checked;
@@ -157,7 +157,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         report.ops += cfg.ops.len() as u32;
         report.blocks += cfg.blocks.len() as u32;
         inputs.install(&mut cfg);
-        let solved = super::solve::solve_with_inputs(c, &cfg, &sums, &facts, &mut inputs);
+        let solved = inputs.solve(c, sm, &cfg, &sums, &facts);
         report.iterations += solved.iterations;
         report.fns_solved += 1;
         report.fns_converged += u32::from(solved.converged);
@@ -208,7 +208,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         report.globals_lowered += 1;
         report.ops += cfg.ops.len() as u32;
         report.blocks += cfg.blocks.len() as u32;
-        let solved = solve_cfg(c, &cfg, &sums, &facts);
+        let solved = inputs.solve(c, sm, &cfg, &sums, &facts);
         report.iterations += solved.iterations;
         report.globals_solved += 1;
         report.globals_converged += u32::from(solved.converged);

@@ -29,14 +29,44 @@ _inline_write_mask(w *SumWalk,lhs uint,value SumMask) SumMask:
   else: break
  value
 
-_bind_fields(w *SumWalk,dst,root,mask uint,kind byte) uses alloc:
+// A receiver mask identifies the outer field. For an inline buffer
+// or array we can also retain the exact storage below that field.
+_intra_path(w *SumWalk,rhs uint) uint:
+ sm=w.sm
+ ex=sm.ctx.exprs[rhs]
+ src=ex.a
+ if ex.kind==EK_CALL:
+  ce=sm.ctx.exprs[ex.a]
+  if ce.kind!=EK_FIELD: return 0
+  src=ce.a
+ elif ex.kind!=EK_SLICE: return 0
+ if src>=sm.einfo.len: return 0
+ ty=sm.einfo[src].ty
+ if ty>=sm.tys.len||sm.is_ptr(ty)||(sm.tys[ty].kind!=K_ARRAY&&sm.vec_buf_elem(ty)==NO): return 0
+ if self_field_root(w,src)==NO: return 0
+ path=store_path(w,src,0)
+ if path==NO||parent_tag(path)==0: 0 else: path<<24
+
+_bind_fields(w *SumWalk,dst,root,path,mask uint,kind byte) uses alloc:
  fields=if mask==0||(mask>>63)!=0: 1<<63 else: mask
  while fields!=0:
   bit=ctz(fields)
   fields&=fields-1
   // NO composes to a saturated path if the expression has no single proven root.
   src=if bit==63: root else: bit
-  if add_intra_edge(w.sum,w.fid,dst,src,kind): w.changed=true
+  projection=if src==root&&root!=NO: path else: 0
+  if add_intra_edge(w.sum,w.fid,dst,src,projection,kind): w.changed=true
+
+// Bind each contributing value before joining masks. A condition or an
+// earlier statement in the same arm does not supply the stored value.
+_bind_source(w *SumWalk,rhs,dst uint,r SumMask) bool uses alloc:
+ if dst==NO||((r.b|r.a)&1)==0: return false
+ if w.sm.ctx.exprs[rhs].kind in EK_IF,EK_MATCH,EK_TRUST: return false
+ src=self_field_root(w,rhs,true)
+ path=_intra_path(w,rhs)
+ if (r.b&1)!=0: _bind_fields(w,dst,src,path,r.sf,0)
+ if (r.a&1)!=0: _bind_fields(w,dst,src,path,r.arena_fields,3)
+ src!=NO&&dst!=src
 
 // Assigning p.a adds its backing to reads of p. It cannot redirect a later store to p.b.
 _direct_destination(w *SumWalk,lhs uint,dst SumMask) SumMask uses alloc:
@@ -117,7 +147,11 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
  if n!=0:
   w.record_args.grow_fill(start+n,SumMask{})
   w.record_call=rhs
- r=expr_masks(w,rhs)
+ is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
+ descriptor=ty<w.sm.tys.len&&(w.sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
+ is_vf=is_fld&&descriptor
+ dst=if has_receiver(w)&&(is_vf||is_view_ty(w.sm,ty)): self_field_root(w,lhs) else: NO
+ r=expr_masks(w,rhs,dst=dst)
  w.record_call=outer
  gbit=global_root_bit(w.sm,lhs)
  restore_pointee(w,lhs)
@@ -132,9 +166,6 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
  if gbit!=0&&store_ty: mark_effect(w,r,SLOT_GLOBAL)
  if ei.rk==RK_GLOBAL: return
  lu=l.b|l.a
- is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
- descriptor=ty<w.sm.tys.len&&(w.sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
- is_vf=is_fld&&descriptor
  if is_fld&&(descriptor||record)&&!w.const_validation&&(lu & (r.a|r.b))!=0:
   w.sum.field_writes.copies.candidate(w.fid,w.sum.fns.len)
  non_own=false
@@ -148,14 +179,7 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
    non_own=rv<w.non_own_recv.len&&w.non_own_recv[rv]!=0
  direct=(ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD)||(ex.kind==EK_FIELD&&is_receiver_ident(w,ex.a))
  // A scalar binding needs a single source. Aggregate replacement stays a full write.
- binding=false
- if ((r.b|r.a) & 1)!=0&&(is_vf||is_view_ty(w.sm,ty)):
-  dst=self_field_root(w,lhs)
-  if dst!=NO:
-   src=self_field_root(w,rhs,true)
-   binding=direct&&src!=NO&&dst!=src
-   if (r.b & 1)!=0: _bind_fields(w,dst,src,r.sf,0)
-   if (r.a & 1)!=0: _bind_fields(w,dst,src,r.arena_fields,3)
+ binding=_bind_source(w,rhs,dst,r)&&direct
  if ((descriptor&&(binding||ex.kind==EK_DEREF))||
   (is_fld&&((is_scalar_ty(w.sm,ty)&&!scalar_metadata_receiver(w,lhs))||non_own))):
   mark_effect(w,l,SLOT_SCALAR,lhs,true)
@@ -171,25 +195,36 @@ _record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool,registered uint) uses all
   if n!=0&&r.b!=0&&_record_sources(w,dest,r,lhs,rhs,ty,start): return
   add_store_edges(w,dest,r,lhs,0,rhs,0,false)
 
-pkg if_masks(w *SumWalk,idx,ty uint) SumMask uses alloc:
+_condition(w *SumWalk,id uint,bound bool) ?bool:
+ if bound: return none
+ ex=w.sm.ctx.exprs[id]
+ if ex.kind==EK_BOOL: return ex.flag
+ scfg_sum_counted.truth(w.sm,&w.index,id)
+
+pkg if_masks(w *SumWalk,idx,ty,dst uint) SumMask uses alloc:
  d=w.sm.ctx.ifs[idx];m=expr_masks(w,d.cond)
- known=if d.has_bind: none else: scfg_sum_counted.truth(w.sm,&w.index,d.cond)
+ known=_condition(w,d.cond,d.has_bind)
  entry=w.closed;out=SumMask{};common=dead_close()
  if known??true:
   if d.has_bind&&idx<w.sm.if_var.len:
    lid=w.sm.if_var[idx];scfg_nested.bind_mask(w,lid,m)
-  out=stmts_scan(w,d.th_s,d.th_n,ty);common=w.closed
+  out=stmts_scan(w,d.th_s,d.th_n,ty,dst)
+  common=w.closed
  if known??false: return out
  for i..d.el_n:
   w.closed=entry;j=d.el_s+i;el=w.sm.ctx.elifs[j];em=expr_masks(w,el.cond)
   if w.sm.drops.cutover: entry=w.closed
-  truth=if el.has_bind: none else: scfg_sum_counted.truth(w.sm,&w.index,el.cond)
+  truth=_condition(w,el.cond,el.has_bind)
   if truth??true:
    if el.has_bind&&j<w.sm.elif_var.len:
     lid=w.sm.elif_var[j];scfg_nested.bind_mask(w,lid,em)
-   branch=stmts_scan(w,el.b_s,el.b_n,ty);out=sum_join(w,out,branch);common=common_closes(w,common)
+   branch=stmts_scan(w,el.b_s,el.b_n,ty,dst)
+   out=sum_join(w,out,branch)
+   common=common_closes(w,common)
   if truth??false {w.closed=common;return out}
- w.closed=entry;other=stmts_scan(w,d.eb_s,d.eb_n,ty);w.closed=common_closes(w,common)
+ w.closed=entry
+ other=stmts_scan(w,d.eb_s,d.eb_n,ty,dst)
+ w.closed=common_closes(w,common)
  sum_join(w,out,other)
 
 struct DeferredExit: index uint,exits CloseExits
@@ -275,7 +310,7 @@ _guard_defers(w *SumWalk) uses alloc:
   w.closed=joined
  w.exits=pending;w.exit_count=count;w.loop_transfers=transfers
 
-pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
+pkg stmts_scan(w *SumWalk,s,n,res_ty uint,dst uint=NO) SumMask uses alloc:
  last=SumMask{}
  mark=w.defers.len
  conditional=NO
@@ -292,8 +327,10 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
   is_t=res_ty!=NO&&res_ty!=T_VOID&&i+1==n
   last=SumMask{}
   if k==SK_EXPR:
-   m=if is_t: payload_masks(w,st.a,res_ty) else: expr_masks(w,st.a,s+i+1,n-i-1)
-   if is_t: last=m
+   if is_t:
+    last=payload_masks(w,st.a,res_ty,dst)
+    if dst!=NO: _=_bind_source(w,st.a,dst,last)
+   else: _=expr_masks(w,st.a,s+i+1,n-i-1)
   elif k==SK_DECL||k==SK_USE:
    ve=if k==SK_DECL: st.b else: st.a
    if ve!=NO:
@@ -344,7 +381,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
     continue
    if cut: record_exit(w)
   elif cut&&(k in SK_BREAK,SK_CONT): record_transfer(w,k==SK_CONT)
-  elif k==SK_IF: last=if_masks(w,st.a,if is_t: res_ty else: NO)
+  elif k==SK_IF: last=if_masks(w,st.a,if is_t: res_ty else: NO,if is_t: dst else: NO)
   elif k==SK_WHILE:
    condition=sm.ctx.exprs[st.a]
    known=if cut&&condition.kind==EK_BOOL: condition.flag elif st.flag: none else: scfg_sum_counted.truth(sm,&w.index,st.a)
@@ -361,7 +398,8 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
    if k==SK_FOR_RANGE: _=expr_masks(w,st.b)
    _for_body(w,sid)
   elif k==SK_MATCH:
-   last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,if i>0: sm.ctx.ids[s+i-1] else: NO)
+   last=scfg_sum_match.scan(w,st.a,st.b,st.c,if is_t: res_ty else: NO,
+    if i>0: sm.ctx.ids[s+i-1] else: NO,if is_t: dst else: NO)
   elif k==SK_DEFER:
    w.cur.has_defer=true
    if registered==NO: registered=w.exit_count
@@ -370,7 +408,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint) SumMask uses alloc:
     skipped.push(DeferredExit{w.defers.len w.exits});w.exits=CloseExits{}
    w.defers.push(sid)
   elif k==SK_TRUST:
-   m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO)
+   m=stmts_scan(w,st.a,st.b,if is_t: res_ty else: NO,if is_t: dst else: NO)
    if is_t: last=m
   elif k==SK_WITH:
    m=expr_masks(w,st.a);lid=w.sm.sinfo[sid].var_id

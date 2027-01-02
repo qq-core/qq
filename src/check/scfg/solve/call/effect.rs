@@ -28,7 +28,16 @@ fn projected_input_string(c: &Checked, cfg: &Scfg, st: &State, ty: TyId, key: u6
 // Follow inline fields only. A pointer field may name separate mutable storage.
 fn inline_field_type(c: &Checked, ty: TyId, tag: u64) -> Option<TyId> {
     if tag == 0 { return Some(ty); }
-    let Ty::Struct(sid) = *c.types.get(inline_field_type(c, ty, parent_tag(tag))?) else { return None };
+    let Ty::Struct(sid) = *c.types.get(ty) else { return None };
+    record_field(c, sid, tag)
+}
+
+pub(in super::super) fn record_field(c: &Checked, root: StructId, tag: u64) -> Option<TyId> {
+    if tag == 0 { return None; }
+    let sid = if parent_tag(tag) == 0 { root } else {
+        let Ty::Struct(sid) = *c.types.get(record_field(c, root, parent_tag(tag))?) else { return None };
+        sid
+    };
     c.types.structs[sid.0 as usize].fields.get(last_field(tag) as usize).map(|field| field.ty)
 }
 

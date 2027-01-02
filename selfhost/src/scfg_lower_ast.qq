@@ -4,6 +4,18 @@ import tys.*
 import sigs
 import safety_util
 import scfg_sum_util: is_scalar_ty
+import scfg_sum_stability: local_ident
+
+// Receivers, captures and parameters outside the mask remain unknown.
+pkg struct BoolInputs: known,values uint
+
+pkg BoolInputs.read(sm const *Sema,eid uint) ?bool:
+ if known==0: return none
+ lid=local_ident(sm,eid)
+ if lid>=64: return none
+ bit=1<<lid
+ if (known&bit)==0: return none
+ (values&bit)!=0
 
 pkg stmt_origin(sm *Sema,sid uint) uint:
  st=sm.ctx.stmts[sid];origin=NO

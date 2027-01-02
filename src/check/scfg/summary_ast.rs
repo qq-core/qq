@@ -9,7 +9,7 @@ use crate::types::{Ty, TyId};
 mod replace;
 mod call;
 mod close;
-pub(super) use close::stability::global_vector_move;
+pub(super) use close::stability::{global_vector_move, stable_input};
 mod effects;
 mod fields;
 mod nested;
@@ -45,6 +45,9 @@ fn join(a: Mask, b: Mask, origins: &mut Origins) -> Mask {
     Mask(a.0 | b.0, a.1 | b.1, a.2 | b.2, a.3 | b.3, fields,
         origins.join(a.5, b.5), origins.join(a.6, b.6), origins.join(a.7, b.7), interior, a.9 | b.9, a.10 | b.10)
 }
+
+#[derive(Clone, Copy)]
+struct ResultPlace { ty: TyId, field: Option<u32> }
 
 struct Walk<'a> {
     c: &'a Checked,
@@ -122,10 +125,13 @@ impl Walk<'_> {
     }
 
     fn scoped(&mut self, body: &[StmtId], result: Option<TyId>, names: impl IntoIterator<Item = String>, value: Mask) -> Mask {
-        self.scoped_with_filter(body, result, names, value, None)
+        self.scoped_with_filter(body, result.map(|ty| ResultPlace { ty, field: None }), names, value, None)
     }
 
-    fn scoped_with_filter(&mut self, body: &[StmtId], result: Option<TyId>, names: impl IntoIterator<Item = String>, value: Mask, filter: Option<ExprId>) -> Mask {
+    fn scoped_with_filter(
+        &mut self, body: &[StmtId], result: Option<ResultPlace>,
+        names: impl IntoIterator<Item = String>, value: Mask, filter: Option<ExprId>,
+    ) -> Mask {
         let scope = self.locals.len();
         for name in names { self.locals.push((name, value, false)); }
         if let Some(filter) = filter {
@@ -141,17 +147,17 @@ impl Walk<'_> {
         out
     }
 
-    fn if_masks(&mut self, parts: IfParts<'_>, result: Option<TyId>) -> Mask {
+    fn if_masks(&mut self, parts: IfParts<'_>, result: Option<ResultPlace>) -> Mask {
         let first = (parts.cond_bind, parts.cond, parts.then_body);
         let rest = parts.elifs.iter().map(|(bind, id, body)| (bind, *id, body.as_slice()));
         let mut out = EMPTY;
         let mut common = None;
         for (bind, condition, body) in std::iter::once(first).chain(rest) {
             let m = self.expr(condition);
-            let truth = if bind.is_none() { self.counted_truth(condition) } else { None };
+            let truth = if bind.is_none() { self.truth(condition) } else { None };
             if truth == Some(false) { continue; }
             let entry = self.close.current;
-            let value = self.scoped(body, result, bind.clone(), m);
+            let value = self.scoped_with_filter(body, result, bind.clone(), m, None);
             out = join(out, value, &mut self.origins);
             let edge = self.close.current;
             let joined = common.map_or(edge, |prior| edge.intersect(prior, &mut self.origins));
@@ -166,13 +172,15 @@ impl Walk<'_> {
         join(out, other, &mut self.origins)
     }
 
-    fn expr(&mut self, id: ExprId) -> Mask {
-        let mut value = self.expr_value(id);
+    fn expr(&mut self, id: ExprId) -> Mask { self.value_in(id, None) }
+
+    fn value_in(&mut self, id: ExprId, field: Option<u32>) -> Mask {
+        let mut value = self.expr_value(id, field);
         if value.8 { value.8 = self.interior_result(id); }
         value
     }
 
-    fn expr_value(&mut self, id: ExprId) -> Mask {
+    fn expr_value(&mut self, id: ExprId, field: Option<u32>) -> Mask {
         let c = self.c;
         let e = c.program.arena.get_expr(id).0;
         if self.sig.recv.is_some() && self.sig.name == "close" {
@@ -270,11 +278,14 @@ impl Walk<'_> {
             Expr::IfExpr {
                 ref cond_bind, cond, ref then_body, ref elifs, ref else_body,
             } => {
-                self.if_masks(IfParts { cond_bind, cond, then_body, elifs, else_body }, Some(c.ty_of(id)))
+                self.if_masks(IfParts { cond_bind, cond, then_body, elifs, else_body },
+                    Some(ResultPlace { ty: c.ty_of(id), field }))
             }
-            Expr::MatchExpr { scrut, ref arms } => self.scan_match(scrut, arms, Some(c.ty_of(id)), None),
+            Expr::MatchExpr { scrut, ref arms } => {
+                self.scan_match(scrut, arms, Some(ResultPlace { ty: c.ty_of(id), field }), None)
+            }
             Expr::Catch { inner, ref arms, propagate } => self.caught(id, inner, arms, propagate),
-            Expr::Trust { ref body, .. } => self.stmts(body, Some(c.ty_of(id))),
+            Expr::Trust { ref body, .. } => self.stmts(body, Some(ResultPlace { ty: c.ty_of(id), field })),
             Expr::FStr(ref parts) => {
                 for p in parts {
                     if let FPart::Expr(e, _) = p {
@@ -288,7 +299,11 @@ impl Walk<'_> {
     }
 
     fn payload(&mut self, id: ExprId, expected: Option<TyId>) -> Mask {
-        let mut m = self.expr(id);
+        self.payload_in(id, expected, None)
+    }
+
+    fn payload_in(&mut self, id: ExprId, expected: Option<TyId>, field: Option<u32>) -> Mask {
+        let mut m = self.value_in(id, field);
         let ty = expected.unwrap_or_else(|| self.c.ty_of(id));
         if matches!(self.c.types.get(self.c.ty_of(id)), Ty::Array { .. })
             && self.c.types.is_slice_like(self.c.types.unwrap_opts(ty)) {
@@ -297,7 +312,7 @@ impl Walk<'_> {
         if m.6 != NONE || self.facts.escape(ty) || self.facts.owns(ty) { m } else { EMPTY }
     }
 
-    fn stmts(&mut self, body: &[StmtId], result: Option<TyId>) -> Mask {
+    fn stmts(&mut self, body: &[StmtId], result: Option<ResultPlace>) -> Mask {
         let c = self.c;
         let scope = self.locals.len();
         self.depth += 1;
@@ -308,7 +323,12 @@ impl Walk<'_> {
             let st = c.program.arena.get_stmt(sid).0;
             let is_tail = result.is_some() && i + 1 == body.len();
             last = match *st {
-                Stmt::Expr(e) if is_tail => self.payload(e, result),
+                Stmt::Expr(e) if is_tail => {
+                    let field = result.and_then(|p| p.field);
+                    let value = self.payload_in(e, result.map(|p| p.ty), field);
+                    if field.is_some() { self.bind_source(e, field, value); }
+                    value
+                }
                 Stmt::Expr(e) => self.statement_expr(e, &body[i + 1..]),
                 Stmt::DeclVar { ref name, value: Some(e), .. } | Stmt::UseBind { ref name, value: e } => {
                     let m = self.payload(e, self.c.stmt_var_ty.get(&sid).copied());
@@ -448,7 +468,7 @@ pub(super) fn scan_ast(c: &Checked, sum: &mut Summary, facts: &super::Facts, sig
         w.cur.glob_mut |= mask;
     }
     w.requirements();
-    let m = w.stmts(body, Some(sig.ret));
+    let m = w.stmts(body, Some(ResultPlace { ty: sig.ret, field: None }));
     w.finish_closes();
     if facts.escape(sig.ret) || facts.owns(sig.ret) {
         w.returned(m);
