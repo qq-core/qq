@@ -42,14 +42,14 @@ _assign(weights const []uint,n,initial uint) Vec<uint> uses alloc:
 
 // The first unit holds startup code and functions with no source declaration.
 _place_modules(sm const *tys.Sema,defs const []Definition,inlined const []byte,n,initial,end uint,
- units *Vec<uint>) bool uses alloc:
+ units *Vec<uint>,first uint=0) bool uses alloc:
  use weights=vec.zeros<uint>(sm.ctx.mods.len)
  count=0
- fixed=1
+ fixed=1-first
  for i,def in defs:
   if inlined[i]!=0: continue
   owner=_owner(sm,def.fid) else:
-   fixed++
+   if first==0: fixed++
    continue
   (*units)[i]=owner+1
   if weights[owner]==0: count++
@@ -70,11 +70,12 @@ _place_modules(sm const *tys.Sema,defs const []Definition,inlined const []byte,n
  for i,def in defs:
   if inlined[i]!=0: continue
   owner=(*units)[i]
+  if owner==0&&first!=0: continue
   unit=if owner==0: 0 else: slots[owner-1]
   if owner!=0&&span!=0:
    slots[owner-1]++
    unit=unit*n/span
-  (*units)[i]=unit
+  (*units)[i]=first+unit
   next=if i+1<defs.len: defs[i+1].start else: end
   size=next-def.start
   total+=size
@@ -93,13 +94,13 @@ _place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []by
  for fi..defs.len:
   if is_inl[fi]!=0: continue
   fsz=defs[fi].weight(_body(c_src,defs,fi,defs_end))
-  if fi>cs&&cw+fsz>_CHUNK_BYTES:
+  if cw!=0&&cw+fsz>_CHUNK_BYTES:
    ch_s.push(cs)
    ch_w.push(cw)
    cs=fi
    cw=0
   cw+=fsz
- if cs<defs.len:
+ if cw!=0:
   ch_s.push(cs)
   ch_w.push(cw)
 
@@ -110,6 +111,11 @@ _place(c_src str,defs const []Definition,defs_end,initial uint,is_inl const []by
  if n_units==_NUM_UNITS:
   if sm=owners:
    if _place_modules(sm,defs,is_inl,n_units,initial,defs_end,units): return n_units
+   // Keep fixed data in unit zero and balance just the movable definitions.
+   if initial>=_CHUNK_BYTES&&_place_modules(sm,defs,is_inl,n_units-1,0,defs_end,units,first=1): return n_units
+ elif initial>=_CHUNK_BYTES:
+  // Startup already fills a chunk. Leave one unit per nonempty function chunk.
+  n_units++
  use slots=_assign(ch_w[..],n_units,initial)
  ch_s.push(defs.len)
  for i..n_ch:

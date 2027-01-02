@@ -46,7 +46,8 @@ def fixture(source, groups=40, *, tables=False):
         label = "qqit_" + "#" * 65 + "7"
         # Names in the startup string must not pull unrelated helper bodies into the first unit.
         names = "".join(f"qqf_{i}." for i in range(32))
-        banner = ("abc." * 11250)[:-len(names)] + names
+        # Startup alone fills a unit even before the bytes expand into an array initializer.
+        banner = ("abc." * 73750)[:-len(names)] + names
         code.append(f'_label() str: "{label}"')
         code.append(f'mut _banner str = "{banner}"')
         code.append("""const K word[4] = [1,2,3,4]
