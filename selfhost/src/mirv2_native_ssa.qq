@@ -196,7 +196,13 @@ Rename._block(b ir.Block,bytes bool) bool uses alloc:
     if !(v.ty in types.I64,types.U64): return false
     d=dest.code[values[v.y]]
     if word_cast(dest,d): d=dest.code[d.x]
-    if d.op!=ir.LIT: return false
+    // The bridge represents a negated literal as zero minus its magnitude.
+    if d.op==ir.SUB&&v.ty==types.I64:
+     zero=dest.code[d.x]
+     d=dest.code[d.y]
+     if zero.op!=ir.LIT||zero.x!=0||d.op!=ir.LIT: return false
+     d.x=0-d.x
+    elif d.op!=ir.LIT: return false
     v.x=values[v.x]
     if !mirv2_word_ops.divide(dest,&v,d.x): return false
    ir.LIT: {}

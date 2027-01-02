@@ -7,14 +7,17 @@ pkg shift_count(n uint,mul bool,mask uint=63) ?uint:
  if !mul: return n&mask
  if n==0||(n&(n-1))!=0: none else: ctz(n)
 
-// For a positive power of two, adding d-1 to a negative word makes an
+// For a power of two with magnitude d, adding d-1 to a negative word makes an
 // arithmetic shift round toward zero. Subtract that bias from the low bits
 // to keep the remainder on the same side of zero as the dividend.
-pkg divide(m *ir.Mir,v *ir.Inst,d uint) bool uses alloc:
- n=shift_count(d,true) else: return false
+pkg divide(m *ir.Mir,v *ir.Inst,divisor uint) bool uses alloc:
  ty=v.ty
  loc=v.loc
- if ty==types.I64&&n==63: return false
+ neg=ty==types.I64&&(divisor as int)<0
+ d=if neg: 0-divisor else: divisor
+ n=shift_count(d,true) else: return false
+ // Keep the checked path for -1 and the minimum signed word.
+ if neg&&(n==0||n==63): return false
  rem=v.op==ir.REM
  v.y=m.add(ir.Inst{op=ir.LIT =ty =loc x=if rem: d-1 else: n})
  v.op=if rem: ir.BIT_AND else: ir.SHR
@@ -27,6 +30,11 @@ pkg divide(m *ir.Mir,v *ir.Inst,d uint) bool uses alloc:
  if rem:
   v.x=m.add(*v)
   v.y=bias
+  v.op=ir.SUB
+ elif neg:
+  // Changing the divisor's sign negates only the quotient.
+  v.y=m.add(*v)
+  v.x=m.add(ir.Inst{op=ir.LIT =ty =loc})
   v.op=ir.SUB
  true
 
