@@ -27,6 +27,7 @@ def suites(c):
         ("test_closure_result_diagnostic", c.both),
         ("test_coalesce_fallback", c.both),
         ("test_context_fixtures", c.both),
+        ("test_contract_storage", c.pair),
         ("test_coverage_c11_split", (*c.sh, "--std", "std")),
         ("test_deref_stack_escape", c.pair),
         ("test_diag_display_columns", c.both),

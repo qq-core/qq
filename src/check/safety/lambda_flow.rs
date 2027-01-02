@@ -42,23 +42,15 @@ impl Checker<'_> {
         fl: &mut FlowCtx<'_>,
         tail: bool,
     ) -> (u64, u64) {
-        let cm = self.expr_flow(arena, cond, fl);
-        if let Some(b) = bind {
-            self.flow_drop(fl, Binding::Cond(cond), cm.0);
-            self.bind_projection(arena, b, cond, cm, fl, None);
-        }
+        let saved = self.condition_flow(arena, bind, cond, fl);
         let (mut c0, mut c_acc) = (fl.close, 0u64);
-        let mut m = self.stmts_flow(arena, tb, fl, tail);
+        let mut m = self.body_flow(arena, tb, fl, tail, &[], saved);
         c_acc |= fl.close;
         for (ebn, ec, b) in elifs {
             fl.close = c0;
-            let ecm = self.expr_flow(arena, *ec, fl);
+            let saved = self.condition_flow(arena, ebn.as_deref(), *ec, fl);
             c0 = fl.close;
-            if let Some(bn) = ebn {
-                self.flow_drop(fl, Binding::Cond(*ec), ecm.0);
-                self.bind_projection(arena, bn, *ec, ecm, fl, None);
-            }
-            let bm = self.stmts_flow(arena, b, fl, tail);
+            let bm = self.body_flow(arena, b, fl, tail, &[], saved);
             m = (m.0 | bm.0, m.1 | bm.1);
             c_acc |= fl.close;
         }
@@ -86,6 +78,7 @@ impl Checker<'_> {
         let st = self.expr_ty[scrut.0 as usize];
         let (c0, mut c_acc, mut acc) = (fl.close, 0u64, (0, 0));
         for (ai, arm) in arms.iter().enumerate() {
+            let mut saved = Vec::new();
             let key = (scrut, ai);
             self.flow_drop(fl, Binding::Scrutinee(key), sm.0);
             fl.close = c0;
@@ -100,6 +93,7 @@ impl Checker<'_> {
                 }
                 super::super::patterns::bindings(&arm.pat, en, &mut |i, b, ty| {
                     self.flow_drop(fl, Binding::Payload(key, i), sm.0);
+                    self.save_binder(arena, b, fl, &mut saved);
                     if super::super::safety_util::is_escape_ty(&self.types, ty, &mut Vec::new()) {
                         self.bind_projection(arena, b, scrut, sm, fl, None);
                         if sm.0 != 0 && matches!(self.types.get(ty), Ty::Ptr { .. }) {
@@ -108,7 +102,7 @@ impl Checker<'_> {
                     }
                 });
             }
-            let am = self.stmts_flow(arena, &arm.body, fl, tail);
+            let am = self.body_flow(arena, &arm.body, fl, tail, &[], saved);
             acc = (acc.0 | am.0, acc.1 | am.1);
             c_acc |= fl.close;
         }

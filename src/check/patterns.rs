@@ -460,7 +460,9 @@ pub(super) fn binding_layout<'a>(p: &'a Pattern, en: &'a EnumInfo) -> impl Itera
     names.iter().zip(fields).map(|(b, (_, ty, _))| (b.as_str(), *ty))
 }
 
-pub(super) fn bindings(p: &Pattern, en: &EnumInfo, f: &mut impl FnMut(usize, &str, TyId)) {
+pub(super) fn bindings<'a>(
+    p: &'a Pattern, en: &'a EnumInfo, f: &mut impl FnMut(usize, &'a str, TyId),
+) {
     // Equivalent bindings are installed once, just as in MIR lowering.
     let p = match p { Pattern::Or(ps) => ps.first().unwrap_or(p), _ => p };
     for (i, (b, ty)) in binding_layout(p, en).enumerate() { if b != "_" { f(i, b, ty); } }

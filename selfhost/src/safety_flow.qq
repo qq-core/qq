@@ -89,10 +89,11 @@ pkg writes(sum const *SafetySum,fid uint) uint:
 eval_fn(indirect_close bool, fl *FlowCtx, fi uint, is_esc bool, need_za, need_zd *bool) FnFlowRes uses alloc mem:
  sm = fl.sm; ns = sm.structs.len
  f = &sm.fns[fi]; nl = f.nlocals; f_recv = f.recv; f_pn = f.par_n; f_ps = f.par_s; f_bs = f.body_s; f_bn = f.body_n; f_ret = f.ret; f_eff = f.decl_eff | f.inf_eff; ic = if f_recv != NO && f_pn == 0 && f.name == "close": 1 else: 0
+ contracted=f.req_n!=0||f.ens_n!=0
  uninit_drop = safety_flags.is_uninit_method(sm, fi, "drop_in_place") || safety_flags.is_uninit_method(sm, fi, "drop_live")
  uninit_mut = if uninit_drop || safety_flags.is_uninit_method(sm, fi, "take") || safety_flags.is_uninit_method(sm, fi, "take_live") || safety_flags.is_uninit_method(sm, fi, "as_ptr"): 1 else: 0
  ap = if f_recv != NO: 1 else: 0; ms_ = ap
- if (ap == 0 && f_pn == 0) || (f_bn == 0 && ic == 0): return FnFlowRes{skip=true}
+ if (ap==0&&f_pn==0)||(f_bn==0&&ic==0&&!contracted): return FnFlowRes{skip=true}
  fl.env_b.reset_zeros(nl); fl.local_flags.reset_zeros(nl); fl.pts_s.clear(); fl.pts_d.clear()
  if *need_za { fl.env_a.reset_zeros(nl); *need_za = false } else { fl.env_a.grow_zeros(nl) }
  if *need_zd { fl.direct.reset_zeros(nl); *need_zd = false } else { fl.direct.grow_zeros(nl) }
@@ -115,7 +116,9 @@ eval_fn(indirect_close bool, fl *FlowCtx, fi uint, is_esc bool, need_za, need_zd
  for k..fl.store_an: fl.store_a[k] = 0
  fl.store_n = 0; fl.store_an = 0; fl.rebound = 0
  fl.callback_args.clear()
- _=stmts_flow(fl, f_bs, f_bn, true)
+ if contracted: safety_contract_flow.summarize(fl,fi)
+ else: _=stmts_flow(fl,f_bs,f_bn,true)
+ sm=fl.sm
  if sm.fns[fi].erased_helper && f_recv!=NO:
   // Packing rules out environment references in results and output arguments.
   // Dispatch still requires exclusive access.

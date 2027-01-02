@@ -5,7 +5,7 @@ use crate::check::safety_util::{covers, match_is_exhaustive};
 enum ExitContext { Coalesce, ReturnOperand, FunctionResult }
 
 impl Checker<'_> {
-    pub(super) fn return_operand_exits(&self, arena: &Arena, id: ExprId) -> bool {
+    pub(in crate::check) fn return_operand_exits(&self, arena: &Arena, id: ExprId) -> bool {
         self.operand_exits(arena, id, ExitContext::ReturnOperand)
     }
 

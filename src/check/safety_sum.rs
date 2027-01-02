@@ -162,6 +162,11 @@ impl Checker<'_> {
             Expr::Try(i) => {
                 let r = self.expr_flow(arena, *i, fl);
                 if self.try_can_exit(id, *i) {
+                    if !fl.in_lambda && let Some(post) = fl.rb.post
+                        && post.optional && matches!(self.expr_res.get(&id), Some(ExprRes::OptTry))
+                    {
+                        post.success.set(true);
+                    }
                     fl.ret_close |= fl.close;
                 }
                 r

@@ -47,6 +47,8 @@ SafetySum.is_mut_owner_ptr(sm *Sema, ty uint) bool:
 // Reference collection recurses, but completes before another store is visited.
 struct StoreScratch: targets, refs Vec<uint>
 struct FlowCtx:
+ post_lid uint
+ post,post_implicit,post_success,post_optional bool
  scratch *StoreScratch;record,ret_ty,close_mut uint
  sm *Sema; sum *SafetySum; any_m *Vec<uint>
  env_b, env_a, direct, read_stamp, pts_s, pts_d, cap_b, cap_a, cap_dir, cap_wb, cap_wa Vec<uint>
@@ -160,7 +162,7 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
    if !it { if ctx.exprs[sa].kind > EK_DOTIDENT { expr_eff(fl, sa) }; lb = 0; la = 0; continue }
    bv = is_t && fl.ret_ty != NO && view_coerce.borrow_view(sm, sa, fl.ret_ty)
    vb = expr_flow(fl, sa, bv, bv, !bv); va = fl.last_a
-   if is_t { if fl.in_arena_trust && fl.has_alloc && (vb & 1) != 0 { fl.ret |= vb & (~1); fl.ret_a |= va | 1 } else { fl.ret |= vb; fl.ret_a |= va } }
+   if is_t: safety_contract_flow.result(fl,sa,vb,va,true)
    lb = vb; la = va
   elif k == SK_ASSIGN:
    sa=st.a;sc_=st.c;op=st.b;rhs_k=ctx.exprs[sc_].kind;s_lit=rhs_k <=EK_NONE
@@ -198,11 +200,7 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
    lb = 0; la = 0
   elif k == SK_IF { lb = _if_flow(fl, st.a, is_t); la = fl.last_a }
   elif k == SK_RETURN:
-   sa = st.a
-   if sa != NO && ctx.exprs[sa].kind > EK_NONE:
-    bv = fl.ret_ty != NO && view_coerce.borrow_view(sm, sa, fl.ret_ty)
-    eb = expr_flow(fl, sa, bv, bv, !bv); ea = fl.last_a
-    if fl.in_arena_trust && fl.has_alloc && (eb & 1) != 0 { fl.ret |= eb & (~1); fl.ret_a |= ea | 1 } else { fl.ret |= eb; fl.ret_a |= ea }
+   safety_contract_flow.explicit_result(fl,st.a)
    fl.ret_close |= fl.close; fl.close = 0; lb = 0; la = 0
   elif k in SK_FAIL,SK_BREAK,SK_CONT { fl.ret_close |= fl.close; fl.close = 0; lb = 0; la = 0 }
   elif k == SK_DECL || k == SK_USE:
@@ -239,10 +237,7 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
   elif k == SK_GUARD:
    if ctx.exprs[st.a].kind > EK_DOTIDENT: expr_eff(fl, st.a)
    before = fl.close
-   if st.b == GK_RETURN && st.c != NO && ctx.exprs[st.c].kind > EK_NONE:
-    bv = fl.ret_ty != NO && view_coerce.borrow_view(sm, st.c, fl.ret_ty)
-    eb = expr_flow(fl, st.c, bv, bv, !bv); ea = fl.last_a
-    if fl.in_arena_trust && fl.has_alloc && (eb & 1) != 0 { fl.ret |= eb & (~1); fl.ret_a |= ea | 1 } else { fl.ret |= eb; fl.ret_a |= ea }
+   if st.b==GK_RETURN: safety_contract_flow.explicit_result(fl,st.c)
    fl.ret_close |= fl.close; fl.close = before; lb = 0; la = 0
   elif k == SK_MATCH { lb = _match_flow(fl, st.a, st.b, st.c, is_t); la = fl.last_a }
   elif k == SK_WHILE { safety_store.loop_flow(fl, sid, 0, 0); lb = 0; la = 0 }
@@ -467,7 +462,9 @@ expr_flow(fl *FlowCtx,eid uint,place bool=false,ad bool=false,track bool=true) u
   if k == EK_ADDROF { place=true; ad=true; ea = ex.a; if fl.sum.has_any_ar && !fl.in_arena_trust && !sm.is_const_ptr(sm.einfo[id].ty) && in_ar_place(sm, &fl.sum.is_ar, ea) { fl.ar_m |= safety_store.place_mask(fl, ea) }; id = ea; continue }
   if k == EK_TRY:
    v = expr_flow(fl, ex.a, place, ad,false)
-   if drop_live.try_can_exit(sm, id, ex.a): fl.ret_close |= fl.close
+   if drop_live.try_can_exit(fl.sm,id,ex.a):
+    if fl.post&&fl.post_optional&&!fl.in_lambda&&fl.sm.einfo[id].rk==RK_OPT_TRY: fl.post_success=true
+    fl.ret_close|=fl.close
    return v
   if k == EK_CAST { bv = view_coerce.borrow_view(sm, ex.b, sm.einfo[id].ty); mb = expr_flow(fl, ex.b, bv, bv, !bv); ma = fl.last_a; if (mb | ma) != 0 && contains_mut_ptr0(sm, sm.einfo[id].ty) { fl.mut_slots |= mb | ma }; fl.last_a = ma; return mb }
   if k == EK_UNARY { if ctx.exprs[ex.b].kind > EK_DOTIDENT { expr_eff(fl, ex.b) }; fl.last_a = 0; return 0 }

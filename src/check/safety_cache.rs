@@ -20,8 +20,16 @@ pub(super) struct FlowCache {
 
 type TailMasks = FxMap<ExprId, ([u64; 2], bool)>;
 
+// An explicit void return and optional propagation can both succeed without returning any aliases.
+pub(super) struct PostFlow {
+    pub success: std::cell::Cell<bool>,
+    pub implicit: bool,
+    pub optional: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct FlowInputs<'a> {
+    pub post: Option<&'a PostFlow>,
     borrows: &'a [u64],
     pub owning: &'a [bool],
     reads: &'a RefCell<Vec<u32>>,
@@ -47,7 +55,7 @@ impl FlowCache {
         reads.get_mut().clear();
         self.tails.get_mut().clear();
         self.addressed.get_mut().clear();
-        Some(FlowInputs { borrows, owning, reads, callbacks: &self.callbacks, pending: &self.pending,
+        Some(FlowInputs { post: None, borrows, owning, reads, callbacks: &self.callbacks, pending: &self.pending,
             tails: &self.tails, addressed: &self.addressed })
     }
 
@@ -248,11 +256,11 @@ impl Checker<'_> {
                 cache.update_globals(&mut fe_map, next_fe);
             }
             let mut ch = false;
-            for (fid, .., body) in self.summary_bodies(order) {
-                let fi = fid.0 as usize;
+            for function in self.summary_bodies(order) {
+                let fi = function.0.0 as usize;
                 let Some(rb) = cache.begin(fi, &ret_b, &owning, pass == 0) else { continue };
                 let (m, ma, mut sm, mut sma, mut sg, cl, cp, mp, am, bm) =
-                    self.compute_fn_flow(arena, fi, body, rb, &ret_a, &st_m, &st_ma, &st_g,
+                    self.compute_fn_flow(arena, fi, function, rb, &ret_a, &st_m, &st_ma, &st_g,
                     &cl_a, &cl_p, &mp_a, &am_a, &backing,
                     &is_ar, &has_ar, &fg_map, &fe_map, &mut seen);
                 let (mut rm, mut ra) = if esc_ret[fi] { (m, ma) } else { (0, 0) };
@@ -342,7 +350,7 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn compute_fn_flow(&self, arena: &Arena, fi: usize, body: &[StmtId], rb: FlowInputs<'_>,
+    fn compute_fn_flow(&self, arena: &Arena, fi: usize, function: &FnBody, rb: FlowInputs<'_>,
         ra: &[u64], sm: &[Box<[u64]>], sm_a: &[Box<[u64]>], sg: &[u64],
         cl: &[u64], clp: &[u64], mp: &[u64], am: &[u64], bm: &[u64],
         is_ar: &[bool], has_ar: &[bool], fg: &FxMap<TyId, u64>,
@@ -381,8 +389,15 @@ impl Checker<'_> {
             || self.is_uninit_method(sig.id, "take_live") || self.is_uninit_method(sig.id, "as_ptr"));
         let init_am = u64::from(ic != 0
             && sig.recv.is_some_and(|s| has_ar.get(s.0 as usize).copied().unwrap_or(false)));
+        let (fid, _, req, ens, body) = function;
+        let post = (!ens.is_empty()).then(|| PostFlow {
+            success: std::cell::Cell::new(false),
+            implicit: !self.drops.implicit.postcondition_exits.contains(fid),
+            optional: !sig.is_test,
+        });
         let mut fl = FlowCtx {
-            rb, ra, sm, sm_a, sg, cl, clp, mp, am, bm, is_ar, has_ar, fg, fe, env, direct,
+            rb: FlowInputs { post: post.as_ref(), ..rb },
+            ra, sm, sm_a, sg, cl, clp, mp, am, bm, is_ar, has_ar, fg, fe, env, direct,
             pts: FxMap::default(), glob_locals: FxSet::default(), field_ptrs: FxSet::default(),
             interior_ptrs: FxSet::default(), non_interior_ptrs: FxSet::default(),
             cap_env: Vec::new(), cap_dir: Vec::new(), cap_glob: Vec::new(),
@@ -399,7 +414,15 @@ impl Checker<'_> {
                 }
             }
         }
-        self.stmts_flow(arena, body, &mut fl, true);
+        if !req.is_empty() && !self.contract_flow(arena, req, &mut fl) {
+            // Only explicit successes can run the postconditions. The body still runs with checks disabled.
+            if fl.rb.post.is_some_and(|p| p.success.get()) {
+                self.contract_flow(arena, ens, &mut fl);
+                fl.ret_close |= fl.close;
+            }
+            fl.rb.post = None;
+        }
+        self.body_flow(arena, body, &mut fl, true, ens, Vec::new());
         if uninit_drop { fl.close &= !1; fl.ret_close &= !1; }
         // Box owns its pointee. Only the element's cleanup can close a borrow.
         if ic != 0 && fl.close_p & 1 != 0 && let Some(sid) = sig.recv

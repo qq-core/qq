@@ -1,6 +1,9 @@
 //! Follow global aliases through function bodies until the call summaries converge.
 use super::*;
 
+mod bindings;
+use bindings::Bindings;
+
 struct GlobWalk<'a, 'ctx> {
     ck: &'a Checker<'ctx>,
     arena: &'a Arena,
@@ -9,6 +12,9 @@ struct GlobWalk<'a, 'ctx> {
     loc: FxMap<String, u64>,
     param_slot: FxMap<String, usize>,
     esc_ret: bool,
+    post_root: Option<&'a [StmtId]>,
+    success: bool,
+    optional: bool,
     mut_g: u64,
     ret_g: u64,
     out_slots: u64,
@@ -22,12 +28,19 @@ impl GlobWalk<'_, '_> {
         }
     }
 
-    fn ret_expr(&mut self, e: ExprId) {
-        let g = self.expr(e);
+    fn ret_expr(&mut self, e: Option<ExprId>) {
+        let g = e.map_or(0, |id| self.expr(id));
+        if !self.success && e.is_none_or(|id| !self.ck.return_operand_exits(self.arena, id)) {
+            self.success = true;
+        }
         if self.esc_ret { self.ret_g |= g; }
     }
 
     fn stmts(&mut self, body: &[StmtId], tail: bool) -> u64 {
+        self.block(body, tail, Bindings::new(self, body))
+    }
+
+    fn block(&mut self, body: &[StmtId], tail: bool, mut saved: Bindings) -> u64 {
         let mut last = 0;
         for (idx, &sid) in body.iter().enumerate() {
             let is_tail = tail && idx + 1 == body.len();
@@ -35,12 +48,12 @@ impl GlobWalk<'_, '_> {
                 Stmt::Expr(e) => { let g = self.expr(*e); if is_tail && self.esc_ret { self.ret_g |= g; } g }
                 Stmt::DeclVar { name, value, .. } => {
                     let g = value.map_or(0, |e| self.expr(e));
-                    self.add_loc(name, g);
+                    saved.bind(self, name, g);
                     0
                 }
                 Stmt::UseBind { name, value, .. } => {
                     let g = self.expr(*value);
-                    self.add_loc(name, g);
+                    saved.bind(self, name, g);
                     if let Some(&cf) = self.ck.stmt_close.get(&sid) {
                         self.mut_g |= self.gs.fn_mut_mask(cf);
                         if self.ck.is_ty(*value, |t| matches!(t, Ty::Ptr { .. })) { self.mut_g |= g; }
@@ -48,9 +61,10 @@ impl GlobWalk<'_, '_> {
                     0
                 }
                 Stmt::With(e) => { let _ = self.expr(*e); 0 }
-                Stmt::Unpack { names, value, .. } => {
+                Stmt::Unpack { names, value, shadow } => {
                     let g = self.expr(*value);
                     for v in names {
+                        if *shadow { saved.declare(self, v); }
                         self.add_loc(v, g);
                     }
                     0
@@ -58,14 +72,19 @@ impl GlobWalk<'_, '_> {
                 Stmt::Assign { target, op, value } => {
                     let vg = self.expr(*value);
                     let _ = self.expr(*target);
+                    if saved.nested && self.ck.stmt_var_ty.contains_key(&sid)
+                        && let Some(ExprRes::Local(name)) = self.ck.expr_res.get(target)
+                    {
+                        saved.declare(self, name);
+                    }
                     self.write_target(*target, *op == AssignOp::Set, vg);
                     0
                 }
                 Stmt::IncDec { target, .. } => { let _ = self.expr(*target); self.write_target(*target, false, 0); 0 }
-                Stmt::Return(val) => { if let Some(e) = val { self.ret_expr(*e); } 0 }
+                Stmt::Return(val) => { self.ret_expr(*val); 0 }
                 Stmt::Guard { cond, action } => {
                     let _ = self.expr(*cond);
-                    if let GuardAction::Return(Some(e)) = action { self.ret_expr(*e); }
+                    if let GuardAction::Return(e) = action { self.ret_expr(*e); }
                     0
                 }
                 Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
@@ -74,22 +93,19 @@ impl GlobWalk<'_, '_> {
                 Stmt::Match { scrut, arms } => self.match_flow(*scrut, arms, is_tail),
                 Stmt::While { bind, cond, body, .. } => {
                     for _ in 0..2 {
-                        let cg = self.expr(*cond);
-                        if let Some(n) = bind { self.add_loc(n, cg); }
-                        let _ = self.stmts(body, false);
+                        self.branch(bind.as_deref(), *cond, body, false);
                     }
                     0
                 }
-                Stmt::ForRange { start, end, filter, body, .. } => {
+                Stmt::ForRange { var, start, end, filter, body, .. } => {
                     let _ = self.expr(*start);
                     let _ = self.expr(*end);
-                    self.for_body(*filter, body);
+                    self.for_body(var, 0, None, *filter, body);
                     0
                 }
-                Stmt::ForIter { var, iter, filter, body, .. } => {
+                Stmt::ForIter { idx_var, var, iter, filter, body, .. } => {
                     let ig = self.expr(*iter);
-                    self.add_loc(var, ig);
-                    self.for_body(*filter, body);
+                    self.for_body(var, ig, idx_var.as_deref(), *filter, body);
                     0
                 }
                 Stmt::Defer(b) => { let _ = self.stmts(b, false); 0 }
@@ -97,14 +113,8 @@ impl GlobWalk<'_, '_> {
                 _ => 0,
             };
         }
+        saved.restore(self);
         last
-    }
-
-    fn for_body(&mut self, filter: Option<ExprId>, body: &[StmtId]) {
-        for _ in 0..2 {
-            if let Some(f) = filter { let _ = self.expr(f); }
-            let _ = self.stmts(body, false);
-        }
     }
 
     fn if_flow(
@@ -116,40 +126,11 @@ impl GlobWalk<'_, '_> {
         else_b: &[StmtId],
         tail: bool,
     ) -> u64 {
-        let cg = self.expr(cond);
-        if let Some(n) = bind { self.add_loc(n, cg); }
-        let mut g = self.stmts(then_b, tail);
+        let mut g = self.branch(bind, cond, then_b, tail);
         for (b, c, bd) in elifs {
-            let eg = self.expr(*c);
-            if let Some(n) = b { self.add_loc(n, eg); }
-            g |= self.stmts(bd, tail);
+            g |= self.branch(b.as_deref(), *c, bd, tail);
         }
         g | self.stmts(else_b, tail)
-    }
-
-    fn match_flow(&mut self, scrut: ExprId, arms: &[MatchArm], tail: bool) -> u64 {
-        let g = self.expr(scrut);
-        arms.iter().fold(0, |acc, arm| {
-            if g != 0 { self.bind_pat(&arm.pat, g); }
-            acc | self.stmts(&arm.body, tail)
-        })
-    }
-
-    fn bind_pat(&mut self, p: &Pattern, g: u64) {
-        match p {
-            Pattern::Variant { name, dot: false, binds } if binds.is_empty() => self.add_loc(name, g),
-            Pattern::Variant { binds, .. } => {
-                for b in binds {
-                    self.add_loc(b, g);
-                }
-            }
-            Pattern::Or(ps) => {
-                for sub in ps {
-                    self.bind_pat(sub, g);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn write_target(&mut self, mut target: ExprId, is_set: bool, vg: u64) {
@@ -239,8 +220,11 @@ impl GlobWalk<'_, '_> {
             Expr::AddrOf(x)
             | Expr::Deref(x)
             | Expr::Cast { inner: x, .. }
-            | Expr::Try(x)
             | Expr::Field { base: x, .. } => self.expr(*x),
+            Expr::Try(x) => {
+                if self.optional && matches!(self.ck.expr_res.get(&id), Some(ExprRes::OptTry)) { self.success = true; }
+                self.expr(*x)
+            }
             Expr::Index { base, idx, .. } => { let b = self.expr(*base); let _ = self.expr(*idx); b }
             Expr::Slice { base, start, end } => {
                 let b = self.expr(*base);
@@ -415,7 +399,7 @@ impl Checker<'_> {
             for _ in 0..MAX_PASSES {
                 self.refresh_indirect_globals(&mut gs, &taken, &closures);
                 let mut ch = false;
-                for (fid, .., body) in self.summary_bodies(order) {
+                for (fid, _, req, ens, body) in self.summary_bodies(order) {
                     let fi = fid.0 as usize;
                     let (mut_g, ret_g, out_g) = if self.drops.helpers.contains_key(fid) {
                         (self.eff_callees[fi].iter().fold(0u64, |a, &(c, _, _)| a | gs.fn_mut[c]), 0, (0, 0))
@@ -430,13 +414,23 @@ impl Checker<'_> {
                             loc: FxMap::default(),
                             param_slot: pslot,
                             esc_ret: esc_ret[fi],
+                            post_root: (!ens.is_empty()).then_some(body),
+                            success: ens.is_empty(),
+                            optional: !self.fns[fi].is_test,
                             mut_g: 0,
                             ret_g: 0,
                             out_slots: 0,
                             out_globs: 0,
                         };
                         if let Some(closes) = drops.get(fid) { for &cf in closes { w.mut_g |= gs.fn_mut_mask(cf); } }
-                        let _ = w.stmts(body, true);
+                        let checked = req.iter().all(|&id| { w.expr(id); !self.expr_exits(arena, id, false) });
+                        if checked { w.stmts(body, true); }
+                        if !ens.is_empty() && (w.success
+                            || checked && !self.drops.implicit.postcondition_exits.contains(fid)) {
+                            w.add_loc("ret", w.ret_g);
+                            for &id in ens { w.expr(id); if self.expr_exits(arena, id, false) { break; } }
+                        }
+                        if !checked { w.stmts(body, true); }
                         (w.mut_g, if esc_ret[fi] { w.ret_g } else { 0 }, (w.out_slots, w.out_globs))
                     };
                     if mut_g != gs.fn_mut[fi] || ret_g != gs.fn_ret[fi] || out_g != gs.fn_out[fi] {

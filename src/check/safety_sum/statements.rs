@@ -9,7 +9,7 @@ fn add_env(env: &mut FxMap<String, (u64, u64)>, name: &str, v: (u64, u64)) {
     }
 }
 
-struct Shadow<'a> {
+pub(in crate::check) struct Shadow<'a> {
     name: &'a str,
     direct: u64,
     projected: Option<((u64, u64), bool)>,
@@ -46,6 +46,28 @@ impl Checker<'_> {
             Some((fl.env.remove(name).unwrap_or_default(), field))
         };
         Shadow { name, direct: replace_direct(fl, name, mask), projected }
+    }
+
+    // A successful return checks the function's locals after leaving the branch.
+    pub(in crate::check) fn save_binder<'a>(
+        &self, arena: &Arena, name: &'a str, fl: &mut FlowCtx<'_>, saved: &mut Vec<Shadow<'a>>,
+    ) {
+        if fl.rb.post.is_some() && name != "_" {
+            saved.push(self.shadow(arena, name, None, 0, fl));
+        }
+    }
+
+    pub(in crate::check) fn condition_flow<'a>(
+        &self, arena: &Arena, name: Option<&'a str>, cond: ExprId, fl: &mut FlowCtx<'_>,
+    ) -> Vec<Shadow<'a>> {
+        let cm = self.expr_flow(arena, cond, fl);
+        let mut saved = Vec::new();
+        if let Some(b) = name {
+            self.flow_drop(fl, Binding::Cond(cond), cm.0);
+            self.save_binder(arena, b, fl, &mut saved);
+            self.bind_projection(arena, b, cond, cm, fl, None);
+        }
+        saved
     }
 
     pub(in crate::check) fn flow_drop(&self, fl: &mut FlowCtx<'_>, site: Binding, mask: u64) {
@@ -114,17 +136,63 @@ impl Checker<'_> {
         if local || self.is_escape_expr_ty(id) { v } else { (0, 0) }
     }
 
+    pub(in crate::check) fn contract_flow(&self, arena: &Arena, clauses: &[ExprId], fl: &mut FlowCtx<'_>) -> bool {
+        // A write can undo a close only on the path that runs the checks.
+        let skipped = fl.close;
+        let continues = clauses.iter().all(|&id| {
+            self.expr_flow(arena, id, fl);
+            !self.expr_exits(arena, id, false)
+        });
+        fl.close |= skipped;
+        continues
+    }
+
+    fn result_flow(
+        &self, arena: &Arena, value: Option<ExprId>, fl: &mut FlowCtx<'_>, tail: bool,
+    ) -> (u64, u64) {
+        let v = value.map_or((0, 0), |id| {
+            if fl.ret_ty != NO_TY && self.borrow_view(id, fl.ret_ty) {
+                self.addr_flow(arena, id, fl, true)
+            } else {
+                self.expr_flow(arena, id, fl)
+            }
+        });
+        let m = promote_arena(fl, v);
+        fl.ret |= m.0;
+        fl.ret_a |= m.1;
+        if !fl.in_lambda && let Some(post) = fl.rb.post
+            && (!tail || post.implicit) && value.is_none_or(|id| !self.return_operand_exits(arena, id))
+        {
+            post.success.set(true);
+            // Capture the operand before its block restores shadowed names.
+            if let Some(id) = value {
+                let direct = self.direct_mask(arena, id, fl);
+                if direct != 0 { *fl.direct.entry("ret".to_owned()).or_default() |= direct; }
+                add_env(&mut fl.env, "ret", m);
+                self.track_flow_bind(arena, "ret", id, fl);
+            }
+        }
+        v
+    }
+
     pub(in crate::check) fn stmts_flow(
-        &self,
-        arena: &Arena,
+        &self, arena: &Arena, stmts: &[StmtId], fl: &mut FlowCtx<'_>, tail: bool,
+    ) -> (u64, u64) {
+        self.body_flow(arena, stmts, fl, tail, &[], Vec::new())
+    }
+
+    pub(in crate::check) fn body_flow<'a>(
+        &'a self,
+        arena: &'a Arena,
         stmts: &[StmtId],
         fl: &mut FlowCtx<'_>,
         tail: bool,
+        ens: &[ExprId],
+        mut shadowed: Vec<Shadow<'a>>,
     ) -> (u64, u64) {
         let mut last = (0, 0);
         let mut record = None;
         // Save absent entries too. An assignment can introduce an alias later in this block.
-        let mut shadowed = Vec::new();
         for (i, &sid) in stmts.iter().enumerate() {
             fl.record = record.filter(|_| self.immediate_record_use(arena, sid));
             // Plain scalar bindings and discards cannot rebind pointers or run cleanup.
@@ -143,19 +211,8 @@ impl Checker<'_> {
             });
             let is_t = tail && i + 1 == stmts.len();
             last = match arena.get_stmt(sid).0 {
-                Stmt::Expr(e) => {
-                    let v = if is_t && fl.ret_ty != NO_TY && self.borrow_view(*e, fl.ret_ty) {
-                        self.addr_flow(arena, *e, fl, true)
-                    } else {
-                        self.expr_flow(arena, *e, fl)
-                    };
-                    if is_t {
-                        let pv = promote_arena(fl, v);
-                        fl.ret |= pv.0;
-                        fl.ret_a |= pv.1;
-                    }
-                    v
-                }
+                Stmt::Expr(e) if is_t => self.result_flow(arena, Some(*e), fl, true),
+                Stmt::Expr(e) => self.expr_flow(arena, *e, fl),
                 Stmt::DeclVar { name, value, .. } => {
                     // Resolve the initializer while the outer binding is still visible.
                     if let Some(v) = value {
@@ -296,16 +353,7 @@ impl Checker<'_> {
                     (0, 0)
                 }
                 Stmt::Return(val) => {
-                    if let Some(v) = val {
-                        let m = if fl.ret_ty != NO_TY && self.borrow_view(*v, fl.ret_ty) {
-                            self.addr_flow(arena, *v, fl, true)
-                        } else {
-                            self.expr_flow(arena, *v, fl)
-                        };
-                        let pm = promote_arena(fl, m);
-                        fl.ret |= pm.0;
-                        fl.ret_a |= pm.1;
-                    }
+                    self.result_flow(arena, *val, fl, false);
                     fl.ret_close |= fl.close;
                     fl.close = 0;
                     (0, 0)
@@ -318,15 +366,8 @@ impl Checker<'_> {
                 Stmt::Guard { cond, action } => {
                     let _ = self.expr_flow(arena, *cond, fl);
                     let cg = fl.close;
-                    if let GuardAction::Return(Some(v)) = action {
-                        let m = if fl.ret_ty != NO_TY && self.borrow_view(*v, fl.ret_ty) {
-                            self.addr_flow(arena, *v, fl, true)
-                        } else {
-                            self.expr_flow(arena, *v, fl)
-                        };
-                        let pm = promote_arena(fl, m);
-                        fl.ret |= pm.0;
-                        fl.ret_a |= pm.1;
+                    if let GuardAction::Return(value) = action {
+                        self.result_flow(arena, *value, fl, false);
                     }
                     fl.ret_close |= fl.close;
                     fl.close = cg;
@@ -338,36 +379,39 @@ impl Checker<'_> {
                 Stmt::Match { scrut, arms } => self.match_flow(arena, *scrut, arms, fl, is_t),
                 Stmt::While { bind, cond, invs, body } => {
                     self.loop_flow(fl, |f| {
-                        let cm = self.expr_flow(arena, *cond, f);
-                        if let Some(b) = bind {
-                            self.flow_drop(f, Binding::Cond(*cond), cm.0);
-                            self.bind_projection(arena, b, *cond, cm, f, None);
-                        }
+                        let saved = self.condition_flow(arena, bind.as_deref(), *cond, f);
                         for &iv in invs {
                             let _ = self.expr_flow(arena, iv, f);
                         }
-                        let _ = self.stmts_flow(arena, body, f, false);
+                        let _ = self.body_flow(arena, body, f, false, &[], saved);
                     });
                     (0, 0)
                 }
-                Stmt::ForRange { start, end, filter, invs, body, .. } => {
+                Stmt::ForRange { var, start, end, filter, invs, body, .. } => {
                     let _ = self.expr_flow(arena, *start, fl);
                     let _ = self.expr_flow(arena, *end, fl);
                     self.loop_flow(fl, |f| {
+                        let mut saved = Vec::new();
+                        self.save_binder(arena, var, f, &mut saved);
                         for &e in filter.iter().chain(invs) {
                             let _ = self.expr_flow(arena, e, f);
                         }
-                        let _ = self.stmts_flow(arena, body, f, false);
+                        let _ = self.body_flow(arena, body, f, false, &[], saved);
                     });
                     (0, 0)
                 }
-                Stmt::ForIter { var, iter, filter, invs, body, .. } => {
+                Stmt::ForIter { idx_var, var, iter, filter, invs, body } => {
                     let im = self.expr_flow(arena, *iter, fl);
                     let borrows = self
                         .stmt_var_ty
                         .get(&sid)
                         .is_none_or(|&t| t == NO_TY || is_escape_ty(&self.types, t, &mut Vec::new()));
                     self.loop_flow(fl, |f| {
+                        let mut saved = Vec::new();
+                        if let Some(idx) = idx_var {
+                            self.save_binder(arena, idx, f, &mut saved);
+                        }
+                        self.save_binder(arena, var, f, &mut saved);
                         if borrows {
                             self.bind_projection(arena, var, *iter, im, f, None);
                         }
@@ -377,7 +421,7 @@ impl Checker<'_> {
                         for &iv in invs {
                             let _ = self.expr_flow(arena, iv, f);
                         }
-                        let _ = self.stmts_flow(arena, body, f, false);
+                        let _ = self.body_flow(arena, body, f, false, &[], saved);
                     });
                     (0, 0)
                 }
@@ -394,6 +438,11 @@ impl Checker<'_> {
                     v
                 }
             };
+        }
+        // Only the outer block has clauses. Its locals are still in scope here.
+        if !ens.is_empty() && fl.rb.post.is_some_and(|p| p.implicit || p.success.get()) {
+            fl.record = None;
+            self.contract_flow(arena, ens, fl);
         }
         if !shadowed.is_empty() {
             // A value block can return the inner binding after its name goes out of scope.

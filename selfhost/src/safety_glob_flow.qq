@@ -5,7 +5,7 @@ import ast.*; import safety_glob.*; import safety_util.*; import tys.*
 struct _Walk:
  sm *Sema; sum const *safety_sum.SafetySum; gs const *GlobSum
  loc *Vec<uint>; ags *Vec<uint>; par_n uint
- esc_ret, used_ind bool
+ esc_ret,used_ind,success,optional bool
  mut_g, ret_g, out_d, out_g uint
 
 _add_loc(w *_Walk, lid, g uint):
@@ -162,6 +162,7 @@ _expr(w *_Walk, id uint) uint uses alloc mem:
  ex = &ctx.exprs[id]; k = ex.kind
  if k <= EK_NONE: return 0
  if k == EK_IDENT: return if ei.rk == RK_LOCAL && ei.r1 < w.loc.len: (*w.loc)[ei.r1] else: 0
+ if k==EK_TRY&&w.optional&&ei.rk==RK_OPT_TRY: w.success=true
  if k in EK_ADDROF, EK_DEREF, EK_TRY, EK_FIELD: return _expr(w, ex.a)
  if k == EK_CAST: return _expr(w, ex.b)
  if k == EK_INDEX { b = _expr(w, ex.a); _ = _expr(w, ex.b); return b }
@@ -193,6 +194,18 @@ _expr(w *_Walk, id uint) uint uses alloc mem:
  if k == EK_CALL: return _call(w, id)
  0
 
+_clauses(w *_Walk,start,count uint) bool uses alloc mem:
+ for i..count:
+  id=w.sm.ctx.ids[start+i]
+  _=_expr(w,id)
+  if expr_exits(w.sm,id,false): return false
+ true
+
+_return(w *_Walk,id uint) uses alloc mem:
+ g=_expr(w,id)
+ if w.esc_ret: w.ret_g|=g
+ if !w.success&&(id==NO||!return_flow.operand_exits(w.sm,id)): w.success=true
+
 _stmts(w *_Walk, s, n uint, tail bool) uint uses alloc mem:
  sm = w.sm; ctx = sm.ctx; last = 0
  for i..n:
@@ -220,8 +233,13 @@ _stmts(w *_Walk, s, n uint, tail bool) uint uses alloc mem:
    _write_target(w, st.a, st.b == AO_SET, vg)
    last = 0
   elif k == SK_INCDEC { _ = _expr(w, st.a); _write_target(w, st.a, false, 0); last = 0 }
-  elif k == SK_RETURN { if st.a != NO { g = _expr(w, st.a); if w.esc_ret { w.ret_g |= g } }; last = 0 }
-  elif k == SK_GUARD { _ = _expr(w, st.a); if st.b == GK_RETURN && st.c != NO { g = _expr(w, st.c); if w.esc_ret { w.ret_g |= g } }; last = 0 }
+  elif k==SK_RETURN:
+   _return(w,st.a)
+   last=0
+  elif k==SK_GUARD:
+   _=_expr(w,st.a)
+   if st.b==GK_RETURN: _return(w,st.c)
+   last=0
   elif k == SK_IF: last = _if_flow(w, st.a, is_t)
   elif k == SK_MATCH:
    sg = _expr(w, st.a); acc = 0
@@ -303,14 +321,32 @@ pkg refresh_indirect(sm *Sema, fpc const *safety_arena.FnPtrCache, gs *GlobSum) 
 pkg eval_fn(sm *Sema, sum const *safety_sum.SafetySum, gs const *GlobSum, fi uint, esc_ret bool, loc, ags *Vec<uint>, used_ind *bool) (uint, uint, uint, uint) uses alloc mem:
  hi = drop_plan.helper_idx(sm, fi)
  if hi != NO { cs = sm.drops.h_cs[hi]; cn = sm.drops.h_cn[hi]; m = 0; for j..cn { c = sm.drops.h_cp[cs + j]; if c < gs.fn_mut.len { m |= gs.fn_mut[c] } }; return (m, 0, 0, 0) }
- if sm.fns[fi].body_n == 0 && !drop_plan.fn_has_drops(sm,fi): return (0, 0, 0, 0)
- f = &sm.fns[fi]
- loc.reset_zeros(f.nlocals); ags.clear()
- body_s=f.body_s; body_n=f.body_n
- w = _Walk{=sm sum gs loc ags par_n=f.par_n esc_ret=esc_ret}
+ f=&sm.fns[fi]
+ req_s=f.req_s
+ req_n=f.req_n
+ ens_s=f.ens_s
+ ens_n=f.ens_n
+ lid=f.ret_lid
+ n=f.nlocals
+ par_n=f.par_n
+ optional=!f.is_test
+ body_s=f.body_s
+ body_n=f.body_n
+ if body_n==0&&req_n==0&&ens_n==0&&!drop_plan.fn_has_drops(sm,fi): return (0,0,0,0)
+ loc.reset_zeros(n)
+ ags.clear()
+ w=_Walk{=sm sum gs loc ags par_n=par_n esc_ret=esc_ret optional=optional}
+ w.success=ens_n==0
  // Resolved cleanup sites exclude transferred locals and include empty bodies.
  if fi<sm.drops.fn_cf_n.len:
   first=sm.drops.fn_cf_s[fi]
   for i..sm.drops.fn_cf_n[fi]: w.mut_g|=gs.fn_mut_mask(sm.drops.fn_cfs[first+i])
- _ = _stmts(&w, body_s, body_n, true); if w.used_ind: *used_ind = true
+ checked=req_n==0||_clauses(&w,req_s,req_n)
+ if checked: _=_stmts(&w,body_s,body_n,true)
+ if ens_n!=0&&(w.success||(checked&&!return_flow.function_result_exits(sm,body_s,body_n))):
+  g=w.ret_g
+  _add_loc(&w,lid,g)
+  _=_clauses(&w,ens_s,ens_n)
+ if !checked: _=_stmts(&w,body_s,body_n,true)
+ if w.used_ind: *used_ind=true
  (w.mut_g, if esc_ret: w.ret_g else: 0, w.out_d, w.out_g)

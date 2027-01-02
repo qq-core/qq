@@ -1,0 +1,67 @@
+/// Include checked paths in the ordinary function summary.
+import ast.*
+import tys.*
+import safety_sum.*
+
+_clauses(fl *FlowCtx,start,count uint) bool uses alloc:
+ // A whole-slot write leaves the close in place when checks are skipped.
+ skipped=fl.close
+ for i..count:
+  id=fl.sm.ctx.ids[start+i]
+  _=expr_flow(fl,id)
+  if safety_util.expr_exits(fl.sm,id,false):
+   fl.close|=skipped
+   return false
+ fl.close|=skipped
+ true
+
+pkg summarize(fl *FlowCtx,fi uint) uses alloc:
+ sm=fl.sm
+ f=&sm.fns[fi]
+ s=f.body_s
+ n=f.body_n
+ req_s=f.req_s
+ req_n=f.req_n
+ ens_s=f.ens_s
+ ens_n=f.ens_n
+ fl.post=ens_n!=0
+ fl.post_lid=f.ret_lid
+ fl.post_optional=!f.is_test
+ fl.post_success=false
+ fl.post_implicit=fl.post&&!return_flow.function_result_exits(sm,s,n)
+ // If every checked path exits here, the body runs only with checks disabled.
+ checked=_clauses(fl,req_s,req_n)
+ if checked: _=stmts_flow(fl,s,n,true)
+ fl.post=false
+ if fl.post_success||(checked&&fl.post_implicit):
+  _=_clauses(fl,ens_s,ens_n)
+  if !checked: fl.ret_close|=fl.close
+ if !checked: _=stmts_flow(fl,s,n,true)
+
+// Resolve each returned value in its own scope. The postcondition uses the function's local IDs.
+pkg result(fl *FlowCtx,id,vb,va uint,tail bool) uses alloc:
+ b=vb
+ a=va
+ if fl.in_arena_trust&&fl.has_alloc&&(b&1)!=0:
+  b&=~1
+  a|=1
+ fl.ret|=b
+ fl.ret_a|=a
+ if !fl.post||fl.in_lambda||(tail&&!fl.post_implicit): return
+ if id!=NO&&return_flow.operand_exits(fl.sm,id): return
+ fl.post_success=true
+ lid=fl.post_lid
+ if lid==NO||id==NO: return
+ add_env(fl,lid,b,a)
+ dm=direct_mask(fl,id)
+ if dm!=0&&lid<fl.direct.len: fl.direct[lid]|=dm
+ safety_store.track_flow_bind(fl,lid,id)
+
+pkg explicit_result(fl *FlowCtx,id uint) uses alloc:
+ b=0
+ a=0
+ if id!=NO&&fl.sm.ctx.exprs[id].kind>EK_NONE:
+  view=fl.ret_ty!=NO&&view_coerce.borrow_view(fl.sm,id,fl.ret_ty)
+  b=expr_flow(fl,id,view,view,!view)
+  a=fl.last_a
+ result(fl,id,b,a,false)
