@@ -1,7 +1,6 @@
 import x64_asm.*
 import x64_rt_linux: prolog,epilog
 
-/// Keep the allocation freeable. An embedded zero yields an empty path, which the file calls reject.
 pkg emit_cstr(a *Asm,a0,a1,alloc_pos,trap_pos,shadow uint) uint uses alloc:
  p=prolog(a,2,R12,R13,0,shadow)
  a.mov_rr(R12,a0)
@@ -10,24 +9,29 @@ pkg emit_cstr(a *Asm,a0,a1,alloc_pos,trap_pos,shadow uint) uint uses alloc:
  j_ovf=a.jcc_rel32(CC_E)
  a.lea(a0,a1,1)
  a.call_pos(alloc_pos)
- a.xor32(RCX,RCX)
- a.mov_rr(R8,RAX)
- a.test_(R13,R13)
- empty=a.jcc_rel32(CC_E)
- lp=a.pos()
- a.load_idx(RDX,R12,RCX,0,0,1)
- a.test_(RDX,RDX)
- nul=a.jcc_rel32(CC_E)
- a.store_idx(RAX,RCX,0,0,RDX,1)
- a.add_i(RCX,1)
- a.cmp(RCX,R13)
- a.jcc_pos(CC_B,lp)
- a.lea_idx(R8,RAX,R13,0,0)
- a.patch_here(empty)
- a.patch_here(nul)
- a.xor32(RDX,RDX)
- a.store(R8,0,RDX,1)
+ copy_path(a,R12,R13)
  epilog(a,2,R12,R13,0)
  a.patch_here(j_ovf)
  a.jmp_pos(trap_pos)
  p
+
+// Copy to RAX and terminate the string. Clobbers RCX, RDX and R8.
+// An embedded zero clears the first byte so the file call rejects the whole path.
+pkg copy_path(a *Asm,src,n uint) uses alloc:
+ a.xor32(RCX,RCX)
+ a.mov_rr(R8,RAX)
+ a.test_(n,n)
+ empty=a.jcc_rel32(CC_E)
+ lp=a.pos()
+ a.load_idx(RDX,src,RCX,0,0,1)
+ a.test_(RDX,RDX)
+ nul=a.jcc_rel32(CC_E)
+ a.store_idx(RAX,RCX,0,0,RDX,1)
+ a.add_i(RCX,1)
+ a.cmp(RCX,n)
+ a.jcc_pos(CC_B,lp)
+ a.lea_idx(R8,RAX,n,0,0)
+ a.patch_here(empty)
+ a.patch_here(nul)
+ a.xor32(RDX,RDX)
+ a.store(R8,0,RDX,1)

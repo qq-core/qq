@@ -33,7 +33,8 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  heap_base=if need_hs: hs_off+32 else: extra
  rpos = vec.filled<uint>(RT_COUNT + 1, NO)
  rimp = vec.new<uint>()
- need_cstr = has_rt(used, RT_STAT) || has_rt(used, RT_OPEN_FD) || has_rt(used, RT_FILE_EXISTS) || has_rt(used, RT_REMOVE_FILE) || has_rt(used, RT_MKDIR) || has_rt(used, RT_CHMOD_EXEC)
+ need_cstr=has_rt(used,RT_STAT)||has_rt(used,RT_FILE_EXISTS)||has_rt(used,RT_REMOVE_FILE)
+ need_cstr=need_cstr||has_rt(used,RT_MKDIR)||has_rt(used,RT_CHMOD_EXEC)
  need_cstr = need_cstr || has_rt(used, RT_RENAME) || has_rt(used, RT_RMDIR) || has_rt(used, RT_PATH_KIND)
  path_buf = need_cstr || has_rt(used, RT_REALPATH) || has_rt(used, RT_READ_DIR)
  need_realloc = need_cap || has_rt(used, RT_REALLOC) || has_rt(used, RT_READ_DIR)
@@ -69,7 +70,7 @@ emit_linux_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need
  if has_rt(used, RT_EXIT):
   p = a.pos(); svc(a, SYS_EXIT_GROUP); a.brk(0)
   rpos[RT_EXIT] = p
- if has_rt(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=a64_linux_fs.emit_open_fd(a,cstr_pos,free_pos)
+ if has_rt(used,RT_OPEN_FD): rpos[RT_OPEN_FD]=a64_linux_fs.emit_open_fd(a)
  if has_rt(used, RT_FILE_SYNC):
   rpos[RT_FILE_SYNC] = a.pos(); full = a.reserve()
   _ = _emit_sys_leaf(a, SYS_FDATASYNC); a.patch_cbz_here(full, 1); _ = _emit_sys_leaf(a, SYS_FSYNC)

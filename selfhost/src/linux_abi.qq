@@ -85,6 +85,9 @@ pkg const THREAD_TCB_SIZE=64
 pkg const THREAD_TCB_OFF=THREAD_MAP-THREAD_TCB_SIZE
 
 pkg const F_DUPFD_CLOEXEC = 1030
+pkg const PATH_MAX=4096
+// Mode zero is read-only. Modes 1..5 truncate, create for update, append, create exclusively or update.
+pkg const OPEN_FLAGS uint[5]=[0x241,0x42,0x441,0xc1,2]
 pkg const O_CLOEXEC = 1 << 19
 pkg const O_NONBLOCK = 0x800
 // Linux SOMAXCONN since 5.4. The kernel caps the backlog at net.core.somaxconn.

@@ -5,7 +5,6 @@ import linux_abi.*
 
 _RENAMEAT = 38
 _O_DIRECTORY = 0x4000; _O_PATH = 1 << 21 // O_DIRECTORY differs on arm64.
-_PATH_MAX = 4096
 
 _save(a *Asm,track bool=false) uint:
  p=a.pos()
@@ -41,45 +40,43 @@ pkg emit_rename(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
  a.mov_reg(0, 21); a.bl_pos(free_pos); a.mov_reg(0, 19); a.bl_pos(free_pos)
  a.mov_reg(0, 20); _restore(a); p
 
-pkg emit_open_fd(a *Asm,cstr_pos,free_pos uint) uint uses alloc:
+// X19 points to the terminated path at the end of the probed page.
+// Return the length check for the caller to patch to its failure path.
+_stack_path(a *Asm) uint uses alloc:
+ a64_gen.reserve_stack(a,PATH_MAX)
+ a.cmp_imm(1,PATH_MAX - 1)
+ too_long=a.reserve()
+ a.add_imm(19,SP,PATH_MAX - 1)
+ a.sub(19,19,1)
+ copy_path(a,19,0,1)
+ a.movn(0,AT_FDCWD_INV,0)
+ a.mov_reg(1,19)
+ too_long
+
+pkg emit_open_fd(a *Asm) uint uses alloc:
  p=a.pos()
- a.cmp_imm(2,5)
+ a.cmp_imm(2,OPEN_FLAGS.len)
  a.b_cc(CC_LS,3)
  a.movn(0,0,0)
  a.ret()
  a64_cfi.enter(a,true)
- a.mov_reg(19,2)
- a.mov_reg(20,3)
- a.bl_pos(cstr_pos)
- a.mov_reg(21,0)
- a.movz(2,0,0) // O_RDONLY
- a.cmp_imm(19,1)
- a.b_cc(CC_NE,2)
- a.movz(2,0x241,0) // O_WRONLY|O_CREAT|O_TRUNC
- a.cmp_imm(19,2)
- a.b_cc(CC_NE,2)
- a.movz(2,0x42,0) // O_RDWR|O_CREAT
- a.cmp_imm(19,3)
- a.b_cc(CC_NE,2)
- a.movz(2,0x441,0) // O_WRONLY|O_CREAT|O_APPEND
- a.cmp_imm(19,4)
- a.b_cc(CC_NE,2)
- a.movz(2,0x00c1,0) // O_WRONLY|O_CREAT|O_EXCL
- a.cmp_imm(19,5)
- a.b_cc(CC_NE,2)
- a.movz(2,2,0) // O_RDWR
- a.movk(2,O_CLOEXEC>>16,1) // O_CLOEXEC
- a.cbnz(20,2)
- a.movz(20,0o644,0)
- a.movn(0,AT_FDCWD_INV,0)
- a.mov_reg(1,21)
- a.mov_reg(3,20)
+ too_long=_stack_path(a)
+ read_only=a.reserve()
+ a.mov_reg(20,2)
+ for i..OPEN_FLAGS.len:
+  a.cmp_imm(20,i+1)
+  a.b_cc(CC_NE,2)
+  a.movz(2,OPEN_FLAGS[i],0)
+ a.patch_cbz_here(read_only,2)
+ a.movk(2,O_CLOEXEC>>16,1)
+ a.cbnz(3,2)
+ a.movz(3,0o644,0)
  svc(a,SYS_OPENAT)
- norm_err(a)
- a.mov_reg(19,0)
- a.mov_reg(0,21)
- a.bl_pos(free_pos)
- a.mov_reg(0,19)
+ a.cmp_imm(0,0)
+ a.b_cc(CC_GE,2)
+ a.patch_cc_here(too_long,CC_HI)
+ a.movn(0,0,0)
+ a.add_imm_lsl12(SP,SP,1)
  _restore(a,true)
  a.bt.heap.add(elf64.OPEN,p,a.pos())
 
@@ -104,12 +101,8 @@ pkg emit_path_kind(a *Asm, cstr_pos, free_pos uint) uint uses alloc:
 // On success X21 holds the fd. On failure return the absent (0, 0) pair.
 _open_path(a *Asm,flags uint) uint:
  p=_save(a,true)
- a64_gen.reserve_stack(a, _PATH_MAX)
- a.cmp_imm(1, _PATH_MAX - 1); too_long = a.reserve()
- a.add_imm(19,SP,_PATH_MAX - 1)
- a.sub(19,19,1)
- copy_path(a,19,0,1)
- a.movn(0, AT_FDCWD_INV, 0); a.mov_reg(1, 19); a.mov_imm64(2, flags | O_CLOEXEC)
+ too_long=_stack_path(a)
+ a.mov_imm64(2,flags|O_CLOEXEC)
  a.movz(3, 0, 0); svc(a, SYS_OPENAT); a.cmp_imm(0, 0); opened = a.reserve()
  a.patch_cc_here(too_long, CC_HI)
  a.movz(0,0,0)
@@ -197,12 +190,12 @@ pkg emit_read_dir(a *Asm,realloc_pos,free_pos uint) uint uses alloc:
 
 // X1 = path, X2 = destination.
 _readlink(a *Asm):
- a.movn(0, AT_FDCWD_INV, 0); a.movz(3, _PATH_MAX, 0); svc(a, SYS_READLINKAT)
+ a.movn(0,AT_FDCWD_INV,0);a.movz(3,PATH_MAX,0);svc(a,SYS_READLINKAT)
 
 // Open first to validate the full path, including execute-only files.
 pkg emit_realpath(a *Asm, ro *Buf, alloc_pos, free_pos, mm_pos, fmt_pos uint) uint uses alloc:
  p=_open_path(a,_O_PATH)
- a.movz(0, _PATH_MAX, 0); a.bl_pos(alloc_pos); a.mov_reg(20, 0)
+ a.movz(0,PATH_MAX,0);a.bl_pos(alloc_pos);a.mov_reg(20,0)
  a.sub_imm(SP, SP, 32); a.add_imm(1, SP, 31); a.str_uoff(31, 1, 1, 0)
  a.mov_reg(0, 21); a.bl_pos(fmt_pos)
  prefix = "/proc/self/fd/"; emit_ro_addr(a, 1, ro.len); ro.push(prefix)
@@ -212,7 +205,7 @@ pkg emit_realpath(a *Asm, ro *Buf, alloc_pos, free_pos, mm_pos, fmt_pos uint) ui
  a.add_imm(SP, SP, 32); a.mov_reg(0, 22); a.cmp_imm(0, 0); proc = a.reserve()
  _walk_path(a, mm_pos)
  a.patch_cc_here(proc, CC_GE)
- a.cmp_imm(0, _PATH_MAX - 1); bad = a.reserve()
+ a.cmp_imm(0,PATH_MAX - 1);bad=a.reserve()
  a.str_reg(31, 20, 0, 1); a.mov_reg(1, 0); a.mov_reg(0, 20); ok = a.reserve()
  a.patch_cc_here(bad, CC_HI)
  a.mov_reg(0, 20); a.bl_pos(free_pos); a.movz(0, 0, 0); a.movz(1, 0, 0)
@@ -225,12 +218,12 @@ pkg emit_realpath(a *Asm, ro *Buf, alloc_pos, free_pos, mm_pos, fmt_pos uint) ui
 // X21 is the result length in X20, with length zero denoting the root.
 _walk_path(a *Asm, mm_pos uint):
  a.mov_sp(22,SP)
- _save_walk(a,_PATH_MAX)
- a64_gen.reserve_stack(a,_PATH_MAX)
+ _save_walk(a,PATH_MAX)
+ a64_gen.reserve_stack(a,PATH_MAX)
  a.movz(23, 40, 0)
  a.ldr_uoff(4, 19, 1, 0); a.cmp_imm(4, '/' as uint); absolute = a.reserve()
- a.mov_reg(0, 20); a.movz(1, _PATH_MAX, 0); svc(a, SYS_GETCWD)
- a.sub_imm(21, 0, 1); a.cmp_imm(21, _PATH_MAX - 1); cwd_err = a.reserve()
+ a.mov_reg(0,20);a.movz(1,PATH_MAX,0);svc(a,SYS_GETCWD)
+ a.sub_imm(21,0,1);a.cmp_imm(21,PATH_MAX - 1);cwd_err=a.reserve()
  a.ldr_uoff(4, 20, 1, 0); a.cmp_imm(4, '/' as uint); unreachable = a.reserve()
  a.cmp_imm(21, 1); relative = a.reserve()
  root = a.pos(); a.patch_cc_here(absolute, CC_EQ); a.movz(21, 0, 0)
@@ -251,7 +244,7 @@ _walk_path(a *Asm, mm_pos uint):
  a.b_cc(CC_NE, (parent as int) - (a.pos() as int)); a.b((part as int) - (a.pos() as int))
  a.patch_cc_here(ordinary, CC_NE); a.patch_cc_here(longer, CC_NE); a.patch_cc_here(hidden, CC_NE)
  a.mov_reg(24, 21); a.add_imm(21, 21, 1); a.add(21, 21, 2)
- a.cmp_imm(21, _PATH_MAX - 1); long_path = a.reserve()
+ a.cmp_imm(21,PATH_MAX - 1);long_path=a.reserve()
  a.movz(4, '/' as uint, 0); a.str_reg(4, 20, 24, 1)
  a.add(0, 20, 24); a.add_imm(0, 0, 1); a.bl_pos(mm_pos)
  a.str_reg(31, 20, 21, 1); a.mov_reg(1, 20); a.mov_sp(2, SP); _readlink(a)
