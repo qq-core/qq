@@ -51,6 +51,9 @@ _slot(sp *Pool,key,kind str,batch ?const *check_cache.Entry) check_cache.Entry u
 _start(key,kind str) crypto.Sha256:
  h=crypto.sha256_init()
  field(&h,kind)
+ // Match the eight-byte prefix of x64image so large edited payloads
+ // also start on a word boundary during record validation.
+ if kind=="x64edit": h.update_str("\x00")
  h.update_str(key)
  h
 
