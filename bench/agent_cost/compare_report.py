@@ -10,9 +10,13 @@ def fmt_num(v, decimals=0):
     return f"{v:,.{decimals}f}"
 
 
-def _size_table(rows, langs, size_key):
+def _table_header(langs):
     yield "| Task | " + " | ".join(label for _, label in langs) + " |"
     yield "| ---" + " | ---:" * len(langs) + " |"
+
+
+def _size_table(rows, langs, size_key):
+    yield from _table_header(langs)
     for row in rows:
         cells = [fmt_num(row["langs"].get(k, {}).get(size_key)) for k, _ in langs]
         yield f"| `{row['task']}` | " + " | ".join(cells) + " |"
@@ -150,11 +154,16 @@ def render_markdown(report):
         lines.append("")
 
     # Table 3: Compile latency (ms)
-    langs_cmp = [("qq", "`qq build --release`"), ("c", "`clang -O3`"), ("rust", "`rustc -O`"), ("go", "`go build`")]
+    # Older reports recorded the qq command alone.
+    refs = m.get("reference_builds", {"c": ["clang", "-O3"], "rust": ["rustc", "-O"], "go": ["go", "build"]})
+    langs_cmp = [("qq", f"`{m['qq_build']}`")]
+    for key, label in (("c", "C"), ("rust", "Rust"), ("go", "Go")):
+        if key in refs:
+            label = " ".join(refs[key])
+        langs_cmp.append((key, f"`{label}`"))
     lines.append("## 3. Compile Latency (Median ms)")
     lines.append("")
-    lines.append("| Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` |")
-    lines.append("| --- | ---: | ---: | ---: | ---: |")
+    lines.extend(_table_header(langs_cmp))
     for r in report["tasks"]:
         cells = [fmt_num(r["langs"][k]["compile_ms"], 1) if k in r["langs"] else "—" for k, _ in langs_cmp]
         lines.append(f"| `{r['task']}` | " + " | ".join(cells) + " |")
@@ -169,11 +178,11 @@ def render_markdown(report):
     lines.append("")
 
     # Table 4: Runtime latency (ms)
-    langs_run = [*langs_cmp, ("python", "`Python 3`")]
+    python = " ".join(["python3", *m["python_flags"]]) if "python_flags" in m else "Python 3"
+    langs_run = [*langs_cmp, ("python", f"`{python}`")]
     lines.append("## 4. Runtime Latency (Median ms, Includes Process Startup)")
     lines.append("")
-    lines.append("| Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` | `Python 3` |")
-    lines.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+    lines.extend(_table_header(langs_run))
     for r in report["tasks"]:
         cells = [fmt_num(r["langs"][k]["run_ms"], 2) if k in r["langs"] else "—" for k, _ in langs_run]
         lines.append(f"| `{r['task']}` | " + " | ".join(cells) + " |")

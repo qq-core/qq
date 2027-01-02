@@ -107,12 +107,16 @@ class ReportTests(unittest.TestCase):
             if kwargs.get("text"):
                 return subprocess.CompletedProcess(cmd, 0, "fixture")
             path = Path(cmd[0])
-            name = Path(cmd[1]).parent.name + "_py" if cmd[0] == "python3" else path.stem
+            if cmd[0] == "python3":
+                self.assertEqual(cmd[1], "-I")
+                name = Path(cmd[2]).parent.name + "_py"
+            else:
+                name = path.stem
             if events is not None:
                 events.append(("verify" if path.suffix else "run", name))
             task, ext = name.rsplit("_", 1)
             args, stdout = compare.CASES[task]
-            self.assertEqual(cmd[2 if ext == "py" else 1:], args)
+            self.assertEqual(cmd[3 if ext == "py" else 1:], args)
             if ext in wrong or (ext != "py" and path.read_bytes() == b"wrong"):
                 stdout = stdout.replace(b"\n", b"\r\n")
             return subprocess.CompletedProcess(cmd, 0, stdout)
@@ -125,6 +129,17 @@ class ReportTests(unittest.TestCase):
                 patch("shutil.which", side_effect=lambda name: name if name in tools else None), \
                 patch("subprocess.run", side_effect=invoke):
             return compare.run_suite("qq", compile_runs=compile_runs, exec_runs=runs, warmup=warmup), builds
+
+    def test_clang_flags_on_direct_and_indirect_builds(self):
+        launches = []
+        with patch.dict(os.environ, CCC_OVERRIDE_OPTIONS="O0", clear=True):
+            _, builds = self.run_with_tools(["clang", "rustc", "go"], compile_runs=2, launches=launches)
+            self.assertEqual({cmd[0] for cmd in builds.values()}, {"qq", "clang", "rustc", "go"})
+            for cmd, options in launches:
+                if "-o" in cmd:
+                    child = options.get("env")
+                    self.assertNotIn("CCC_OVERRIDE_OPTIONS", os.environ if child is None else child, cmd)
+            self.assertEqual(os.environ["CCC_OVERRIDE_OPTIONS"], "O0")
 
     def test_go_build_and_runtime_defaults(self):
         parent = dict(GOTOOLCHAIN="local", GOCACHE="cache", GOFLAGS="-ldflags=-s", GOWORK="work",
@@ -172,7 +187,10 @@ class ReportTests(unittest.TestCase):
                 for group in row["compile_order"][:-1]:
                     expected.extend(("verify", f"{task}_{exts[k]}") for k in group)
             self.assertEqual(events, expected)
-            self.assertIn("once per round", render_markdown(data))
+            rendered = render_markdown(data)
+            self.assertIn("once per round", rendered)
+            self.assertEqual(data["meta"].get("python_flags"), ("-I",) if count == 5 else None)
+            self.assertEqual("`python3 -I`" in rendered, count == 5)
 
     def test_earlier_build_must_give_the_exact_answer(self):
         for key, ext in (("qq", "qq"), ("c", "c"), ("rust", "rs"), ("go", "go")):
@@ -186,17 +204,28 @@ class ReportTests(unittest.TestCase):
                 self.run_with_tools(tools, wrong=wrong)
 
     def test_reference_commands_match_recorded_flags(self):
-        data, builds = self.run_with_tools(["clang", "rustc"])
+        data, builds = self.run_with_tools(["clang", "rustc", "go"])
+        recorded = data["meta"]["reference_builds"]
+        self.assertEqual(recorded, {"c": ["clang", "-O3"], "rust": ["rustc", "-C", "opt-level=3"],
+                                    "go": ["go", "build"]})
         self.assertIn("05_crc32", [row["task"] for row in data["tasks"]])
         for row in data["tasks"]:
             task = row["task"]
             flags = ["-lz"] if task == "05_crc32" else []
-            for key, ext, compiler, opt in (("c", "c", "clang", "-O3"), ("rust", "rs", "rustc", "-O")):
+            for key, ext in (("c", "c"), ("rust", "rs")):
                 source = compare.TASKS_DIR / task / f"prog.{ext}"
                 cmd = builds[f"{task}_{ext}"]
-                self.assertEqual(cmd[:-2], [compiler, opt, str(source), *flags])
+                self.assertEqual(cmd[:-2], [*recorded[key], str(source), *flags])
                 self.assertEqual(row["langs"][key].get("link_flags", []), flags)
+            self.assertEqual(builds[f"{task}_go"][:2], recorded["go"])
             self.assertNotIn("-lz", builds[f"{task}_qq"])
+
+        # Saved reports must keep their own settings across changes to the runner.
+        for level in (3, 2):
+            recorded["rust"] = ["rustc", "-C", f"opt-level={level}"]
+            self.assertEqual(render_markdown(data).count(f"`rustc -C opt-level={level}`"), 3)
+        del data["meta"]["reference_builds"]
+        self.assertEqual(render_markdown(data).count("`rustc -O`"), 3)
 
     def test_required_counts(self):
         passed = '{"total":1,"passed":1,"failed":0}'

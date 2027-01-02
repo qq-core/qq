@@ -17,7 +17,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import qq_sources, tokenize_batch
 from direct_host import unique_fields
-from measure import GO_RUNTIME_UNSET, ROOT, RUN_A64, go_build_env, go_runtime_env, require_tools, round_orders, run
+from measure import (GO_RUNTIME_UNSET, PYTHON_FLAGS, ROOT, RUN_A64, go_build_env, go_runtime_env,
+                     require_tools, round_orders, run)
 from apps import fixtures
 from apps.release import GO_BUILD_OVERRIDES, check_release_receipt
 
@@ -25,8 +26,6 @@ TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
 LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
-# Ignore user site packages and Python startup settings such as allocation tracing.
-PYTHON_FLAGS = ("-I",)
 
 
 def build(src, tmp, qq, env, *, go_env=None, build_argv=None):

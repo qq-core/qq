@@ -15,13 +15,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 if __package__ == "bench.agent_cost":
-    from ..measure import GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, go_build_env, go_runtime_env, round_orders
+    from ..measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
+                           go_build_env, go_runtime_env, round_orders)
     from ..verify_receipts import unique_fields
     from .compare_report import render_markdown
 else:
     if not __package__:
         sys.path.insert(0, str(ROOT / "bench"))
-    from measure import GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, go_build_env, go_runtime_env, round_orders
+    from measure import (GO_BUILD_OVERRIDES, GO_RUNTIME_UNSET, PYTHON_FLAGS, RUST_OPT, compiler_env,
+                         go_build_env, go_runtime_env, round_orders)
     from verify_receipts import unique_fields
     from agent_cost.compare_report import render_markdown
 
@@ -129,11 +131,12 @@ def timed_builds(builds, order, env):
     samples = {key: [] for key in builds}
     earlier = []
     environments = {"qq": env, "go": go_build_env()}
+    reference_env = compiler_env()
     for number, keys in enumerate(order, 1):
         for key in keys:
             cmd, output = builds[key]
             output.unlink(missing_ok=True)
-            options = {"cwd": ROOT, "env": environments[key]} if key in environments else {}
+            options = {"cwd": ROOT, "env": environments[key]} if key in environments else {"env": reference_env}
             start = time.perf_counter_ns()
             try:
                 subprocess.run(cmd, capture_output=True, check=True, timeout=60, **options)
@@ -281,14 +284,16 @@ def default_rounds(count):
 
 
 def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    env = compiler_env(dict(os.environ, QQ_STD=str(ROOT / "std")))
     tasks = sorted(p.name for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "prog.qq").is_file())
     if set(tasks) != CASES.keys():
         raise ValueError(f"task directories and expected results differ for {sorted(set(tasks) ^ CASES.keys())}")
-    refs = [("c", "c", "clang", "-O3"), ("rust", "rs", "rustc", "-O")]
-    refs = [ref for ref in refs if shutil.which(ref[2])]
-    has_go = bool(shutil.which("go"))
-    has_py = bool(shutil.which("python3"))
+    refs = [("c", "c", ("clang", "-O3")), ("rust", "rs", RUST_OPT)]
+    refs = [ref for ref in refs if shutil.which(ref[2][0])]
+    go = ("go", "build")
+    has_go = bool(shutil.which(go[0]))
+    python = ("python3", *PYTHON_FLAGS)
+    has_py = bool(shutil.which(python[0]))
     compiled = 1 + len(refs) + has_go
     if compile_runs is None:
         compile_runs = default_rounds(compiled)
@@ -352,14 +357,14 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
             builds = {"qq": (qq_cmd, out_qq)}
             row["langs"]["qq"] = counts(f"{t}:qq")
             flags = REFERENCE_LIBS.get(t, [])
-            for key, ext, compiler, opt in refs:
+            for key, ext, prefix in refs:
                 output = tmp_dir / f"{t}_{ext}"
-                cmd = [compiler, opt, str(tdir / f"prog.{ext}"), *flags, "-o", str(output)]
+                cmd = [*prefix, str(tdir / f"prog.{ext}"), *flags, "-o", str(output)]
                 builds[key] = (cmd, output)
                 row["langs"][key] = dict(counts(f"{t}:{ext}"), link_flags=flags)
             if has_go:
                 output = tmp_dir / f"{t}_go"
-                builds["go"] = (["go", "build", "-o", str(output), str(tdir / "prog.go")], output)
+                builds["go"] = ([*go, "-o", str(output), str(tdir / "prog.go")], output)
                 row["langs"]["go"] = counts(f"{t}:go")
 
             row["compile_order"] = list(round_orders(builds, compile_runs, 0))
@@ -370,7 +375,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
                 row["langs"][key].update(compile_ns=timings[key], bin_bytes=exe.stat().st_size,
                                          compile_ms=round(statistics.median(timings[key]) / 1e6, 2))
             if has_py:
-                commands["python"] = ["python3", str(tdir / "prog.py"), *args]
+                commands["python"] = [*python, str(tdir / "prog.py"), *args]
                 row["langs"]["python"] = dict(counts(f"{t}:py"), compile_ms=None, bin_bytes=None)
 
             order = list(round_orders(commands, exec_runs, warmup))
@@ -407,16 +412,20 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
         "programs_sha256": programs.hexdigest(),
         "qq_sha256": file_sha256(qq_bin),
         "qq_build": "qq build --release",
-        "clang": tool_version(["clang", "--version"]),
+        "reference_builds": {key: list(prefix) for key, _, prefix in refs},
+        "clang": tool_version(["clang", "--version"], env=compiler_env()),
         "rustc": tool_version(["rustc", "--version"]),
         "go": tool_version(["go", "version"], cwd=ROOT, env=go_build_env()),
-        "python3": tool_version(["python3", "--version"]),
+        "python3": tool_version([*python, "--version"]),
         "tokenizer": "js-tiktoken (o200k_base, cl100k_base)" if toks else "unavailable",
         "compile_runs": compile_runs,
         "exec_runs": exec_runs,
         "warmup": warmup,
     }
+    if has_py:
+        meta["python_flags"] = PYTHON_FLAGS
     if has_go:
+        meta["reference_builds"]["go"] = list(go)
         meta.update(go_environment=GO_BUILD_OVERRIDES.copy(), go_runtime_unset=GO_RUNTIME_UNSET)
     if strip_tool:
         meta["strip_tool"] = tool_version([strip_tool, "--version"], lines=2) or Path(strip_tool).name

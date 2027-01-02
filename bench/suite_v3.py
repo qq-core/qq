@@ -32,27 +32,20 @@ def worker_count():
 
 def go_builds(gmod, runs):
     go_env = go_build_env()
-    hello, stripped = gmod / "hello_go", gmod / "hello_go_s"
-    run(["go", "build", "-o", hello, "hello.go"], cwd=gmod, env=go_env)
-    run(["go", "build", "-ldflags=-s -w", "-o", stripped, "hello.go"], cwd=gmod, env=go_env)
-    products = [(hello, "hello"), (stripped, "hello")]
+    products = []
 
-    # Keep a warm Go cache but use a distinct source and output for each run.
+    # Rebuild the same source with a warm cache. Keep each executable for a separate check.
     def sample(src, expected):
-        source = (gmod / src).read_text()
         times = []
         for i in range(runs + 1):
-            cur = gmod / f"run_{i}_{src}"
-            text = f"// iter {i}\n" + source
-            cur.write_text(text)
-            out = gmod / f"out_{i}_{src}"
+            out = gmod / f"{src}.{i}"
             start = time.perf_counter()
-            run(["go", "build", "-o", out, cur], cwd=gmod, env=go_env)
+            run(["go", "build", "-o", out, src], cwd=gmod, env=go_env)
             elapsed = (time.perf_counter() - start) * 1e3
             if i:
                 times.append(elapsed)
             products.append((out, expected))
-        return statistics.median(times), min(times), len(text.splitlines())
+        return statistics.median(times), min(times), len((gmod / src).read_text().splitlines())
 
     checksum = "1930759"
     small = sample("hello.go", "hello")
@@ -61,6 +54,11 @@ def go_builds(gmod, runs):
     rss = peak_rss(["go", "build", "-o", rss_exe, "s5.go"], cwd=gmod, env=go_env)
     if rss is not None or rss_exe.exists():
         products.append((rss_exe, checksum))
+
+    hello, stripped = gmod / "hello_go", gmod / "hello_go_s"
+    run(["go", "build", "-o", hello, "hello.go"], cwd=gmod, env=go_env)
+    run(["go", "build", "-ldflags=-s -w", "-o", stripped, "hello.go"], cwd=gmod, env=go_env)
+    products.extend([(hello, "hello"), (stripped, "hello")])
 
     # Check every product, including warmups, after the last compile measurement.
     child = go_runtime_env()
@@ -108,12 +106,12 @@ def main():
             g5.append("func main(){\n var s uint64\n" + calls + " fmt.Println(s)\n}\n")
             source = "".join(g5)
             (gmod / "s5.go").write_text(source)
-            compile_runs = 5
+            compile_runs = 10
             small, large, grss, h_sz, hs_sz = go_builds(gmod, compile_runs)
             print("## Go Compile & Footprint\n")
             print(f"We time each program separately after one warmup and report the median and minimum of "
-                  f"{compile_runs} builds. Each sample uses a distinct filename and comment. "
-                  "Go can reuse cached dependencies.\n")
+                  f"{compile_runs} builds on unchanged sources. Go can reuse cached packages, including main. "
+                  "Each build writes a fresh executable.\n")
             for label, (median, minimum, lines) in (("hello", small), (title, large)):
                 print(f"- `go build` {label} ({lines} lines): **{median:.2f} ms** (min {minimum:.2f} ms)")
             print(f"- `go build` {title} ({len(source.splitlines())} lines) peak RSS: **{fmt_rss(grss)}**")

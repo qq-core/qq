@@ -23,10 +23,23 @@ RUST_OPT = ("rustc", "-C", "opt-level=3")
 RUN_A64 = sys.platform == "darwin" and platform.machine() == "arm64"
 
 
+# Ignore user site packages and Python startup settings such as allocation tracing.
+PYTHON_FLAGS = ("-I",)
+
 # An empty target setting selects the Go toolchain default for this host.
 GO_TARGET_DEFAULTS = dict(GOOS="", GOARCH="", GOAMD64="", GOARM64="", GOEXPERIMENT="")
 GO_BUILD_OVERRIDES = dict(GOENV="off", GOFLAGS="", GOWORK="off", **GO_TARGET_DEFAULTS)
 GO_RUNTIME_UNSET = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT")
+
+
+def compiler_env(env=None):
+    # Clang can rewrite recorded flags such as -O3 after parsing the command line.
+    source = os.environ if env is None else env
+    if "CCC_OVERRIDE_OPTIONS" not in source:
+        return env
+    child = dict(source)
+    del child["CCC_OVERRIDE_OPTIONS"]
+    return child
 
 
 def go_runtime_env():
@@ -41,7 +54,7 @@ def go_build_env():
     # The Go tool itself is a Go program. Keep its selected toolchain and cache.
     child = go_runtime_env()
     child.update(GO_BUILD_OVERRIDES)
-    return child
+    return compiler_env(child)
 
 
 def host():
@@ -62,10 +75,12 @@ def require_tools(*names):
         raise SystemExit(f"Missing executable(s): {', '.join(missing)}")
 
 
-def run(cmd, cwd=ROOT, env=None, ok_codes=(0,)):
-    p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+def run(cmd, cwd=ROOT, env=None, ok_codes=(0,), *, text=True):
+    p = subprocess.run(cmd, cwd=cwd, env=compiler_env(env), capture_output=True, text=text)
     if p.returncode not in ok_codes:
         msg = (p.stderr + p.stdout).strip()
+        if not text:
+            msg = msg.decode(errors="replace")
         raise RuntimeError(f"{msg}\nExit {p.returncode}: {' '.join(map(str, cmd))}".strip())
     return p
 
@@ -77,7 +92,7 @@ def bench(cmd, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True)
 def round_orders(commands, runs, warmup):
     """Balance three to five programs by position and predecessor. Rotate other group sizes.
 
-    >>> from itertools import permutations
+    >>> from itertools import combinations, permutations
     >>> from collections import Counter
     >>> rows = list(round_orders("ABC", 6, 2))[2:]
     >>> set(rows) == set(permutations("ABC"))
@@ -93,7 +108,10 @@ def round_orders(commands, runs, warmup):
     ...     block = rows[i:i+4]
     ...     assert all(set(col) == set("ABCD") for col in zip(*block))
     ...     assert {p for row in block for p in zip(row, row[1:])} == pairs
-    >>> rows = list(round_orders("ABCDE", 10, 1))[1:]
+    >>> warm, *rows = round_orders("ABCDE", 10, 1)
+    >>> joins = [tuple(sorted((x[-1], y[0]))) for x, y in zip([warm, *rows], rows)]
+    >>> sorted(joins) == list(combinations("ABCDE", 2))
+    True
     >>> all(Counter(col) == Counter("ABCDE" * 2) for col in zip(*rows))
     True
     >>> Counter(p for row in rows for p in zip(row, row[1:])) == {p: 2 for p in permutations("ABCDE", 2)}
@@ -104,8 +122,9 @@ def round_orders(commands, runs, warmup):
         # A Williams design for an odd number of treatments needs both directions.
         first = (0, 1, 4, 2, 3)
         for i in range(-warmup, runs):
-            row = first if i % 10 < 5 else reversed(first)
-            yield tuple(order[(j + i) % 5] for j in row)
+            # Keep the start rotating in both halves so every pair meets once between rounds.
+            step = 1 if i % 10 < 5 else -1
+            yield tuple(order[(i + step * j) % 5] for j in first)
         return
     if len(order) == 3:
         # All six permutations, with each transition between rounds once.
@@ -130,15 +149,18 @@ def round_orders(commands, runs, warmup):
         yield rows[i % len(rows)]
 
 
-def bench_group(commands, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True, *, after_run=None):
+def bench_group(commands, runs=5, warmup=2, cwd=ROOT, env=None, ok_codes=(0,), stable=True, *,
+                after_run=None, text=True):
     """Check each program against its own previous output. Run the hook outside each timing, including warmups."""
+    # Prepare a copy once, outside the timed section, if the driver has an override.
+    env = compiler_env(env)
     times = {key: [] for key in commands}
     last = {}
     for i, order in enumerate(round_orders(commands, runs, warmup)):
         for key in order:
             cmd = commands[key]
             start = time.perf_counter_ns()
-            p = run(cmd, cwd, env, ok_codes)
+            p = run(cmd, cwd, env, ok_codes, text=text)
             elapsed = time.perf_counter_ns() - start
             if i >= warmup:
                 times[key].append(elapsed / 1e6)
@@ -169,13 +191,12 @@ CHECKSUMS = {
 
 def bench_kernel(name, binaries, runs=5, *, args=(), env=None):
     expected = CHECKSUMS[name]
-    results = bench_group({key: [exe, *args] for key, exe in binaries.items()}, runs, env=env)
-    outputs = {}
-    for key, (_, _, p) in results.items():
-        output = p.stdout[:-1] if p.stdout.endswith("\n") else p.stdout
-        outputs[key] = output
-    if any(out != expected for out in outputs.values()):
-        raise AssertionError(f"{name}: expected {expected}, got {outputs}")
+    # Text mode normalizes CR and CRLF, hiding byte differences even between successive rounds.
+    results = bench_group({key: [exe, *args] for key, exe in binaries.items()}, runs, env=env, text=False)
+    line = (expected + "\n").encode()
+    for key, (_, _, result) in results.items():
+        if result.stdout != line:
+            raise AssertionError(f"{name} / {key}: expected {line!r}, got {result.stdout!r}")
     return {key: f"{med:.2f} / {mn:.2f}" for key, (med, mn, _) in results.items()}, expected
 
 
@@ -195,6 +216,7 @@ def gnu_time():
 
 def peak_rss(cmd, cwd=ROOT, env=None):
     """Return peak RSS in bytes, or None when an independent reading is unavailable."""
+    env = compiler_env(env)
     if sys.platform == "linux":
         # A direct wait4 can include the Python driver's resident pages from before exec.
         timer = gnu_time()
