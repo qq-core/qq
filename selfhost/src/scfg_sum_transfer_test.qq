@@ -13,6 +13,7 @@ import sigs
 import scfg_sum_cleanup
 import scfg_sum_close
 import scfg_sum_path.*
+import scfg_sum_util: compose_path
 import std/vec
 import tys: FnInfo,Sema
 
@@ -199,3 +200,37 @@ _projected_returns(sm *Sema) uses alloc mem:
   assert(w.globals.len<=20)
   return
  assert(false)
+
+test "forwarded stores preserve the addressed field":
+ src=r"struct Line: value str
+struct Record: target *Line, source str
+struct Pair: target Line, source str
+assign(out *str, item str): *out=item
+direct(r *Record): r.target.value=r.source
+forwarded(r *Record): assign(&r.target.value,r.source)
+inline_field(p *Pair): assign(&p.target.value,p.source)
+main() int: 0
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="project.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"project",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _projected_stores(&sm)
+
+_projected_stores(sm *Sema) uses alloc mem:
+ sm.drops.cutover=true
+ use sum=scfg_sum.build_summaries(sm)
+ assert(sum.converged)
+ direct=0
+ forwarded=0
+ for edge in sum.stores:
+  name=sm.fns[edge.fid].name
+  assert(name!="inline_field")
+  if !(name in "direct","forwarded"): continue
+  assert(edge.dst_slot==1&&edge.src_slot==1)
+  assert(edge.dst_path==compose_path(1,1)&&edge.src_path==2&&!edge.borrow_src)
+  if name=="direct": direct++
+  else: forwarded++
+ assert(direct==1&&forwarded==1)
