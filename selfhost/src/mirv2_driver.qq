@@ -13,9 +13,8 @@ _write(sp *pool.Pool,sm *tys.Sema,fl const *main.Flags,out str,selected *uint) i
   io.eprintln("qq build: the MIR C11 path cannot compile this program yet")
   return 1
  if fl.target=="native":
-  objects=mod_cache_c_build.policy(fl.target,fl.release,false,false,false,sm)
   return c_link.native(sp,&code,out,fl.opt,source_path.on_macos(),source_path.on_windows(),
-   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,false,false,fl.release,objects,
+   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,false,false,fl.release,sm,
    fl.codegen.flag)
  if cli_aux.write_file_out(out,code.source,false): 0 else: 1
 

@@ -212,11 +212,10 @@ pkg move_link(src,dst str) bool uses io alloc:
 compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is_win bool,
  link_dirs,link_libs const []str,
  groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
- release bool=false,reuse_policy ?mod_cache_c_build.Reuse=none,
+ release bool=false,owners ?const *tys.Sema=none,bundles bool=false,
  archive ?const *c_hdr_win_static.Archive=none,cpu str="") bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
  c_src=code.source
- policy=reuse_policy??mod_cache_c_build.Reuse{}
  is_sh = tgt in "dylib","so"
  is_st = tgt == "staticlib"
  is_dll = tgt == "dll"
@@ -255,8 +254,8 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
  use bundle_objects=vec.with_cap<str>(groups.len)
  reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
  if reuse:
-  reuse=if is_st||is_sh: release&&groups.len>0&&check_cache.available() else: policy.bundles
- images=mod_cache_c_tool.ImageKey{compiler=if sm=policy.owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
+  reuse=if is_st||is_sh: release&&groups.len>0&&check_cache.available() else: bundles
+ images=mod_cache_c_tool.ImageKey{compiler=if sm=owners: sp.dup(sm.reach_state.origin.compiler) else: ""}
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
   need_pth,debug,reuse,&bundle_objects,&images)
  if bundled==.Retry:
@@ -273,12 +272,12 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
   return false
  // Explicit archives, search paths and bundles rely on the configured linker's resolution order.
  plain=tgt=="native"&&opt=="3"&&!is_mac&&!is_win&&!trace&&!debug&&groups.len==0&&link_dirs.len==0&&link_libs.len==0
- plan_driver=if plain&&release&&policy.owners!=none: driver_len else: 0
+ plan_driver=if plain&&release&&owners!=none: driver_len else: 0
  rc int = 0
  split_res=if tgt=="native"&&!trace&&!debug:
   compile_split(sp,code,stage_dir,link_out,oflag,is_mac,is_win,need_pth,compiler[..],
-   link_dirs,link_libs,bundle_objects[..],reuse&&policy.generated,plan_driver,images,
-   if is_mac||is_win: none else: policy.owners)
+   link_dirs,link_libs,bundle_objects[..],reuse&&owners!=none,plan_driver,images,
+   if is_mac||is_win: none else: owners)
  else: 0
  if split_res != 0: rc = if split_res > 0: 0 else: 1
  else:
@@ -343,7 +342,10 @@ compile_c(sp *Pool,code const *mod_cache_c_layout.Code,out,opt,tgt str,is_mac,is
 // Cache eligible objects and link using the current toolchain inputs.
 pkg native(sp *Pool,code const *mod_cache_c_layout.Code,out,opt str,mac,win bool,
  dirs,libs const []str,groups const []SourceGroup,stage_root str,
- trace,symbols,release bool,objects mod_cache_c_build.Reuse,
- cpu str="") int uses io alloc mem sync state:
+ trace,symbols,release bool,sm const *tys.Sema,cpu str="",
+ test_or_run bool=false,reuse bool=false) int uses io alloc mem sync state:
+ // Only standalone releases partition generated code by module, even with the cache disabled.
+ standalone=release&&!test_or_run
+ bundles=(standalone||reuse)&&check_cache.available()
  if compile_c(sp,code,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
-  trace,symbols,release,objects,cpu=cpu): 0 else: 1
+  trace,symbols,release,if standalone: sm else: none,bundles,cpu=cpu): 0 else: 1

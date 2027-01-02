@@ -197,9 +197,8 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  if tgt in "c11","native":
   use code=cgen.program(sm,entry,release,is_test,unchecked,tgt=="native",opts,trace,coverage)
   if tgt=="c11": return if write_file_out(out,code.source,false): 0 else: 1
-  objects=mod_cache_c_build.policy(tgt,release,is_test,runner!=none,reuse,sm)
   return c_link.native(sp,&code,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
-   trace||coverage!=none,opts.symbols(),release,objects,cpu)
+   trace||coverage!=none,opts.symbols(),release,sm,cpu,test_or_run=is_test||runner!=none,reuse=reuse)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
 _write_wasm_runner(sp *Pool,wasm_p,planned str,is_test,is_web,trace bool,features *wasm_web_features.Features) str:

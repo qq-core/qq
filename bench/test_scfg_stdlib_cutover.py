@@ -299,7 +299,7 @@ def check_compiler_imports(binaries, sdk):
         "dap_slots", "dap_test", "dap_values", "explain", "find_rows", "help", "help_commands", "init",
         "load_dirs", "lsp_rename_graph",
         "mod_cache",
-        "mod_cache_c_build", "mod_cache_c_partition", "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit",
+        "mod_cache_c_partition", "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit",
         "mod_cache_io", "mod_cache_schema",
         "mod_cache_native_x64", "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports",
         "test_hooks",
