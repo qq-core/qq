@@ -1,0 +1,70 @@
+/// Carry a view and its storage together through a by-value enum payload.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
+import patterns;import scfg_sum_match;import scfg_assign;import std/vec
+
+// A tagged argument preserves both paths through a constructor or an
+// unchanged return. Match bindings carry the set of possible input slots.
+PACK=12;BIND=13;NESTED=14;FORWARD=15
+// A packed argument becomes a carried projection at the call result.
+PACKED=128
+
+pkg argument(sm *Sema,eid,formal,slot uint) (uint,byte):
+ if !sm.drops.cutover||formal>=sm.tys.len: return (slot,0)
+ ei=sm.einfo[sm.ctx.exprs[eid].a]
+ if ei.rk==RK_ENUM_VAL:
+  // call_param_ty already validated this constructor field. The last
+  // summary slot can stand for more than one payload.
+  field=scfg_sum_match.payload_slot(sm,ei.r1,ei.r2,slot)
+  if field<30: return (field,PACK)
+ elif ei.rk==RK_FN&&sm.tys[formal].kind==K_ENUM&&scfg_assign.identity_fn(sm,eid)!=NO:
+  return (slot,FORWARD)
+ (slot,0)
+
+pkg bindings(sm *Sema,ar MatchArm,scrut,bi uint) uint:
+ ty=sm.einfo[scrut].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_ENUM: return 0
+ enid=sm.tys[ty].a
+ slots=0
+ for j..ar.p_n:
+  pid=ar.p_s+j;tag=sm.pinfo[pid].vid
+  field=patterns.bind_index(sm,ar.p_s,pid,bi)
+  if tag>=sm.enums[enid].v_n||field==NO: return 0
+  slots|=1<<scfg_sum_match.payload_slot(sm,enid,tag,field)
+ slots
+
+// The operands can include unrelated aggregate loans. Only the self-relative
+// projections identify the payload being moved into this binding.
+pkg bind(st *ScfgState,dst,src uint,op ScfgOp) uses alloc:
+ if src==NO||src==dst||st.deps.len==0&&st.copied_fields.len==0: return
+ use deps=vec.new<ScfgDep>()
+ st.collect_copied(dst,src,true,&deps)
+ st.clear_deps_of(dst)
+ for i..deps.len:
+  d=deps[i]
+  if (d.flags&PACKED)!=0&&(d.flags&SC_FLAG_CARRIED)!=0&&key_root_only(d.target)==dst:
+   bit=first_field_bit(d.place)
+   if bit!=0&&bit!=~0&&bit==first_field_bit(d.target):
+    if (op.aux&bit)==0: continue
+    prefix=compose_field_key(dst,ctz(bit))
+    d.place=copy_dep_place(d.place,dst,prefix)
+    d.target=copy_dep_place(d.target,dst,prefix)
+    if op.flags!=NESTED: d.flags&=~(SC_FLAG_CARRIED|PACKED)
+  _=st.add_dep(d.place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+
+// Preserve the field pair only across a proven transfer. A plain
+// return can wrap the input in a different layout or fold several slots.
+pkg return_loans(st *ScfgState,dst,src uint,loans []ScfgDep,kind byte,conditional bool) uses alloc:
+ for i..loans.len:
+  d=loans[i];place=dst
+  if (d.flags&PACKED)!=0:
+   if (d.flags&SC_FLAG_CARRIED)==0:
+    place=copy_dep_place(d.place,dst,src)
+    d.flags|=SC_FLAG_CARRIED
+   else:
+    // Losing the prefix must not detach the view from future writes.
+    if d.gen==0: d.gen=st.current_op+1
+    d.flags&=~(PACKED|SC_FLAG_CARRIED)
+  if (d.flags&SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,src)
+  if conditional: d.flags|=2
+  if kind==3: d.kind=3
+  _=st.add_dep(place,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)

@@ -12,7 +12,47 @@ else:
     from test_scfg_tuple_returns import sites
 
 
+def owned_enum_cases():
+    page = "struct Page: buf Vec<byte>, part []byte"
+    packet = "enum Packet: Data(Page)"
+    start = ["main() uses alloc:", " p = Page{}", " p.part = p.buf.as_slice()"]
+    unpack = [" packet = Packet.Data(p)", " match packet:", "  Data(x):"]
+    grow, read = "   x.buf.reserve(2)", "   _ = x.part.len"
+
+    def sample(label, lines, error=None):
+        return "payload_" + label, "\n".join(lines) + "\n", [("E130", *error)] if error else []
+
+    top = [page, packet, *start]
+    yield sample("move", [*top, *unpack, read])
+    yield sample("write", [*top, *unpack, grow, read], (10, 8, 5, 11, 9, 4))
+    yield sample("renew", [*top, *unpack, grow, "   x.part = x.buf.as_slice()", read])
+    yield sample("stale", [*top, " p.buf.reserve(1)", *unpack, read], (10, 8, 5, 11, 6, 2))
+    yield sample("alias", [*top, " saved = p.part", *unpack, grow, "   _ = saved.len"],
+                 (11, 8, 5, 11, 7, 23))
+
+    identity = [page, packet, "forward(v Packet) Packet: v", *start,
+                " match forward(Packet.Data(p)):", "  Data(x):"]
+    yield sample("forward", [*identity, read])
+    yield sample("forward_write", [*identity, grow, read], (10, 8, 6, 11, 9, 4))
+
+    # The same binding occupies different positions in the two alternatives.
+    pair = [page, "enum Pair: First(Page,Page), Other(Page,Page)", *start,
+            " packet = Pair.Other(Page{}, p)", " match packet:", "  First(x,y) | Other(y,x):"]
+    yield sample("sibling", [*pair, "   y.buf.reserve(2)", read])
+    yield sample("alternate", [*pair, grow, read], (10, 8, 5, 11, 9, 4))
+    nested = [page, packet, "enum Mail: Wrap(Packet)", *start, unpack[0],
+              " m = Mail.Wrap(packet)", " match m:", "  Wrap(t):", "   match t:", "    Data(x):"]
+    yield sample("nested", [*nested, "  " + grow, "  " + read], (14, 10, 6, 11, 13, 6))
+
+    # The last distinct slot precedes the shared overflow slot.
+    spare = ",".join(["uint"] * 29)
+    edge = [page, f"enum Item: Spare({spare}), Chosen(Page)", *start,
+            " match Item.Chosen(p):", "  Chosen(x):", grow, read, "  _: _ = 0"]
+    yield sample("last_slot", edge, (9, 8, 5, 11, 8, 4))
+
+
 def cases():
+    yield from owned_enum_cases()
     for ty, field, mode in (("str", "", "join"), ("[]uint", ".pair", "join"),
                             ("bytes", "", "copy"), ("str", "", "replace")):
         array = ty == "[]uint"

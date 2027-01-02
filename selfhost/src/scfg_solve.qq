@@ -24,6 +24,8 @@ _optional_loans(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,dst uint) uses 
   d=st.deps[i]
   if d.place==src&&dep_physical(d): _=st.add_dep(dst,d.target,0,op.span,0)
 
+import scfg_payload_move
+
 /// Per-function solve result with bounded worklist iteration stats and shadow findings.
 struct ScfgSolveRes:
  fn_id,blocks,ops,iterations uint
@@ -255,12 +257,15 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
      if dk!=drk: scfg_assign.replace_owner(sm,cfg,st,op)
      st.invalidate_deps_on(dk,op.span)
      if is_sc_mv: st.clear_deps_of(dk)
+     elif op.flags in scfg_payload_move.BIND,scfg_payload_move.NESTED: scfg_payload_move.bind(st,dk,sk,op)
      else: st.reborrow_deps(dk,sk)
      st.kill_splits_touching(dk)
     else:
      // A new moved owner replaces the temporary from the previous iteration.
      if dk==drk&&srk!=NO&&srk!=drk&&_is_owning_expr(sm,op.origin_expr): st.clear_moved_closed(dk)
      st.copy_deps(dk,sk)
+     if sk==srk&&op.flags in scfg_payload_move.PACK,scfg_payload_move.FORWARD:
+      scfg_call_effect.pack_fields(sm,cfg,st,op,sk,dk)
      if dk!=drk:
       n_d=st.deps.len
       for j..n_d {d=st.deps[j];if d.place==sk: _=st.add_dep(drk,d.target,d.gen,d.origin,d.kind,d.flags,

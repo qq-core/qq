@@ -118,6 +118,7 @@ pkg consumed(sm *Sema, st const *ScfgState, eid, ae, pi, key uint) bool:
  scfg_sum_stability.global_vector_move(sm,sm.einfo[ce].r1,pi,ty)
 
 import scfg_sum_stability
+import scfg_payload_move
 import scfg_typed_path;import scfg_alias_slot
 
 pkg unconditional_setter(sm *Sema,edge ScfgStoreEdge,op ScfgOp) bool:
@@ -278,11 +279,7 @@ pkg copy_backing_at(st *ScfgState, dst, sk uint, kind byte, conditional bool=fal
  for i..st.deps.len:
   p=st.deps[i].place
   if p==sk||(p==srk&&!sibling_fields)||(sk==srk&&key_root_only(p)==srk): tmp.push(st.deps[i])
- for i..tmp.len:
-  d=tmp[i]; dk=if kind==3: 3 as byte else: d.kind
-  if (d.flags & SC_FLAG_CARRIED)!=0: d.rebase_carried(dst,srk)
-  if conditional: d.flags|=2
-  _=st.add_dep(dst, d.target, d.gen, d.origin, dk, d.flags, d.storage_place, d.storage_tail)
+ scfg_payload_move.return_loans(st,dst,srk,tmp.as_slice(),kind,conditional)
 
 // A joined owner carries the selected value without a loan of its slot.
 // Follow only the copies feeding the cursor, preserving projected fields.

@@ -385,6 +385,8 @@ pkg match_input(w *LowerWalk,base,value uint,owned bool) MatchInput uses alloc m
  if temporary: w.temp_drops.truncate(w.temp_drops.len-1)
  MatchInput{source=value =value =temporary}
 
+import scfg_payload_move
+
 pkg bind_match_arm(w *LowerWalk,ar MatchArm,scrut uint,input MatchInput) uses alloc:
  sm=w.sm;source=input.source;scr=input.value
  if ar.p_n==0||ar.p_s>=sm.pinfo.len||scrut>=sm.einfo.len: return
@@ -410,7 +412,9 @@ pkg bind_match_arm(w *LowerWalk,ar MatchArm,scrut uint,input MatchInput) uses al
    readonly=sm.is_const_ptr(sm.einfo[scrut].ty)
    flags=_record_payload(w,pb.var_id,pb.ty,readonly)
   elif moving&&is_owns_ty(sm,pb.ty): w.locals.push(LocalEntry{place=p ty=pb.ty stmt=NO})
-  record_op(w,kind as byte,0,NO,w.source.file,ar.line,ar.col,0,p,scr,binding_place(p,moving),0,0,0,flags)
+  slots=if moving&&sm.drops.cutover: scfg_payload_move.bindings(sm,ar,scrut,bi) else: 0
+  if slots!=0: flags=if sm.tys[pb.ty].kind==K_ENUM: scfg_payload_move.NESTED else: scfg_payload_move.BIND
+  record_op(w,kind as byte,0,NO,w.source.file,ar.line,ar.col,0,p,scr,binding_place(p,moving),slots,0,0,flags)
  if takes:
   for j..ar.p_n:
    pt=w.sm.ctx.pats[ar.p_s+j];alt=w.sm.pinfo[ar.p_s+j]

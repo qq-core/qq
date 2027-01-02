@@ -6,6 +6,7 @@ import scfg_lower_util.*
 import scfg_sum_util.*
 import scfg_lower_ast.*
 import scfg_lower_place as access
+import scfg_payload_move
 
 _address_argument(sm *Sema,id uint) uint:
  while id<sm.einfo.len:
@@ -72,9 +73,11 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
    expr_op(w,SC_BORROW,0,ca.val,dst,val,src,slot,0,0,1);val=dst
   elif moving:
    src=source_place(w,ca.val,val)
-   if src<w.cfg.places.len&&w.cfg.places[src].root_kind!=SC_ROOT_TEMP:
-    dst=mk_temp(w);expr_op(w,SC_MOVE,0,ca.val,dst,src,NO,slot,0,0,0);val=dst
-   elif val!=NO: remove_temp(&w.temp_drops,val)
+   named=src<w.cfg.places.len&&w.cfg.places[src].root_kind!=SC_ROOT_TEMP
+   field,action=scfg_payload_move.argument(w.sm,eid,formal,slot)
+   if !named&&val!=NO: remove_temp(&w.temp_drops,val)
+   if named||action!=0&&val!=NO&&w.sm.tys[formal].kind==K_ENUM:
+    dst=mk_temp(w);expr_op(w,SC_MOVE,0,ca.val,dst,src,NO,field,0,0,action);val=dst
   w.cfg.values[st+i]=val
  st
 

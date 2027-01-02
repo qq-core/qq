@@ -98,6 +98,35 @@ pkg reparent_field_deps(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,old,nex
  for i..st.partial_closed.len:
   if st.partial_closed[i].owner==old: st.partial_closed[i].owner=next
 
+import scfg_payload_move
+
+// Move only the two fields of the evaluated record. External aliases still
+// refer to the old binding and inline addresses do not move with the value.
+pkg pack_fields(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,src,dst uint):
+ if st.saturated||op.origin_expr>=sm.einfo.len||op.src>=cfg.places.len||cfg.places[op.src].projection_n!=0: return
+ owner=sm.einfo[op.origin_expr].ty
+ slot=compose_field_key(dst,op.aux)
+ for i..st.deps.len:
+  d=st.deps[i]
+  // Preserve the generation and origin even if a write preceded the move.
+  if key_root_only(d.place)!=dst||d.place==dst||d.storage_place!=0: continue
+  if !dep_physical(d)||(d.flags&1)!=0||d.storage_tail!=0: continue
+  if (d.flags&SC_FLAG_CARRIED)!=0:
+   // collect_copied already rebased a nested enum onto this temporary.
+   if key_root_only(d.target)!=dst||d.target==dst: continue
+  elif key_root_only(d.target)!=src||d.target==src: continue
+  if op.flags==scfg_payload_move.FORWARD:
+   // An identity preserves the existing prefix, including the active variant.
+   if (d.flags&scfg_payload_move.PACKED)!=0: st.deps[i].flags&=~SC_FLAG_CARRIED
+   continue
+  if !_moved_backing(sm,cfg,st,owner,d): continue
+  field=copy_dep_place(d.place,slot,dst)
+  target=copy_dep_place(d.target,slot,key_root_only(d.target))
+  if ((field|target)&(1<<52))!=0||saturated_path(field)||saturated_path(target): continue
+  st.deps[i].place=field
+  st.deps[i].target=target
+  st.deps[i].flags=(d.flags&~SC_FLAG_CARRIED)|scfg_payload_move.PACKED
+
 // An incoming pointer field can stand for its pointee. Vector storage and
 // implicit receiver projections cannot prove an ordinary field load.
 _incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,root uint) bool:
