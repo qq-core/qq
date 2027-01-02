@@ -234,13 +234,15 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
         events.moved = transfer(c, cfg, owner, d.invalidation).or(row.mutation);
     }
     if matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && d.origin.line == 0 { events.end = point(d.invalidation); }
-    let receiver_block = |at| cfg.ops.iter().filter(|o| o.kind == SC_CALL && o.span == at
-        && root_key(cfg, o.place) == d.owner && cfg.places[o.place as usize].projection_len == 0
-        && (o.target == 0 || {
-            let mut args = super::super::args::actual_args(c, o.origin_expr);
-            args.len() == o.target as usize
-                && args.all(|a| crate::check::safety_alias::literal(&c.program.arena, a.expr))
-        })).map(|o| o.block).reduce(|_, _| SC_NO);
+    let owner_block = |at| cfg.ops.iter().filter(|o| o.kind == SC_CALL && o.span == at && {
+        let args = super::super::args::actual_args(c, o.origin_expr);
+        if args.len() != o.target as usize { return false; }
+        let mut inputs = args.filter(|a| !crate::check::safety_alias::literal(&c.program.arena, a.expr));
+        if o.place != SC_NO { return root_key(cfg, o.place) == d.owner && cfg.places[o.place as usize].projection_len == 0 && inputs.next().is_none(); }
+        matches!(c.expr_res.get(&ExprId(o.origin_expr)), Some(ExprRes::Fn(_)))
+            && inputs.next().is_some_and(|a| matches!(c.program.arena.get_expr(a.expr).0, Expr::Ident(_))
+                && alias::expr_key(c, cfg, a.expr, 0) == d.owner) && inputs.next().is_none()
+    }).map(|o| o.block).reduce(|_, _| SC_NO);
     let distinct = |s: &Span| s.file != row.span.file || s.start != row.span.start;
     if matches!(d.kind, DIAG_FIELD_MOVE | DIAG_PLACE_MOVE | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_MOVE) {
         events.moved = Some(row.span);
@@ -282,7 +284,7 @@ pub(in crate::check::scfg) fn record(c: &Checked, sm: &SourceMap, cfg: &Scfg, d:
     {
         events.binding = point(first.span);
     } else if d.kind == DIAG_VIEW_MUT && events.owner.is_some() && d.place != d.owner
-        && receiver_block(d.origin).is_some_and(|b| b != SC_NO && receiver_block(d.invalidation) == Some(b)) {
+        && owner_block(d.origin).is_some_and(|b| b != SC_NO && owner_block(d.invalidation) == Some(b)) {
         // The ordinary diagnostic names the holder's binding even after a replacement.
         events.binding = cfg.ops.iter().find(|o| o.kind == SC_MOVE && o.target == 0
             && root_key(cfg, o.dst) == d.place && cfg.places.get(o.dst as usize).is_some_and(|p| p.projection_len == 0))

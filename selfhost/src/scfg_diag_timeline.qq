@@ -306,22 +306,27 @@ _view_binding(sm const *Sema,cfg const *Scfg,d ScfgDiag) SourceLoc uses alloc:
   if first.line==0&&i<id-2&&o.kind==SC_ASSIGN&&place_key(cfg,o.dst)==d.place: first=_location(o.span)
  first
 
-// A literal cannot provide a second owner or mutate one during argument evaluation.
-_receiver_only(ctx const *Ctx,op ScfgOp) bool:
- if op.target==0: return true
- if op.origin_expr>=ctx.exprs.len: return false
- call=&ctx.exprs[op.origin_expr]
+// The only input other than literals must name the owner, as a receiver or a direct argument.
+_one_owner(sm *Sema,cfg const *Scfg,op ScfgOp,owner uint) bool:
+ found=_whole(cfg,op.place,owner)
+ if op.target==0: return found
+ if op.origin_expr>=sm.ctx.exprs.len: return false
+ call=sm.ctx.exprs[op.origin_expr]
  if call.kind!=EK_CALL||call.ival!=op.target: return false
  for i..call.ival:
-  arg=ctx.cargs[call.d+i].val
-  if ctx.exprs[arg].kind>EK_NONE: return false
- true
+  arg=sm.ctx.cargs[call.d+i].val
+  kind=sm.ctx.exprs[arg].kind
+  if kind<=EK_NONE: continue
+  if found||op.place!=NO||kind!=EK_IDENT||sm.einfo[call.a].rk!=RK_FN: return false
+  if scfg_alias_slot.ident_key(sm,cfg.fn_id,arg)!=owner: return false
+  found=true
+ found
 
 // Require one block so a join cannot mix opposite branches.
-_receiver_block(ctx const *Ctx,cfg const *Scfg,at ScfgSpan,owner uint) uint:
+_owner_block(sm *Sema,cfg const *Scfg,at ScfgSpan,owner uint) uint:
  found=NO
  for op in cfg.ops:
-  if op.kind!=SC_CALL||op.span!=at||!_whole(cfg,op.place,owner)||!_receiver_only(ctx,op): continue
+  if op.kind!=SC_CALL||op.span!=at||!_one_owner(sm,cfg,op,owner): continue
   if found!=NO: return NO
   found=op.block
  found
@@ -360,8 +365,8 @@ pkg collect(sm *Sema,cfg const *Scfg,d ScfgDiag,at SourceLoc,binding,mutation ?S
  if kind==SC_DIAG_VIEW_MUT:
   t.binding=_view_binding(sm,cfg,d)
   if t.binding.line==0&&t.owner.line!=0&&d.place!=d.owner:
-   block=_receiver_block(sm.ctx,cfg,d.origin,d.owner)
-   if block!=NO&&block==_receiver_block(sm.ctx,cfg,d.invalidation,d.owner):
+   block=_owner_block(sm,cfg,d.origin,d.owner)
+   if block!=NO&&block==_owner_block(sm,cfg,d.invalidation,d.owner):
     // The ordinary diagnostic names the holder's binding even after a replacement.
     for op in cfg.ops:
      if op.kind==SC_MOVE&&op.target==0&&_whole(cfg,op.dst,d.place):

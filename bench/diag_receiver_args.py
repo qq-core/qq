@@ -2,7 +2,7 @@
 
 import json
 
-from test_diag_timeline import BORROW, CONFLICT, END, NAME, OWNER, events, require, run
+from test_diag_timeline import BORROW, CLEANUP, CONFLICT, END, NAME, OWNER, events, require, run
 
 
 def receiver_args(binary, wd):
@@ -24,6 +24,20 @@ run(flag bool,other const *str.Buf) uses alloc:
  {call}
  _=part.len
 """, full if direct else short)
+
+    # A direct helper can name the same owner. Keep the deferred read and its registration distinct.
+    for call, direct in (('grow(b,"!")', True), ('grow(s="!",p=b)', True),
+                         ('grow(b,other)', False), ('if flag: grow(b,"!")', False)):
+        end = (END, 6, 11 if call.startswith("if") else 2)
+        expected = (events((BORROW, 4, 4), end, (CONFLICT, 5, 13), (CLEANUP, 5, 2)) if direct
+                    else events((BORROW, 4, 2), end, (CONFLICT, 5, 13)))
+        check(f"""import std/str
+grow(p *str.Buf,s str) uses alloc: p.push(s)
+run(b *str.Buf,other str,flag bool) uses alloc io:
+ t=b.as_str()
+ defer puts(t)
+ {call}
+""", expected)
 
     # A named argument can skip a default on either side of the borrow.
     scalar = "n uint=0"
