@@ -55,6 +55,7 @@ def check(qq, work):
         moved = run('--snapshot', *args, cmd=cmd)
         require(moved == raw, moved)
     (project / '-h').write_bytes(raw)
+    (project / 'goals').mkdir()
     for cmd in ('verify', 'v'):
         help_text = run('--help', cmd=cmd)
         require(b'--snapshot' in help_text and b'--baseline' in help_text, help_text)
@@ -64,6 +65,14 @@ def check(qq, work):
         for suffix in [('--help',), ('-b', '--help')]:
             invalid = json.loads(run('--json', '--baseline', *suffix, cmd=cmd, code=2))
             require(invalid.get('ok') is False, invalid)
+        for option, flags in [
+            ('--brief', ('--snapshot', '-b')), ('--brief', ('--brief', '--baseline', baseline)),
+            ('--smt-dir', ('--smt-dir', 'goals', '--snapshot')), ('--smt-dir', ('--baseline', baseline, '--smt-dir', 'goals')),
+        ]:
+            invalid = json.loads(run(*flags, '--json', cmd=cmd, code=2))
+            error, = invalid['errors']
+            require(invalid.get('ok') is False and error['code'] == 'E001' and option in error['msg'], invalid)
+    require(not any((project / 'goals').iterdir()), 'unexpected SMT output')
     scoped = json.loads(run('--snapshot', '--root-only'))
     require(scoped == dict(expected, groups=expected['groups'][:1]), scoped)
     same = json.loads(run('--baseline', baseline, '--json'))

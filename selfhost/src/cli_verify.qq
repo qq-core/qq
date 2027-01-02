@@ -2,7 +2,7 @@
 import cli_aux.*; import pool.*
 
 pkg run(st,n uint,brief bool) int uses io alloc mem:
- opts=verify.VerOpts{=brief}; timings=false; root_only=false
+ opts=verify.VerOpts{};timings=false;root_only=false
  positional=false
  baseline=""
  use fsp=pool_new();use files=vec.new<str>();use given=vec.new<str>()
@@ -32,6 +32,11 @@ pkg run(st,n uint,brief bool) int uses io alloc mem:
   elif str.starts_with(a, "-"): return check_usage(st,n,join2(&fsp,"qq verify: unknown flag ",a))
   else: files.push(a)
   i++
+ // Apply the v shorthand after checking explicit report flags.
+ if opts.snapshot:
+  if opts.brief: return check_usage(st,n,"qq verify: --brief cannot be used with --snapshot or --baseline")
+  if opts.smt_dir.len!=0: return check_usage(st,n,"qq verify: --smt-dir cannot be used with --snapshot or --baseline")
+ elif brief: opts.brief=true
  if opts.json: for path in files: given.push(path)
  t0 = os.now_ns()
  ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
