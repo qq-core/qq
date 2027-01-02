@@ -17,7 +17,7 @@ pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files ui
  if g.debug&&!_debug_frame(g,fid): return false
  if !_return_abi(m,fallible_type): return false
  if verify.check_body(m,table,fid,layouts,orders)!=none: return false
- if !_abi(g.sm,table,fid,layouts):
+ if !_abi(g,table,fid,layouts):
   local_types=layouts else: return false
   if !mirv2_c11_owner.compatible(g,local_types,table,fid): return false
  _emit_verified(g,m,table,files,layouts,fallible_type,fid)
@@ -40,7 +40,10 @@ _emit_verified(g *CGen,m const *ir.Mir,table const *signatures.Signatures,files 
   cgen_trap.enter(g,fid)
  params=if id=frame: table.entries[id].params else: ir.Span{}
  w(g,if frame==none: "/* MirV2 startup */\n" else: "/* MirV2 */\n")
+ saved=g.cur_fn
+ g.cur_fn=if id=frame: id else: ast.NO
  _body(g,m,local_types,required[..],fallible_type,table.param_modes[params.first..params.first+params.count])
+ g.cur_fn=saved
  true
 
 // The result wrapper name uses the checked source type.
@@ -64,9 +67,9 @@ _debug_frame(g const *CGen,fid uint) bool:
  if f.recv>=tys.RECV_ENUM: return f.recv-tys.RECV_ENUM < sm.enums.len
  f.recv < sm.structs.len
 
-_abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?const *Storage) bool:
+_abi(g const *CGen,table const *signatures.Signatures,fid uint,layouts ?const *Storage) bool:
  if fid>=table.entries.len: return false
- // A method binds its receiver as self, never as a numbered scalar.
+ sm const *tys.Sema=g.sm
  declared=_function(sm,fid)
  sig=&table.entries[fid]
  source=(sm as uint)!=0&&(sm.ctx as uint)!=0
@@ -74,24 +77,34 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?con
  aggregate=sig.result!=types.VOID&&!types.numeric_or_bool_type(sig.result)
  if aggregate&&(!source||sig.fallible): return false
  start=ast.NO
+ params=sig.params
  if declared:
   f=&sm.fns[fid]
-  if f.recv!=ast.NO&&(source||f.recv<sm.structs.len): return false
-  if source&&(f.fallible!=sig.fallible||f.par_n!=sig.params.count): return false
+  if f.recv!=ast.NO&&(source||f.recv<sm.structs.len):
+   if !source||f.recv>=sm.structs.len||params.count==0: return false
+   storage=layouts else: return false
+   tag=table.param_types[params.first]
+   ty=storage.layout_source(tag) else: return false
+   if ty>=sm.tys.len||sm.tys[ty].kind!=tys.K_STRUCT||sm.tys[ty].a!=f.recv: return false
+   if !mirv2_c11_place.compatible(sm,storage,ty,tag): return false
+   if table.param_modes[params.first]!=mirv2_bridge_static_close.mode(g.const_self[..],fid): return false
+   params.first++
+   params.count--
+  if source&&(f.fallible!=sig.fallible||f.par_n!=params.count): return false
   if aggregate:
    storage=layouts else: return false
    if storage.layout_source(sig.result)!=f.ret: return false
    if !mirv2_bridge_calls.aggregate_result(sm,f.ret,sig.result,false,storage): return false
   elif source&&!_return_type_matches(sig.result,f.ret): return false
-  if f.par_n==sig.params.count&&f.par_s<=sm.fparams.len&&f.par_n<=sm.fparams.len-f.par_s: start=f.par_s
- for i in sig.params.first..sig.params.first+sig.params.count:
+  if f.par_n==params.count&&f.par_s<=sm.fparams.len&&f.par_n<=sm.fparams.len-f.par_s: start=f.par_s
+ for i in params.first..params.first+params.count:
   tag=table.param_types[i]
   mode=table.param_modes[i]
   record=!types.numeric_or_bool_type(tag)
   if record&&(!source||!(mode in SHARED,MUTABLE)): return false
   if !source&&mode in BY_VALUE,SHARED: continue
   if start==ast.NO: return false
-  ty=sm.fparams[start+(i-sig.params.first)].ty
+  ty=sm.fparams[start+(i-params.first)].ty
   if ty>=sm.tys.len: return false
   if mode in VIEW_SHARED,VIEW_MUTABLE:
    if !sm.is_slice_like(ty)||sm.is_mut_slice(ty)!=(mode==VIEW_MUTABLE): return false
@@ -104,10 +117,16 @@ _abi(sm const *tys.Sema,table const *signatures.Signatures,fid uint,layouts ?con
   elif mirv2_bridge_expr.scalar(value)!=tag: return false
  true
 
-_invoke_abi(sm const *tys.Sema,table const *signatures.Signatures,callee uint,layouts ?const *Storage) bool:
- if !_function(sm,callee)||!_abi(sm,table,callee,layouts): return false
+_invoke_abi(g const *CGen,table const *signatures.Signatures,callee uint,layouts ?const *Storage) bool:
+ sm const *tys.Sema=g.sm
+ if !_function(sm,callee)||!_abi(g,table,callee,layouts): return false
  f=&sm.fns[callee]
  f.fallible&&_return_type_matches(table.entries[callee].result,f.ret)
+
+// The call includes self but the callee's explicit parameter list does not.
+_parameter(g const *CGen,callee,i uint) uint:
+ f=&g.sm.fns[callee]
+ g.sm.fparams[f.par_s+(i-(f.recv<g.sm.structs.len) as uint)].ty
 
 // A range argument needs a C compound literal. An uncached non-byte
 // slice name is allocated from the source pool by cgen.cty.
@@ -115,14 +134,13 @@ _range_types(g const *CGen,m const *ir.Mir,call ir.Call) bool:
  if (g.sm as uint)==0||(g.sm.ctx as uint)!=0: return true
  for i in 0..call.args.count:
   if m.code[m.args[call.args.first+i]].op!=ir.VIEW_RANGE: continue
-  ty=g.sm.fparams[g.sm.fns[call.callee].par_s+i].ty
+  ty=_parameter(g,call.callee,i)
   if !g.sm.is_str_like(ty)&&(ty>=g.ctys.len||g.ctys[ty].len==0): return false
  true
 
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
 _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures,files uint,
  layouts ?const *Storage,required *Vec<bool>) bool uses alloc:
- sm const *tys.Sema=g.sm
  for i..m.code.len:
   v=&m.code[i]
   if v.ty>types.F64&&v.ty!=types.ERROR_TAG: return false
@@ -133,7 +151,7 @@ _supported_body(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   if !_location(t.loc,files): return false
   if t.kind==ir.INVOKE:
    call=m.calls[t.value]
-   if t.result_slot!=none||!_invoke_abi(sm,table,call.callee,layouts)||!_range_types(g,m,call): return false
+   if t.result_slot!=none||!_invoke_abi(g,table,call.callee,layouts)||!_range_types(g,m,call): return false
   elif !(t.kind in ir.RET,ir.RET_ERROR,ir.JUMP,ir.TRAP,ir.BRANCH,ir.OPT_BRANCH,ir.SWITCH): return false
  true
 
@@ -165,14 +183,14 @@ _supported_inst(g const *CGen,m const *ir.Mir,table const *signatures.Signatures
   // A constructor can branch directly without ever occupying a slot.
   ir.OPT_NONE,ir.OPT_SOME: mirv2_c11_place.mark(required,layouts,v.x)
   ir.CAPTURE,ir.OWNER_INIT,ir.OWNER_MOVE,ir.OWNER_DROP: true
-  ir.FN_REF: _abi(sm,table,v.y,layouts)&&mirv2_c11_place.mark(required,layouts,v.x)
+  ir.FN_REF: _abi(g,table,v.y,layouts)&&mirv2_c11_place.mark(required,layouts,v.x)
   ir.CALL_INDIRECT: true
   ir.COPY:
    src=m.code[v.y].op
    src in ir.FN_REF,ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.CAPTURE,ir.CALL,ir.OPT_NONE,ir.OPT_SOME
   ir.CALL:
    callee=m.calls[v.x].callee
-   _abi(sm,table,callee,layouts)&&!table.entries[callee].fallible
+   _abi(g,table,callee,layouts)&&!table.entries[callee].fallible
   ir.VIEW_RANGE: m.code[m.views[v.x].base].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX,ir.VIEW_ARG,ir.VIEW_RANGE
   ir.VIEW_ARG,ir.VIEW_LEN,ir.VIEW_WORD,ir.ARG_BYTES,ir.BYTE_LOAD: true
   _: false
@@ -207,7 +225,7 @@ _body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool,
     if mode!=BY_VALUE: continue
     decl(g,m.code[id].ty,id)
     wb(g,'=')
-    w_lv(g,ordinal)
+    mirv2_c11_place.formal(g,ordinal)
     w(g,";\n")
     id++
   for id in b.first+b.params..b.end: _inst(g,m,id,layouts,inputs)
@@ -301,7 +319,7 @@ _call_expr(g *CGen,m const *ir.Mir,call ir.Call,indirect bool=false) uses alloc 
   if m.code[operand].op in ir.PLACE_ROOT,ir.PLACE_ARG,ir.PLACE_FIELD,ir.PLACE_INDEX:
    mirv2_c11_place.address(g,m,operand)
   elif m.code[operand].op in ir.VIEW_ARG,ir.VIEW_RANGE:
-   ty=g.sm.fparams[g.sm.fns[call.callee].par_s+i].ty
+   ty=_parameter(g,call.callee,i)
    mirv2_c11_place.argument(g,m,operand,ty)
   else: name(g,operand)
  wb(g,')')

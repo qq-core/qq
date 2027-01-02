@@ -152,18 +152,26 @@ pkg declare(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool
   _slot(g,id)
   w(g,";\n")
 
+// MIR counts self in slot zero. C numbers only the explicit parameters.
+pkg formal(g *CGen,ordinal uint) uses alloc mem:
+ sm=g.sm
+ if (sm as uint)!=0&&g.cur_fn<sm.fns.len&&sm.fns[g.cur_fn].recv<sm.structs.len:
+  if ordinal==0: w(g,"qqv_self")
+  else: w_lv(g,ordinal-1)
+ else: w_lv(g,ordinal)
+
 pkg write(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
  if v.op==ir.PLACE_ROOT: _slot(g,m.places[v.x].root)
  else:
   w(g,"(*")
-  if v.op==ir.PLACE_ARG: w_lv(g,m.places[v.x].root)
+  if v.op==ir.PLACE_ARG: formal(g,m.places[v.x].root)
   else: _pointer(g,id)
   wb(g,')')
 
 pkg address(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
- if v.op==ir.PLACE_ARG: w_lv(g,m.places[v.x].root)
+ if v.op==ir.PLACE_ARG: formal(g,m.places[v.x].root)
  else:
   wb(g,'&')
   write(g,m,id)
@@ -305,7 +313,7 @@ _base_view(m const *ir.Mir,id uint) bool: m.code[id].op in ir.VIEW_ARG,ir.VIEW_R
 _extent(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
  if v.op==ir.VIEW_ARG:
-  w_lv(g,m.views[v.x].root)
+  formal(g,m.views[v.x].root)
   w(g,".len")
  else:
   w(g,"qqmv_len_")
@@ -315,7 +323,7 @@ _data(g *CGen,m const *ir.Mir,id uint) uses alloc mem:
  v=m.code[id]
  if v.op==ir.VIEW_ARG:
   d=m.views[v.x]
-  w_lv(g,d.root)
+  formal(g,d.root)
   w(g,if d.read_only&&d.element!=types.U8: ".view" else: ".ptr")
  else:
   write(g,m,id)
@@ -337,7 +345,7 @@ pkg argument(g *CGen,m const *ir.Mir,id,ty uint) uses alloc mem:
  v=m.code[id]
  d=m.views[v.x]
  if v.op==ir.VIEW_ARG:
-  w_lv(g,d.root)
+  formal(g,d.root)
   return
  wb(g,'(')
  cgen_cty.write(g,ty)

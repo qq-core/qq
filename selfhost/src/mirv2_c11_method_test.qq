@@ -1,0 +1,62 @@
+import ast
+import mir2/storage: Storage
+import mirv2_bridge_fixture
+
+test "MirV2 C11 separates the record receiver from explicit arguments and slice types":
+ src=r"struct Window: total int
+struct Bias: extra int
+scale(items const []int,n int) int: n*items[0]
+Window.part(b const *Bias,n int,items const []int) int:
+ total+b.extra+scale(items[1..],n)
+Window.value(b const *Bias,n int,items const []int) int:
+ self.part(items=items[1..],n=n,b=b)
+main() int:
+ w=Window{1}
+ b=Bias{2}
+ a=[100 as int,2,3,13]
+ w.value(items=a[1..],n=3,b=&b)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="method.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ _check(&sm)
+
+_check(sm *tys.Sema) uses alloc mem:
+ abi=cgen_extern.records(sm)
+ count=0
+ entry=sm.main_fn
+ text=cgen.emit_with_abi(sm,abi,entry,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==4)
+ use live=reach.compute(sm,entry,false)
+ use readonly=cgen_self.compute(sm,&live)
+ use layouts=Storage{}
+ assert(mirv2_bridge_record.prepare(sm,live.fn_live[..],&layouts,methods=true))
+ use table=mirv2_bridge_method.declare(sm,live.fn_live[..],&layouts,readonly[..])
+ getter=ast.NO
+ for i,f in sm.fns:
+  if f.name=="value": getter=i
+ ty=sm.lookup_user_ty(sm.fns[entry].module,"Bias")
+ assert(getter!=ast.NO&&ty<sm.tys.len&&sm.tys[ty].kind==tys.K_STRUCT)
+ other=sm.tys[ty].a
+ assert(other!=sm.fns[getter].recv&&readonly[getter]!=0)
+ for fid in [getter,entry]:
+  layouts.begin_body()
+  use body=mirv2_bridge_fixture.lower(sm,fid,&table,&layouts)
+  before=if fid==entry: getter else: entry
+  use g=cgen.CGen{=sm out=str.buf_new() eb=str.buf_new() const_self=vec.from(readonly[..]) cur_fn=before}
+  cgen.w(&g,"header")
+  files=sm.ctx.files.len
+  saved=sm.fns[getter].recv
+  sm.fns[getter].recv=other
+  assert(!mirv2_c11.emit(&g,&body,&table,fid,files,&layouts))
+  sm.fns[getter].recv=saved
+  g.const_self[getter]^=1
+  assert(!mirv2_c11.emit(&g,&body,&table,fid,files,&layouts))
+  assert(g.out.as_str()=="header"&&g.eb.len==0&&g.cur_fn==before)
+  g.const_self[getter]=readonly[getter]
+  assert(mirv2_c11.emit(&g,&body,&table,fid,files,&layouts))
+  assert(g.out.len>6&&g.cur_fn==before)
+  if fid==getter:
+   out=g.out.as_str()
+   assert(str.contains(out,"(qqv_self,qqv_0,")&&str.contains(out,"=qqv_1;"))
+   assert(str.contains(out,"qqv_2.len")&&str.contains(out,"qqv_2.view"))
