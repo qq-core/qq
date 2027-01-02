@@ -2,7 +2,7 @@ use super::*;
 use crate::ast::{Arena, Program};
 use crate::span::{DiagBag, SourceMap};
 
-fn findings(source: &str) -> Vec<Diag> {
+fn checked(source: &str) -> (Checked, SourceMap) {
     let mut sm = SourceMap::new();
     let file = sm.add("copy.qq", None, source.into());
     let mut diags = DiagBag::default();
@@ -11,6 +11,11 @@ fn findings(source: &str) -> Vec<Diag> {
     let module = crate::parser::parse_module("copy".into(), file, &tokens, &mut arena, &mut diags);
     let c = crate::check::check(Program { arena, modules: vec![module] }, &sm, &mut diags);
     assert!(diags.items.iter().all(|d| d.code.starts_with("E12") || d.code.starts_with("E13")), "{}", diags.render_json(&sm));
+    (c, sm)
+}
+
+fn findings(source: &str) -> Vec<Diag> {
+    let (c, sm) = checked(source);
     let facts = Facts::new(&c);
     let sum = super::super::super::summary::build_summaries(&c, &sm, &facts);
     let sig = c.fns.iter().find(|f| f.name == "f").unwrap();
@@ -122,5 +127,35 @@ fn named_pointer_fields_copy_only_the_selected_backing() {
         }
         let source = format!("{decl}f(ext *uint) *uint {{ a=1; b=2; r=R{{&a,&b}}; r.{field}=ext; r.{field} }}\n");
         assert!(findings(&source).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn scalar_method_keeps_loans_without_restarting_an_ended_receiver() {
+    let (c, _) = checked("struct Gauge: n int\nGauge.sample() int: self.n\nprobe(g Gauge) int: g.sample()\n");
+    let facts = Facts::new(&c);
+    let origin_expr = c.expr_res.iter().find_map(|(id, res)|
+        matches!(res, ExprRes::MethodCall { .. }).then_some(id.0)).unwrap();
+    let mut cfg = Scfg::new(0);
+    let root = cfg.add_place(ScfgPlace { root_kind: SC_ROOT_LOCAL, ..ScfgPlace::default() });
+    let field = cfg.project(root, ScfgProjection { kind: SC_PROJ_FIELD, ..ScfgProjection::default() });
+    let sibling = cfg.project(root, ScfgProjection { kind: SC_PROJ_FIELD, value: 1, ..ScfgProjection::default() });
+    let dst = cfg.add_place(ScfgPlace { root_kind: SC_ROOT_TEMP, ..ScfgPlace::default() });
+    let src = cfg.add_place(ScfgPlace { root_kind: SC_ROOT_PARAM, root: 1, ..ScfgPlace::default() });
+    let select = ScfgOp { origin_expr, ..op(SC_COPY).data(dst, src, field) };
+    for (end, live) in [(SC_NO, true), (sibling, true), (field, false), (root, false)] {
+        for closed in [false, true] {
+            let mut st = State::default();
+            let events = if closed { &mut st.closed } else { &mut st.moved };
+            add_event(events, place_key(&cfg, end), select.span);
+            transfer(&c, &cfg, &mut st, &facts, select);
+            let deps = |st: &State| st.source_deps(place_key(&cfg, dst)).map(|d| d.target).collect::<Vec<_>>();
+            let expected = if live { vec![place_key(&cfg, src)] } else { Vec::new() };
+            assert_eq!(deps(&st), expected);
+            let backing = place_key(&cfg, sibling);
+            add_dep(&mut st, Dep { place: place_key(&cfg, src), target: backing, ..Dep::default() });
+            transfer(&c, &cfg, &mut st, &facts, select);
+            assert_eq!(deps(&st), [backing]);
+        }
     }
 }

@@ -637,6 +637,18 @@ read() uses alloc:
 """, must_contain=("use of 'x' invalidated by mutation of 'b'",), selfhost_strict=True),
 ]
 
+for receiver, expected in (("left", "err:E130"), ("right", "pass")):
+    CASES.append(Case(
+        f"box_nested_take_{receiver}", "temporal", "check", expected, f"""import std/box
+main() int uses alloc:
+ use left=box.new(box.new(7))
+ use right=box.new(box.new(8))
+ p=left.as_ref().as_ref()
+ _={receiver}.as_mut().take()
+ _=p
+ 0
+""", check_flags=("--safety-cfg-cutover",), selfhost_strict=True))
+
 CASES.append(Case(
     "drop_indexed_optional_clear", "temporal", "check", "err:E130", """mut g uint=0
 struct Leaf: n uint

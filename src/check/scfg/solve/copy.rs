@@ -361,6 +361,13 @@ fn optional_loans(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64)
 }
 
 mod record;
+fn ended_receiver(cfg: &Scfg, st: &State, place: u32) -> bool {
+    if place == SC_NO || (st.moved.is_empty() && st.closed.is_empty()) { return false; }
+    let key = place_key(cfg, place); if key == u64::MAX { return false; }
+    let root = root_only(key);
+    event(&st.moved, key).is_some() || event(&st.closed, key).is_some() || (key != root
+        && (event(&st.moved, root).is_some() || event(&st.closed, root).is_some()))
+}
 
 pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp) {
     let dst = place_key(cfg, op.dst); let src = place_key(cfg, op.src);
@@ -388,12 +395,16 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
         if !view { st.inval(dst, op.span, false); }
         st.update_split(c, cfg, dst, src, op.origin_expr);
     } else if bits { st.copy_deps(dst, src); }
-    // An interface method's type is its result type. The evaluated method still carries its receiver.
-    else if (ty.is_some_and(|t| is_scalar_ty(c, t)) || (op.subkind == 1 && !view))
-        && !matches!(c.expr_res.get(&ExprId(op.origin_expr)), Some(ExprRes::IfaceCall { .. })) {
-        st.clear_deps(dst);
-    }
-    else { temporary(c, cfg, st, facts, op); }
+    else if ty.is_some_and(|t| is_scalar_ty(c, t)) || (op.subkind == 1 && !view) {
+        let call = c.expr_res.get(&ExprId(op.origin_expr));
+        if matches!(call, Some(ExprRes::MethodCall { .. })) && ended_receiver(cfg, st, op.place) {
+            st.copy_deps(dst, src);
+        } else if !matches!(call, Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. })) {
+            st.clear_deps(dst);
+        } else {
+            temporary(c, cfg, st, facts, op);
+        }
+    } else { temporary(c, cfg, st, facts, op); }
 }
 
 fn copied_element(c: &Checked, facts: &Facts, inner: crate::types::TyId) -> bool {
