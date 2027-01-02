@@ -44,8 +44,9 @@ _view_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   if owner.len==0: continue
   ty=sm.einfo[r].ty
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: continue
+  subject=if d.selected_record: key_root_only(d.place) else: d.place
   for op in cfg.ops:
-   if op.kind!=SC_COPY||op.subkind!=0||op.src!=op.place||op.span!=d.primary||!_whole_view(cfg,op.src,d.place): continue
+   if op.kind!=SC_COPY||op.subkind!=0||op.src!=op.place||op.span!=d.primary||!_whole_view(cfg,op.src,subject): continue
    view=_view_name(sm,op.origin_expr)
    if view.len==0: continue
    msg=f"use of '{view}' invalidated by mutation of '{owner}'"

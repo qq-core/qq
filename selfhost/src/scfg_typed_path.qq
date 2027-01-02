@@ -119,6 +119,21 @@ pkg selects_view(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
   cur=use_op
  false
 
+// A field assignment alone cannot name the whole record. Keep the
+// projected place for the timeline even when the record owns this loan.
+pkg name_selection(sm *Sema,cfg const *Scfg,st const *ScfgState,key uint,row *ScfgDiag):
+ if row.kind!=SC_DIAG_VIEW_MUT||row.place!=key||key_root_kind(row.owner)!=SC_ROOT_LOCAL: return
+ if !selected_field(sm,cfg,st,key): return
+ for loan in st.deps:
+  if loan.place!=key||loan.gen==0||loan.target!=row.owner||loan.origin!=row.origin: continue
+  if loan.gen>=2&&loan.gen-2<cfg.ops.len&&cfg.ops[loan.gen-2].span!=row.invalidation: continue
+  record=loan
+  record.place=key_root_only(key)
+  for d in st.deps:
+   if d==record:
+    row.selected_record=true
+    return
+
 // A field has its own read site when the record copy deferred to this selection.
 pkg selected_field(read ?*Sema,cfg const *Scfg,st const *ScfgState,k uint) bool:
  if k==key_root_only(k)||st.current_op==0||st.current_op>cfg.ops.len: return false

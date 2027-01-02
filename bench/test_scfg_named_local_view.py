@@ -22,7 +22,17 @@ EXPECTED = {
     "ownership_callback_result_alias_mutate_a": None,
     "ownership_callback_stale_view": (GENERIC, ((12, 2), (9, 4), (11, 2))),
     "joined_receivers": (GENERIC, ((8, 2), (5, 7), (7, 2))),
+    "copied_record": ("use of 's' invalidated by mutation of 'b'", ((8, 2), (5, 12), (7, 2))),
+    "assigned_field": ("use of view invalidated by mutation of 'b'", ((8, 2), (6, 9), (7, 2))),
 }
+RECORD = """import std/str
+struct Slot: text str
+f() uint uses alloc:
+ b=str.buf_from("x")
+{}
+ b.clear()
+ s.text.len
+"""
 JOINED_RECEIVERS = """import std/str
 run(choose bool) uint uses alloc:
  a=str.repeat("a",1)
@@ -68,7 +78,12 @@ def main():
     parser.add_argument("--qq", type=Path, required=True)
     binary = parser.parse_args().qq.resolve()
     cases = {case.name: case for case in build_cases() if case.name in EXPECTED}
-    cases["joined_receivers"] = Case("joined_receivers", "temporal", "check", "err:E130", JOINED_RECEIVERS)
+    for name, source in (
+        ("joined_receivers", JOINED_RECEIVERS),
+        ("copied_record", RECORD.format(' orig=Slot{b.as_str()}\n s=orig')),
+        ("assigned_field", RECORD.format(' s=Slot{"s"}\n s.text=b.as_str()')),
+    ):
+        cases[name] = Case(name, "temporal", "check", "err:E130", source)
     (ROOT / "target").mkdir(exist_ok=True)
     failures = 0
     with tempfile.TemporaryDirectory(prefix="scfg_named_view_", dir=ROOT / "target") as folder:
@@ -81,7 +96,7 @@ def main():
             except (AssertionError, ValueError) as error:
                 print("FAIL", error)
                 failures += 1
-    print(f"Named local views passed {len(cases) - failures}/{len(cases)} Selfhost cases")
+    print(f"Named local views passed {len(cases) - failures}/{len(cases)} cases")
     return int(failures != 0)
 
 

@@ -66,7 +66,9 @@ pkg check_read(sm *Sema, cfg const *Scfg, st const *ScfgState, pid uint, sp Scfg
  if mi!=NO { emit_diag(out, SC_DIAG_MOVED as byte, cfg.fn_id, rk, sp, ScfgSpan{}, st.moved[mi].span); return }
  if st.deps.len==0: return
  if !scfg_ptr_copy.sibling_read(sm,cfg,st,pid)&&!scfg_typed_path.selects_view(sm,cfg,st,pid):
+  start=out.len
   check_loans(cfg,st,k,sp,out,sm)
+  if out.len>start: scfg_typed_path.name_selection(sm,cfg,st,k,&out[start])
  p=cfg.places[pid]
  if p.projection_n==1 && cfg.projections[p.projection_s].kind==SC_PROJ_DEREF:
   slot=local_address(&st.deps,rk)
