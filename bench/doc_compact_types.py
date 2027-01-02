@@ -9,9 +9,10 @@ from test_introspection import CONST_HELP, RECEIVER_NOTES, card_signatures, run
 
 def check_receiver_notes(compiler, sdk):
     modules = ("std/sync", "std/regex", "std/par", "std/vec")
-    readonly, mutating, _ = RECEIVER_NOTES
+    readonly, mutating, result, _ = RECEIVER_NOTES
     expected = (
         "  Semaphore.acquire() uses sync" + mutating,
+        "  Mutex.guard() MutexGuard uses sync" + result,
         "  Regex.close() uses alloc" + mutating,
         "  Regex.find_from(s str, pos) ?Match uses alloc" + readonly,
         "  SharedLock<T>.mutate(f Fn(*T) uses alloc io net sync) uses sync ..f" + readonly,

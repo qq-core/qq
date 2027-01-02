@@ -15,22 +15,24 @@ def check(qq, sdk, root):
             [qq, command, *args], cwd=root, env=dict(os.environ, QQ_STD=str(std)),
             capture_output=True, text=True, timeout=30,
         )
-        assert result.returncode == status and not result.stderr, (command, args, result)
+        if result.returncode != status or result.stderr:
+            raise AssertionError((command, args, result))
         return result.stdout
 
     def witness(imports, definition, std=sdk, rejected=False):
         src = root / "receiver.qq"
         src.write_text(f"{imports}\n{definition}\n", encoding="utf-8")
         data = json.loads(run("check", "--json", src, std=std, status=int(rejected)))
-        assert data["ok"] != rejected, data
-        if rejected:
-            assert [row["code"] for row in data["errors"]] == ["E114"], data
+        codes = [row["code"] for row in data.get("errors", [])]
+        if data["ok"] == rejected or codes != (["E114"] if rejected else []):
+            raise AssertionError(data)
 
     def card(query, signature, receiver=None, std=sdk):
         output = run("doc", query, std=std)
-        assert output.startswith(f"Signature: {signature}\n"), output
-        notes = [line for line in output.splitlines() if line.startswith(("Accepts a const *", "A const *"))]
-        assert notes == ([] if receiver is None else [receiver]), output
+        prefixes = ("Accepts a const *", "A const *", "Taking a mutable result from a const *")
+        notes = [line for line in output.splitlines() if line.startswith(prefixes)]
+        if not output.startswith(f"Signature: {signature}\n") or notes != ([] if receiver is None else [receiver]):
+            raise AssertionError(output)
         return output
 
     find = "std/regex.Regex.find_from"
@@ -75,11 +77,34 @@ def check(qq, sdk, root):
         raise AssertionError(taken)
     witness("import std/par", "take(h const *par.SharedLock<uint>) ?uint uses alloc sync: h.take_last()", rejected=True)
 
+    # Reading a scalar or keeping a const view is legal even when taking the mutable result is not.
+    view = "Taking a mutable result from a const *Vec receiver requires the mem effect."
+    for name in ("as_slice", "ref_mut", "at_mut"):
+        detail = run("doc", f"std/vec.Vec<uint>.{name}")
+        if view not in detail.splitlines() or read_only in detail or exclusive in detail:
+            raise AssertionError(detail)
+    for ty, expr in (("[]uint", "v.as_slice()"), ("*uint", "v.ref_mut(0)"), ("?*uint", "v.at_mut(0)")):
+        witness("import std/vec", f"take(v const *vec.Vec<uint>) {ty}: {expr}", rejected=True)
+    witness("import std/vec", "size(v const *vec.Vec<uint>) uint: v.as_slice().len")
+    witness("import std/vec", "read(v const *vec.Vec<uint>) const *uint: v.ref_mut(0)")
+    witness("import std/vec", "take(v const *vec.Vec<uint>) []uint uses mem: v.as_slice()")
+    witness("import std/vec", "take(v *vec.Vec<uint>) []uint: v.as_slice()")
+    get = "std/vec.Vec<[]uint>.get"
+    if view not in run("doc", get).splitlines() or read_only not in run("doc", "std/vec.Vec<uint>.get"):
+        raise AssertionError(get)
+    witness("import std/vec", "take(v const *vec.Vec<[]uint>) []uint: v.get(0)", rejected=True)
+    row = "Image.as_bytes() []byte [mutable result from const receiver requires mem]"
+    for args in (("std/png.Image",), ("--all", "std/png")):
+        if row not in run("doc", *args):
+            raise AssertionError(args)
+    witness("import std/png", "take(i const *png.Image) []byte: i.as_bytes()", rejected=True)
+
     custom = root / "sdk"
     custom.mkdir()
     (custom / "counter.qq").write_text(
         "struct Counter: value uint\n"
         "Counter.read() uint: value\n"
+        "Counter.echo(p *uint) *uint: p\n"
         "Counter.clear(): self.value=0\n"
         "Counter.reset(): clear()\n"
         "struct Open<T>: value T\n"
@@ -97,13 +122,16 @@ def check(qq, sdk, root):
         encoding="utf-8",
     )
     card("std/counter.Counter.read", "Counter.read() uint", "Accepts a const *Counter receiver.", std=custom)
+    card("std/counter.Counter.echo", "Counter.echo(p *uint) *uint", "Accepts a const *Counter receiver.", std=custom)
+    witness("import std/counter", "echo(c const *counter.Counter,p *uint) *uint: c.echo(p)", std=custom)
     card("std/counter.Counter.reset", "Counter.reset()", "A const *Counter receiver requires the mem effect.", std=custom)
     card("std/counter.Open.read", "Open<T>.read() T", std=custom)
     box = "std/counter.Open<uint>"
     read = "Accepts a const *Open receiver."
     write = "A const *Open receiver requires the mem effect."
     unknown = "Check the call with qq check before using a const *Open receiver."
-    notes = {f"{box}.outer": unknown, f"{box}.read": read, f"{box}.relay": write,
+    notes = {"std/counter.Open<[]uint>.read": view.replace("*Vec", "*Open"),
+             f"{box}.outer": unknown, f"{box}.read": read, f"{box}.relay": write,
              "std/counter.Open<Missing>.relay": unknown, "std/counter.Open.read": unknown}
     singles = {q: run("doc", q, std=custom) for q in notes}
     for q, note in notes.items():

@@ -13,10 +13,12 @@ from pathlib import Path
 from query_session import session
 
 
+CONST_UNKNOWN = " [const?]"
 RECEIVER_NOTES = (
     " [accepts const receiver]",
     " [const receiver requires mem]",
-    " [const?]",
+    " [mutable result from const receiver requires mem]",
+    CONST_UNKNOWN,
 )
 CONST_HELP = " [const receiver? Run qq check.]"
 
@@ -30,7 +32,7 @@ def callable_rows(lines):
 
 def card_signatures(text: str) -> list[str]:
     rows = text.splitlines()
-    notes = [line for line in rows if line.endswith((CONST_HELP, RECEIVER_NOTES[-1]))]
+    notes = [line for line in rows if line.endswith((CONST_HELP, CONST_UNKNOWN))]
     if notes and (not notes[0].endswith(CONST_HELP) or text.count(CONST_HELP) != 1):
         raise AssertionError(text)
     return [strip_receiver_note(line) for line in rows]
@@ -123,7 +125,7 @@ test "test_only": assert(OFFSET==5)
         "Replace the type parameters in `qq doc 'std/doc_case.Pair<T>'` to check Send and Sync.\n"
         "Some fields are private to this module.\n"
         "Documentation: A public pair.\n"
-        f"Methods:\n  Pair<T>.get() T{CONST_HELP}\n  Pair<T>.read() T{RECEIVER_NOTES[2]}\n\n"
+        f"Methods:\n  Pair<T>.get() T{CONST_HELP}\n  Pair<T>.read() T{CONST_UNKNOWN}\n\n"
     )):
         raise AssertionError(documented)
     (sdk / "doc_case.extless").write_text("extless_marker() uint: 1\n")
@@ -298,7 +300,7 @@ def check(qq: Path, std: Path) -> None:
             raise AssertionError((mod, omitted, counts))
     if not any(line.startswith("+") for line in compact["std/webgl_const"]):
         raise AssertionError(compact["std/webgl_const"])
-    if not any(line.startswith("  Vec<T>.push(") and line.endswith(RECEIVER_NOTES[-1])
+    if not any(line.startswith("  Vec<T>.push(") and line.endswith(CONST_UNKNOWN)
                for line in full["std/vec"]):
         raise AssertionError(full["std/vec"])
     if not compact["std/cookies"][-1].startswith("  Reader.next("):

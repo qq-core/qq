@@ -1,7 +1,7 @@
 /// Show the checker policy for const method receivers.
 import ast.*; import validate_const
 
-enum _Policy: not_a_method,accepts_const,needs_mem,check_call
+enum _Policy: not_a_method,accepts_const,needs_mem,mutable_result,check_call
 
 _policy(sm *tys.Sema,mi,id uint,target ?doc_receiver_types.Target,facts const *validate_const.ConstFacts) _Policy uses alloc mem:
  fd=sm.ctx.fndecls[id]
@@ -20,7 +20,11 @@ _policy(sm *tys.Sema,mi,id uint,target ?doc_receiver_types.Target,facts const *v
  fid=if t=target: t.method(sm,mi,fd) else: sigs.lookup_fn_id(sm,mi,fd)
  if fid>=facts.fns.len||sm.fns[fid].decl as uint!=id+1: return _Policy.check_call
  writes=validate_const.writes_receiver(sm,facts,fid)
- if validate_const.receiver_needs_mem(sm,fid,writes,false): _Policy.needs_mem else: _Policy.accepts_const
+ if validate_const.receiver_needs_mem(sm,fid,writes,false): return _Policy.needs_mem
+ // A read-only call can still return a mutable view into the receiver.
+ if validate_const.returns_receiver(facts,fid)&&!validate_const.sync_call(sm,fid,true):
+  if safety_util.contains_mut_ptr0(sm,sm.fns[fid].ret): return _Policy.mutable_result
+ _Policy.accepts_const
 
 pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf,target doc_receiver_types.Target) uses alloc mem:
  policy=_policy(sm,mi,id,target,facts)
@@ -28,6 +32,8 @@ pkg push(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,out *Buf
  if policy==_Policy.needs_mem:
   out.push(f"A const *{recv} receiver requires the mem effect.\n")
   out.push("A mutable receiver adds no mem requirement on its own. The declared effects still apply.\n")
+ elif policy==_Policy.mutable_result:
+  out.push(f"Taking a mutable result from a const *{recv} receiver requires the mem effect.\n")
  elif policy==_Policy.check_call:
   out.push(f"Check the call with qq check before using a const *{recv} receiver.\n")
  elif policy==_Policy.accepts_const:
@@ -38,6 +44,7 @@ pkg push_compact(sm *tys.Sema,mi,id uint,facts const *validate_const.ConstFacts,
   _Policy.not_a_method: {}
   _Policy.accepts_const: out.push(" [accepts const receiver]")
   _Policy.needs_mem: out.push(" [const receiver requires mem]")
+  _Policy.mutable_result: out.push(" [mutable result from const receiver requires mem]")
   _Policy.check_call:
    out.push(if explained: " [const?]" else: " [const receiver? Run qq check.]")
    return true
