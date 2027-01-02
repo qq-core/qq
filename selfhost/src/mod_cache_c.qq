@@ -200,8 +200,6 @@ pkg object_args(h *crypto.Sha256,root str,argv const []str) ?Vec<str> uses io al
    // Clang also accepts a header map file as an include search entry.
    if fs.path_kind(arg)!=fs.PK_DIR: return none
    dirs.push(arg)
-   mod_cache_io.field(h,"include")
-   mod_cache_io.field(h,arg[root.len..])
    inc=false
    continue
   if arg=="-I":
@@ -275,6 +273,12 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str,prior mod_cache_c_tool
  if fs.path_kind(source)!=fs.PK_FILE: return false
  scan.select(root,dirs[..])
  input=_input(&sp,root,source,dirs[..],&budget,0,scan=&scan) else return false
+ // The scan visits every literal include, even in an inactive branch.
+ // Only a source with a header edge can depend on the search order.
+ if input.height!=0:
+  for dir in dirs:
+   mod_cache_io.field(&h,"include")
+   mod_cache_io.field(&h,dir[root.len..])
  h.update_bytes(input.digest[..])
  if pending:
   pending=false

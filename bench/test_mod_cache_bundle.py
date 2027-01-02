@@ -198,7 +198,8 @@ def exercise(qq, base):
     check_edit(40, "--release", count=len(BUNDLE))
     check_edit(40, "--release", "-O0", count=0)
     manifest.write_text(manifest.read_text().replace('"other"', '"other","extra"'))
-    check_edit(40, count=len(BUNDLE))
+    # Only left.c can search the include directories.
+    check_edit(40)
 
     clone = base / "qq-trailer"
     shutil.copy2(qq, clone)
@@ -229,7 +230,7 @@ def exercise(qq, base):
     left.write_text(LEFT)
     same_stamp_edit(manifest, b'"other","extra"', b'"extra","other"')
     header.unlink()
-    check_edit(37, count=len(BUNDLE))
+    check_edit(37)
     (root / "extra/answer.h").unlink()
     check_edit(43)
 

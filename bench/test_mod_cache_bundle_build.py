@@ -150,7 +150,7 @@ def exercise(qq, base, ar):
             and all(xdg_edited[p] == stamp for p, stamp in xdg_warm.items()),
             "expected one new XDG object after the same-size header edit")
     same_stamp_edit(manifest, b'["other"]', b'["extra"]')
-    require(invalidates(79, len(BUNDLE)) == edited, "include directory edit changed the compiled image")
+    require(invalidates(79, 1) == edited, "include directory edit changed the compiled image")
     invalidates(79, len(BUNDLE), opt="-O3")
 
     clone = base / "qq-trailer"
