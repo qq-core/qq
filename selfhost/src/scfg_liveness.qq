@@ -166,9 +166,6 @@ pkg Live.dead(block,key uint) bool:
  id=key & 0x00ffffff;i=id>>6
  i<width&&((outgoing[block*(width+twidth)+i]|borrowed[i])&(1<<(id&63)))==0
 
-pkg Live.dead_temp(block,key,base uint) bool:
- if twidth==0||key_root_kind(key)!=SC_ROOT_TEMP: return false
- r=key & 0x00ffffff
- if r<base: return false
- id=r-base;i=id>>6
+pkg Live.dead_temp(block,id uint) bool:
+ i=id>>6
  i<twidth&&(outgoing[block*(width+twidth)+width+i]&(1<<(id&63)))==0

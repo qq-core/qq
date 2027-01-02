@@ -69,8 +69,9 @@ _dead_temp(blocks const *Vec<uint>,live const *scfg_liveness.Live,base,block,key
  if key_root_kind(key)!=SC_ROOT_TEMP: return false
  r=key & 0x00ffffff
  if r<base||r-base>=blocks.len: return false
- st=blocks[r-base]
- st==block+1||(named&&st==_SC_MULTI&&live.dead_temp(block,key,base))
+ id=r-base
+ st=blocks[id]
+ st==block+1||(named&&st==_SC_MULTI&&live.dead_temp(block,id))
 
 _prune_temp_events(ev *Vec<ScfgEvent>,keep *Vec<uint>,blocks const *Vec<uint>,live const *scfg_liveness.Live,base,block uint,named bool):
  n=0
