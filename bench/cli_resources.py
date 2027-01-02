@@ -286,14 +286,38 @@ extern "qq_host_read" foreign(x uint) uint uses io req x<8 ens ret<8
     app.mkdir()
     (app / "qq.toml").write_text('name="client"\n')
     env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
+    env.update(GIT_CONFIG_GLOBAL=str(config), GIT_CONFIG_NOSYSTEM="1")
     config.write_text("[core]\n autocrlf = false\n eol = lf\n")
     subprocess.run(["git", "init", "-q", "--bare", "--template=", repo], env=env, check=True, timeout=10)
     stream = b"commit refs/heads/main\ncommitter QQ <qq@example.invalid> 1700000000 +0000\ndata 1\nx\n"
     for path, data in ((".gitattributes", b"*.qq text\n"), ("lib.qq", files["legacy.qq"])):
         stream += f"M 100644 inline {path}\ndata {len(data)}\n".encode() + data + b"\n"
     subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, input=stream, env=env, check=True, timeout=10)
+    subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=repo, env=env, check=True, timeout=10)
+    # Use Git's own argument trace with no inherited protocol override.
+    trace = tmp / "git.trace"
+    env["GIT_TRACE2_EVENT"] = str(trace)
+    head = tmp / "head"
+    head.mkdir()
+    (head / "qq.toml").write_text('name="head"\n')
+    run("add", f"old=git:{repo.as_uri()}#HEAD", cwd=head)
     run("add", f"old=git:{repo.as_uri()}#main", cwd=app)
+    del env["GIT_TRACE2_EVENT"]
+    commands = set()
+    for line in trace.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        if row["event"] != "start" or "/" in row["sid"]:
+            continue
+        argv = row["argv"]
+        settings = dict(argv[i + 1].split("=", 1) for i, arg in enumerate(argv) if arg == "-c")
+        command = next(arg for arg in argv if arg in ("clone", "init", "fetch", "checkout", "show"))
+        commands.add(command)
+        expected = {"protocol.allow": "never", "protocol.https.allow": "always", "protocol.ssh.allow": "always",
+                    "protocol.ext.allow": "never", "protocol.file.allow": "never" if command == "show" else "always"}
+        if not expected.items() <= settings.items():
+            raise AssertionError((command, settings))
+    if commands != {"clone", "init", "fetch", "checkout", "show"}:
+        raise AssertionError(commands)
     pin = (app / "qq.lock").read_bytes()
     config.write_text("[core]\n autocrlf = true\n eol = crlf\n")
     env["QQ_CACHE"] = str(tmp / "fresh")

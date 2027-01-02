@@ -331,7 +331,8 @@ fetch_url_tgz(sp *Pool,url str,exp_sha str,tmp_out *str,err *str) str uses io al
 _git_run(cwd str,allow_file bool,args const []str) int uses io alloc:
  // Lock hashes use checkout bytes. Keep line endings stable across Git hosts.
  files=if allow_file: "protocol.file.allow=always" else: "protocol.file.allow=never"
- config=[files,"protocol.ext.allow=never","core.symlinks=false",
+ config=["protocol.allow=never","protocol.https.allow=always","protocol.ssh.allow=always",
+  files,"protocol.ext.allow=never","core.symlinks=false",
   "core.autocrlf=false","core.eol=lf","core.fsmonitor=false",
   "core.hooksPath=/dev/null","submodule.recurse=false","advice.detachedHead=false"]
  av=vec.with_cap<str>(3+2 * config.len+args.len)
