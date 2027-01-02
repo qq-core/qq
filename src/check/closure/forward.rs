@@ -1,11 +1,27 @@
 //! Scoped callbacks can forward effects from a declared parameter.
 
-use super::{Arena, BindingKind, Checker, ClosureBounds, Effects, Expr, ExprId, FnCtx, FnId, Origin, TyId, declared};
+use super::{
+    Arena, BindingKind, Checker, ClosureBounds, Effects, Expr, ExprId, FnCtx, FnId, Origin, Sources, TyId, declared,
+};
 
 impl ClosureBounds {
+    fn forwarded(&self, mut link: u32) -> bool {
+        if link == 0 { return false; }
+        while link != 0 {
+            let (Origin::Param(i), next) = self.links[link as usize - 1] else { return false };
+            if !self.params[i].forward { return false; }
+            link = next;
+        }
+        true
+    }
+
+    fn adapter(&self, link: u32) -> bool {
+        link != 0 && matches!(self.links[link as usize - 1],
+            (Origin::Lambda(id), 0) if self.adapters.contains(&id))
+    }
+
     pub(super) fn symbolic(&self, link: u32) -> bool {
-        self.forwarded(link) || (link != 0 && matches!(self.links[link as usize - 1],
-            (Origin::Lambda(id), 0) if self.adapters.contains(&id)))
+        self.forwarded(link) || self.adapter(link)
     }
 
     pub(in crate::check) fn note_adapter(&mut self, fid: FnId, latent: Effects) {
@@ -79,12 +95,26 @@ impl Checker<'_> {
         }
     }
 
+    // Only a choice entirely between forwarded parameters can reuse their effects in a local.
+    pub(super) fn stored_sources(&self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> Sources {
+        let b = &self.closure_bounds;
+        let link = ctx.closure_origin(arena, value);
+        let all = b.values.get(&value).map_or(link, |s| s.all);
+        let forwarded = b.forwarded(link);
+        let fixed = if forwarded || b.adapter(link) { Effects::EMPTY } else { declared(&self.types, ty) };
+        Sources { all, fixed, forwarded, ..Sources::default() }
+    }
+
     pub(in crate::check) fn callback_effects(&self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> Effects {
-        if self.closure_bounds.symbolic(ctx.closure_origin(arena, value))
-            || matches!(arena.get_expr(value).0, Expr::Lambda { .. })
-        {
-            Effects::EMPTY
-        } else { declared(&self.types, ty) }
+        let b = &self.closure_bounds;
+        let tracked = match arena.get_expr(value).0 {
+            Expr::Lambda { .. } => true,
+            Expr::Ident(_) => b.symbolic(ctx.closure_origin(arena, value)),
+            Expr::IfExpr { .. } | Expr::MatchExpr { .. } => b.values.get(&value).is_some_and(|s| s.forwarded),
+            Expr::Trust { body, .. } => body.last().and_then(|id| b.tails.get(id)).is_some_and(|a| a.sources.forwarded),
+            _ => false,
+        };
+        if tracked { Effects::EMPTY } else { declared(&self.types, ty) }
     }
 
     // Once a symbolic callback is writable its next invocation may run a

@@ -16,7 +16,7 @@ pub(super) type LambdaKey = (ExprId, LambdaKind);
 
 // Origin lists share one-based links. A name retains only its general origin.
 #[derive(Default, Clone, Copy)]
-struct Sources { all: u32, literals: u32, thunks: u32, fixed: Effects }
+struct Sources { all: u32, literals: u32, thunks: u32, fixed: Effects, forwarded: bool }
 
 #[derive(Clone, Copy)]
 struct Arm { sources: Sources, ty: TyId, infer_peers: bool }
@@ -94,9 +94,6 @@ impl ClosureBounds {
 
     pub fn charges(&self) -> impl Iterator<Item = (FnId, Effects)> + '_ {
         self.fixed.iter().copied()
-    }
-    fn forwarded(&self, link: u32) -> bool {
-        link != 0 && matches!(self.links[link as usize - 1], (Origin::Param(i), 0) if self.params[i].forward)
     }
 
     fn link(&mut self, id: Origin, next: u32) -> u32 {
@@ -247,6 +244,8 @@ impl Checker<'_> {
             // An outer hint also applies to literals inside nested branches.
             out.sources.thunks = bounds.merge(out.sources.thunks, arm.sources.thunks);
             out.sources.fixed = out.sources.fixed.union(arm.sources.fixed);
+            // An untracked alternative may have no links, so the merged list alone is insufficient.
+            out.sources.forwarded &= arm.sources.forwarded;
             let literals = arm.sources.literals;
             if out.infer_peers && !arm.infer_peers && literals != 0 {
                 if ctx.report {
@@ -315,11 +314,7 @@ impl Checker<'_> {
             _ if let Some(&fid) = self.erased.fn_sites.get(&value) => Sources {
                 thunks: self.closure_bounds.link(Origin::Lambda(fid), 0), ..Sources::default()
             },
-            _ => {
-                let all = self.closure_bounds.values.get(&value)
-                    .map_or_else(|| ctx.closure_origin(arena, value), |v| v.all);
-                Sources { all, fixed: self.callback_effects(arena, ctx, value, ty), ..Sources::default() }
-            },
+            _ => self.stored_sources(arena, ctx, value, ty),
         }
     }
 
@@ -336,9 +331,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn binding_kind(&mut self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> BindingKind {
-        let origin = self.origins(arena, ctx, value, ty).all;
-        if self.closure_bounds.symbolic(origin)
-            && !matches!(arena.get_expr(value).0, Expr::Ident(_) | Expr::Lambda { .. })
+        let sources = self.origins(arena, ctx, value, ty);
+        let origin = sources.all;
+        if !sources.forwarded && !matches!(arena.get_expr(value).0, Expr::Ident(_) | Expr::Lambda { .. })
+            && self.closure_bounds.symbolic(origin)
         {
             return BindingKind::Local;
         }

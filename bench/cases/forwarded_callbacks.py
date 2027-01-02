@@ -51,7 +51,38 @@ text_loud() uint! uses alloc io:
  text()?
 """
 
+_BRANCH = """\
+type Lookup=short(uint)
+first(n uint) uint!Lookup: n+3
+second(n uint) uint!Lookup uses io:
+ if n==0: fail short(9)
+ n+6
+apply(f Fn(uint) uint!Lookup uses io net,n uint) uint!Lookup uses ..f: f(n)?
+pick(flag bool,n uint,a Fn(uint) uint!Lookup uses io net,b Fn(uint) uint!Lookup uses io net) uint!Lookup uses ..a ..b:
+ if n==2: return (if flag: a else: b)(n)?
+ chosen=if flag: a else: b
+ job=match n {0: b, _: chosen}
+ apply(job,n)?
+value(flag bool,n uint) uint uses io:
+ pick(flag,n,first,second) catch {short(size): size}
+main() uses io:
+ assert(value(true,1)==4)
+ assert(value(false,1)==7)
+ assert(value(true,0)==9)
+ assert(value(false,2)==8)
+"""
+
+
 CASES = [
+    Case("closure_forwarded_choice", "cap", "run", "pass", _BRANCH,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("closure_forwarded_choice_stored", "cap", "check", "err:E105",
+         _BRANCH.replace(" chosen=if flag: a else: b",
+                         " stored Fn(uint) uint!Lookup uses io net=b\n chosen=if flag: a else: stored"),
+         must_contain=("function 'pick'", "io net"), selfhost_strict=True),
+    Case("closure_forwarded_choice_write", "cap", "check", "err:E105",
+         _BRANCH.replace(" apply(job,n)?", " job=a\n apply(job,n)?"),
+         must_contain=("function 'pick'", "io net"), selfhost_strict=True),
     Case(
         "closure_forwarded_owning_error", "cap", "run", "pass", _OWNING_ERROR,
         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,

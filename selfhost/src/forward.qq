@@ -37,19 +37,29 @@ pkg function_effects(sm *Sema,fd FnDecl,ps uint) uint uses alloc mem io:
 pkg actual(sm *Sema,id,ty uint,src closure.Sources) closure.Sources:
  k=sm.ctx.exprs[id].kind
  if k in EK_IF,EK_MATCH,EK_TRUST||src.thunks!=0||src.literals!=0: return src
- if k!=EK_IDENT||!symbolic(sm,src.all): src.fixed=clos_eff(sm.tys[ty]) as half
+ src.forwarded=k==EK_IDENT&&_forwarded(sm,src.all)
+ if !src.forwarded&&(k!=EK_IDENT||!_adapter(sm,src.all)): src.fixed=clos_eff(sm.tys[ty]) as half
  src
 
-pkg symbolic(sm const *Sema,link word) bool:
+_forwarded(sm const *Sema,link word) bool:
+ if link==0: return false
+ while link!=0:
+  node=sm.origins[(link as uint)-1]
+  if node.slot==0||!sm.origins[(node.slot as uint)-1].forwarded: return false
+  link=node.next
+ true
+
+_adapter(sm const *Sema,link word) bool:
  if link==0: return false
  node=sm.origins[(link as uint)-1]
- if node.next!=0: return false
- if node.slot!=0: return sm.origins[(node.slot as uint)-1].forwarded
- sm.fns[node.fid as uint].closure_adapter
+ node.slot==0&&node.next==0&&sm.fns[node.fid as uint].closure_adapter
 
-pkg uses_stored_effects(sm const *Sema,id uint,link word) bool:
+pkg symbolic(sm const *Sema,link word) bool:
+ _forwarded(sm,link)||_adapter(sm,link)
+
+pkg uses_stored_effects(sm const *Sema,id uint,src closure.Sources) bool:
  k=sm.ctx.exprs[id].kind
- k!=EK_LAMBDA&&(k!=EK_IDENT||!symbolic(sm,link))
+ !src.forwarded&&k!=EK_LAMBDA&&(k!=EK_IDENT||!symbolic(sm,src.all))
 
 _undeclared_calls(owner const *FnInfo,called half) half:
  called&(~((owner.decl_eff|safety_util.decl_required(owner)) as half))
