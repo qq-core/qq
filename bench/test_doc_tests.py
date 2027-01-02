@@ -175,6 +175,10 @@ def check(compiler, app, std):
     check_cases(test('--doc', '--json', '-t', 'interp', 'src/guide.qq'), linked, isolated)
     check_cases(test('--doc', '--json', 'src'), linked, isolated, nested)
     check_cases(test('src', '--doc', '--json', '-k', 'isolated'), isolated)
+    for flags in ([], ['--allow-empty']):
+        miss = test('src', '--doc', '--json', '--filter', 'ordinary', *flags)
+        require(miss.returncode == 0 and not miss.stderr, miss)
+        require(json.loads(miss.stdout) == dict(total=0, passed=0, failed=0), miss)
     check_cases(test('--doc', '--json', '--'), linked, isolated, nested)
     tail = test('--doc', '--json', '--', 'absent.qq')
     require(tail.returncode == 2 and not tail.stdout, tail)

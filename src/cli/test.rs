@@ -269,6 +269,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             "--jsonl" => jsonl = true,
             "--freestanding" => freestanding = true,
             "--no-cache" => {} // Accepted for CLI parity when no test cache is available.
+            "--allow-empty" => {}
             "--fail-only" => fail_only = true,
             "-k" | "--filter" => {
                 let Some(value) = args.get(ai + 1) else {

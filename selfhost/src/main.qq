@@ -131,6 +131,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
     fl.target="ERR"
     return fl
   elif a == "--strict-borrows": fl.strict_borrows = true
+  elif is_test&&a=="--allow-empty": _=0
   elif is_test && a == "--fail-only": fl.fail_only = true
   elif is_test && a == "--json": fl.as_json = true
   elif is_test && a == "--diff": fl.diff = true

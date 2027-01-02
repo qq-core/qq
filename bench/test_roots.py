@@ -215,7 +215,7 @@ def run(qq, qqc, cwd, wasm):
     (cwd/'baddep.qq').write_text('test "type error": missing_name()\n')
     (cwd/'bad.qq').write_text('import baddep\ntest "selected": assert(true)\n')
     (cwd/'empty.qq').write_text('import dep\nf() uint: dep.value()\n')
-    (cwd/'dispatch.qq').write_text('import dep\ntest "skip me": assert(false)\ntest "selected": assert(dep.value()==7)\n')
+    (cwd/'dispatch.qq').write_text('import dep\ntest "--allow-empty": assert(false)\ntest "selected": assert(dep.value()==7)\n')
     (cwd/'filtered.qq').write_text('extern unused_unresolved() uint\ntest "excluded": assert(unused_unresolved()==1)\ntest "selected": assert(true)\n')
     (cwd/'native.qq').write_text('''import std/sync
 _worker(x uint): _=x
@@ -235,9 +235,12 @@ test "selected": assert(true)
         check(exe, cwd, 'test', [*flags, *paths], selected)
         check(exe, cwd, 'test', [*flags, 'empty.qq'], [])
         check(exe, cwd, 'test', [*flags, '-k', 'imported', 'root.qq'], [])
+        check(exe, cwd, 'test', [*flags, '--allow-empty', '-k', 'imported', 'root.qq'], [])
+        check(exe, cwd, 'test', [*flags, '-k', 'same', 'dep.qq', '--allow-empty'], imported[:1])
         check(exe, cwd, 'test', [*flags, *paths, 'dep.qq'], selected + imported)
         for flag in ('-k', '--filter'):
             check(exe, cwd, 'test', [*flags, flag, 'lect', 'dispatch.qq'], dispatch)
+            check(exe, cwd, 'test', [*flags, flag, '--allow-empty', 'dispatch.qq'], [('dispatch.qq', '--allow-empty', False)])
             p = subprocess.run([exe, 'test', flag], cwd=cwd, capture_output=True, text=True, timeout=5)
             assert p.returncode == 2 and not p.stdout and f'missing value for {flag}' in p.stderr, p
     direct = [t for t in ('aarch64', 'aarch64-linux', 'x86_64-linux') if direct_runner(t, cwd) == ()]

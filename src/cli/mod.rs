@@ -166,7 +166,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp] \
            [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--verify-output] [--wasm-simd] \
            [--coverage [--min-coverage N] [--lcov path]] [--unchecked] [--warn-leaks] [--freestanding] [--json] \
-           [--fail-only] [-k|--filter substr] [-L dir] [-l lib] [paths...]\n  \
+           [--fail-only] [-k|--filter substr] [--allow-empty] [-L dir] [-l lib] [paths...]\n  \
            qq test --affected Name [...] (via bin/qq)\n  \
            qq get|add|rm|sync|tidy|list|pkg-verify|pkg-audit|cache|info|vendor|why [...]\n  \
            qq dap [--adapter auto|lldb|gdb] [--formatters DIR] (via bin/qq)\n  \
