@@ -1,20 +1,17 @@
 import mir2/ir
-import mir2/verify
+import mir2/storage
 
 _score(src str) ir.Mir uses alloc mem:
  use ctx=ast.ctx_new()
  mirv2_bridge_fixture.parse(&ctx,ast.File{path="text.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
- use live=reach.compute(&sm,sm.main_fn,false)
- use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
- body=ir.Mir{}
- for fid,needed in live.fn_live:
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ for fid,needed in funcs.live.fn_live:
   if !needed||sm.fns[fid].name!="score": continue
-  assert(mirv2_bridge.lower_body(&sm,fid,&table,&body))
-  assert(verify.check_body(&body,&table,fid)==none)
-  return body
+  use layouts=storage.Storage{}
+  return mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  assert(false)
- body
+ ir.Mir{}
 
 test "a string loop reads the byte pool without a local array":
  src=r#"const WORD="\0\xff*"
@@ -108,6 +105,30 @@ main() int: score() as int
  assert(eq.op==ir.EQ)
  for id in [eq.x,eq.y]:
   assert(body.code[id].op==ir.LIT&&body.code[id].x==1)
+
+test "MirV2 checks a string membership bound only on a miss":
+ src=r#"end(n uint) uint!bad:
+ if n==0: fail bad
+ n
+score(k int,a str,i,n uint) int!bad:
+ data=[[65 as byte,0 as byte],[66 as byte,67 as byte]]
+ k+((a[1..][..end(2)?] in ("A\0",data[i][..end(n)?])) as int)
+main() int!bad: score(41,"!A\0",9,0)?
+"#
+ use body=_score(src)
+ assert(body.calls.len==2&&body.byte_spans.len==1)
+ start=body.blocks[0].term
+ assert(start.kind==ir.INVOKE)
+ first=body.blocks[start.yes.target].term
+ assert(first.kind==ir.BRANCH)
+ loop=body.blocks[first.yes.target].term
+ step=body.blocks[loop.no.target]
+ assert(step.term.no.target==first.no.target)
+ miss=body.blocks[first.no.target].term
+ assert(miss.kind==ir.INVOKE&&miss.value==1)
+ next=body.blocks[miss.yes.target].term
+ assert(next.kind==ir.BRANCH&&next.no.target==loop.yes.target)
+ assert(body.blocks[next.yes.target].term.yes.target==loop.yes.target)
 
 test "MirV2 only compares shared bytes after equal lengths and a nonempty range":
  _compare(r#"score(k int,a,b str) int: k+((a==b) as int)

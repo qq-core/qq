@@ -100,21 +100,31 @@ _group(b *Builder,view uint,keys const []Key,neg bool,loc ir.SourceLoc) uint use
   else: result=b.m.add(ir.Inst{op=ir.BIT_OR ty=types.BOOL x=result y=hit =loc})
  result
 
-// Bounds may call functions or leave the block. Keep only checked endpoints
-// across the loop and rebuild each read from its original view.
-_at(b *Builder,saved Pending,index uint,loc ir.SourceLoc) ?uint uses alloc mem:
- view=resume(b,saved) else: return none
+// A literal has a stable byte span. A slice keeps its checked endpoints
+// so a later bound can call a function without evaluating the slice again.
+struct Operand: span uint,saved Pending
+
+_operand(b *Builder,id uint,loc ir.SourceLoc) ?Operand uses alloc mem:
+ if span=index_span(b,id): return Operand{=span}
+ view=slice_view(b,id,loc) else: return none
+ Operand{span=NO saved=hold(b,view)}
+
+_length(b *Builder,v Operand,loc ir.SourceLoc) ?uint uses alloc mem:
+ if v.span!=NO: return _lit(b,b.m.byte_spans[v.span].count,loc)
+ view=resume(b,v.saved) else: return none
+ view_length(b,view.id,loc)
+
+_at(b *Builder,v Operand,index uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ if v.span!=NO: return b.m.load_byte(v.span,index,loc)
+ view=resume(b,v.saved) else: return none
  place=index_place(b,view.id,types.U8,index,loc)
  b.m.add(ir.Inst{op=ir.LOAD ty=types.U8 x=place =loc})
 
-_pair(b *Builder,left,right uint,neg bool,loc ir.SourceLoc) ?uint uses alloc mem:
- a=slice_view(b,left,loc) else: return none
- lhs=hold(b,a)
- c=slice_view(b,right,loc) else: return none
- rhs=hold(b,c)
- current=resume(b,lhs) else: return none
- n=view_length(b,current.id,loc)
- m=view_length(b,c.id,loc)
+_pair(b *Builder,lhs Operand,right,top uint,last bool,loc ir.SourceLoc) ?uint uses alloc mem:
+ live,first,keep=(b.initialized.len,b.m.slots.len,b.held.len)
+ rhs=_operand(b,right,loc) else: return none
+ n=_length(b,lhs,loc) else: return none
+ m=_length(b,rhs,loc) else: return none
  same=b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=n y=m =loc})
  zero=_lit(b,0,loc)
  entry=b.block
@@ -133,12 +143,39 @@ _pair(b *Builder,left,right uint,neg bool,loc ir.SourceLoc) ?uint uses alloc mem
  one=_lit(b,1,loc)
  next=b.m.add(ir.Inst{op=ir.ADD ty=types.U64 x=j y=one =loc})
 
- mirv2_bridge_logic.release(b,lhs.top)
- join=b.begin([types.BOOL])
- b.branch(entry,same,header,join,loc,[zero,n],[same])
- b.branch(header,done_,join,body,loc,[done_],[i,i+1])
- b.branch(body,equal,header,join,loc,[next,j+1],[equal])
- result=b.m.blocks[join].first
+ // A row index saved for this item is only initialized along its miss edge.
+ mirv2_bridge_logic.release(b,keep)
+ mirv2_bridge_expr.release_temporaries(b,live,first)
+ if last:
+  mirv2_bridge_logic.release(b,top)
+  join=b.begin([types.BOOL])
+  b.branch(entry,same,header,join,loc,[zero,n],[same])
+  b.branch(header,done_,join,body,loc,[done_],[i,i+1])
+  b.branch(body,equal,header,join,loc,[next,j+1],[equal])
+ else:
+  miss=b.begin()
+  b.branch(entry,same,header,miss,loc,[zero,n])
+  b.branch(header,done_,NO,body,loc,[done_],[i,i+1])
+  b.branch(body,equal,header,miss,loc,[next,j+1])
+ header
+
+// Only a mismatch evaluates the next item. Every successful loop exits
+// through the same boolean parameter as the final comparison.
+_items(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[eid]
+ member=ex.kind==EK_IN
+ neg=!member&&ex.a==BO_NE
+ count=if member: ex.c else: 1
+ top=b.held.len
+ lhs=_operand(b,if member: ex.a else: ex.b,loc) else: return none
+ use hits=Vec<uint>{}
+ for i in 0..count:
+  item=if member: b.sm.ctx.ids[ex.b+i] else: ex.c
+  last=i+1==count
+  header=_pair(b,lhs,item,top,last,loc) else: return none
+  if !last: hits.push(header)
+ for header in hits: b.m.blocks[header].term.yes.target=b.block
+ result=b.m.blocks[b.block].first
  if !neg: return result
  no=b.m.add(ir.Inst{op=ir.LIT ty=types.BOOL x=0 =loc})
  b.m.add(ir.Inst{op=ir.EQ ty=types.BOOL x=result y=no =loc})
@@ -167,14 +204,14 @@ pkg lower(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
  if !member:
   if _key(b,ex.b,&k): subject=ex.c
   elif _key(b,ex.c,&k): subject=ex.b
-  else: return _pair(b,ex.b,ex.c,neg,loc)
+  else: return _items(b,eid,loc)
  if b.sm.einfo[subject].ty!=T_STR||!_plain(b.sm,subject): return none
  if !member: return _match(b,subject,[k],neg,loc)
  count=ex.c
  use keys=vec.filled(count,Key{})
  for i in 0..count:
   id=b.sm.ctx.ids[ex.b+i]
-  if !_key(b,id,&keys[i]): return none
+  if !_key(b,id,&keys[i]): return _items(b,eid,loc)
  keys.sort_by(_compare)
  // Compact before reserving comparison instructions for distinct keys.
  used=0 as uint
