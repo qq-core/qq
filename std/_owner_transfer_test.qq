@@ -117,6 +117,20 @@ test "Uninit transfers ownership on reuse and only drops initialized slots":
    arr[2].drop_in_place()
  assert(_drops==124356)
 
+test "Vec.remove shifts optional owners in order and reuses the tail":
+ _drops=0
+ v=vec.with_cap<?_Owner>(3)
+ v.push(_Owner{1})
+ v.push(none)
+ v.push(_Owner{2})
+ held=v.remove(0) else trap()
+ v.push(none)
+ assert(v.remove(0)==none&&v.len==2&&v[1]==none&&_drops==0)
+ v.close()
+ assert(held.tag==1&&_drops==2)
+ held.close()
+ assert(_drops==21)
+
 struct _Pair: left,right _Owner
 
 _move_left(pair _Pair,ok bool) _Owner!rejected(_Owner) uses state:
