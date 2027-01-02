@@ -154,7 +154,7 @@ def write_sources(tmp, tag, sources):
     for ext, text in sources.items():
         path = Path(tmp) / f"{tag}.{ext}"
         path.write_text(text, encoding="utf-8")
-        paths[ext] = (str(path), text.count("\n"))
+        paths[ext] = (str(path), len(text.splitlines()))
     return paths
 
 
@@ -191,20 +191,27 @@ console.log(JSON.stringify({times, out}))
     return statistics.median(data["times"]), min(data["times"]), data["out"]
 
 
-def count_tokens():
+def count_tokens(compiler, programs):
     module = os.environ.get("QQ_TIKTOKEN_PATH", os.path.join(ROOT, "node_modules", "js-tiktoken"))
     if not shutil.which("node") or not os.path.isdir(module):
         return None
-    js = (
-        "const {getEncoding}=require(process.argv[1]);"
-        "const fs=require('fs'),enc=getEncoding('o200k_base');"
-        "const inp=JSON.parse(fs.readFileSync(0,'utf8')),out={};"
-        "for(const [k,v] of Object.entries(inp)){"
-        "out[k]={qq:enc.encode(v.qq).length,c:enc.encode(v.c).length,rs:enc.encode(v.rs).length};}"
-        "console.log(JSON.stringify(out));"
-    )
-    cmd = ["node", "-e", js, os.path.abspath(module)]
-    return json.loads(subprocess.run(cmd, input=json.dumps(PROGS), check=True, capture_output=True, text=True).stdout)
+    if __package__:
+        from .agent_cost.compare_langs import tokenize_batch
+    else:
+        from agent_cost.compare_langs import tokenize_batch
+
+    texts = {}
+    for name, sources in programs.items():
+        for ext in ("qq", "rs", "c"):
+            texts[f"{name}.{ext}"] = Path(sources[ext][0]).read_bytes().decode("utf-8")
+        pretty = run([compiler, "fmt", "--pretty", sources["qq"][0]]).stdout
+        if not pretty.strip():
+            raise ValueError(f"Empty formatted source for {name}")
+        texts[f"{name}.pretty"] = pretty
+    counts = tokenize_batch(texts)
+    if counts is None:
+        return None
+    return {name: [counts[f"{name}.{ext}"]["o200k"] for ext in ("qq", "rs", "c", "pretty")] for name in programs}
 
 
 def product_size(exe):
@@ -278,21 +285,23 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="qq_suite_") as tmp:
         small = write_sources(tmp, "bench", {"c": BENCH_SMALL_C, "rs": BENCH_SMALL_RS})
-        bench_loc = len(Path(BENCH_QQ).read_text(encoding="utf-8").splitlines())
-        s1 = gen_synthetic(tmp, 125, "syn1k")
-        s5 = gen_synthetic(tmp, 625, "syn5k")
+        small["qq"] = (BENCH_QQ, len(Path(BENCH_QQ).read_bytes().splitlines()))
+        medium, large = 125, 625
+        s1 = gen_synthetic(tmp, medium, "syn1k")
+        s5 = gen_synthetic(tmp, large, "syn5k")
 
         large_checksum = "1930759"
         workloads = [
-            (f"bench ({bench_loc} LOC)", BENCH_QQ, small["c"][0], small["rs"][0], "sb", "4058996834886834854"),
-            (f"1k LOC (125 fns: qq {s1['qq'][1]}, c {s1['c'][1]}, rs {s1['rs'][1]})",
-             s1["qq"][0], s1["c"][0], s1["rs"][0], "s1", "73039"),
-            (f"5k LOC (625 fns: qq {s5['qq'][1]}, c {s5['c'][1]}, rs {s5['rs'][1]})",
-             s5["qq"][0], s5["c"][0], s5["rs"][0], "s5", large_checksum),
+            ("mix", small, "sb", "4058996834886834854"),
+            (f"{medium} generated functions", s1, "s1", "73039"),
+            (f"{large} generated functions", s5, "s5", large_checksum),
         ]
-        print("## 1. Compile Time (ms)\n\nOne warmup and ten interleaved rounds. "
-              "We run and check every executable after timing its group.\n")
-        for title, pq, pc, pr, tag, expected in workloads:
+        cache = ("qq can reuse cached checks and code." if os.environ.get("QQ_NO_CACHE", "") in ("", "0")
+                 else "QQ_NO_CACHE disables the qq compiler cache.")
+        print("## 1. Compile Time (ms)\n\nOne warmup and ten interleaved rounds on unchanged sources. "
+              f"{cache} We run and check every executable after timing its group.\n")
+        for title, sources, tag, expected in workloads:
+            pq, pc, pr = (sources[ext][0] for ext in ("qq", "c", "rs"))
             cmds = {
                 "qq": build(pq, f"{tmp}/{tag}_qq"),
                 "clang -O0": ["clang", "-O0", pc, "-o", f"{tmp}/{tag}_c0"],
@@ -301,14 +310,14 @@ def main():
                 rust: [*RUST_OPT, pr, "-o", f"{tmp}/{tag}_r3"],
             }
             results = bench_builds(cmds, expected, runs=10, warmup=1)
-            print(f"### {title} (checksum {expected})\n")
+            print(f"### {title} ({sources['qq'][1]} qq lines, {sources['c'][1]} C, {sources['rs'][1]} Rust) "
+                  f"(checksum {expected})\n")
             print("| Compiler | Median (ms) | Min (ms) |\n|---|---:|---:|")
             for label, (med, mn, _) in results.items():
                 print(f"| `{label}` | {med:.2f} | {mn:.2f} |")
             print()
 
-        # 2. Peak RSS on 5k LOC
-        print("## 2. Peak RSS During Compilation (5k LOC)\n")
+        print(f"## 2. Peak RSS During Compilation ({large} generated functions)\n")
         print("| Compiler | Peak RSS (bytes) | Peak RSS (MiB) |")
         print("|---|---:|---:|")
         rss_cmds = [
@@ -330,8 +339,10 @@ def main():
         print(f"| Benchmark | `qq` | `clang -O3` | `{rust}` | Checksum (all matched) |")
         print("|---|---:|---:|---:|---:|")
         wasm_rows = []
+        programs = {}
         for name, srcs in PROGS.items():
             sources = write_sources(tmp, name, srcs)
+            programs[name] = sources
             pq, pc, pr = (sources[ext][0] for ext in ("qq", "c", "rs"))
             b_qq, b_c, b_r = (os.path.join(tmp, f"{name}_{s}") for s in ("qq", "c", "r"))
             check_kernel(compiler, pq)
@@ -395,36 +406,33 @@ def main():
             print(f"| `{name}` | " + " | ".join(sizes) + " |")
         print("\nSizes cover the output files only. Shared libraries are excluded.\n")
 
-        # 5. BPE o200k_base token count
         print("## 5. BPE `o200k_base` Token Count\n")
-        print("These counts use the source files as compiled, including comments.\n")
-        toks = count_tokens()
+        toks = count_tokens(compiler, programs)
         if toks is None:
             print("_Skipped (requires Node and `js-tiktoken`)._\n")
         else:
-            print("| Benchmark | `qq` | `Rust` | `C` | `qq` vs `Rust` | `qq` vs `C` |")
-            print("|---|---:|---:|---:|---:|---:|")
-            for name in PROGS:
-                t = toks[name]
-                print(
-                    f"| `{name}` | {t['qq']} | {t['rs']} | {t['c']} "
-                    f"| {(t['qq']/t['rs']-1)*100:+.1f}% | {(t['qq']/t['c']-1)*100:+.1f}% |"
-                )
-            print()
+            print("The first three counts use the compiled sources, including comments. "
+                  "The last shows how formatting the same qq code changes its count.\n")
+            print("| Benchmark | qq | Rust | C | `qq fmt --pretty` |")
+            print("|---|---:|---:|---:|---:|")
+            for name, row in toks.items():
+                print(f"| `{name}` | " + " | ".join(map(str, row)) + " |")
+            print("| Total | " + " | ".join(str(sum(col)) for col in zip(*toks.values())) + " |\n")
 
         if args.targets:
             print("## Additional compiler targets\n")
             print("For these builds we check that each invocation writes a nonempty file.\n")
             print("| Source | Operation | Runs after one warmup | Median (ms) | Min (ms) |\n|---|---|---:|---:|---:|")
             targets = (other, "wasm32")
-            for title, pq, _, _, tag, _ in workloads:
+            for title, sources, tag, _ in workloads:
+                pq, lines = sources["qq"]
                 cmds = {"check": [compiler, "check", pq]}
                 for target in targets:
                     cmds[f"build --release -t {target}"] = build(pq, f"{tmp}/{tag}_{target}", target)
                 results = bench_builds(cmds, None, runs=rounds, warmup=1)
                 for label, (med, mn, _) in results.items():
-                    print(f"| {title} | `{label}` | {rounds} | {med:.2f} | {mn:.2f} |")
-            print("\n| Target | 5k LOC peak RSS (bytes) | hello (bytes) | mix_work (bytes) |")
+                    print(f"| {title} ({lines} lines) | `{label}` | {rounds} | {med:.2f} | {mn:.2f} |")
+            print(f"\n| Target | Peak RSS for {s5['qq'][1]} lines (bytes) | hello (bytes) | mix_work (bytes) |")
             print("|---|---:|---:|---:|")
             for target in targets:
                 binary = f"{tmp}/rss_{target}"

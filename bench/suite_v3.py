@@ -28,7 +28,7 @@ def worker_count():
     return min(4096, available or 1)
 
 
-def go_builds(gmod, runs=5):
+def go_builds(gmod, runs):
     go_env = go_build_env()
     hello, stripped = gmod / "hello_go", gmod / "hello_go_s"
     run(["go", "build", "-o", hello, "hello.go"], cwd=gmod, env=go_env)
@@ -41,7 +41,8 @@ def go_builds(gmod, runs=5):
         times = []
         for i in range(runs + 1):
             cur = gmod / f"run_{i}_{src}"
-            cur.write_text(f"// iter {i}\n" + source)
+            text = f"// iter {i}\n" + source
+            cur.write_text(text)
             out = gmod / f"out_{i}_{src}"
             start = time.perf_counter()
             run(["go", "build", "-o", out, cur], cwd=gmod, env=go_env)
@@ -49,7 +50,7 @@ def go_builds(gmod, runs=5):
             if i:
                 times.append(elapsed)
             products.append((out, expected))
-        return statistics.median(times), min(times)
+        return statistics.median(times), min(times), len(text.splitlines())
 
     checksum = "1930759"
     small = sample("hello.go", "hello")
@@ -68,7 +69,7 @@ def go_builds(gmod, runs=5):
 
 def main():
     ap = argparse.ArgumentParser(description="Extended qq benchmark vs Go, Rust, and Clang.")
-    ap.add_argument("--only", default="", help="Comma-separated subset of section-3 benchmarks (e.g. par_mix_dyn,div_mix)")
+    ap.add_argument("--only", default="", help="Benchmarks to run, separated by commas (e.g. par_mix_dyn,div_mix)")
     args = ap.parse_args()
     all_names = (*PARALLEL, "div_mix", "iface_disp")
     only = [s.strip() for s in args.only.split(",") if s.strip()]
@@ -78,7 +79,6 @@ def main():
     require_tools(compiler, "clang", "rustc", "go")
     version = run([compiler, "--version"]).stdout.strip()
     with tempfile.TemporaryDirectory(prefix="qq_v3b_") as tmp:
-        # Go compile time & hello size & 5k LOC compile time
         gmod = Path(tmp) / "gomod"
         gmod.mkdir()
         (gmod / "go.mod").write_text("module bench\ngo 1.22\n")
@@ -89,19 +89,27 @@ def main():
         print(f"- `{version}` with `qq build --release` | `{gover}`\n")
         if not only:
             (gmod / "hello.go").write_text('package main\nimport "fmt"\nfunc main(){fmt.Println("hello")}\n')
+            functions = 625
+            title = f"{functions} generated functions"
             g5 = ['package main\nimport "fmt"\n']
-            for k in range(625):
+            for k in range(functions):
                 g5.append(
                     f"func fn_{k}(x uint64) uint64 {{\n a:=x+{k}; b:=a*3+1; c:=b^(a>>2)\n"
                     f" if c>100 {{ c-=50 }}\n for i:=uint64(0);i<4;i++ {{ c+=i+{k} }}\n return c\n}}\n"
                 )
-            g5.append("func main(){\n var s uint64\n" + "".join(f" s+=fn_{k}({k})\n" for k in range(625)) + " fmt.Println(s)\n}\n")
-            (gmod / "s5.go").write_text("".join(g5))
-
-            (gm12, gmn12), (gm5, gmn5), grss, h_sz, hs_sz = go_builds(gmod)
+            calls = "".join(f" s+=fn_{k}({k})\n" for k in range(functions))
+            g5.append("func main(){\n var s uint64\n" + calls + " fmt.Println(s)\n}\n")
+            source = "".join(g5)
+            (gmod / "s5.go").write_text(source)
+            compile_runs = 5
+            small, large, grss, h_sz, hs_sz = go_builds(gmod, compile_runs)
             print("## 1. Go Compile & Footprint\n")
-            print(f"- `go build` hello: **{gm12:.2f} ms** (min {gmn12:.2f} ms) | 5k LOC (625 fns): **{gm5:.2f} ms** (min {gmn5:.2f} ms)")
-            print(f"- `go build` 5k LOC peak RSS: **{fmt_rss(grss)}**")
+            print(f"We time each program separately after one warmup and report the median and minimum of "
+                  f"{compile_runs} builds. Each sample uses a distinct filename and comment. "
+                  "Go can reuse cached dependencies.\n")
+            for label, (median, minimum, lines) in (("hello", small), (title, large)):
+                print(f"- `go build` {label} ({lines} lines): **{median:.2f} ms** (min {minimum:.2f} ms)")
+            print(f"- `go build` {title} ({len(source.splitlines())} lines) peak RSS: **{fmt_rss(grss)}**")
             print(f"- `hello` binary: **{h_sz:,} B** (`-ldflags=-s -w`: **{hs_sz:,} B**)\n")
 
             print("## 2. Go Single-Threaded Runtime Baselines (median / min ms)\n")
