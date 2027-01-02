@@ -117,17 +117,16 @@ _attribute_oid(s str,at _tls_der.Tlv) ?_tls_der.Tlv:
  if oid.tag!=6: return none
  oid
 
-// A single value fills the enclosing byte range. Short-form lengths
-// can be checked against the enclosing boundary without another DER walk.
-_whole(s str,pos,end uint) ?_tls_der.Tlv:
+// Return the content offset, or zero unless a single DER value fills the range.
+_content(s str,pos,end uint) uint:
  n=end-pos
- if n<2: return none
+ if n<2: return 0
  if s[pos+1]<128:
-  if s[pos+1]!=n-2||s[pos]&31==31: return none
-  return _tls_der.Tlv{tag=s[pos] head=pos+2 end=end}
- t=_tls_der.read_tlv(s,pos,end)?
- if t.end!=end: return none
- t
+  if s[pos+1]!=n-2||s[pos]&31==31: return 0
+  return pos+2
+ t=_tls_der.read_tlv(s,pos,end) else return 0
+ if t.end!=end: return 0
+ t.head
 
 // Printable ASCII has no combining marks. Spaces separate adjacent words.
 _words(a,b str) bool:
@@ -185,8 +184,10 @@ _attr_equal(a,b str,at,bt _tls_der.Tlv,keys ?*_Keys=none) ?bool uses alloc:
  if n>bt.end-bt.head: return false
  end=bt.head+n
  if a[at.head..aa.end]!=b[bt.head..end]: return false
- av=_whole(a,aa.end,at.end) else return false
- bv=_whole(b,end,bt.end) else return false
+ ap=_content(a,aa.end,at.end);bp=_content(b,end,bt.end)
+ if ap==0||bp==0: return false
+ av=_tls_der.Tlv{tag=a[aa.end] head=ap end=at.end}
+ bv=_tls_der.Tlv{tag=b[end] head=bp end=bt.end}
  oid=a[aa.head..aa.end]
  if _ci_ia5_oid(oid):
   domain=oid==_DOMAIN_OID
@@ -211,7 +212,9 @@ _attr_valid(s str,at _tls_der.Tlv,depth uint,nodes *uint) bool:
  raw=s[oid.head..oid.end]
  directory=_ci_directory_oid(raw)
  if !directory&&!_tls_der.valid_oid_contents(raw,0,raw.len): return false
- value=_whole(s,oid.end,at.end) else return false
+ p=_content(s,oid.end,at.end)
+ if p==0: return false
+ value=_tls_der.Tlv{tag=s[oid.end] head=p end=at.end}
  // Count the attribute sequence and its OID before walking the value.
  if !_tls_der.count_nodes(nodes,2): return false
  if directory:
@@ -272,17 +275,15 @@ pkg directory(s str,n _tls_der.Tlv) bool:
  t=_tls_der.read_tlv(s,n.head,n.end) else return false
  t.end==n.end&&valid_name(s,t,true)
 
+_sequence(head,end uint) _tls_der.Tlv: _tls_der.Tlv{tag=0x30 head=head end=end}
+
 // Most RDNs contain just one attribute. Keep the set matching scratch off that path.
 _rdn_equal(a,b str,at,bt _tls_der.Tlv) ?bool uses alloc:
- if at.tag!=0x31||bt.tag!=0x31: return false
- if at.head==at.end||bt.head==bt.end: return false
- if x=_whole(a,at.head,at.end):
-  if x.tag!=0x30: return false
-  y=_whole(b,bt.head,bt.end) else return false
-  if y.tag!=0x30: return false
-  return _attr_equal(a,b,x,y)
- if _whole(b,bt.head,bt.end)!=none: return false
- _multi_equal(a,b,at,bt)
+ if at.tag!=0x31||bt.tag!=0x31||at.head==at.end||bt.head==bt.end: return false
+ x=_content(a,at.head,at.end);y=_content(b,bt.head,bt.end)
+ if x==0&&y==0: return _multi_equal(a,b,at,bt)
+ if x==0||y==0||a[at.head]!=0x30||b[bt.head]!=0x30: return false
+ _attr_equal(a,b,_sequence(x,at.end),_sequence(y,bt.end))
 
 _attributes(s str,rdn _tls_der.Tlv,out []_tls_der.Tlv) ?uint:
  n=0;p=rdn.head;end=rdn.end
@@ -336,24 +337,21 @@ _equal(a,b str,deep bool,prefix bool=false,exclude bool=false) bool uses alloc:
  // Issuer links can use exact DER identity. Permitted subtrees still need keys.
  need_key=deep||prefix&&!exclude
  if !deep&&a==b&&(!need_key||_plain(a)): return true
- ar=_whole(a,0,a.len) else return false
- br=_whole(b,0,b.len) else return false
- if ar.tag!=0x30||br.tag!=0x30: return false
+ ap=_content(a,0,a.len);bp=_content(b,0,b.len)
+ if ap==0||bp==0||a[0]!=0x30||b[0]!=0x30: return false
  if deep:
-  if !valid_name(a,ar,true)||!valid_name(b,br,true): return false
+  if !valid_name(a,_sequence(ap,a.len),true)||!valid_name(b,_sequence(bp,b.len),true): return false
   if a==b&&_plain(a): return true
- ap=ar.head;bp=br.head
- while ap<ar.end&&bp<br.end:
-  x=_tls_der.read_tlv(a,ap,ar.end) else return false
-  y=_tls_der.read_tlv(b,bp,br.end) else return false
+ while ap<a.len&&bp<b.len:
+  x=_tls_der.read_tlv(a,ap,a.len) else return false
+  y=_tls_der.read_tlv(b,bp,b.len) else return false
   if a[ap..x.end]==b[bp..y.end]:
    if need_key&&!_identical(a,x): return false
-  else:
-   if same=_rdn_equal(a,b,x,y):
-    if !same: return false
-   elif !exclude: return false
+  elif same=_rdn_equal(a,b,x,y):
+   if !same: return false
+  elif !exclude: return false
   ap=x.end;bp=y.end
- bp==br.end&&(prefix||ap==ar.end)
+ bp==b.len&&(prefix||ap==a.len)
 
 // RFC 5280 §7.1 compares whole RDNs in order and allows extra trailing RDNs.
 // An indeterminate comparison cannot grant permission or rule out an exclusion.
