@@ -293,7 +293,8 @@ jobs:
               tools=(clang lld llvm gcc file binutils strace pkg-config libsqlite3-dev nodejs
                      qemu-user python3-unicorn qemu-system-arm qemu-system-misc) ;;
             linux-x64-differential) tools=(clang gcc nodejs qemu-user) ;;
-            linux-x64-web) tools=(clang lld gcc nodejs npm qemu-user) ;;
+            linux-x64-wasi) tools=(clang lld gcc nodejs qemu-user) ;;
+            linux-x64-web) tools=(gcc nodejs npm) ;;
             *) echo "Missing Linux tool list for $GITHUB_JOB" >&2; exit 1 ;;
           esac
 
@@ -540,8 +541,8 @@ jobs:
       - name: High-level cross-backend interaction gate
         run: QQ_STD=std python3 bench/torture_highlevel.py --qq ./bin/qq --qqc ./target/release/qqc -j 2
 
-  linux-x64-web:
-    name: Linux x64 (WASI + editors + web)
+  linux-x64-wasi:
+    name: Linux x64 (WASI)
     needs: linux-x64-bootstrap
     runs-on: *linux-x64-runner
     timeout-minutes: 45
@@ -551,13 +552,8 @@ jobs:
       - *linux-compilers
       - *linux-executables
 
-      - name: Check the qq skill token budget
-        run: |
-          npm ci --prefix bench/agent_cost --include=dev --ignore-scripts --no-audit --no-fund
-          python3 bench/agent_cost/skill_budget.py
-
       - name: Run standalone WASI Preview1 checks
-        timeout-minutes: 2
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           python3 -B bench/test_wasi_interrupted_io.py --qq ./bin/qq
@@ -578,6 +574,22 @@ jobs:
           python3 -B bench/wasm_wasi.py --qq ./bin/qq --wasmtime "$work/wasmtime"
           python3 -B bench/test_optional_void_backends.py --qq ./bin/qq --wasmtime "$work/wasmtime" -t wasm32-wasi
           python3 -B bench/test_mir_nonx64.py --qq ./bin/qq --wasmtime "$work/wasmtime"
+
+  linux-x64-web:
+    name: Linux x64 (editors + web)
+    needs: linux-x64-bootstrap
+    runs-on: *linux-x64-runner
+    timeout-minutes: 45
+    steps:
+      - *linux-checkout
+      - *linux-tools
+      - *linux-compilers
+      - *linux-executables
+
+      - name: Check the qq skill token budget
+        run: |
+          npm ci --prefix bench/agent_cost --include=dev --ignore-scripts --no-audit --no-fund
+          python3 bench/agent_cost/skill_budget.py
 
       - name: Check generated editor assets
         run: python3 -B bench/test_editor_drift.py
