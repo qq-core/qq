@@ -44,20 +44,24 @@ pkg matches_layout(sm const *Sema,source,result uint,table const *Storage) bool:
   if table.field(result,i)!=(scalar(sm.sfields[span.first+i].ty) as uint): return false
  true
 
-// The call completes before any rebinding. Discarding a component skips only its load.
+// Evaluate the entire tuple before rebinding. A discard skips only the field load.
 pkg unpack(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
  sm=b.sm
  si=sm.sinfo[sid]
  eid=sm.ctx.stmts[sid].c
  if si.var_id==NO||si.extra!=sm.ctx.stmts[sid].b||sm.einfo[eid].ty!=si.var_ty: return false
- if sm.ctx.exprs[eid].kind!=EK_CALL||sm.einfo[sm.ctx.exprs[eid].a].rk!=RK_FN: return false
  if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0||drop_plan.unp_drops_of(sm,sid).1!=0: return false
  span=fields(sm,si.var_ty) else: return false
  if span.count!=si.extra: return false
  live=b.initialized.len
- call=mirv2_bridge_calls.lower(b,eid,loc) else: return false
- result=b.m.code[call].y
- slot=mirv2_bridge_record.copy_slot(b,call,result,loc)
+ ex=sm.ctx.exprs[eid]
+ slot uint
+ if ex.kind==EK_CALL:
+  if sm.einfo[ex.a].rk!=RK_FN: return false
+  call=mirv2_bridge_calls.lower(b,eid,loc) else: return false
+  slot=mirv2_bridge_record.copy_slot(b,call,b.m.code[call].y,loc)
+ else:
+  slot=mirv2_bridge_record.snapshot(b,eid,si.var_ty,loc) else: return false
  b.initialized.len=live
  base=b.m.root(slot)
  for i..span.count:

@@ -1,4 +1,5 @@
 import ast
+import mir2/ir
 import mir2/storage: Storage
 
 test "MirV2 C11 uses the declared pair across discarded results and a signed rebinding":
@@ -156,3 +157,31 @@ main() int:
  assert(!mirv2_bridge_pair.matches_layout(&sm,ty,tag,&layouts))
  sm.structs[sm.tys[ty].a].f_n=2
  assert(!mirv2_bridge_pair.matches_layout(&sm,ty,tag,&layouts))
+
+test "MirV2 C11 unpacks saved tuples and evaluates a discarded index before rebinding":
+ src=r"probe(a const []int,i uint) int:
+ x int=41
+ y int=255
+ x,y,_=(y as i8,x,a[i])
+ t=(y,x,2)
+ x,y,z=t
+ x+y+z
+main() int:
+ a=[7 as int,8]
+ probe(a,1)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="unpack.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ entry=sm.main_fn
+ count=0 as uint
+ text=cgen.emit_c_ex(&sm,entry,false,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==2)
+ use f=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&f.live,"probe")
+ use layouts=Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&f.table,&layouts)
+ reads=0
+ for inst in body.code:
+  if inst.op==ir.LOAD&&body.code[inst.x].op==ir.PLACE_INDEX: reads++
+ assert(reads==1)
