@@ -123,6 +123,8 @@ _patch_all(g *XGen, rpos *Vec<uint>, chk_pos, code_vm, ro_vm, data_vm, iat_vm, b
   elif k == FX_IAT || k == FX_IAT_BC || k == FX_IAT_WS:
    base = if k == FX_IAT: iat_vm elif k == FX_IAT_BC: bc_vm else: ws_vm
    if !g.a.patch_vm(fx.off, code_vm, base + fx.a * 8): return false
+  elif k==x64_linux_fs.FX_ENV:
+   if !g.dyn.has_environment()||!g.a.patch_vm(fx.off,code_vm,g.dyn.env_va()): return false
   elif k==x64_ext_call.FX_ELF_EXT:
    if !g.dyn.active()||!g.a.patch_vm(fx.off,code_vm,g.dyn.target(fx.a)): return false
  !g.a.overflow

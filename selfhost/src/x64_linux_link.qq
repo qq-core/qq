@@ -17,6 +17,8 @@ pkg finish(g *XGen,entry uint,is_test bool,libs const []str,opt trap_table.Optio
  if threads.spawn||threads.join: g.rt_used&=~((1<<RT_TH_SPAWN)|(1<<RT_TH_JOIN))
  use rt=x64_bt.emit_linux_runtime(g)
  g.rt_used=used
+ if g.a.live_env&&!g.dyn.require_environment("GLIBC_2.2.5"):
+  return _error("x86_64-linux missing libc environment import")
  if g.need_fs_at:
   pos=x64_fs_at.emit_linux(&g.a,&rt.heap)
   rt.rt_pos[RT_FS_AT]=pos

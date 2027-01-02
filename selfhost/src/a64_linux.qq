@@ -424,6 +424,10 @@ _patch_raw_addr(a *Asm, idx, rd, target uint):
 /// Patch static or hosted Linux ELF64 references after finalizing text and read-only data.
 link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,dyn *elf_dyn.Image,
  syms const *Vec<elf64.Sym>,debug const *debug_elf.Build) LinkOut uses alloc mem:
+ if a.runtime_imports.len!=0:
+  if a.runtime_imports.len!=1||a.runtime_imports[0]!=elf_dyn.ENVIRON:
+   return _link_err("aarch64-linux unknown runtime import")
+  if !dyn.require_environment("GLIBC_2.17"): return _link_err("aarch64-linux missing libc environment import")
  if !dyn.layout(elf64.PAGE_A64,a.words.len*4,ro.len): return _link_err("aarch64-linux ELF64 image too large")
  lay=dyn.core
  for fi..a.fixups.len:
@@ -441,6 +445,7 @@ link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,dyn *elf_dy
   elif fx.kind == FX_GLOB: a.patch_adrp_add(fx.idx, fx.b, pc, lay.bss_va + fx.a)
   elif fx.kind == FX_FNADDR: a.patch_adrp_add(fx.idx, fx.b, pc, lay.text_va + fn_pos[fx.a] * 4)
   elif fx.kind==a64_linux_callback.FX_TEXTADDR: a.patch_adrp_add(fx.idx,fx.b,pc,lay.text_va+fx.a*4)
+  elif fx.kind==FX_IMP&&dyn.has_environment()&&fx.a==0: a.patch_adrp_add(fx.idx,fx.b,pc,dyn.env_va())
   elif fx.kind==FX_EXT&&dyn.active():
    tgt=(dyn.target(fx.a)-lay.text_va)/4
    _patch_branch(a,fx.idx,tgt,fx.tail)

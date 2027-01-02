@@ -42,6 +42,11 @@ pkg Image.add_environment() uses alloc:
  names.push_byte(0)
  hashes.push(sysv_hash(ENVIRON))
 
+pkg Image.require_environment(version str) bool uses alloc:
+ if !active(): return false
+ add_environment()
+ require_version(symbols.len,LIBC,version)
+
 pkg Image.env_va() uint: if has_environment(): BASE_VA+env_got else: 0
 
 // Preserve first use order after dead code removal and identical code folding.
@@ -117,7 +122,8 @@ Image._needed_index(library str) ?uint:
  none
 
 pkg Image.require_version(symbol uint,library,version str) bool uses alloc:
- if symbol>=symbols.len: return false
+ // The optional environment symbol follows the function slots.
+ if symbol>=hashes.len: return false
  at=_needed_index(library) ??return false
  versions.require(&names,symbol,at,version)
 

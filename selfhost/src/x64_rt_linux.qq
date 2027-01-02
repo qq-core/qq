@@ -158,7 +158,9 @@ emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=
 emit_runtime(a *Asm,glob_sz,used uint,has_trap,need_hs,need_cap,need_crc_str bool,ro *Buf,shared_fmt uint,
  need_cv_wait_timeout bool,oom_stub uint,hosted bool) RtOut uses alloc mem:
  rpos = vec.filled<uint>(RT_COUNT + 2, ast.NO)
- argc_off=linux_abi.argc_offset(glob_sz,_launches(a,used,need_cap))
+ launches=_launches(a,used,need_cap)
+ a.live_env=hosted&&(launches||rt_bit(used,RT_GETENV))
+ argc_off=linux_abi.argc_offset(glob_sz,launches)
  signal_off=if a.need_signal: argc_off+16 else: ast.NO
  extra=if a.need_signal: signal_off+linux_abi.SIG_STATE_SIZE else: argc_off+16
  hs_off=if need_hs: extra else: 0

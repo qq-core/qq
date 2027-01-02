@@ -29,8 +29,13 @@ report(value i32) i32 uses io:
  puts("fini-callback")
  73
 
+extern setenv(k,v const *byte,replace i32) i32 uses io mem
+extern clearenv() i32 uses io mem
+
 main() int uses io mem:
  if lifecycle(report)!=41: return 90
+ if setenv("QQ_LIFECYCLE\\0".ptr,"new\\0".ptr,1)!=0||getenv("QQ_LIFECYCLE")!="new": return 91
+ if clearenv()!=0||getenv("QQ_LIFECYCLE")!=none: return 92
  puts("main")
  if args_len()>1: exit(17)
  17

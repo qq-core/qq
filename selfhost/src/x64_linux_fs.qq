@@ -5,13 +5,25 @@ _SYS_CLOSE=3; _SYS_READLINK=89; _SYS_GETAFFINITY=204
 _SYS_GETDENTS64=217; _SYS_OPENAT=257
 _O_DIRECTORY=1<<16; _O_CLOEXEC=1<<19; _O_PATH=1<<21
 
-// envp follows argv's terminating null on the initial stack.
+pkg const FX_ENV=19
+
+// The GOT points at libc's variable. setenv can replace the original array.
 envp(a *Asm,argc_off uint) uses alloc:
+ if a.live_env:
+  at=a.lea_rip(R8)
+  a.add_fix(FX_ENV,at,0)
+  a.load(R8,R8,0,8)
+  a.load(R8,R8,0,8)
+  return
  lea_glob(a,R8,argc_off); a.load(R9,R8,0,8); a.load(R8,R8,8,8)
  a.lea_idx(R8,R8,R9,3,8)
 
 emit_getenv(a *Asm,argc_off uint) uint uses alloc:
- p=a.pos(); envp(a,argc_off)
+ p=a.pos();envp(a,argc_off)
+ cleared=0
+ if a.live_env:
+  a.test_(R8,R8)
+  cleared=a.jcc_rel32(CC_E)
  a.test_(RSI,RSI); empty=a.jcc_rel32(CC_E)
  next=a.pos()
  a.load(RCX,R8,0,8); a.add_i(R8,8)
@@ -30,7 +42,8 @@ emit_getenv(a *Asm,argc_off uint) uint uses alloc:
  scan=a.pos()
  a.load(R9,RCX,0,1); a.add_i(RCX,1)
  a.test_(R9,R9); a.jcc_pos(CC_NE,scan); a.jmp_pos(next)
- a.patch_here(empty); a.patch_here(miss); ret_none(a)
+ if a.live_env: a.patch_here(cleared)
+ a.patch_here(empty);a.patch_here(miss);ret_none(a)
  p
 
 emit_cpu_count(a *Asm) uint uses alloc:

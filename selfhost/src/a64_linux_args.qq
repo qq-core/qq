@@ -1,4 +1,4 @@
-/// Argument and environment strings on the initial Linux AArch64 stack.
+/// Linux AArch64 argument and environment strings.
 
 import a64_asm.*; import a64_rt.*
 
@@ -25,8 +25,15 @@ emit_arg(a *Asm, argc_off uint) uint uses alloc:
  a.patch_cc_here(j_oob, CC_HS); _absent(a)
  a.bt.leaves.add(elf64.ARG,p,a.pos(),4)
 
-// X3 is envp, one pointer past argv[argc]. Preserve X0 and X1.
+// Preserve X0 and X1. The GOT points to libc's current environment pointer.
 pkg envp(a *Asm,argc_off uint) uses alloc:
+ if a.hosted_linux:
+  at=a.reserve_pair()
+  id=intern_imp(&a.runtime_imports,elf_dyn.ENVIRON)
+  a.add_fix(FX_IMP,at,id,3,false)
+  a.ldr_uoff(3,3,8,0)
+  a.ldr_uoff(3,3,8,0)
+  return
  emit_glob_addr(a, 16, argc_off); a.ldp_off(2, 3, 16, 0)
  a.add_imm(2, 2, 1); a.add_lsl(3, 3, 2, 3)
 
@@ -34,6 +41,7 @@ emit_getenv(a *Asm, argc_off uint) uint uses alloc:
  p = a.pos()
  empty = a.reserve()
  envp(a,argc_off)
+ cleared=if a.hosted_linux: a.reserve() else: 0
  next = a.pos()
  a.ldr_uoff(4, 3, 8, 0); a.add_imm(3, 3, 8); miss = a.reserve()
  a.movz(5, 0, 0)
@@ -48,5 +56,6 @@ emit_getenv(a *Asm, argc_off uint) uint uses alloc:
  a.patch_cc_here(sep, CC_EQ)
  a.cmp(5, 1); a.b_cc(CC_NE, (next as int) - (a.pos() as int))
  a.add(0, 4, 5); a.add_imm(0, 0, 1); _return_string(a)
+ if a.hosted_linux: a.patch_cbz_here(cleared,3)
  a.patch_cbz_here(empty, 1); a.patch_cbz_here(miss, 4); _absent(a)
  p
