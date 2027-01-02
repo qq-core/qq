@@ -37,7 +37,7 @@ _extend(a *Asm,ty byte,dst,src uint) bool uses alloc:
   types.I8: a.movsx8(dst,src)
   types.I16: a.movsx16(dst,src)
   types.I32: a.movsx32(dst,src)
-  types.U8: a.movzx8(dst,src)
+  types.U8,types.BOOL: a.movzx8(dst,src)
   types.U16: a.movzx16(dst,src)
   types.U32: a.mov_rr32(dst,src)
   types.I64,types.U64: return dst==src

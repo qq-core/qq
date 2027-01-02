@@ -29,7 +29,7 @@ _candidate(sm *Sema,id uint) bool:
  record=method
  for i in f.par_s..f.par_s+f.par_n:
   ptr=sm.fparams[i].ty
-  if types.integer(mirv2_bridge_expr.scalar(ptr)): continue
+  if types.integer_or_bool(mirv2_bridge_expr.scalar(ptr)): continue
   if !sm.is_ptr(ptr): return false
   ty=sm.elem_ty(ptr)
   if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
@@ -97,7 +97,7 @@ _input(m const *ir.Mir,v ir.Inst) uint:
 Records._immediate(m const *ir.Mir,v ir.Inst) bool:
  rhs=m.code[v.y]
  lhs=m.code[v.x]
- if rhs.op!=ir.LIT||!types.integer(lhs.ty)||_width(lhs.ty)==8: return false
+ if rhs.op!=ir.LIT||!types.integer_or_bool(lhs.ty)||_width(lhs.ty)==8: return false
  root=_input(m,lhs)
  if root==NO: return false
  rhs.x!=0||_width(lhs.ty)!=2||inputs[root]<8
@@ -336,8 +336,9 @@ Records._block(sm *Sema,fid uint,m const *ir.Mir,a *Asm,plan const *regalloc.Pla
    if !mirv2_x64_emit.arithmetic(a,v.op,dst,x,y,rhs.x as int): return false
  if b.term.kind==ir.BRANCH:
   if cc==NO:
-   x=_read(a,m,plan,branch,b.term.value,b.end) else: return false
-   a.test_(x,x)
+   // The verified branch condition is Boolean. Its upper bits need no extension.
+   x=_read(a,m,plan,branch,b.term.value,b.end,1) else: return false
+   mirv2_x64_record_inputs.literal_cmp(a,x,1,0)
    cc=CC_NE
   branch.cc=cc
   return !a.overflow
@@ -451,7 +452,7 @@ Records._inputs(sm *Sema,fid uint,m const *ir.Mir) bool uses alloc mem:
   ty=sm.fparams[f.par_s+i-offset].ty
   if table.param_modes[slot]==BY_VALUE:
    scalar=mirv2_bridge_expr.scalar(ty)
-   if !types.integer(scalar)||scalar!=tag||j>=n: return false
+   if !types.integer_or_bool(scalar)||scalar!=tag||j>=n: return false
    root=n+2*j
    p=m.code[root]
    v=m.code[root+1]

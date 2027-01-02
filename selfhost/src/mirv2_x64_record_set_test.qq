@@ -11,18 +11,35 @@ main() uses io:
  f fn(const *Row) bool=accept
  print_u(f(&p) as uint)"#
 
-test "MirV2 preserves the field key and excludes wrapped bit indices":
+_check(src str,expected const []str) uses alloc mem io:
  use ctx=ast.ctx_new()
- mirv2_bridge_fixture.parse(&ctx,ast.File{path="set.qq" src=SET})
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="set.qq" =src})
  use sm=mirv2_bridge_fixture.check(&ctx)
  for release in [false,true]:
   count=0
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
   assert(out.ok&&count==1)
   code=out.data.as_str()
-  assert(str.contains(code,"\x4c\x8d\x50\xf2\x49\x83\xfa\x02"))
-  assert(str.contains(code,"\x48\x83\xf8\x40\x45\x19\xd2\x41\x81\xe2\xa1\x00\x00\x00\x49\x0f\xa3\xc2"))
+  for part in expected: assert(str.contains(code,part))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
+
+test "MirV2 preserves the field key and excludes wrapped bit indices":
+ _check(SET,["\x4c\x8d\x50\xf2\x49\x83\xfa\x02",
+  "\x48\x83\xf8\x40\x45\x19\xd2\x41\x81\xe2\xa1\x00\x00\x00\x49\x0f\xa3\xc2"])
+
+test "MirV2 extends a Boolean return while testing and storing the other argument as a byte":
+ src=r#"struct Row: a,b bool
+choose(keep bool,p *Row,flag bool) bool:
+ p.a=flag
+ if flag: return keep
+ p.b
+main() uses io:
+ r=Row{b=arg(1).len>0}
+ f fn(bool,*Row,bool) bool=choose
+ print_u(f(arg(2).len>0,&r,arg(3).len>0) as uint)
+ print_u(r.a as uint)
+"#
+ _check(src,["\x40\x0f\xb6\xff\x88\x16\x84\xd2"])
 
 test "MirV2 consumes only a local field test whose intermediates stay private":
  use ctx=ast.ctx_new()
