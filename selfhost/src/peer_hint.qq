@@ -96,7 +96,6 @@ pkg inferred_arm(fc *FnCtx,bs,bn,seed uint,fallback uint=NO,has_peer bool=true) 
  if has_peer: _block_hint(fc,bs,bn,seed,ARM) else: seed
 
 _named_function(fc const *FnCtx,id uint) uint uses alloc mem io:
- if id==NO: return NO
  ex=fc.sm.ctx.exprs[id]
  mi=NO
  if ex.kind==EK_IDENT:
@@ -106,26 +105,42 @@ _named_function(fc const *FnCtx,id uint) uint uses alloc mem io:
  if mi==NO||mi==imports.IMP_AMBIG: return NO
  imports.lookup_fn(fc.sm,mi,"",ex.s) ??NO
 
+// Look through single-expression arms only. Check every leaf against the chosen signature.
+_callback_peer(fc *FnCtx,id uint,seed uint=NO,depth uint=0) uint uses alloc mem io:
+ if id==NO||depth>32: return NO
+ sm=fc.sm
+ e=sm.ctx.exprs[id]
+ if e.kind in EK_IF,EK_MATCH:
+  cond ?IfData=if e.kind==EK_IF: sm.ctx.ifs[e.a] else: none
+  count=if d=cond: d.el_n+2 else: e.c
+  best=NO
+  for i..count:
+   value=_peer_expr(sm.ctx,e.b,i,cond)
+   candidate=_callback_peer(fc,value,seed,depth+1)
+   if candidate==NO: return NO
+   if best==NO||sm.fns[candidate].err_n>sm.fns[best].err_n: best=candidate
+  return best
+ fid=_named_function(fc,id)
+ if fid==NO||seed==NO||fid==seed: return fid
+ f=&sm.fns[fid]
+ target=&sm.fns[seed]
+ if f.ret!=target.ret||f.par_n!=target.par_n: return NO
+ for j..f.par_n: if sm.fparams[f.par_s+j].ty!=sm.fparams[target.par_s+j].ty: return NO
+ errors=erased.Contract{target.err_s target.err_n true}
+ if erased.fits_contract(sm,f,errors): fid else: NO
+
 // A wider error set can seed the result only if it covers every alternative.
 pkg callback_seed(fc *FnCtx,start,n uint,cond ?IfData=none,array bool=false) uint uses alloc mem io:
  sm=fc.sm
  best=0
  seed=NO
  for i..n:
-  id=_named_function(fc,_peer_expr(sm.ctx,start,i,cond,array))
+  id=_callback_peer(fc,_peer_expr(sm.ctx,start,i,cond,array))
   if id==NO: return 0
   if seed==NO||sm.fns[id].err_n>sm.fns[seed].err_n:
    seed=id
    best=i
  if best==0: return 0
  for i..n:
-  if i==best: continue
-  id=_named_function(fc,_peer_expr(sm.ctx,start,i,cond,array))
-  if id==NO: return 0
-  f=&sm.fns[id]
-  target=&sm.fns[seed]
-  if f.ret!=target.ret||f.par_n!=target.par_n: return 0
-  for j..f.par_n: if sm.fparams[f.par_s+j].ty!=sm.fparams[target.par_s+j].ty: return 0
-  errors=erased.Contract{target.err_s target.err_n true}
-  if !erased.fits_contract(sm,f,errors): return 0
+  if _callback_peer(fc,_peer_expr(sm.ctx,start,i,cond,array),seed)==NO: return 0
  best

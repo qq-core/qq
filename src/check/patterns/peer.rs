@@ -17,6 +17,36 @@ fn single_expr(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
     Some(*e)
 }
 
+// A single expression without a binding keeps the enclosing name lookup valid.
+fn visit_leaves(
+    arena: &Arena, id: ExprId, depth: u8, visit: &mut impl FnMut(ExprId) -> Option<()>,
+) -> Option<()> {
+    if depth > 32 { return None; }
+    let mut include = |body: &[StmtId]| {
+        visit_leaves(arena, single_expr(arena, body)?, depth + 1, visit)
+    };
+    match arena.get_expr(id).0 {
+        Expr::IfExpr { cond_bind, then_body, elifs, else_body, .. } => {
+            if cond_bind.is_some() { return None; }
+            include(then_body)?;
+            for (bind, _, body) in elifs {
+                if bind.is_some() { return None; }
+                include(body)?;
+            }
+            include(else_body)?;
+        }
+        Expr::MatchExpr { arms, .. } => {
+            if arms.is_empty() { return None; }
+            for arm in arms {
+                if pat_binds(&arm.pat) { return None; }
+                include(&arm.body)?;
+            }
+        }
+        _ => return visit(id),
+    }
+    Some(())
+}
+
 impl Checker<'_> {
     fn named_function(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Option<&FnSig> {
         let (mi, name) = match arena.get_expr(id).0 {
@@ -43,21 +73,32 @@ impl Checker<'_> {
     pub(super) fn callback_seed(
         &self, arena: &Arena, ctx: &FnCtx, exprs: impl Iterator<Item = Option<ExprId>> + Clone,
     ) -> usize {
-        let functions = exprs.map(|id| self.named_function(arena, ctx, id?));
-        let mut candidates = functions.clone().enumerate();
-        let Some((_, Some(mut seed))) = candidates.next() else { return 0 };
+        let mut seed: Option<&FnSig> = None;
         let mut best = 0;
-        for (i, f) in candidates {
-            let Some(f) = f else { return 0 };
-            if f.errs.iter().len() > seed.errs.iter().len() { best = i; seed = f; }
+        for (i, id) in exprs.clone().enumerate() {
+            let Some(id) = id else { return 0 };
+            let found = visit_leaves(arena, id, 0, &mut |leaf| {
+                let f = self.named_function(arena, ctx, leaf)?;
+                if seed.is_none_or(|s| f.errs.iter().len() > s.errs.iter().len()) {
+                    seed = Some(f);
+                    best = i;
+                }
+                Some(())
+            });
+            if found.is_none() { return 0; }
         }
         if best == 0 { return 0; }
-        for (i, f) in functions.enumerate() {
-            if i == best { continue; }
-            let Some(f) = f else { return 0 };
-            if f.ret != seed.ret || f.params.len() != seed.params.len()
-                || f.params.iter().zip(&seed.params).any(|(a, b)| a.1 != b.1)
-                || !f.errs.fits(&seed.errs) { return 0; }
+        let Some(seed) = seed else { return 0 };
+        for id in exprs {
+            let Some(id) = id else { return 0 };
+            let fits = visit_leaves(arena, id, 0, &mut |leaf| {
+                let f = self.named_function(arena, ctx, leaf)?;
+                if f.ret != seed.ret || f.params.len() != seed.params.len()
+                    || f.params.iter().zip(&seed.params).any(|(a, b)| a.1 != b.1)
+                    || !f.errs.fits(&seed.errs) { return None; }
+                Some(())
+            });
+            if fits.is_none() { return 0; }
         }
         best
     }
@@ -65,46 +106,23 @@ impl Checker<'_> {
     // Only exact leaves carry a width through branches. An arithmetic
     // expression can change value when evaluated at a different width.
     fn nested_int_fits(
-        &self, arena: &Arena, ctx: &FnCtx, id: ExprId, (bits, signed): (u8, bool), depth: u8,
+        &self, arena: &Arena, ctx: &FnCtx, id: ExprId, (bits, signed): (u8, bool),
     ) -> Option<u8> {
-        if depth > 32 { return None; }
         let mut fits = FIT_SEED | FIT_INT | FIT_UINT;
-        let mut include = |body: &[StmtId]| {
-            fits &= self.nested_int_fits(arena, ctx, single_expr(arena, body)?, (bits, signed), depth + 1)?;
+        visit_leaves(arena, id, 0, &mut |leaf| {
+            let n = self.comparison_int(arena, ctx, leaf)?;
+            if !n.fits(bits, signed) { fits &= !FIT_SEED; }
+            if !n.fits(64, true) { fits &= !FIT_INT; }
+            if !n.fits(64, false) { fits &= !FIT_UINT; }
             Some(())
-        };
-        match arena.get_expr(id).0 {
-            Expr::IfExpr { cond_bind, then_body, elifs, else_body, .. } => {
-                if cond_bind.is_some() { return None; }
-                include(then_body)?;
-                for (bind, _, body) in elifs {
-                    if bind.is_some() { return None; }
-                    include(body)?;
-                }
-                include(else_body)?;
-            }
-            Expr::MatchExpr { arms, .. } => {
-                if arms.is_empty() { return None; }
-                for arm in arms {
-                    if pat_binds(&arm.pat) { return None; }
-                    include(&arm.body)?;
-                }
-            }
-            _ => {
-                let n = self.comparison_int(arena, ctx, id)?;
-                fits = 0;
-                if n.fits(bits, signed) { fits |= FIT_SEED; }
-                if n.fits(64, true) { fits |= FIT_INT; }
-                if n.fits(64, false) { fits |= FIT_UINT; }
-            }
-        }
+        })?;
         Some(fits)
     }
 
     pub(super) fn arm_rank(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Rank {
         let rank = self.rank(arena, ctx, id);
         if rank == Rank::Fixed && matches!(arena.get_expr(id).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. })
-            && self.nested_int_fits(arena, ctx, id, (64, false), 0).is_some()
+            && self.nested_int_fits(arena, ctx, id, (64, false)).is_some()
         {
             return Rank::IntExpr;
         }
@@ -116,7 +134,7 @@ impl Checker<'_> {
         let expr = arena.get_expr(id).0;
         if peer != Peer::Array && matches!(expr, Expr::IfExpr { .. } | Expr::MatchExpr { .. })
             && let Ty::Int { bits, signed } = *self.types.get(seed)
-            && let Some(fits) = self.nested_int_fits(arena, ctx, id, (bits, signed), 0)
+            && let Some(fits) = self.nested_int_fits(arena, ctx, id, (bits, signed))
         {
             if fits & FIT_SEED != 0 { return Some(seed); }
             for (bit, wide) in [(FIT_UINT, self.types.u64_), (FIT_INT, self.types.i64_)] {
