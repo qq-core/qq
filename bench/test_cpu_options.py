@@ -35,8 +35,10 @@ with open({str(calls)!r}, "a") as log:
 os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
 """)
     wrapper.chmod(0o755)
+    tmp = work / "temp"
+    tmp.mkdir()
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE_DIR=str(work / "cache"),
-                    PATH=os.pathsep.join([str(work), *os.get_exec_path()]))
+                    TMPDIR=str(tmp), PATH=os.pathsep.join([str(work), *os.get_exec_path()]))
     (work / "entry.qq").write_text("main() int: 0\n")
     (work / "args.qq").write_text(ARGS)
     (work / "answer_test.qq").write_text('test "answer": assert(6*7==42)\n')
@@ -61,6 +63,8 @@ os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
         for unit in units:
             actual = [a for a in unit if a.startswith(("-march=", "-mcpu="))]
             check(actual == ([flag] if flag else []), unit)
+            if argv[0] == "test":
+                check(unit.count("-g") == int("-g" in argv or "--debug" in argv), unit)
             check({"-ffp-contract=off", "-fno-strict-aliasing"}.issubset(unit), unit)
         return p.stdout
 
@@ -95,6 +99,12 @@ os.execv({clang!r}, [{clang!r}, *sys.argv[1:]])
     command("run", option, "args.qq", "--", "--cpu=bad", "", flag=flag)
     test = command("test", "--diff", "--json", option, "answer_test.qq", flag=flag)
     check(json.loads(test)["passed"] == 1, test)
+    # With the interpreter first, only the comparison reaches Clang.
+    for target, debug in (("interp", "-g"), ("native", "--debug")):
+        test = command("test", "--diff", "-t", target, "--json", "--no-cache", debug, "answer_test.qq")
+        check(json.loads(test)["passed"] == 1, test)
+        leftovers = list(tmp.iterdir())
+        check(not leftovers, (target, leftovers))
     bench = command("bench", "--json", "--warmup", "0", "--runs", "1", option,
                     "args.qq", "--", "--cpu=bad", "", flag=flag)
     report = json.loads(bench)

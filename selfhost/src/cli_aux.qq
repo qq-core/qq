@@ -22,16 +22,16 @@ tmp_path(sp *Pool, tag str, ext str) str uses io alloc mem state:
   if fs.path_kind(cand) == fs.PK_MISSING: return cand
  join3(sp, join3(sp, d, prefix, tag), "_", join2(sp, pkg_cache.random_hex(sp), ext))
 
-pkg run_artifact(sp *Pool,ext str,dsym bool) ?(str,str) uses io alloc mem:
- dir=fs.temp_dir_new("qq_run_") !_ {io.eprintln("qq run: cannot create temporary directory");return none}
+pkg run_artifact(sp *Pool,ext str,dsym bool,cmd str="run") ?(str,str) uses io alloc mem:
+ dir=fs.temp_dir_new("qq_run_") !_ {io.eprintln(f"qq {cmd}: cannot create temporary directory");return none}
  root=sp.adopt_buf(&dir)
  name=if dsym: "qq" else: join2(sp,"program",ext)
  // Extended Windows paths keep backslashes after the namespace prefix.
  sep=if str.starts_with(root,"\\\\"): "\\" else: "/"
  (join3(sp,root,sep,name),root)
 
-pkg cleanup_run(art,work str) uses io alloc:
- fs.remove_all(work) !_: io.eprintln(f"qq run: could not remove temporary files for {art}")
+pkg cleanup_run(art,work str,cmd str="run") uses io alloc:
+ fs.remove_all(work) !_: io.eprintln(f"qq {cmd}: could not remove temporary files for {art}")
 
 _push_ms(sb *Buf, ns uint):
  cs = (ns + 5000) / 10000

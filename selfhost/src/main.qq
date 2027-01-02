@@ -443,18 +443,24 @@ _cmd_test(st,n uint,cmd str) int:
   if !run_main: test_hooks.install(&sm,!wasm)
   coverage.materialize(&sm)
   use probes=cell.new(if use_interp&&fl.coverage.enabled: interp_cov.prepare(&coverage) else: interp_cov.empty_session())
-  bin=if use_interp: "" else: tmp_path(&sp,"tst",if wasm: ".wasm" elif _win_host(): ".exe" else: "")
+  // Keep a Darwin test executable and its dSYM together on either side of --diff.
+  dsym=fl.debug.symbols()&&_mac_host()&&(target=="native"||compare=="native")
+  native_bin="";native_dir=""
+  if dsym: native_bin,native_dir=run_artifact(&sp,"",true,"test") ??("","")
+  defer: if native_dir.len>0: cleanup_run(native_bin,native_dir,"test")
+  exe_ext=if _win_host(): ".exe" else: ""
+  bin=if use_interp: "" elif dsym&&target=="native": native_bin else: tmp_path(&sp,"tst",if wasm: ".wasm" else: exe_ext)
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO
   redirected=fl.verify_out&&target!=fl.target
   if redirected: io.eprintln("qq test: --verify-output requires the requested direct target")
-  bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,fl.opt,fl.release,
+  bok=if redirected||dsym&&native_dir.len==0: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,fl.opt,fl.release,
    !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,cpu=fl.codegen.flag,coverage=if fl.coverage.enabled: &coverage else: none)==0
   if bok&&compare.len>0:
-   dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
+   dbin=if dsym&&compare=="native": native_bin else: tmp_path(&sp,"tdf",exe_ext)
    if _emit_target(&sp,&sm,ast.NO,compare,fl.opt,fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
-    stage_root,reuse=reuse,link=&direct)!=0: bok=false
+    stage_root,debug=fl.debug,reuse=reuse,link=&direct)!=0: bok=false
   defer: cli_test_cases.cleanup(bin,js_p,dbin,tr_p,stage_root)
   if !bok:
    total += cases.len; failed += cases.len
