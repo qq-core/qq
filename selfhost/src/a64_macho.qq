@@ -115,16 +115,13 @@ pkg build_macho(l *MachoLayout,code str,ro const *Buf,imps *Vec<str>,
  // Each chained bind has a 24-bit import index.
  if l.dylibs.count>macho_dyn.MAX_DYLIB_ORDINAL||imps.len>=0xffffff: return str.buf_new()
  n=imps.len
- np=l.dc_size/PAGE
- imports_off=0
- use le_pre=if l.has_imports: macho_dyn.fixups(np,l.dc_off,imps[..],&l.dylibs,&imports_off) else: str.buf_new()
- fixups_len=le_pre.len
- symbols=macho_symbols.append(&le_pre,l,imps[..],syms,imports_off)
- cs_off=l.signature_offset(le_pre.len) ??return str.buf_new()
+ use le=macho_symbols.build(l,imps[..],syms)
+ symbols=le.symbols
+ cs_off=l.signature_offset(le.data.len) ??return str.buf_new()
  cpg = 1 << CS_PAGE_SHIFT
  nslots = (cs_off + cpg - 1) / cpg
  cs_sz=_CS_HEADER+nslots * 32
- le_fsz = le_pre.len + cs_sz
+ le_fsz=le.data.len+cs_sz
  // Emit each command and its sections in place. Fill both counts at the end.
  use w=bytes.writer_with_cap(cs_off+cs_sz)
  w.u32_le(MH_MAGIC_64);w.u32_le(CPU_TYPE_ARM64)
@@ -153,7 +150,7 @@ pkg build_macho(l *MachoLayout,code str,ro const *Buf,imps *Vec<str>,
  _push_seg(&w,"__LINKEDIT",l.le_vm,align_up(le_fsz,PAGE),l.le_fileoff,le_fsz,PROT_R,0,0);ncmds++
  if l.has_imports:
   w.u32_le(LC_DYLD_CHAINED_FIXUPS);w.u32_le(16)
-  w.u32_le(l.le_fileoff);w.u32_le(fixups_len);ncmds++
+  w.u32_le(l.le_fileoff);w.u32_le(le.fixups_len);ncmds++
  w.u32_le(LC_SYMTAB);w.u32_le(24)
  symbols.symtab(&w.buf);ncmds++
  w.u32_le(LC_DYSYMTAB);w.u32_le(80)
@@ -188,7 +185,7 @@ pkg build_macho(l *MachoLayout,code str,ro const *Buf,imps *Vec<str>,
  for i..n:
   next=if i+1==n||(i+1)%(PAGE/8)==0: 0 else: 2
   w.u64_le((1<<63)|(next<<51)|i)
- w.align(PAGE);w.str(le_pre.as_str())
+ w.align(PAGE);w.str(le.data.as_str())
  if w.len()!=cs_off: return str.buf_new()
  out=w.into_buf()
  _sign(&out,l.text_size,uuid_off,nslots)

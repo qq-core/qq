@@ -1,5 +1,6 @@
 /// Mach-O local function symbols and indirect imports for debuggers and profilers.
 import std/bytes: push_u32_le,push_u64_le
+import a64_asm: pad_to
 
 MAX_LIBRARY_ORDINAL=0xfd
 MH_NLIST_OUTOFSYNC_WITH_DYLDINFO=0x04000000
@@ -26,48 +27,59 @@ pkg link(g *a64_gen.AGen,l *a64_macho.MachoLayout,imps *Vec<str>,data_sz,entry u
 
 pkg struct Table: symoff,locals,imports,indirect,stroff,size uint
 
-// Write nlist_64 entries and a file-relative string table before signing.
-// The first section of __TEXT is always __text.
-pkg append(b *Buf,l *a64_macho.MachoLayout,imps const []str,syms const []elf64.Sym,imports_off uint) Table uses alloc:
- // Legacy readers can interpret the flat lookup ordinal as dylib 254.
- // Keep all bindings in the chained table when the nlist ordinals could be ambiguous.
- n=if l.dylibs.count<=MAX_LIBRARY_ORDINAL: imps.len else: 0
- p=l.le_fileoff+b.len
+pkg struct Prefix:
+ data Buf
+ symbols Table
+ fixups_len uint
+
+Prefix.close() uses alloc: data.close()
+
+// Reserve both tables with the fixups so appending them never moves the buffer.
+pkg build(l *a64_macho.MachoLayout,imps const []str,syms const []elf64.Sym) Prefix uses alloc:
  // Empty tables still need file offsets inside __LINKEDIT.
- if syms.len+n==0: return Table{symoff=p stroff=p}
- // Each nlist_64 is 16 bytes. Each import has two 4-byte indirect indices.
- b.reserve(16*(syms.len+n)+8*n)
- base=a64_macho.TEXT_VMADDR+l.code_off
+ if !l.has_imports&&syms.len==0:
+  return Prefix{symbols=Table{symoff=l.le_fileoff stroff=l.le_fileoff}}
  // A local name gains a prefix and a terminator. Cleaning can only shorten it.
  cap=0
  for s in syms: cap+=s.name.len+2
+ // Keep imports in the chained table alone if the flat lookup ordinal could mean dylib 254.
+ n=if l.dylibs.count<=MAX_LIBRARY_ORDINAL: imps.len else: 0
+ // Each nlist_64 is 16 bytes. Each import also has two 4-byte indices.
+ tail=if syms.len+n==0: 0 else: 16*syms.len+24*n+cap+1
+ imports_off=0
+ b=if l.has_imports: macho_dyn.fixups(l,imps,tail,n>0,&imports_off) else: str.buf_with_cap(align_up(tail,16))
+ fix=b.len
+ p=l.le_fileoff+fix
+ if tail==0: return Prefix{b,Table{symoff=p stroff=p},fix}
+ // The first section of __TEXT is always __text.
+ base=a64_macho.TEXT_VMADDR+l.code_off
  use names=str.buf_with_cap(cap)
  for s in syms:
-  push_u32_le(b,names.len+1)
-  push_u32_le(b,0x010e) // N_SECT, section 1, descriptor 0
-  push_u64_le(b,base+s.off)
+  push_u32_le(&b,names.len+1)
+  push_u32_le(&b,0x010e) // N_SECT, section 1, descriptor 0
+  push_u64_le(&b,base+s.off)
   names.push_byte('_')
   trap_table.append_clean(&names,s.name)
   names.push_byte(0)
  size=names.len+1
  for i..n:
-  push_u32_le(b,size)
+  push_u32_le(&b,size)
   ordinal=l.dylibs.ordinal(i)&0xff
-  push_u32_le(b,1|(ordinal<<24)) // N_UNDF | N_EXT, section 0, library ordinal in n_desc
-  push_u64_le(b,0)
+  push_u32_le(&b,1|(ordinal<<24)) // N_UNDF | N_EXT, section 0, library ordinal in n_desc
+  push_u64_le(&b,0)
   size+=imps[i].len+1
  ind=if n>0: l.le_fileoff+b.len else: 0
  // Each section starts at its own run of indices into the undefined nlists.
  first=b.len
- for i..n: push_u32_le(b,syms.len+i)
+ for i..n: push_u32_le(&b,syms.len+i)
  b.extend_from_within(first,b.len)
  q=l.le_fileoff+b.len
  b.push_byte(0)
  b.push(names.as_str())
  // Chained fixups store the same import names in the same order.
  if n>0: b.extend_from_within(imports_off,imports_off+size-(names.len+1))
- while (b.len&15)!=0: b.push_byte(0)
- Table{p,syms.len,n,ind,q,size}
+ pad_to(&b,16)
+ Prefix{b,Table{p,syms.len,n,ind,q,size},fix}
 
 pkg Table.symtab(cmds *Buf) uses alloc:
  push_u32_le(cmds,symoff);push_u32_le(cmds,locals+imports)
