@@ -97,7 +97,7 @@ pkg mark_effect(w *SumWalk,m SumMask,flags uint,expr uint=NO,store bool=false,ca
  if (flags & SLOT_SCALAR)!=0: w.cur.scalar_mut|=bits
  if (flags & SLOT_CLOSE)!=0: w.cur.close_p|=bits
  if (flags & SLOT_RESET)!=0: w.cur.reset_p|=bits
- if (flags & SLOT_GLOBAL)!=0: w.cur.glob_p|=bits
+ if (flags & SLOT_GLOBAL)!=0&&bits!=0: scfg_sum_stability.retain_global(w,bits,expr)
  if (flags & SLOT_INVOKE)!=0: w.cur.invoke_p|=bits
  for i in m.high.start..m.high.end:
   w.sum.slots.record(&w.cur.wide,w.origins[i].slot,flags)

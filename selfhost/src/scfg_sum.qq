@@ -301,7 +301,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
    if (au&1)!=0: mark_self_mut(w, av)
    if (au&2)!=0: mark_param0_mut(w, av)
   if efid<w.sum.close_paths.len: forward_closes(w,efid,slot,av,m)
-  if effect.glob_p: mark_effect(w, m, SLOT_GLOBAL)
+  if effect.glob_p: mark_effect(w,m,SLOT_GLOBAL,if indirect: ce_id else: NO)
   if effect.ret_b:
    ret1=m
    if pi==0 && m.globals.end!=0: ret1.globals=scfg_return_globals.returned_fields(w,m.globals,sm.einfo[av].ty,cs.ret_p0_fmask)

@@ -1,23 +1,24 @@
 /// A definite close requires the original parameter binding.
 import ast.*;import tys.*
+import scfg_sum_path: SumWalk
 
-struct Watch: lid,sole_read,local_expr uint,scalar_fields bool
+struct Watch: lid,sole_read,local_expr uint,scalar_fields,exclusive,cleanup,managed bool,depth byte
 
 _local_name(sm const *Sema,expr uint) str:
  if expr==NO: return ""
  sm.ctx.exprs[expr].s
 
-_targets(sm const *Sema,id uint,w Watch) bool:
+_targets(sm const *Sema,id uint,w const *Watch) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
  name=_local_name(sm,w.local_expr)
  if name.len!=0: sm.ctx.exprs[id].s==name else: sm.einfo[id].r1==w.lid
 
-_list(sm const *Sema,start,n uint,w Watch) bool:
+_list(sm const *Sema,start,n uint,w const *Watch) bool:
  for i..n:
   if _expr(sm,sm.ctx.ids[start+i],w): return true
  false
 
-_if(sm const *Sema,index uint,w Watch) bool:
+_if(sm const *Sema,index uint,w const *Watch) bool:
  d=sm.ctx.ifs[index]
  if _expr(sm,d.cond,w)||_block(sm,d.th_s,d.th_n,w)||_block(sm,d.eb_s,d.eb_n,w): return true
  for i..d.el_n:
@@ -25,17 +26,46 @@ _if(sm const *Sema,index uint,w Watch) bool:
   if _expr(sm,d2.cond,w)||_block(sm,d2.b_s,d2.b_n,w): return true
  false
 
-_match(sm const *Sema,scrut,start,n uint,w Watch) bool:
+_match(sm const *Sema,scrut,start,n uint,w const *Watch) bool:
  if _expr(sm,scrut,w): return true
  for i..n:
   arm=sm.ctx.arms[start+i]
   if _block(sm,arm.b_s,arm.b_n,w): return true
  false
 
-_expr(sm const *Sema,id uint,w Watch) bool:
+// A named helper may call through a field even if its inputs contain
+// no callable parameter. Decline recursion beyond the helper budget.
+_helper(sm const *Sema,id uint,w const *Watch) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.a>=sm.einfo.len: return false
+ ce=sm.einfo[ex.a]
+ if ce.rk==RK_BUILTIN: return ce.r1!=BI_DROP_VAL||ce.r2==NO
+ if ce.rk==RK_ENUM_VAL: return true
+ if w.depth>=(if w.cleanup: 4 else: 2)||!(ce.rk in RK_FN,RK_METHOD)||ce.r1>=sm.fns.len: return false
+ f=sm.fns[ce.r1]
+ if f.cap_n!=0||f.body_n==0||f.par_n!=sm.ctx.explicit_args(&ex): return false
+ child=Watch{lid=NO sole_read=NO local_expr=NO exclusive=true cleanup=w.cleanup depth=(w.depth+1) as byte}
+ for i..f.par_n:
+  param=sm.fparams[f.par_s+i]
+  if param.ty>=sm.tys.len||sm.tys[param.ty].kind!=K_CLOSURE: continue
+  arg=sm.call_arg(id,i)
+  if child.lid!=NO||arg>=sm.einfo.len||sm.ctx.exprs[arg].kind!=EK_LAMBDA||sm.einfo[arg].ty!=param.ty: return false
+  child.lid=i
+ _exclusive(sm,ce.r1,child)
+
+_expr(sm const *Sema,id uint,w const *Watch) bool:
  if id==NO||id==w.sole_read: return false
  if id>=sm.ctx.exprs.len: return true
  ex=sm.ctx.exprs[id];k=ex.kind
+ if w.exclusive:
+  if id>=sm.einfo.len: return true
+  info=sm.einfo[id]
+  if info.rk in RK_GLOBAL,RK_CAPTURE,RK_IFACE_CALL,RK_EXTERN: return true
+  // Without a watched parameter, a callable can flow as data. Calls still
+  // require a resolved helper below, even through a local or a field.
+  if (w.lid!=NO||k==EK_LAMBDA)&&info.ty<sm.tys.len&&(sm.tys[info.ty].kind in K_CLOSURE,K_FNPTR):
+   if w.depth!=0||k!=EK_LAMBDA||info.rk!=RK_CLOSURE||info.r4!=0||info.r1>=sm.fns.len: return true
+   return !_exclusive(sm,info.r1,Watch{lid=NO sole_read=NO local_expr=NO exclusive=true depth=2})
  if k<=EK_DOTIDENT: return w.sole_read!=NO&&_targets(sm,id,w)
  if k==EK_ADDROF: return _targets(sm,ex.a,w)||_expr(sm,ex.a,w)
  if k in EK_UNARY,EK_CAST: return _expr(sm,ex.b,w)
@@ -44,7 +74,9 @@ _expr(sm const *Sema,id uint,w Watch) bool:
  if k in EK_INDEX,EK_COALESCE: return _expr(sm,ex.a,w)||_expr(sm,ex.b,w)
  if k==EK_SLICE: return _expr(sm,ex.a,w)||_expr(sm,ex.b,w)||_expr(sm,ex.c,w)
  if k==EK_CALL:
-  if _expr(sm,ex.a,w): return true
+  if !w.exclusive||w.lid==NO||!_targets(sm,ex.a,w):
+   if w.exclusive&&!_helper(sm,id,w): return true
+   if _expr(sm,ex.a,w): return true
   for i..sm.ctx.explicit_args(&ex):
    if _expr(sm,sm.ctx.cargs[ex.d+i].val,w): return true
   return false
@@ -75,7 +107,7 @@ _expr(sm const *Sema,id uint,w Watch) bool:
   return false
  true
 
-_block(sm const *Sema,start,n uint,w Watch) bool:
+_block(sm const *Sema,start,n uint,w const *Watch) bool:
  name=_local_name(sm,w.local_expr)
  for i..n:
   sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid];k=st.kind
@@ -88,12 +120,21 @@ _block(sm const *Sema,start,n uint,w Watch) bool:
    init=name.len!=0&&k==SK_ASSIGN&&sm.sinfo[sid].is_new
    if (!init&&_targets(sm,st.a,w))||_expr(sm,st.a,w)||(k==SK_ASSIGN&&_expr(sm,st.c,w)): return true
   elif k in SK_EXPR,SK_WITH,SK_USE,SK_RETURN,SK_FAIL:
+   // A use binding schedules its own close outside the drop list.
+   if k==SK_USE:
+    if w.exclusive: return true
+    if w.managed:
+     if sid>=sm.sinfo.len: return true
+     cf=sm.sinfo[sid].extra
+     if cf!=NO&&!_reader_close(sm,cf): return true
    if _expr(sm,st.a,w): return true
   elif k==SK_DECL:
    if _expr(sm,st.b,w): return true
   elif k==SK_UNPACK:
+   // A discarded result may be closed without a local binding.
+   if w.exclusive: return true
    si=sm.sinfo[sid]
-   if si.var_id!=NO:
+   if !w.managed&&si.var_id!=NO:
     for j..si.extra:
      if sm.tids[si.var_id+j]==w.lid: return true
    if _expr(sm,st.c,w): return true
@@ -127,6 +168,45 @@ pkg stable_at(sm *Sema,fid,slot,sole_read uint) bool:
  // Loading a pointer through this slot can select different owners at different calls.
  sm.is_ptr(ty)&&!sm.is_ptr(sm.tys[ty].a)&&_binding_at(sm,fid,slot,sole_read)
 
+// Only the original callback binding can stand for the caller's argument.
+_callback(w *SumWalk,expr uint) byte uses alloc:
+ sm=w.sm
+ lid=local_ident(sm,expr)
+ f=sm.fns[w.fid]
+ if lid==NO||lid>=f.par_n||f.par_n>=63||sm.einfo[expr].ty!=sm.fparams[f.par_s+lid].ty: return 0
+ if !w.sum.independent_globals(sm): return 0
+ (lid+1) as byte
+
+pkg retain_global(w *SumWalk,bits,expr uint) uses alloc:
+ via=if expr!=NO&&(w.cur.glob_p==0||w.cur.global_callback!=0): _callback(w,expr) else: 0 as byte
+ _=w.cur.retain_global(bits,via)
+
+// Only direct calls may consume this binding. An enclosing record can invoke
+// another callback at scope exit even when the selected field is a reader.
+pkg exclusive_callback(sm const *Sema,fid,lid,caller uint) bool:
+ if caller>=sm.fns.len||!_exclusive(sm,fid,Watch{=lid sole_read=NO local_expr=NO exclusive=true}): return false
+ // Managed bindings have a resolved close on the statement, including in nested blocks.
+ if !_unchanged(sm,sm.fns[caller],Watch{lid=NO sole_read=NO local_expr=NO managed=true}): return false
+ if !has_cleanup(sm,caller): return true
+ d=&sm.drops
+ if d.fn_cf_n[caller]==0: return false
+ for i..d.fn_cf_n[caller]:
+  if !_reader_close(sm,d.fn_cfs[d.fn_cf_s[caller]+i]): return false
+ true
+
+_reader_close(sm const *Sema,cf uint) bool:
+ if cf>=sm.fns.len: return false
+ close=sm.fns[cf]
+ if close.recv==NO||close.body_n==0||close.par_n!=0||close.cap_n!=0: return false
+ _exclusive(sm,cf,Watch{lid=NO sole_read=NO local_expr=NO exclusive=true cleanup=true})
+
+// Discards and temporary values can have cleanup outside the local close list.
+pkg has_cleanup(sm const *Sema,fid uint) bool:
+ fid<sm.drops.fn_has_drop.len&&sm.drops.fn_has_drop[fid]!=0
+
+_exclusive(sm const *Sema,fid uint,w Watch) bool:
+ !has_cleanup(sm,fid)&&_unchanged(sm,sm.fns[fid],w)
+
 pkg stable_binding(sm *Sema,fid,slot uint) bool:
  _binding_at(sm,fid,slot,NO)
 
@@ -144,10 +224,12 @@ pkg stable_local(sm *Sema,fid,eid uint) bool:
  _unchanged(sm,f,Watch{lid=ei.r1 sole_read=NO local_expr=eid})
 
 _unchanged(sm const *Sema,f FnInfo,w Watch) bool:
- !(_list(sm,f.req_s,f.req_n,w)||_block(sm,f.body_s,f.body_n,w)||_list(sm,f.ens_s,f.ens_n,w))
+ !(_list(sm,f.req_s,f.req_n,&w)||_block(sm,f.body_s,f.body_n,&w)||_list(sm,f.ens_s,f.ens_n,&w))
 
 // An address given to a writer must be the only use of this local in its statement.
-pkg unused(sm *Sema,lid,pos,address uint) bool: !_block(sm,pos,1,Watch{=lid sole_read=address local_expr=NO})
+pkg unused(sm *Sema,lid,pos,address uint) bool:
+ watch=Watch{=lid sole_read=address local_expr=NO}
+ !_block(sm,pos,1,&watch)
 
 // This callee publishes the argument's value without exposing its stack slot.
 pkg global_vector_move(sm *Sema,fid,pi,ty uint) bool:
@@ -162,7 +244,8 @@ pkg global_vector_move(sm *Sema,fid,pi,ty uint) bool:
   call=sm.ctx.exprs[st.a]
   if call.kind!=EK_CALL||call.ival!=1||call.a>=sm.einfo.len: continue
   ae=sm.ctx.cargs[call.d].val
-  if !_targets(sm,ae,Watch{lid=pi local_expr=NO})||sm.einfo[ae].ty!=ty: continue
+  watch=Watch{lid=pi local_expr=NO}
+  if !_targets(sm,ae,&watch)||sm.einfo[ae].ty!=ty: continue
   ce=sm.ctx.exprs[call.a];ei=sm.einfo[call.a]
   if ce.kind!=EK_FIELD||ei.rk!=RK_METHOD||ei.r1>=sm.fns.len||ce.a>=sm.einfo.len: continue
   if sm.ctx.exprs[ce.a].kind!=EK_IDENT||sm.einfo[ce.a].rk!=RK_GLOBAL: continue
@@ -170,5 +253,6 @@ pkg global_vector_move(sm *Sema,fid,pi,ty uint) bool:
   if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.vec_buf_elem(bt)!=ty: continue
   sid=sm.tys[bt].a;push=sm.fns[ei.r1]
   if push.name!="push"||push.recv!=sid||push.module!=sm.structs[sid].module||push.par_n!=1||sm.fparams[push.par_s].ty!=ty: continue
-  return !_block(sm,f.body_s,f.body_n,Watch{lid=pi sole_read=st.a local_expr=NO scalar_fields=true})
+  watch=Watch{lid=pi sole_read=st.a local_expr=NO scalar_fields=true}
+  return !_block(sm,f.body_s,f.body_n,&watch)
  false

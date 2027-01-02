@@ -1,6 +1,6 @@
 /// Distinguish possible aliasing from storage that can retain an incoming view.
 import tys.*
-import ast.*
+import ast.*;import scfg_sum_stability
 import safety_util;import safety_arena
 import safety_flags;import scfg_ir: is_move_ty,is_owns_ty
 import scfg_sum_util.*;import scfg_stable_records;import scfg_read
@@ -79,9 +79,13 @@ _input_kind(sm *Sema,ty uint) _Input uses alloc:
  if p.kind==K_PTR&&sm.tys[p.a].kind==K_STRUCT: return .fields
  .blocked
 
-pkg readonly_inputs(sm *Sema,t Ty) bool uses alloc:
+pkg independent_globals(sm *Sema) bool uses alloc:
  if sm.externs.len!=0: return false
  for i..sm.globals.len: if !_independent(sm,sm.globals[i].ty): return false
+ true
+
+pkg readonly_inputs(sm *Sema,sum *ScfgSum,t Ty) bool uses alloc:
+ if !sum.independent_globals(sm): return false
  fields=false;records=true
  for i..t.b:
   ty=sm.tids[t.a+i]
@@ -410,6 +414,16 @@ _reader_body(sm *Sema,fid uint) uint:
 
 _str_ptr(sm *Sema,t uint) bool: sm.is_ptr(t)&&sm.tys[t].a==T_STR
 
+_literal_target(sm *Sema,eid,fid,slot,expected uint=NO) uint:
+ for i..sm.fns[fid].par_n:
+  if safety_util.arg_to_param(sm,eid,i)!=slot: continue
+  arg=sm.ctx.cargs[sm.ctx.exprs[eid].d+i]
+  if arg.is_def||sm.ctx.exprs[arg.val].kind!=EK_LAMBDA: return NO
+  info=sm.einfo[arg.val]
+  if info.rk!=RK_CLOSURE||info.r4!=0||info.r1>=sm.fns.len||expected!=NO&&info.ty!=expected: return NO
+  return info.r1
+ NO
+
 _literal_reader(sm *Sema,eid,fid uint) bool:
  f=sm.fns[fid];ex=sm.ctx.exprs[eid];ce=sm.einfo[ex.a]
  if ce.rk!=RK_FN||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||f.par_n>=63: return false
@@ -431,16 +445,32 @@ _literal_reader(sm *Sema,eid,fid uint) bool:
   if _text_operand(sm,arg,24): continue
   e=sm.ctx.exprs[arg]
   if e.kind!=EK_DEREF||!_str_ptr(sm,sm.einfo[e.a].ty)||sm.einfo[e.a].rk!=RK_LOCAL: return false
- for i..f.par_n:
-  if safety_util.arg_to_param(sm,eid,i)!=slot: continue
-  arg=sm.ctx.cargs[ex.d+i].val;info=sm.einfo[arg]
-  if sm.ctx.exprs[arg].kind!=EK_LAMBDA||info.rk!=RK_CLOSURE||info.r4!=0: return false
-  body=_reader_body(sm,info.r1)
-  return body!=NO&&_text_operand(sm,body,24)
- false
+ target=_literal_target(sm,eid,fid,slot)
+ if target==NO: return false
+ body=_reader_body(sm,target)
+ body!=NO&&_text_operand(sm,body,24)
 
-pkg direct_summary(sm *Sema,eid,fid uint,cs ScfgFnSum) ScfgFnSum:
- if cs.glob_p!=0&&cs.invoke_p!=0&&!cs.glob_all&&cs.wide==0&&_literal_reader(sm,eid,fid): cs.glob_p=0
+// A reader of the same type elsewhere supplies no evidence for this call.
+_actual_reader(sm *Sema,eid,fid,slot,caller uint) bool:
+ f=sm.fns[fid]
+ ex=sm.ctx.exprs[eid]
+ ce=sm.einfo[ex.a]
+ if !(ce.rk in RK_FN,RK_METHOD)||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||slot>=f.par_n: return false
+ ty=sm.fparams[f.par_s+slot].ty
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ if t.kind!=K_CLOSURE||t.flag||t.b>=63||clos_eff(t)!=0||!is_scalar_ty(sm,clos_ret(t)): return false
+ target=_literal_target(sm,eid,fid,slot,ty)
+ if target==NO||scfg_sum_stability.has_cleanup(sm,target)||!_projection_reader(sm,target): return false
+ for i..t.b:
+  pt=sm.tids[t.a+i]
+  if pt!=T_STR&&!is_scalar_ty(sm,pt)&&!sm.is_const_ptr(pt): return false
+ scfg_sum_stability.exclusive_callback(sm,fid,slot,caller)
+
+pkg direct_summary(sm *Sema,eid,fid uint,cs ScfgFnSum,caller uint) ScfgFnSum:
+ if cs.glob_p!=0&&cs.invoke_p!=0&&!cs.glob_all&&cs.wide==0:
+  cb=cs.global_callback
+  if cb!=0&&(cs.invoke_p & (1<<cb))!=0&&_actual_reader(sm,eid,fid,cb-1,caller)||_literal_reader(sm,eid,fid): cs.glob_p=0
  cs
 
 // Solve each record callback once after stores and method effects have converged.

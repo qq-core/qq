@@ -23,6 +23,8 @@ struct ScfgFnSum:
  wide uint
  is_arena,ret_all,glob_all bool
  has_defer,has_cleanup_or_dispatch bool
+ // One-based parameter if all global escapes depend on that callback.
+ global_callback byte
  // One scalar vector outside the mask, or NO for different wide fields.
  mut_p0_wide_vec uint
 
@@ -72,6 +74,14 @@ struct ScfgSum:
  fnptr_stores Vec<ScfgStoreEdge>
  converged bool
  open_world bool
+ globals_independent ?bool
+
+// Global types stay fixed across the iterations of this summary.
+pkg ScfgSum.independent_globals(sm *Sema) bool uses alloc:
+ if known=globals_independent: return known
+ result=scfg_indirect.independent_globals(sm)
+ globals_independent=result
+ result
 
 ScfgSum.close() uses alloc:
  slots.close(); fns.close(); extern_sums.close(); iface_sums.close(); iface_has.close(); iface_stores.close(); stores.close(); return_globals.close()
@@ -164,6 +174,16 @@ pkg add_intra_edge(sum *ScfgSum, fid, dst_fidx, src_fidx uint, kind byte) bool u
 pkg merged_vector(a,b uint) uint:
  if a==0: b elif b==0||a==b: a else: NO
 
+// An unconditional store or a second callback removes the condition,
+// even when the set of retained parameters stays the same.
+pkg ScfgFnSum.retain_global(bits uint,via byte) bool:
+ old=glob_p
+ prior=global_callback
+ if old==0: global_callback=via
+ elif prior!=via: global_callback=0
+ glob_p|=bits
+ glob_p!=old||global_callback!=prior
+
 pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  chg=false
  nb=dst.ret_b | src.ret_b; if nb!=dst.ret_b { dst.ret_b=nb; chg=true }
@@ -173,7 +193,7 @@ pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  ni=dst.invoke_p | src.invoke_p; if ni!=dst.invoke_p { dst.invoke_p=ni; chg=true }
  nc=dst.close_p | src.close_p; if nc!=dst.close_p { dst.close_p=nc; chg=true }
  nr=dst.reset_p | src.reset_p; if nr!=dst.reset_p { dst.reset_p=nr; chg=true }
- ng=dst.glob_p | src.glob_p; if ng!=dst.glob_p { dst.glob_p=ng; chg=true }
+ if src.glob_p!=0&&dst.retain_global(src.glob_p,src.global_callback): chg=true
  cb=dst.close_borrow | src.close_borrow; if cb!=dst.close_borrow { dst.close_borrow=cb; chg=true }
  gm=dst.glob_mut | src.glob_mut; if gm!=dst.glob_mut { dst.glob_mut=gm; chg=true }
  fm=dst.mut_self_fmask | src.mut_self_fmask; if fm!=dst.mut_self_fmask { dst.mut_self_fmask=fm; chg=true }
@@ -356,13 +376,13 @@ pkg invoke_edge(sum const *ScfgSum,fid,n,i uint) ScfgInvokeArg:
  row=sum.invoke_paths[fid][i-n]
  ScfgInvokeArg{callback_slot=row.slot callback_path=row.path source_slot=NO}
 
-call_summary(sm *Sema,sum const *ScfgSum,call_eid uint,resolved ?uint=none) ScfgFnSum:
+call_summary(sm *Sema,sum const *ScfgSum,call_eid uint,resolved ?uint=none,caller uint=NO) ScfgFnSum:
  if call_eid==NO || call_eid>=sm.ctx.exprs.len: return ScfgFnSum{}
  ex=sm.ctx.exprs[call_eid]
  ce_id=call_callee_expr(sm,call_eid)
  if ex.kind!=EK_CALL || ce_id==NO || ce_id>=sm.einfo.len: return ScfgFnSum{}
  efid=resolved ??resolved_callee_fid(sm,call_eid)
- if efid!=NO&&efid<sum.fns.len: return scfg_indirect.direct_summary(sm,call_eid,efid,sum.fns[efid])
+ if efid!=NO&&efid<sum.fns.len: return scfg_indirect.direct_summary(sm,call_eid,efid,sum.fns[efid],caller)
  cei=sm.einfo[ce_id]
  if cei.rk==RK_IFACE_CALL:
   known=boxed_iface_target(sm,call_eid)
