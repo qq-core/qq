@@ -160,10 +160,9 @@ _lower(b *Builder,eid uint,allow_void bool) ?uint uses alloc mem:
  ty=scalar(ei.ty)
  if ty==types.VOID:
   if !allow_void: return none
-  // Discard the result only after evaluating the call and its arguments.
-  if ei.ty!=T_VOID&&ex.kind!=EK_CATCH:
-   if ex.kind!=EK_CALL||ei.rk!=RK_NONE: return none
-   return mirv2_bridge_record.source(b,eid,ei.ty)
+  // Discarded values still evaluate operands and check the read.
+  // A catch can resume without a value and needs its own join.
+  if ei.ty!=T_VOID&&ex.kind!=EK_CATCH: return mirv2_bridge_record.value(b,eid,ei.ty)
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  loc=location(ex.file,ex.line,ex.col)
  if ei.rk==RK_NONE&&ty==types.BOOL:

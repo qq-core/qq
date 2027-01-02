@@ -1,0 +1,41 @@
+import ast
+import mir2/ir
+import mir2/storage
+
+test "discarded records keep handler effects, constructor calls and checked indices":
+ src=r"struct Cell: n int
+read(k int) Cell!empty:
+ if k<0: fail empty
+ Cell{k}
+touch(p *Cell) int:
+ p.n+=1
+ p.n
+probe(k,i int) int:
+ c=Cell{10}
+ a Cell[2]=[Cell{2},Cell{3}]
+ _=read(k) !empty {c.n+=20;c}
+ _=Cell{touch(&c)}
+ _=a[i]
+ c.n
+main() int: probe(-1,0)+probe(1,1)
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="discard.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ count=0 as uint
+ text=cgen.emit_c_ex(&sm,sm.main_fn,true,false,false,strict_mir=&count)
+ assert(text.len!=0&&count==4)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use layouts=storage.Storage{}
+ assert(mirv2_bridge_record.prepare(&sm,live.fn_live[..],&layouts,aggregate_values=true))
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..],records=&layouts,aggregate_values=true)
+ fid=mirv2_bridge_fixture.named(&sm,&live,"probe")
+ use m=mirv2_bridge_fixture.lower(&sm,fid,&table,&layouts)
+ assert(m.blocks[0].term.kind==ir.INVOKE&&m.calls.len==2)
+ assert(sm.fns[m.calls[1].callee].name=="touch")
+ indexed=0
+ for inst in m.code:
+  if inst.op!=ir.CAPTURE: continue
+  place=m.code[inst.x]
+  if place.op==ir.PLACE_INDEX: indexed++
+ assert(indexed==1)
