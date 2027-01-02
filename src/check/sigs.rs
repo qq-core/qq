@@ -287,7 +287,7 @@ fn decl_span(d: &Decl) -> Span {
 }
 
 fn grouped_result(label: String) -> String {
-    if !label.starts_with('(') && (label.contains("OwnedFn(") || label.contains("Fn(") && label.contains('!')) { format!("({label})") } else { label }
+    if !label.starts_with('(') && (label.contains("Fn(") || label.contains('!') && label.contains("fn(")) { format!("({label})") } else { label }
 }
 fn fn_head(mut name: String, params: &str) -> String {
     name.reserve(params.len() + 2);

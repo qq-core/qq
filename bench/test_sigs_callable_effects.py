@@ -95,6 +95,24 @@ def verify(compiler, root):
             actual = {fn["name"]: fn["params"][0]["ty"] for fn in module["fns"]}
             if actual != want:
                 raise AssertionError((compiler, flags, path, actual, want))
+    # Reparse the displayed declaration. A misplaced suffix can still type-check.
+    source = root / "returns.qq"
+    source.write_text("""plain(cb fn(uint) uint!lost) (fn(uint) uint!lost): cb
+relay<T>(cb ?fn(T) T!lost) (?fn(T) T!lost)!busy: cb
+factory<T>(cb Fn(T) T) (Fn(T) T) uses io: cb
+""", encoding="utf-8")
+    for flags in ((), ("--no-deps",)):
+        rows = run(compiler, root, source.name, *flags).splitlines()[1:]
+        replay.write_text("".join(f"{row}: cb\n" for row in rows), encoding="utf-8")
+
+        def contracts(path):
+            [mod] = json.loads(run(compiler, root, path.name, "--json", *flags))["modules"]
+            return {fn["name"]: fn for fn in mod["fns"]}
+
+        original, printed = contracts(source), contracts(replay)
+        if len(printed) != 3 or printed != original:
+            raise AssertionError((compiler, flags, rows, original, printed))
+
     # Generic bodies use the AST even when dependencies are checked.
     source = root / "failures.qq"
     source.write_text("""direct<T>(x T) uint!bad(uint): fail bad(trust { 1 })

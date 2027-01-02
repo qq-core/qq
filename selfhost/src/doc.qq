@@ -63,17 +63,17 @@ pkg push_extern_tail(ctx const *Ctx, dl const *Decl, sb *Buf) uses alloc:
 pkg push_extern_contracts(ctx const *Ctx,dl const *Decl,sb *Buf) uses alloc:
  if dl.val != NO && dl.val < ctx.ext_clauses.len { ec = ctx.ext_clauses[dl.val]; push_contracts(ctx, ec.req_s, ec.req_n, ec.ens_s, ec.ens_n, sb) }
 
-_owned_result(ctx const *Ctx, id uint) bool:
+_group_result(ctx const *Ctx,id uint) bool:
  if id==NO: return false
  t=ctx.tys[id]
- if t.kind==TE_CLOSURE && t.flag: return true
- if t.kind in TE_PTR,TE_OPT,TE_SLICE,TE_ARRAY: return _owned_result(ctx,t.a)
- if !(t.kind in TE_FNPTR,TE_CLOSURE,TE_TUPLE,TE_GENERIC): return false
- for i..t.b: if _owned_result(ctx,ctx.ids[t.a+i]): return true
- (t.kind in TE_FNPTR,TE_CLOSURE) && _owned_result(ctx,t.c)
+ if t.kind==TE_CLOSURE||t.error_contract!=0: return true
+ if t.kind in TE_PTR,TE_OPT,TE_SLICE,TE_ARRAY: return _group_result(ctx,t.a)
+ if !(t.kind in TE_FNPTR,TE_TUPLE,TE_GENERIC): return false
+ for i..t.b: if _group_result(ctx,ctx.ids[t.a+i]): return true
+ t.kind==TE_FNPTR&&_group_result(ctx,t.c)
 
-pkg ast_result(ctx const *Ctx, id uint, sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
- group=_owned_result(ctx,id)&&ctx.tys[id].kind!=TE_TUPLE
+pkg ast_result(ctx const *Ctx,id uint,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
+ group=_group_result(ctx,id)&&ctx.tys[id].kind!=TE_TUPLE
  if group: sb.push_byte('(')
  fmt_te_to(ctx,id,sb,al)
  if group: sb.push_byte(')')

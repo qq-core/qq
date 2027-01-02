@@ -32,10 +32,10 @@ pkg result_label(sm *Sema,ty uint,required bool=false,paths ?const *Vec<str> =no
  label=ty_text.format(sm,ty,none,&seen,paths=paths)
  if required || seen: label else: none
 
-// Parenthesize the callback result so its uses list cannot absorb the
-// effects or error set of the enclosing factory.
-pkg result_to(sb *Buf, label str) uses alloc:
- group=!str.starts_with(label,"(") && (str.contains(label,"OwnedFn(") || str.contains(label,"Fn(") && str.contains(label,"!"))
+// An ungrouped ! belongs to the declaration, but a trailing uses list
+// can bind to the returned closure. Keep both contracts separate.
+pkg result_to(sb *Buf,label str) uses alloc:
+ group=!str.starts_with(label,"(")&&(str.contains(label,"Fn(")||str.contains(label,"!")&&str.contains(label,"fn("))
  if group: sb.push_byte('(')
  sb.push(label)
  if group: sb.push_byte(')')
