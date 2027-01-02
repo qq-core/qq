@@ -42,7 +42,7 @@ main() int:
   return
  assert(false)
 
-test "MirV2 captures an immutable callback after nested split arguments":
+test "MirV2 follows callback copies across split arguments":
  src=r"inc(x int) int: x+1
 add(x,y int) int: x+y
 reset(): return
@@ -50,11 +50,15 @@ probe(x int) int:
  a=inc
  b=add
  c=reset
+ step=a
+ next=step
+ sum=b
  c()
- b(a(x),if x<2: 9 else: x)
+ sum(next(x),if x<2: 9 else: x)
 main() int:
  f=probe
- x=f(4)
+ g=f
+ x=g(4)
  f=inc
  f(x)
 "
@@ -67,13 +71,14 @@ main() int:
  fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"probe")
  use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
  assert(body.calls.len==3&&body.blocks.len==4)
- // A later write retires even the earlier call through the same binding.
+ // A later write to the source retires even an earlier call through its copy.
  use changed=ir.Mir{}
  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&funcs.table,&changed,&layouts))
  assert(changed.calls.len==0)
  other=funcs.table.entries[fid].reference_type
  assert(other!=0)
  refs=0
+ copies=0
  calls=0
  for i in 0..body.code.len:
   inst=body.code[i]
@@ -85,6 +90,7 @@ main() int:
    assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
    body.code[i].y=saved
    refs++
+  if inst.op==ir.COPY: copies++
   if inst.op!=ir.CALL_INDIRECT: continue
   c=body.calls[inst.x]
   assert(c.callee<i&&body.code[c.callee].op==ir.CAPTURE)
@@ -99,7 +105,7 @@ main() int:
    assert(verify.check_body(&body,&funcs.table,fid,&layouts)!=none)
    body.args[c.args.first]=first
   calls++
- assert(refs==3&&calls==3)
+ assert(refs==3&&copies==3&&calls==3)
  assert(verify.check_body(&body,&funcs.table,fid,&layouts)==none)
 
 test "MirV2 replays generated closure calls at the function declaration":

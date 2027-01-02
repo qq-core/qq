@@ -31,12 +31,21 @@ pkg prepare(sm const *Sema,table *signatures.Signatures,layouts *storage.Storage
 pkg bind(b *Builder,eid,ty uint,loc ir.SourceLoc) ?uint uses alloc:
  if eid==NO||b.sm.ctx.exprs[eid].kind!=EK_IDENT: return none
  ei=b.sm.einfo[eid]
- if ei.rk!=RK_FNVAL||ei.ty!=ty||ei.fallible||ei.r1>=b.sm.fns.len: return none
+ if ei.ty!=ty||ei.fallible: return none
  if drop_plan.has_temp(b.sm,eid)||drop_plan.expr_acts(b.sm,eid).1!=0: return none
+ layouts=b.layouts else: return none
+ if ei.rk==RK_LOCAL:
+  // Immutable copies share the original slot. Each call still checks the entire binding chain.
+  if ei.r1>=b.slots.len||b.sm.fn_targets.get(eid)==none: return none
+  slot=b.slots[ei.r1]
+  if slot==NO: return none
+  layout=layouts.lookup(b.m.slots[slot]) else: return none
+  if layout.kind!=storage.FUNCTION: return none
+  return slot
+ if ei.rk!=RK_FNVAL||ei.r1>=b.sm.fns.len: return none
  sig=mirv2_bridge_calls.entry(b.declarations,ei.r1) else: return none
  tag=sig.reference_type
  if tag==0: return none
- layouts=b.layouts else: return none
  inputs=layouts.function_inputs(tag,sig.result) else: return none
  f=b.sm.fns[ei.r1]
  t=b.sm.tys[ty]
