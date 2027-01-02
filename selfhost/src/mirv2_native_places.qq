@@ -39,10 +39,10 @@ Parts._word(v ir.Inst) ?uint:
  match v.op:
   ir.LIT: v.x
   ir.INT_CAST: values[v.x]
-  ir.ADD,ir.SUB:
+  ir.ADD,ir.SUB,ir.MUL,ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR:
    x=values[v.x] else: return none
    y=values[v.y] else: return none
-   if v.op==ir.ADD: x+y else: x-y
+   int_eval.word(mirv2_native_word.scalar_op(v.op),x,y,v.ty==types.I64)
   _: none
 
 // Each load captures the value at that instruction. The verifier restricts
