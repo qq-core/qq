@@ -99,7 +99,10 @@ _simple_escapes(data str) bool:
  while pos<data.len:
   at=str.find(data[pos..],"\\") else break
   pos+=at+1
-  if pos==data.len||!(data[pos] in 'a','b','f','n','r','t','v','0','?','"','\'','\\'): return false
+  if pos==data.len: return false
+  c=data[pos]
+  if '0'<=c<='7'||c in 'a','b','f','n','r','t','v','?','"','\'','\\': continue
+  if c!='x'||pos+1==data.len||!str.is_hex(data[pos+1]): return false
  true
 
 // Admit literal staged includes and ordinary macro guards. Scan each potentially active include.

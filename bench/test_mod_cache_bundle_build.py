@@ -256,20 +256,21 @@ def exercise(qq, base, ar):
     os.utime(optional, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     require(invalidates(126, 0) == empty, "restoring the empty header changed replay")
 
-    # A simple escape cannot join physical lines. Both consumers depend on its exact bytes.
-    optional.write_text("#define ADJUST ('\\n' + '\\0')\n")
-    escaped = invalidates(116, 2)
-    require(escaped == build(116, QQ_NO_CACHE="1") and invalidates(116, 0) == escaped,
-            "a warm build with escaped characters changed the image")
-    same_stamp_edit(optional, rb"\n", rb"\t")
-    edited = invalidates(114, 2)
-    require(edited != escaped and edited == build(114, QQ_NO_CACHE="1"),
-            "an escape edit missed a dependent object")
-    same_stamp_edit(optional, rb"\t", rb"\n")
-    require(invalidates(116, 0) == escaped, "restoring the escaped header changed replay")
+    # Both consumers depend on the exact bytes of simple and numeric escapes.
+    for expression, old, new in [(r"'\n' + '\0'", rb"\n", rb"\t"), (r"'\x2' + '\10'", rb"\x2", rb"\x1")]:
+        optional.write_text(f"#define ADJUST ({expression})\n")
+        escaped = invalidates(116, 2)
+        require(escaped == build(116, QQ_NO_CACHE="1") and invalidates(116, 0) == escaped,
+                "a warm build with escaped characters changed the image")
+        same_stamp_edit(optional, old, new)
+        edited = invalidates(114, 2)
+        require(edited != escaped and edited == build(114, QQ_NO_CACHE="1"),
+                "an escape edit missed a dependent object")
+        same_stamp_edit(optional, new, old)
+        require(invalidates(116, 0) == escaped, "restoring the escaped header changed replay")
 
     # Even the second backslash can splice a physical line before tokenization.
-    for text in ("#define ADJUST 1\\\n8\n", "/*\\\\\n*/\n#define ADJUST 18\n"):
+    for text in ("#define ADJUST 1\\\n8\n", "/*\\\\\n*/\n#define ADJUST 18\n", "#define ADJUST '\\x1\\\n2'\n"):
         optional.write_text(text)
         require(invalidates(132, 0) == build(132, QQ_NO_CACHE="1"), "cached a line continuation")
 
