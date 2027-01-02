@@ -80,9 +80,10 @@ main() uses io alloc mem panic state sync:
   elif arg(1)=="right": slot.swap_at(x,0,3)
   elif arg(1)=="equal": slot.swap_at(x,3,3)
   elif arg(1)=="empty": slot.swap_at(x[..0],0,0)
-  elif arg(1)=="owner-equal":
-   owners Owner[1]
-   slot.swap_at(owners,1,1)
+  elif arg(1)=="owner-left"||arg(1)=="owner-right"||arg(1)=="owner-equal":
+   // Index one is inside the array but outside the live slice.
+   owners Owner[2]
+   slot.swap_at(owners[..1],if arg(1)=="owner-right": 0 else: 1,if arg(1)=="owner-left": 0 else: 1)
   elif arg(1)=="zero-left": slot.swap_at(z,3,0)
   elif arg(1)=="zero-right": slot.swap_at(z,0,3)
   elif arg(1)=="zero-equal": slot.swap_at(z,3,3)
@@ -382,7 +383,7 @@ main() uses io:
 SANITIZER_FLAGS = ("-std=c11", "-O2", "-g", "-fno-omit-frame-pointer", "-fno-strict-aliasing",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
 DIRECT_TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
-INVALID = ("left", "right", "equal", "empty", "replace", "owner-equal",
+INVALID = ("left", "right", "equal", "empty", "replace", "owner-left", "owner-right", "owner-equal",
            "zero-left", "zero-right", "zero-equal", "copy-src", "copy-wrap", "copy-empty",
            "enum-left", "enum-right", "enum-equal")
 TRAP = re.compile(r"qq(?:c \[interp\]: trapped with code| trap) (0x[0-9a-f]{1,2}|[1-9][0-9]?)\b")
