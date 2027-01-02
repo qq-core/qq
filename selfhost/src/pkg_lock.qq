@@ -90,7 +90,9 @@ _check_requirement(sp *Pool,pins const *Vec<LockedPkg>,name,req str,err *str) bo
  child=find_pkg(pins,name)
  if child==ast.NO { *err=join2(sp,"lock_missing_dep:",name);return false}
  pin=&pins[child]
- if !str.starts_with(pin.source,"registry:")||!pkg_semver.satisfies(pin.ver,req):
+ // Registry pins and index ranges have already passed their syntax checks.
+ req=str.trim(req)
+ if !str.starts_with(pin.source,"registry:")||pin.ver!=req&&!pkg_semver.matches_valid(pin.ver,req):
   *err=join2(sp,"lock_mvs_conflict:",name);return false
  true
 
@@ -155,6 +157,12 @@ _check_idx(cur const *IdxVer,err *str) bool:
  if !valid_semver(cur.num) { *err="idx_bad_version";return false}
  true
 
+// Insert once and use the size change to detect a duplicate.
+_insert_new(seen *map.StrMap,key str) bool uses alloc:
+ n=seen.len
+ seen.set(key,1)
+ seen.len!=n
+
 struct _ArrIter: text,hdr str,strict,active bool,i uint,keys map.StrMap
 
 // Steps a TOML `[[hdr]]` stream: 0=EOF, 1=flush active section, 2=kv in (*k,*v), 3=err.
@@ -170,10 +178,13 @@ _ArrIter.step(sp *Pool,k *str,v *str,err *str,dup_key str="") uint uses alloc me
    continue
   if !active: continue
   if eq=find_eq(ln):
-   ko=true;key=unquote_checked(sp,ln[..eq],&ko)
-   if !ko { *err="bad_escape";return 3}
-   if keys.has(key) { *err=if dup_key.len > 0: dup_key else: join2(sp,"lock_dup_key:",key);return 3}
-   keys.set(key,1);*k=key;*v=ln[eq+1..]
+   key=str.trim(ln[..eq])
+   if pkg_spec.quoted(key):
+    ko=true;key=unquote_checked(sp,key,&ko)
+    if !ko { *err="bad_escape";return 3}
+   elif str.index_of_byte(key,0)!=none { *err="bad_escape";return 3}
+   if !_insert_new(&keys,key) { *err=if dup_key.len > 0: dup_key else: join2(sp,"lock_dup_key:",key);return 3}
+   *k=key;*v=ln[eq+1..]
    return 2
   elif strict { *err="lock_bad_line";return 3}
  0
@@ -237,8 +248,9 @@ read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw 
  if dest=raw: *dest=text
  seen=map.str_new()
  it=_ArrIter{=text hdr="pkg" strict=true keys=map.str_new()}
- cur=_empty_pkg();k="";v="";edges=0;index_edges=0
+ cur=_empty_pkg();edges=0;index_edges=0
  while true:
+  k="";v=""
   st=it.step(sp,&k,&v,err)
   if st==0:
    sort_locked(out)
@@ -250,8 +262,7 @@ read_lockfile(sp *Pool,root str,out *Vec<LockedPkg>,has_lock *bool,err *str,raw 
   if st==1:
    if !_check_pkg(sp,&cur,err): break
    nm=cur.name
-   if seen.has(nm) { *err=join2(sp,"lock_dup_pkg:",nm);break}
-   seen.set(nm,1)
+   if !_insert_new(&seen,nm) { *err=join2(sp,"lock_dup_pkg:",nm);break}
    if out.len>=MAX_RESOLVE_PACKAGES { *err="resolve_limit_packages";break}
    if cur.deps.len > MAX_RESOLVE_EDGES - edges { *err="resolve_limit_edges";break}
    edges+=cur.deps.len
@@ -319,8 +330,9 @@ _lock_edges(sb *Buf,edges *Vec<str>):
 parse_index(sp *Pool,text str,out *Vec<IdxVer>,err *str) bool uses alloc mem:
  seen=map.str_new()
  it=_ArrIter{=text hdr="version" keys=map.str_new()}
- cur=_empty_idx();k="";v=""
+ cur=_empty_idx()
  while true:
+  k="";v=""
   st=it.step(sp,&k,&v,err,"idx_dup_key")
   if st==0: return true
   if st==3: break
@@ -328,8 +340,7 @@ parse_index(sp *Pool,text str,out *Vec<IdxVer>,err *str) bool uses alloc mem:
    if !_check_idx(&cur,err): break
    num=cur.num
    key=_index_version_key(num)
-   if seen.has(key) { *err=join2(sp,"idx_dup_ver:",num);break}
-   seen.set(key,1)
+   if !_insert_new(&seen,key) { *err=join2(sp,"idx_dup_ver:",num);break}
    out.push(cur)
    cur=_empty_idx()
    continue
