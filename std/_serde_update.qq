@@ -11,13 +11,33 @@ pkg has_record<T>(v const *T) bool:
  elif T.kind=="array"&&T.size>0: return has_record(&(*v)[0])
  false
 
-// A record without a destructor can still contain move-only fields.
-// Keep short field copies inline. Copy a wide record once after checking every field.
+// A record without a destructor can still hold move-only fields. Copy only public values.
+// Keep the destination separate from the source when copying siblings that borrow strings.
+struct _Target<T>: staged *T
+
+_Target<T>.copy(old const *T) bool:
+ for f in T.fields:
+  if !f.is_pub: return false
+  elif f.type.kind=="struct":
+   if f.type.field_count>8: return false
+   elif !_Target<f.type>{f.ptr(staged)}.copy(f.ptr(old)): return false
+  elif f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum:
+   *f.ptr(staged)=*f.ptr(old)
+  else: return false
+ true
+
+// Copy a shallow record as a whole. For deeper records, expand at most eight fields per level.
 pkg copy_fields<T>(staged *T,old const *T) bool:
  for f in T.fields:
-  if !(f.type.kind in "int","uint","float","bool","str"||f.type.is_plain_enum): return false
-  if T.field_count<=8&&T.size<=64: *f.ptr(staged)=*f.ptr(old)
- if T.field_count>8||T.size>64: *staged=*old
+  if !f.is_pub||!(f.type.kind in "int","uint","float","bool","str","struct"||f.type.is_plain_enum): return false
+ for f in T.fields if f.type.kind=="struct":
+  for g in f.type.fields:
+   if !g.is_pub: return false
+   if g.type.kind=="struct":
+    if T.field_count<=8: return _Target<T>{staged}.copy(old)
+    return false
+   if !(g.type.kind in "int","uint","float","bool","str"||g.type.is_plain_enum): return false
+ *staged=*old
  true
 
 // Build a small value before parsing so a late error leaves the caller untouched.

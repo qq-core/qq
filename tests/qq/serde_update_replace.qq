@@ -69,6 +69,30 @@ test "a partial update merges repeated nested records after a scalar field":
  serde.from_json_into("{\"id\":4,\"child\":{\"updated\":\"new\"},\"child\":{}}",&row)?
  assert(row.id==4&&row.child.kept=="keep"&&row.child.updated=="new")
 
+struct _Batch: left,right,spare _Member,count byte
+
+test "a wide update merges repeated nested keys and rolls back a late overflow":
+ row=_Batch{_Member{1,_Child{"a","left"}},_Member{2,_Child{"b","right"}},_Member{8,_Child{"c","spare"}},4}
+ serde.from_json_into("{\"left\":{\"id\":3},\"left\":{\"child\":{\"updated\":\"new\"}}}",&row)?
+ rejected=false
+ serde.from_json_into("{\"right\":{\"child\":{\"kept\":\"lost\"}},\"count\":256}",&row) !overflow {rejected=true} !_ {trap()}
+ assert(rejected&&row.count==4&&row.left.id==3&&row.left.child.kept=="a"&&row.left.child.updated=="new")
+ assert(row.spare.id==8&&row.spare.child.updated=="spare")
+ assert(row.right.id==2&&row.right.child.kept=="b"&&row.right.child.updated=="right")
+
+struct _FallbackDeep: text str,items [2]byte
+struct _FallbackChild: label str,deep _FallbackDeep
+struct _FallbackRow: left,right _FallbackChild,count byte
+
+test "a deeper unsupported field falls back without publishing a partial copy":
+ row=_FallbackRow{_FallbackChild{"left",_FallbackDeep{"kept-left",[1,2]}},_FallbackChild{"right",_FallbackDeep{"kept-right",[5,6]}},4}
+ serde.from_json_into("{\"left\":{\"deep\":{\"text\":\"first\"}},\"left\":{\"deep\":{\"items\":[3,4]}}}",&row)?
+ assert(row.left.label=="left"&&row.left.deep.text=="first"&&row.left.deep.items[0]==3&&row.left.deep.items[1]==4)
+ assert(row.right.label=="right"&&row.right.deep.text=="kept-right"&&row.right.deep.items[0]==5&&row.right.deep.items[1]==6)
+ rejected=false
+ serde.from_json_into("{\"left\":{\"deep\":{\"text\":\"lost\"}},\"count\":256}",&row) !overflow {rejected=true} !_ {trap()}
+ assert(rejected&&row.count==4&&row.left.deep.text=="first"&&row.left.deep.items[0]==3&&row.right.deep.text=="kept-right")
+
 test "JSON string updates preserve the old buffer on late failure and reuse its storage":
  // The escaped string with trailing input needs eight spare bytes for the in-place path.
  for cap in [5,11,12,256]:
