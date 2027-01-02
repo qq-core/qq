@@ -1,6 +1,7 @@
-/// Initialization, moves and cleanup can change without a new field spelling.
+/// Initialization, moves, cleanup and thread access can change without a new field spelling.
 import tys.*
 import ast.*
+import scfg_split: ThreadCaps
 
 struct Close: effects uint,invalid bool
 
@@ -57,10 +58,16 @@ Facts._cleanup(sm *Sema) uses alloc mem:
 _INIT=1 as byte
 _MOVE=2 as byte
 _DROP=4 as byte
-_ALL=_INIT|_MOVE|_DROP
+_SEND=8 as byte
+_SYNC=16 as byte
+// Shared<T> requires Sync even to send the handle.
+_SHARED=32 as byte
+_THREAD=_SEND|_SYNC|_SHARED
+_ALL=_INIT|_MOVE|_DROP|_SEND|_SYNC
 
 struct Facts:
  required,moved,invalid bool
+ not_send,not_sync,unknown bool
  cleanup uint
  pending Vec<uint>
 Facts.close() uses alloc: pending.close()
@@ -68,6 +75,12 @@ Facts.close() uses alloc: pending.close()
 Facts._merge(c Close):
  cleanup|=c.effects
  invalid=invalid||c.invalid
+
+Facts._thread(caps ThreadCaps,mask byte):
+ if (mask&_THREAD)==0: return
+ if caps==ThreadCaps.unknown: unknown=true
+ elif caps==ThreadCaps.neither||caps==ThreadCaps.send&&(mask&_SHARED)!=0: not_send=true
+ elif caps==ThreadCaps.send&&(mask&_SYNC)!=0: not_sync=true
 
 Facts._checked(sm *Sema,ty uint,mask byte) uses alloc:
  if (mask&_INIT)!=0&&safety_util.requires_value(sm,ty): required=true
@@ -77,6 +90,9 @@ Facts._checked(sm *Sema,ty uint,mask byte) uses alloc:
 
 Facts._write(sm *Sema,sb *Buf) uses alloc mem:
  if required: sb.push(",\"requires_init\":true")
+ if not_send: sb.push(",\"not_send\":true")
+ if not_send||not_sync: sb.push(",\"not_sync\":true")
+ if unknown&&!not_send: sb.push(",\"thread_unknown\":true")
  if !moved: return
  sb.push(",\"move_only\":true")
  if pending.len!=0: _cleanup(sm)
@@ -89,7 +105,9 @@ Facts._write(sm *Sema,sb *Buf) uses alloc mem:
 // can carry a move-only payload or contribute cleanup effects.
 pkg emit(sm *Sema,recv uint,sb *Buf) uses alloc mem:
  use facts=Facts{}
- mask=_ALL
+ ty=sm.recv_ty(recv)
+ facts._thread(scfg_split.thread_capabilities(sm,ty),_ALL)
+ mask=_INIT|_MOVE|_DROP
  if effects=_close(sm,recv):
   facts.moved=true
   facts._merge(effects)
@@ -152,6 +170,7 @@ _fields(ctx const *Ctx,start,n,scope uint,mask byte,work *Vec<Part>) uses alloc:
  for i..n: work.push(Part{scope,ctx.fields[start+i].ty,mask})
 
 Facts._parts(ctx const *Ctx,d Decl,scope uint,mask byte,work *Vec<Part>) uses alloc:
+ if mask==0: return
  if d.kind==DK_STRUCT: return _fields(ctx,d.c,d.d,scope,mask,work)
  if (mask&_INIT)!=0&&d.d==0: required=true
  for i..d.d:
@@ -159,19 +178,32 @@ Facts._parts(ctx const *Ctx,d Decl,scope uint,mask byte,work *Vec<Part>) uses al
   _fields(ctx,v.f_s,v.f_n,scope,mask,work)
   mask&=~_INIT
 
-// A template has the same ownership rules at the root and in a field.
-// The second result tells the caller to account for live container elements.
-Facts._contract(sm const *Sema,owner uint,d Decl,mask byte) (byte,bool) uses alloc mem:
- if safety_flags.is_uninit_name(sm.ctx,owner,d.b,d.name): return (mask&_MOVE,false)
+// SDK containers check their type arguments instead of their storage fields.
+// A close replaces child cleanup but preserves thread requirements.
+Facts._contract(sm const *Sema,owner uint,d Decl,mask byte) (byte,byte) uses alloc mem:
+ if safety_flags.is_uninit_name(sm.ctx,owner,d.b,d.name): return (mask&(_MOVE|_THREAD),0)
  mod=safety_util.std_short_name(sm.ctx,owner)
- if d.name=="Vec"&&d.b==1&&mod=="vec": mask&=~_INIT
- if (mask&_MOVE)==0: return (mask,false)
- if d.name in "Cell","SyncCell"&&mod=="cell": moved=true
- effects=_generic_close(sm,owner,d.name) else return (mask,false)
- moved=true
- if (mask&_DROP)==0: return (mask&_INIT,false)
- _merge(effects)
- (mask&_INIT,_drops_elements(mod,d.name))
+ vector=d.name=="Vec"&&d.b==1&&mod=="vec"
+ if vector: mask&=~_INIT
+ args=0 as byte
+ if (mask&_THREAD)!=0:
+  if vector||mod=="box"&&d.name=="Box"&&d.b==1:
+   args=mask&_THREAD
+  elif lambda.send_container_name(sm.ctx,owner,d.name,d.b):
+   if !(d.name in "Shared","SharedLock","OneShot","SyncCell","Chan"): _thread(ThreadCaps.send,mask)
+   args=if d.name=="Shared": _SHARED else: _SEND
+  if args!=0: mask&=~_THREAD
+ if (mask&(_MOVE|_THREAD))==0: return (mask,args)
+ if (mask&_MOVE)!=0&&d.name in "Cell","SyncCell"&&mod=="cell": moved=true
+ effects=_generic_close(sm,owner,d.name) else return (mask,args)
+ if (effects.effects&EFF_STATE)!=0: _thread(ThreadCaps.unknown,mask)
+ if (mask&_MOVE)!=0:
+  moved=true
+  if (mask&_DROP)!=0:
+   _merge(effects)
+   if _drops_elements(mod,d.name): args|=_MOVE|_DROP
+  mask&=~(_MOVE|_DROP)
+ (mask,args)
 
 Facts._expand(sm const *Sema,owner uint,p Part,scopes *Vec<Scope>,work *Vec<Part>) uses alloc mem:
  t=sm.ctx.tys[p.ty]
@@ -183,9 +215,9 @@ Facts._expand(sm const *Sema,owner uint,p Part,scopes *Vec<Scope>,work *Vec<Part
  if idx==NO: return
  d=sm.ctx.decls[idx]
  if d.b!=t.b: return
- mask,elements=_contract(sm,owner,d,p.mask)
- if elements:
-  for i..t.b: work.push(Part{p.scope,sm.ctx.ids[t.a+i],_MOVE|_DROP})
+ mask,args=_contract(sm,owner,d,p.mask)
+ if args!=0:
+  for i..t.b: work.push(Part{p.scope,sm.ctx.ids[t.a+i],args})
  if mask==0: return
  scope=scopes.len
  scopes.push(Scope{owner,d.a,d.b,p.scope,t.a})
@@ -201,6 +233,7 @@ Facts._named(sm *Sema,owner uint,p Part) uses alloc mem:
  elif eid=sm.enum_map.get(k): ty=sm.mk_enum(eid)
  elif iid=sm.iface_map.get(k): ty=sm.mk_iface(iid)
  else: return
+ if (p.mask&_THREAD)!=0: _thread(scfg_split.thread_capabilities(sm,ty),p.mask)
  _checked(sm,ty,p.mask)
  if (p.mask&_MOVE)==0||ty<sm.ty_flags.len: return
  t0=sm.tys[ty]
@@ -222,35 +255,38 @@ pkg template(sm *Sema,mi,di uint,sb *Buf) bool uses alloc mem io:
  d=sm.ctx.decls[di]
  use work=vec.new<Part>()
  use facts=Facts{}
- root,elements=facts._contract(sm,mi,d,_ALL)
+ root,args=facts._contract(sm,mi,d,_ALL)
  facts._parts(sm.ctx,d,0,root,&work)
- if work.len==0:
+ if work.len==0&&args==0:
   facts._write(sm,sb)
   return true
  use expanded=map.u64_new_fast()
  use scopes=vec.new<Scope>()
  scopes.push(Scope{mi,d.a,d.b,NO,NO})
- use params=vec.filled<byte>(d.b,0)
+ use params=vec.filled<byte>(d.b,args)
  use bounds=pool.pool_new()
- if elements:
-  for i..d.b: params[i]=_DROP
  while p=work.pop():
   if p.ty==NO: continue
   t=sm.ctx.tys[p.ty]
   s=scopes[p.scope]
-  if t.kind in TE_PTR,TE_FNPTR,TE_CLOSURE:
-   if (p.mask&_INIT)!=0: facts.required=true
+  if t.kind in TE_PTR,TE_FNPTR,TE_CLOSURE,TE_SLICE:
+   facts._thread(if t.kind==TE_FNPTR: ThreadCaps.unknown else: ThreadCaps.neither,p.mask)
+   if t.kind!=TE_SLICE&&(p.mask&_INIT)!=0: facts.required=true
    if (p.mask&_MOVE)!=0&&t.kind==TE_CLOSURE&&t.flag:
     facts.moved=true
     if (p.mask&_DROP)!=0: facts.cleanup|=EFF_ALLOC
-  elif t.kind==TE_OPT: if (p.mask&_MOVE)!=0: work.push(Part{p.scope,t.a,p.mask & (~_INIT)})
+  elif t.kind==TE_OPT:
+   mask=p.mask & (~_INIT)
+   if mask!=0: work.push(Part{p.scope,t.a,mask})
   elif t.kind==TE_ARRAY:
    // A bound that still needs type arguments may contribute elements.
    n=t.b
    if t.flag:
     bound=TyExpr{kind=TE_ARRAY c=t.c s=bounds.dup(t.s) s2=bounds.dup(t.s2) flag=true}
     n=layout.array_len(sm,s.mi,&bound,0,0,d.file,d.line,d.col,false) ??1
-   if n!=0: work.push(Part{p.scope,t.a,p.mask})
+   // E134 checks the element type even for zero-length arrays.
+   mask=if n==0: p.mask&_THREAD else: p.mask
+   if mask!=0: work.push(Part{p.scope,t.a,mask})
   elif t.kind==TE_TUPLE:
    for i..t.b: work.push(Part{p.scope,sm.ctx.ids[t.a+i],p.mask})
   elif t.kind in TE_NAMED,TE_QUAL,TE_GENERIC:
@@ -259,6 +295,7 @@ pkg template(sm *Sema,mi,di uint,sb *Buf) bool uses alloc mem io:
      if p.scope!=0: work.push(Part{s.parent,sm.ctx.ids[s.args+i],p.mask})
      else: params[i]|=p.mask
      continue
+    if t.s in "str","bytes": facts._thread(ThreadCaps.neither,p.mask)
    origin=api_check_types.owner(sm,s.mi,t,api_check_types.Params{})
    if origin==NO: continue
    if t.kind==TE_GENERIC:
@@ -275,4 +312,10 @@ pkg template(sm *Sema,mi,di uint,sb *Buf) bool uses alloc mem io:
  if !facts.required: _inputs(sm.ctx,sm.ctx.decls[di],params[..],_INIT,"init_from",sb)
  if !facts.moved: _inputs(sm.ctx,sm.ctx.decls[di],params[..],_MOVE,"move_from",sb)
  _inputs(sm.ctx,sm.ctx.decls[di],params[..],_DROP,"cleanup_from",sb)
+ if !facts.not_send:
+  // A Sync requirement for transfer subsumes weaker requirements on that parameter.
+  for i..params.len: if (params[i]&_SHARED)!=0: params[i]&=~(_SEND|_SYNC)
+  _inputs(sm.ctx,sm.ctx.decls[di],params[..],_SEND,"send_from",sb)
+  _inputs(sm.ctx,sm.ctx.decls[di],params[..],_SHARED,"send_needs_sync",sb)
+  if !facts.not_sync: _inputs(sm.ctx,sm.ctx.decls[di],params[..],_SYNC,"sync_from",sb)
  true

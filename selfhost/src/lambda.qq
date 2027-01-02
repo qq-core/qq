@@ -9,11 +9,12 @@ is_send_container(sm *Sema,ty uint) bool:
  if t.kind!=K_STRUCT: return false
  si=sm.structs[t.a]
  if !si.is_mono: return false
- nm=si.orig_name
- if nm=="Chan"&&si.orig_n==1&&safety_util.is_sync_mod(sm.ctx,si.orig_mod): return true
- if nm=="SyncCell"&&si.orig_n==1&&safety_flags.is_cell_mod(sm.ctx,si.orig_mod): return true
- is_par_mod(sm.ctx,si.orig_mod)&&(nm=="Future"||nm=="Locked"||nm=="Shared"||nm=="SharedLock"||
-  nm=="OneShot"||nm=="VoidJob"||nm=="FnJob"||nm=="JoinBox")
+ send_container_name(sm.ctx,si.orig_mod,si.orig_name,si.orig_n)
+
+pkg send_container_name(ctx *Ctx,mi uint,nm str,n uint) bool:
+ if nm=="Chan"&&n==1&&safety_util.is_sync_mod(ctx,mi): return true
+ if nm=="SyncCell"&&n==1&&safety_flags.is_cell_mod(ctx,mi): return true
+ is_par_mod(ctx,mi)&&(nm in "Future","Locked","Shared","SharedLock","OneShot","VoidJob","FnJob","JoinBox")
 
 send_container_all_send(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
  si=sm.structs[sm.tys[ty].a]

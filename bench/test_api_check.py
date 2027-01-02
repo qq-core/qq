@@ -92,9 +92,25 @@ def hidden_fields(run, work):
         source.write_text(body, encoding="utf-8")
         return run("api-check", "--snapshot", source.name).stdout
 
+    # A private marker can remove Sync alone or both capabilities without changing ownership.
+    public = ("struct _Inner<T>: id T, _mark MARK\nstruct Item: _v _Inner<uint>\n"
+              "enum Event: Empty, Value(_Inner<uint>)\nstruct Shelf<T>: _v _Inner<T>\n"
+              "enum Response<T>: Empty, Value(_Inner<T>)\n")
+    baseline.write_bytes(snap(public.replace("MARK", "uint")))
+    for ty in ("cell.NoSync", "os.ThreadBound", "?*uint"):
+        imports = f"import std/{ty.split('.')[0]}\n" if "." in ty else ""
+        rows = records(snap(imports + public.replace("MARK", ty)))
+        diff = run("api-check", "--baseline", baseline.name, source.name, status=1)
+        changed = []
+        for kind, name in (("enums", "Event"), ("enums", "Response"), ("structs", "Item"), ("structs", "Shelf")):
+            row = rows[source.name, kind, name]
+            require(row.get("not_sync") and bool(row.get("not_send")) == (ty != "cell.NoSync"), row)
+            changed.append(f'changed "hidden.qq" {kind} "{name}"')
+        require(diff.stdout.decode().splitlines() == changed, diff)
+
     original = snap(base)
     baseline.write_bytes(original)
-    for ty in ("u32", "?*uint"):
+    for ty in ("u32", "?uint"):
         require(snap(base.replace("_extra uint", f"_renamed {ty}")) == original, ty)
 
     for ty in ("T", "T[2]"):
@@ -240,9 +256,12 @@ _Inner.close() uses io: _=0
     sdk = records(run("api-check", "--snapshot", "std/vec", "std/cell").stdout)
     vector = sdk["std/vec.qq", "structs", "Vec"]
     require("requires_init" not in vector and vector["cleanup_from"] == ["T"], vector)
+    require(vector.get("send_from") == vector.get("sync_from") == ["T"], vector)
     for name in ("Cell", "SyncCell"):
         row = sdk["std/cell.qq", "structs", name]
         require(row["move_only"] and row["init_from"] == row["cleanup_from"] == ["T"], row)
+        require(row.get("send_from") == ["T"] and "sync_from" not in row, row)
+        require(("not_sync" in row) == (name == "Cell"), row)
 
 
 def template_types(run, work):
@@ -334,9 +353,9 @@ def external_path(run, work):
 
 
 def declarations(run, work):
+    hidden_fields(run, work)
     public_obligations(run, work)
     cleanup_contracts(run, work)
-    hidden_fields(run, work)
     template_types(run, work)
     public_imports(run, work)
     external_path(run, work)
