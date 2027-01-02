@@ -245,7 +245,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
  latent=0
  for i..cn:
   c=caps[i]
-  if !has_ee&&forward.symbolic(sm,c.origin)&&sm.tys[c.ty].kind==K_CLOSURE: latent|=clos_eff(sm.tys[c.ty])
+  if forward.symbolic(sm,c.origin)&&sm.tys[c.ty].kind==K_CLOSURE: latent|=clos_eff(sm.tys[c.ty])
   sm.caps.push(c)
  caps.close()
  env_pty=sm.mk_ptr(false,T_U8)

@@ -93,9 +93,8 @@ impl Checker<'_> {
         }
         // A forward call can give a captured local a provisional void type.
         if !ctx.report && caps.iter().any(|c| self.contains_void(c.1)) { return self.types.void; }
-        let latent = if exp_eff.is_none() {
-            caps.iter().fold(Effects::EMPTY, |a, c| a.union(self.captured_effects(c.1, c.3)))
-        } else { Effects::EMPTY };
+        // A hint from a sibling arm supplies a signature, but the captured target still matters.
+        let latent = caps.iter().fold(Effects::EMPTY, |a, c| a.union(self.captured_effects(c.1, c.3)));
         let fn_caps: Vec<_> = caps.iter().map(|(n, t, _, k)| (n.clone(), *t, *k)).collect();
         if ctx.in_probe {
             let mut lctx = FnCtx::default();

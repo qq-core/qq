@@ -73,7 +73,28 @@ main() uses io:
 """
 
 
+_ADAPTER_CHOICE = """select(take_left bool,left,right Fn(int) int uses io net) int uses ..left ..right:
+ first=|x int|left(x)+2
+ second=|x int|right(x)-3
+ chosen=if take_left: first else: second
+ value=chosen(7)
+ inline=if take_left: |x int|left(x)+2 else: |x int|right(x)-5
+ value+inline(7)
+
+main():
+ assert(select(true,|n|n+4,|n|n*2)==26)
+ assert(select(false,|n|n+4,|n|n*2)==20)
+"""
+
 CASES = [
+    Case("closure_adapter_choice", "cap", "run", "pass", _ADAPTER_CHOICE,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("closure_adapter_choice_extra", "cap", "check", "err:E105",
+         "offset() int uses io: 5\n" + _ADAPTER_CHOICE.replace("right(x)-5", "right(x)-offset()"),
+         must_contain=("undeclared effect(s): io",), selfhost_strict=True),
+    Case("closure_adapter_choice_declared", "cap", "check", "err:E105",
+         _ADAPTER_CHOICE.replace("chosen=", "chosen Fn(int) int uses io net="),
+         selfhost_strict=True),
     Case("closure_forwarded_choice", "cap", "run", "pass", _BRANCH,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("closure_forwarded_choice_stored", "cap", "check", "err:E105",

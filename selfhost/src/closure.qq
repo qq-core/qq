@@ -30,7 +30,7 @@ lookup_capture(fc const *FnCtx,nm str) uint:
 // Both sets use one-based links. A name carries only the first.
 struct Origin: fid,next,slot word,deny,called half,shared,result,forwarded bool
 struct Flow: src,via,caller word,trusted bool,mask,fixed half
-struct Sources: all,literals,thunks word,fixed half,forwarded bool
+struct Sources: all,literals,thunks word,fixed half,symbolic bool
 struct Arm: src Sources, ty word, infer_peers bool
 // A branch uses the saved arm as src so a recheck supersedes its earlier comparison.
 struct Rebind: src,dst,site word, allowed,actual half
@@ -83,11 +83,11 @@ _arm(fc *FnCtx, prev Arm, s,n uint) Arm uses alloc:
  prev.src.thunks=_merge(sm,prev.src.thunks,arm.src.thunks)
  prev.src.fixed|=arm.src.fixed
  // A stored alternative can lack a link. Check every arm before merging.
- prev.src.forwarded=prev.src.forwarded&&arm.src.forwarded
+ prev.src.symbolic=prev.src.symbolic&&arm.src.symbolic
  literals=arm.src.literals
  if prev.infer_peers && !arm.infer_peers && literals!=0:
   if fc.report {_bind(fc,Sources{all=literals,literals=literals},prev.src.all,clos_eff(sm.tys[a]));sm=fc.sm}
-  if literals==arm.src.all: return prev
+  if literals==arm.src.all&&!prev.src.symbolic: return prev
  // A later arm with no hint belongs to a discarded statement.
  if fc.report && !arm.infer_peers:
   fc.closure_pairs.push(Rebind{idx,prev.src.all,(sid+1) as word,clos_eff(sm.tys[a]) as half,clos_eff(sm.tys[b]) as half})
@@ -136,7 +136,7 @@ _origin(fc *FnCtx, id uint) Sources uses alloc:
  if e.rk==RK_CLOSURE:
   if e.r1<sm.fns.len&&sm.fns[e.r1].erased_helper: return Sources{thunks=_link(sm,e.r1 as word,0)}
   link=_link(sm,e.r1 as word,0)
-  return Sources{all=link,literals=link}
+  return Sources{all=link,literals=link,symbolic=e.r1<sm.fns.len&&sm.fns[e.r1].closure_adapter}
  if e.rk==RK_CAPTURE: return Sources{all=sm.caps[fc.cap_s+e.r1].origin}
  if e.rk==RK_LOCAL:
   i=fc.lookup(sm.ctx.exprs[id].s)
@@ -220,7 +220,7 @@ define_local(fc *FnCtx, name str, ty,value uint, declared bool=false) uint uses 
  lid=fc.define(name,ty)
  if !declared && sm.tys[ty].kind==K_CLOSURE:
   src=_origin(fc,value);kind=sm.ctx.exprs[value].kind
-  if src.forwarded||kind in EK_IDENT,EK_LAMBDA||!forward.symbolic(sm,src.all):
+  if src.symbolic||kind in EK_IDENT,EK_LAMBDA||!forward.symbolic(sm,src.all):
    fc.scopes[fc.scopes.len-1].origin=src.all
  if track: fc.scopes[fc.scopes.len-1].fn_init=(value+1) as word
  lid

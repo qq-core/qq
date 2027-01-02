@@ -5,23 +5,19 @@ use super::{
 };
 
 impl ClosureBounds {
-    fn forwarded(&self, mut link: u32) -> bool {
+    // Every possible target must still carry its effect through the call graph.
+    pub(super) fn symbolic(&self, mut link: u32) -> bool {
         if link == 0 { return false; }
         while link != 0 {
-            let (Origin::Param(i), next) = self.links[link as usize - 1] else { return false };
-            if !self.params[i].forward { return false; }
+            let (source, next) = self.links[link as usize - 1];
+            match source {
+                Origin::Param(i) if self.params[i].forward => {}
+                Origin::Lambda(id) if self.adapters.contains(&id) => {}
+                _ => return false,
+            }
             link = next;
         }
         true
-    }
-
-    fn adapter(&self, link: u32) -> bool {
-        link != 0 && matches!(self.links[link as usize - 1],
-            (Origin::Lambda(id), 0) if self.adapters.contains(&id))
-    }
-
-    pub(super) fn symbolic(&self, link: u32) -> bool {
-        self.forwarded(link) || self.adapter(link)
     }
 
     pub(in crate::check) fn note_adapter(&mut self, fid: FnId, latent: Effects) {
@@ -95,14 +91,13 @@ impl Checker<'_> {
         }
     }
 
-    // Only a choice entirely between forwarded parameters can reuse their effects in a local.
     pub(super) fn stored_sources(&self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> Sources {
         let b = &self.closure_bounds;
         let link = ctx.closure_origin(arena, value);
         let all = b.values.get(&value).map_or(link, |s| s.all);
-        let forwarded = b.forwarded(link);
-        let fixed = if forwarded || b.adapter(link) { Effects::EMPTY } else { declared(&self.types, ty) };
-        Sources { all, fixed, forwarded, ..Sources::default() }
+        let symbolic = b.symbolic(link);
+        let fixed = if symbolic { Effects::EMPTY } else { declared(&self.types, ty) };
+        Sources { all, fixed, symbolic, ..Sources::default() }
     }
 
     pub(in crate::check) fn callback_effects(&self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> Effects {
@@ -110,8 +105,8 @@ impl Checker<'_> {
         let tracked = match arena.get_expr(value).0 {
             Expr::Lambda { .. } => true,
             Expr::Ident(_) => b.symbolic(ctx.closure_origin(arena, value)),
-            Expr::IfExpr { .. } | Expr::MatchExpr { .. } => b.values.get(&value).is_some_and(|s| s.forwarded),
-            Expr::Trust { body, .. } => body.last().and_then(|id| b.tails.get(id)).is_some_and(|a| a.sources.forwarded),
+            Expr::IfExpr { .. } | Expr::MatchExpr { .. } => b.values.get(&value).is_some_and(|s| s.symbolic),
+            Expr::Trust { body, .. } => body.last().and_then(|id| b.tails.get(id)).is_some_and(|a| a.sources.symbolic),
             _ => false,
         };
         if tracked { Effects::EMPTY } else { declared(&self.types, ty) }

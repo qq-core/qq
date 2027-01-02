@@ -16,7 +16,7 @@ pub(super) type LambdaKey = (ExprId, LambdaKind);
 
 // Origin lists share one-based links. A name retains only its general origin.
 #[derive(Default, Clone, Copy)]
-struct Sources { all: u32, literals: u32, thunks: u32, fixed: Effects, forwarded: bool }
+struct Sources { all: u32, literals: u32, thunks: u32, fixed: Effects, symbolic: bool }
 
 #[derive(Clone, Copy)]
 struct Arm { sources: Sources, ty: TyId, infer_peers: bool }
@@ -245,14 +245,15 @@ impl Checker<'_> {
             out.sources.thunks = bounds.merge(out.sources.thunks, arm.sources.thunks);
             out.sources.fixed = out.sources.fixed.union(arm.sources.fixed);
             // An untracked alternative may have no links, so the merged list alone is insufficient.
-            out.sources.forwarded &= arm.sources.forwarded;
+            out.sources.symbolic &= arm.sources.symbolic;
             let literals = arm.sources.literals;
             if out.infer_peers && !arm.infer_peers && literals != 0 {
                 if ctx.report {
                     let src = Sources { all: literals, literals, ..Sources::default() };
                     bounds.bind(src, out.sources.all, declared(&self.types, out.ty));
                 }
-                if literals == arm.sources.all { continue; }
+                // A hinted wrapper still contributes calls when the choice is invoked.
+                if literals == arm.sources.all && !out.sources.symbolic { continue; }
             }
             // A later arm with no hint belongs to a discarded statement.
             if ctx.report && !arm.infer_peers { bounds.peers.push((out, arm, id)); }
@@ -304,7 +305,8 @@ impl Checker<'_> {
             Expr::Lambda { .. } => {
                 let link = self.lambda_fns.get(&(value, LambdaKind::Scoped))
                     .map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
-                Sources { all: link, literals: link, ..Sources::default() }
+                let symbolic = self.closure_bounds.symbolic(link);
+                Sources { all: link, literals: link, symbolic, ..Sources::default() }
             }
             Expr::IfExpr { .. } | Expr::MatchExpr { .. } => self.closure_bounds.values.get(&value).copied()
                 .unwrap_or_else(|| Sources { fixed: declared(&self.types, ty), ..Sources::default() }),
@@ -333,7 +335,7 @@ impl Checker<'_> {
     pub(super) fn binding_kind(&mut self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> BindingKind {
         let sources = self.origins(arena, ctx, value, ty);
         let origin = sources.all;
-        if !sources.forwarded && !matches!(arena.get_expr(value).0, Expr::Ident(_) | Expr::Lambda { .. })
+        if !sources.symbolic && !matches!(arena.get_expr(value).0, Expr::Ident(_) | Expr::Lambda { .. })
             && self.closure_bounds.symbolic(origin)
         {
             return BindingKind::Local;
