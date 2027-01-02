@@ -264,7 +264,7 @@ def check_compiler_imports(binaries, sdk):
             "sites", "specialize", "type_scope",
         ),
         "x64": (
-            "arith_pair", "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_call", "ext_norm",
+            "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_call", "ext_norm",
             "fp_vec", "frame_alu", "fs_at", "icf", "inl_result", "lea", "linux_alloc", "linux_cap", "linux_fs",
             "linux_link", "linux_net", "linux_proc", "linux_reactor", "linux_signal", "linux_udp", "lit_iter",
             "lock_range", "mul_add", "narrow_div", "narrow_logic", "opt2", "opt4", "ret_copy", "rev_scan", "rmw",
@@ -308,7 +308,7 @@ def check_compiler_imports(binaries, sdk):
         "verify_sites",
         "agg_eq", "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice",
         "c_link", "cgen_line_rows", "cgen_open_fd", "cgen_stdio", "clock_rt", "debug_elf", "direct_float",
-        "dwarf_line", "eh_frame", "elf64", "elf_dso", "elf_verwrite", "ffi_ty",
+        "dwarf_line", "eh_frame", "elf64", "elf_dso", "elf_verwrite", "emit_aggregate", "ffi_ty",
         "f32_loop", "help_pages", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm",
         "linux_pthread", "linux_slab", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "numeric_bounds", "pe", "pe_crt_exports", "pe_exports",
