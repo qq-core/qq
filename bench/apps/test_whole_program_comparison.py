@@ -25,10 +25,17 @@ QQ = shutil.which(os.environ.get("QQ_BIN", str(ROOT / "bin/qq")))
 class ProgramTest(unittest.TestCase):
     cases = {
         "reports": (b"/\xff\t503\t3\t20\r\n/\xff\t200\t9\t5", b"/\xff\t2\t1\t12\t5\t20\t20\n"),
-        "stacks": (b"run;query 1\n", b"run\t1\t0\nrun;query\t1\t1\n"),
+        # Fold duplicate samples into a prefix with its own count. Frame names are byte strings.
+        "stacks": (
+            b"run;open file;\xff 2\r\nrun 3\nrun;open file 5\nrun;open file;z 1\nrun;open file;\xff 7",
+            b"run\t18\t3\nrun;open file\t15\t5\nrun;open file;z\t1\t1\nrun;open file;\xff\t9\t9\n",
+        ),
+        # The cheaper route goes around the 9. A blocked border prevents row ends from connecting.
+        "terrain": (
+            struct.pack("<II12B", 4, 3, 1, 9, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1),
+            struct.pack("<12I", 0, 9, 4, 5, 1, 2, 3, *([0xffffffff] * 5)),
+        ),
         "links": (b'<input name=q>', b'{"links":[],"fields":[{"tag":"input","attrs":{"name":"q"},"text":""}]}\n'),
-        # A small result without a newline stays in Rust's stdout buffer until the final flush.
-        "terrain": (struct.pack("<IIBB", 2, 1, 1, 8), struct.pack("<II", 0, 8)),
     }
 
     def check_program(self, name, lang, build=None, env=None):
@@ -50,7 +57,8 @@ class ProgramTest(unittest.TestCase):
                 self.assertGreater(result.returncode, 0, result.stderr)
                 if lang == "qq":
                     self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn(b"write", result.stderr)
+                    if name != "terrain":  # Returns a status directly.
+                        self.assertIn(b"write", result.stderr)
             if name == "reports":
                 # An oversized route goes between two buffered rows, including the final flush.
                 routes = (b"/a", b"/b" + b"\xff" * 16384, b"/c")
@@ -75,27 +83,33 @@ class ProgramTest(unittest.TestCase):
 
     @unittest.skipUnless(QQ, "needs qq")
     def test_qq_programs(self):
-        for name in ("reports", "stacks", "links"):
+        env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+        for name in self.cases:
             with self.subTest(name=name):
-                self.check_program(name, "qq", [QQ, "build", "--release"], dict(os.environ, QQ_STD=str(ROOT / "std")))
+                self.check_program(name, "qq", [QQ, "build", "--release"], env)
 
     @unittest.skipUnless(shutil.which("rustc"), "needs rustc")
     def test_rust_programs(self):
-        for name in ("reports", "terrain"):
+        for name in ("reports", "stacks", "terrain"):
             with self.subTest(name=name):
                 self.check_program(name, "Rust", ["rustc", "--edition=2024", "-C", "opt-level=3"])
 
     @unittest.skipUnless(shutil.which("go"), "needs Go")
-    def test_go_reports(self):
-        env = dict(os.environ, **runner.GO_BUILD_OVERRIDES)
+    def test_go_programs(self):
+        env = runner.go_build_env()
         version = subprocess.check_output(["go", "version"], text=True, env=env, timeout=10)
         release = re.search(r"\bgo(\d+)\.(\d+)", version)
-        if release and tuple(map(int, release.groups())) < (1, 24):
-            self.skipTest("bytes.Lines needs Go 1.24")
-        self.check_program("reports", "Go", ["go", "build", "-trimpath"], env)
+        # maps.Keys, strings.Lines and range over an integer arrived in different releases.
+        for name, minor in (("reports", 23), ("stacks", 24), ("terrain", 22)):
+            with self.subTest(name=name):
+                if release and tuple(map(int, release.groups())) < (1, minor):
+                    self.skipTest(f"{name} needs Go 1.{minor}")
+                self.check_program(name, "Go", ["go", "build", "-trimpath"], env)
 
-    def test_python_reports(self):
-        self.check_program("reports", "Python")
+    def test_python_programs(self):
+        for name in ("reports", "stacks", "terrain"):
+            with self.subTest(name=name):
+                self.check_program(name, "Python")
 
 
 class LinksOutputTest(unittest.TestCase):
