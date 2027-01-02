@@ -321,8 +321,7 @@ _multi_equal(a,b str,x,y _tls_der.Tlv) ?bool uses alloc:
 _plain(s str) bool:
  unicode.ascii_end(s,0)==s.len&&str.index_of_byte(s,0x1c)==none&&str.index_of_byte(s,0x1e)==none
 
-// An identical RDN needs no set matching or scratch space for permutations.
-// Compare each stored value with itself to rule out undefined preparations.
+// Check each stored value once without matching permutations.
 _identical(s str,rdn _tls_der.Tlv) bool uses alloc:
  if _plain(s[rdn.head..rdn.end]): return true
  p=rdn.head
@@ -334,7 +333,9 @@ _identical(s str,rdn _tls_der.Tlv) bool uses alloc:
  true
 
 _equal(a,b str,deep bool,prefix bool=false,exclude bool=false) bool uses alloc:
- if !deep&&a==b&&(exclude||_plain(a)): return true
+ // Issuer links can use exact DER identity. Permitted subtrees still need keys.
+ need_key=deep||prefix&&!exclude
+ if !deep&&a==b&&(!need_key||_plain(a)): return true
  ar=_whole(a,0,a.len) else return false
  br=_whole(b,0,b.len) else return false
  if ar.tag!=0x30||br.tag!=0x30: return false
@@ -346,7 +347,7 @@ _equal(a,b str,deep bool,prefix bool=false,exclude bool=false) bool uses alloc:
   x=_tls_der.read_tlv(a,ap,ar.end) else return false
   y=_tls_der.read_tlv(b,bp,br.end) else return false
   if a[ap..x.end]==b[bp..y.end]:
-   if !exclude&&!_identical(a,x): return false
+   if need_key&&!_identical(a,x): return false
   else:
    if same=_rdn_equal(a,b,x,y):
     if !same: return false
@@ -472,6 +473,14 @@ test "a multi-valued RDN distinguishes folded, different and indeterminate attri
  // Identical BMPString bytes can also encode U+0221 without any high bytes.
  wide="\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x03\x1e\x02\x02!"
  assert(!equal(wide,wide)&&!within(wide,wide,false)&&within(wide,wide,true))
+
+test "issuer links accept identical RDNs outside the preparation profile":
+ a="\x30\x1a\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xe1\xba\x9e\x31\x0a\x30\x08\x06\x03\x55\x04\x0b\x13\x01A"
+ b="\x30\x1a\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03\xe1\xba\x9e\x31\x0a\x30\x08\x06\x03\x55\x04\x0b\x13\x01a"
+ assert(equal_parsed(a,a)&&may_match_issuer(a,b)&&!within(a,b,false)&&within(a,b,true))
+ use dn=str.buf_from("\x30\x82\x04\x12\x31\x82\x04\x0e\x30\x82\x04\x0a\x06\x03\x55\x04\x2e\x13\x82\x04\x01")
+ for _..1025: dn.push_byte('x')
+ assert(equal_parsed(dn.as_str(),dn.as_str())&&!within(dn.as_str(),dn.as_str(),false))
 
 test "identical multi-valued RDNs need no permutation scratch":
  // Each attribute contains a distinct two-byte UTF-8 value in DER order.
