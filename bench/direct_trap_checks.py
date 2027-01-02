@@ -126,6 +126,27 @@ def protocol():
                     raise AssertionError((profile, length, status, quoted[-70:]))
 
 
+def unchecked(work, case):
+    # A successful build without a receipt still has to produce a fresh image for this target.
+    target = "riscv64-linux"
+    report = tracker.Report("qq", work, {target: ()})
+    wrong = (b"\x7fELF\2\1\1".ljust(18, b"\0") + b"\x3e\0").ljust(64, b"\0")
+
+    def build(cmd, settings, **kwargs):
+        if cmd[1] != "build":
+            raise AssertionError(cmd)
+        if cmd[-1].endswith("wrong.qq"):
+            Path(cmd[-2]).write_bytes(wrong)
+        return CompletedProcess(cmd, 0, "", "")
+
+    stale = tracker.replace(case, name="stale", extra_files=((f"stale_{target}", "previous"),))
+    cases = [stale, tracker.replace(case, name="missing"), tracker.replace(case, name="wrong")]
+    with patch("safety_matrix_eval._run_cmd", side_effect=build) as run:
+        tracker.run_matrix(report, cases, {}, str(work / "unchecked"))
+    if run.call_count != 2 or report.result()["clusters"] != {"invalid build artifact": 3}:
+        raise AssertionError(report.result())
+
+
 def smoke(qq, work, source, target):
     child = dict(os.environ, QQ_STD=str(tracker.ROOT / "std"))
     # The interpreter includes the full source path in every frame.

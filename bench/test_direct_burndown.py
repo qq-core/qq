@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import direct_burndown as tracker
+from test_direct_runner_inputs import native_target
 from test_verify_receipts import verified_receipt
 import direct_trap_checks
 
@@ -222,8 +223,8 @@ def profiles(work):
     # selection must keep it, even when the runner prefix is the empty tuple.
     report = tracker.Report("qq", work, {"aarch64": (), "riscv64-linux": ("qemu-riscv64",)})
     sample = tracker.matrix.Case("control", "ffi", "run", "pass", "main(): return", requires_extern=True)
-    mixed = tracker.matrix.Case("mixed", "runtime", "run", "pass", "main(): return",
-                                profiles=tracker.matrix.ALL_RT_INTERP_PROFILES)
+    unchecked = ("nat-unc", ("-t", "native", "--release", "--unchecked"))
+    mixed = tracker.replace(sample, requires_extern=False, profiles=(*tracker.matrix.ALL_RT_INTERP_PROFILES, unchecked))
 
     def compile_or_run(cmd, *args, **kwargs):
         if cmd[1:2] != ["build"]:
@@ -233,30 +234,27 @@ def profiles(work):
                   else b"\x7fELF\2\1\1".ljust(18, b"\0") + b"\xf3\0")
         data = header.ljust(64, b"\0")
         Path(cmd[-2]).write_bytes(data)
-        receipt = verified_receipt(data, target, "--release" in cmd)
-        return CompletedProcess(cmd, 0, json.dumps(receipt), "")
+        proof = "" if "--unchecked" in cmd else json.dumps(verified_receipt(data, target, "--release" in cmd))
+        return CompletedProcess(cmd, 0, proof, "")
 
     with patch("safety_matrix_eval._run_cmd", side_effect=compile_or_run) as run:
         tracker.run_matrix(report, [mixed], {}, str(work))
-    commands = [call.args[0] for call in run.call_args_list]
+    commands = (call.args[0] for call in run.call_args_list)
     # A single interpreter control is shared by every direct target.
-    if commands.pop(0)[:-1] != ["qq", "run", "-t", "interp"]:
-        raise AssertionError
-    if report.counts["interp/safety"] != {"passed": 1, "total": 1}:
-        raise AssertionError
-    if len(commands) != 8:
-        raise AssertionError(commands)
-    for index, name in enumerate(report.targets):
-        for mode, flags in enumerate(([], ["--release"])):
-            start = 4 * index + 2 * mode
-            build, execute = commands[start:start + 2]
-            expected = ["qq", "build", "-t", name, "--verify-output", *flags, "--receipt", "-"]
-            if build[:build.index("-o")] != expected:
-                raise AssertionError(build)
-            if execute != [*report.targets[name], build[-2]]:
-                raise AssertionError(execute)
-    if report.gaps:
-        raise AssertionError(report.gaps)
+    expected = {"interp/safety": {"passed": 1, "total": 1}}
+    if next(commands)[:-1] != ["qq", "run", "-t", "interp"]:
+        raise AssertionError(run.call_args_list)
+    modes = (["--receipt", "-"], ["--release", "--receipt", "-"], ["--release", "--unchecked"])
+    for name, runner in report.targets.items():
+        expected[name + "/safety"] = {"passed": len(modes), "total": len(modes)}
+        for flags in modes:
+            build, execute = next(commands), next(commands)
+            if (build[:-2] != ["qq", "build", "-t", name, "--verify-output", *flags, "-o"]
+                    or execute != [*runner, build[-2]]):
+                raise AssertionError((build, execute))
+    if next(commands, None) is not None or report.gaps or report.counts != expected:
+        raise AssertionError(report.result())
+    direct_trap_checks.unchecked(work, tracker.replace(sample, profiles=(unchecked,)))
 
     # A build has no test output mixed into its diagnostics. Never execute an
     # artifact when the compiler reports that verification failed.
@@ -423,7 +421,9 @@ def smoke(qq, work):
     if tracker.has_main(qq, source, os.environ):
         raise AssertionError
 
-    target = "x86_64-linux"
+    target = native_target()
+    if tracker.direct_runner(target, tracker.ROOT) != ():
+        raise RuntimeError("direct coverage checks need a native target")
     direct_trap_checks.smoke(qq, work, source, target)
 
     # Filtering for "short" also selects "shorter". The first assertion

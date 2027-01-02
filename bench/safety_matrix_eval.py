@@ -12,10 +12,10 @@ from typing import Optional
 
 if __package__:
     from .cases import Case, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from .direct_host import direct_runner, missing_loader, verified_artifact
+    from .direct_host import direct_runner, matches_target, missing_loader, verified_artifact
 else:
     from cases import Case, ALL_RT_PROFILES, ALL_RT_INTERP_PROFILES, DEV_RT_PROFILES, NAT_O3_PROFILES
-    from direct_host import direct_runner, missing_loader, verified_artifact
+    from direct_host import direct_runner, matches_target, missing_loader, verified_artifact
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -248,7 +248,12 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
             profile = target if target in ("native", "wasm32-wasi") else "direct"
             out_bin = os.path.join(out_dir, f"{case.name}_{pname}")
             verify = runner_override is not None and "--verify-output" in flags
-            proof = ["--receipt", "-"] if verify else []
+            # Receipts describe checked builds only. Both modes still require a fresh, verified image.
+            if verify and os.path.lexists(out_bin):
+                failures.append(f"{pname}:artifact")
+                details.append(f"[{pname}] output already exists: {out_bin}")
+                continue
+            proof = ["--receipt", "-"] if verify and "--unchecked" not in flags else []
             bcmd = [qq_bin, "build", *flags, *proof, "-o", out_bin, src]
             try:
                 bp = _run_cmd(bcmd, env, cwd=out_dir if case.clear_qq_std else ROOT)
@@ -268,10 +273,15 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
             try:
                 if verify:
                     try:
-                        verified_artifact(bp.stdout, Path(out_bin), pname, "--release" in flags)
+                        binary = Path(out_bin)
+                        if proof:
+                            verified_artifact(bp.stdout, binary, target, "--release" in flags)
+                        elif not matches_target(binary.read_bytes(), target):
+                            raise ValueError(f"{binary}: wrong artifact format or CPU for {target}")
                     except (OSError, ValueError) as e:
-                        failures.append(f"{pname}:receipt")
-                        details.append(f"[{pname}] invalid build receipt: {e}")
+                        part = "receipt" if proof else "artifact"
+                        failures.append(f"{pname}:{part}")
+                        details.append(f"[{pname}] invalid build {part}: {e}")
                         continue
                 rp = _run_cmd([*runner, out_bin], env, timeout=10.0, cwd=out_dir, runtime=True)
                 diagnostic = rp.stderr

@@ -312,8 +312,8 @@ def matrix_failure(result, *, direct=False):
     phase = result.summary.partition(":")[2]
     if result.summary in ("TIMEOUT", "no-wl:TIMEOUT") or phase in ("b-timeout", "r-timeout"):
         return "timeout"
-    if phase == "receipt":
-        return "invalid build receipt"
+    if phase in ("receipt", "artifact"):
+        return "invalid build " + phase
     if phase.startswith("build("):
         return classify(result.detail, "build")
     trap = re.fullmatch(r"(?:trap:|got )(0x[0-9a-f]+)", phase)
