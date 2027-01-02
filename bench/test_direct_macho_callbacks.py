@@ -196,6 +196,23 @@ def check(qq, clang, work, runner, ld):
                 subprocess.run([*runner, image], cwd=case, check=True, timeout=45)
             print(f"PASS {name}/{mode}")
 
+    # Aliases can share an import slot while requiring separate ABI checks.
+    # The callback error must precede the missing library diagnostic.
+    source = work / "aliases.qq"
+    source.write_text("""struct Pair: x,y int
+extern "probe" scalar() int
+extern "probe" visit(cb fn(Pair) int) int
+first(p Pair) int: p.x
+main() int uses mem: scalar()+visit(first)
+""", encoding="ascii")
+    output, receipt = work / "aliases", work / "aliases.json"
+    command = [qq, "build", "-t", TARGET, "-L", str(empty), "-lmissing", source,
+               "--verify-output", "--receipt", receipt, "-o", output]
+    result = subprocess.run(command, cwd=work, env=settings, capture_output=True, timeout=45)
+    if (result.returncode != 1 or output.exists() or receipt.exists() or result.stdout
+            or b"aarch64 extern callbacks require scalar" not in result.stderr):
+        raise ValueError(f"Unexpected alias diagnostic {result!r}")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

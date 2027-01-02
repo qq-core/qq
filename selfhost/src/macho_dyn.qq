@@ -195,28 +195,31 @@ pkg fixups(l const *a64_macho.MachoLayout,imps const []str,tail uint,copy_names 
 
 pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar bool, integer, pointer or floating-point slots"
 
-pkg callbacks(g *AGen,adapters *Vec<uint>) bool uses alloc mem:
+pkg callbacks(g *AGen,adapters *Vec<uint>,names []str) ?uint uses alloc mem:
  sm=g.sm
- if sm.externs.len==0: return true
+ if sm.externs.len==0: return 0
+ end=0
  use types=ffi_ty.types(sm,false)
- normalize=false
  for fx in g.a.fixups:
   if fx.kind!=FX_EXT: continue
-  normalize=true
+  // Each live declaration has one ABI and one prefixed name.
+  if names[fx.a].len!=0: continue
   x=sm.externs[fx.a]
-  if !types.ok(sm,x.ret,true): return false
+  if !types.ok(sm,x.ret,true): return none
   for i..x.par_n:
-   if !types.ok(sm,sm.tids[x.par_s+i],false): return false
+   if !types.ok(sm,sm.tids[x.par_s+i],false): return none
+  names[fx.a]=_symbol(sm,fx.a)
+  if fx.a>=end: end=fx.a+1
  for i..types.seen.len:
   if types.seen[i]==0||sm.tys[i].kind!=tys.K_FNPTR: continue
-  if !ffi_ty.scalar_callback(sm,sm.tys[i]): return false
+  if !ffi_ty.scalar_callback(sm,sm.tys[i]): return none
  // Keep one adapter per function even when C receives an erased pointer.
  for i..g.a.fixups.len:
   fx=g.a.fixups[i]
   if fx.kind!=FX_FNADDR||fx.b==1||fx.a>=sm.fns.len: continue
   if adapters.len==0: adapters.grow_fill(sm.fns.len,ast.NO)
-  if adapters[fx.a]==ast.NO: adapters[fx.a]=a64_cabi_callback.entry(g,fx.a,normalize,false)
- true
+  if adapters[fx.a]==ast.NO: adapters[fx.a]=a64_cabi_callback.entry(g,fx.a,end!=0,false)
+ end
 
 _symbol(sm *tys.Sema,xid uint) str:
  // Keep the Mach-O prefix consistent with the C11 QQ_SYM declaration.
@@ -225,22 +228,16 @@ _symbol(sm *tys.Sema,xid uint) str:
 pkg struct Link: sp *pool.Pool,inputs ?const *pkg_link.Direct
 
 pkg link_image(g *AGen,rt *a64_rt.RtOut,imps *Vec<str>,entry uint,
- link Link,adapters const []uint) a64_linux.LinkOut uses io alloc mem:
- use names=vec.filled<str>(g.sm.externs.len,"")
- imports=false
- for i..g.a.fixups.len:
-  fx=g.a.fixups[i]
-  if fx.kind!=FX_EXT||names[fx.a].len!=0: continue
-  names[fx.a]=_symbol(g.sm,fx.a);imports=true
- use sorted=macho_symbols.sorted_imports(imps[..],names[..])
- dylibs=_plan(link.sp,link.inputs,imps[..],sorted[..],imports)
+ link Link,adapters const []uint,names const []str=[]) a64_linux.LinkOut uses io alloc mem:
+ use sorted=macho_symbols.sorted_imports(imps[..],names)
+ dylibs=_plan(link.sp,link.inputs,imps[..],sorted[..],names.len!=0)
  if dylibs.err.len>0:
   err=link.sp.dup(dylibs.err)
   dylibs.close()
   return a64_linux.LinkOut{=err}
  code_len=g.a.words.len*4
  use lay=a64_macho.compute_layout(code_len,sorted.len,g.ro.len,rt.data_sz,dylibs)
- _patch_fixups(g,rt,&lay,imps[..],names[..],sorted[..],adapters)
+ _patch_fixups(g,rt,&lay,imps[..],names,sorted[..],adapters)
  out=macho_symbols.link(g,&lay,&sorted,rt.data_sz,entry)
  a64_linux.LinkOut{ok=out.len>0 err="aarch64: branch or import table out of range" buf=out}
 
