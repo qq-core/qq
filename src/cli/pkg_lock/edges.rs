@@ -277,6 +277,7 @@ fn check_manifest(
             continue;
         }
         let pin = pins.get(name).ok_or_else(|| format!("lock_missing_dep:{name}"))?;
+        if spec.starts_with("git:file://") { return Err("git_file_denied".into()); }
         let matches = if let Some(path) = spec.strip_prefix("path:") {
             child_path(root, &parent.source, path, &pin.source, origin, cover.as_ref())?
         } else {

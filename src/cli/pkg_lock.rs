@@ -3,6 +3,7 @@ mod edges;
 mod manifest;
 mod requirement;
 mod scope;
+mod source;
 mod strings;
 use manifest::parse_tables;
 pub(super) use manifest::{build_name, child_deps, component, project_name, tables, value};
@@ -158,6 +159,7 @@ fn finish(mut row: Pin, pins: &mut BTreeMap<String, Pin>, edges: &mut usize) -> 
         if row.version.is_empty() { row.version = actual.to_owned(); }
         if row.version != actual { return Err(format!("lock_version_mismatch:{}", row.name)); }
     }
+    source::check(&row.source, &row.name)?;
     if pins.contains_key(&row.name) { return Err(format!("lock_dup_pkg:{}", row.name)); }
     if pins.len() >= MAX_PACKAGES { return Err("resolve_limit_packages".into()); }
     *edges += row.deps.len();

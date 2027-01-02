@@ -46,7 +46,12 @@ fn spec(value: &str) -> Option<String> {
         if key == "path" && drive_relative_path(v) { return None; }
         return Some(match key {
             "version" => format!("registry:{v}"),
-            "git" => format!("git:{v}#{}", parts.get("rev").map_or("HEAD", Cow::as_ref)),
+            "git" => {
+                let rev = parts.get("rev").map_or("HEAD", Cow::as_ref);
+                if !super::source::git(v, rev) { return None; }
+                format!("git:{v}#{rev}")
+            }
+            "url" if !super::source::https(v) => return None,
             _ => format!("{key}:{v}"),
         });
     }

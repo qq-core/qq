@@ -111,6 +111,19 @@ _check_index(sp *Pool,pins const *Vec<LockedPkg>,err *str) bool uses alloc:
    if !_check_requirement(sp,pins,name,req,err): return false
  true
 
+// Check the source even when a cached or vendored tree supplies the bytes.
+_valid_source(s str,err *str) bool uses mem:
+ if str.starts_with(s,"path:"): return s.len>5
+ if str.starts_with(s,"url:"): return pkg_fetch.valid_https(s[4..])
+ h=str.last_index_of_byte(s,'#') else return false
+ if str.starts_with(s,"git:"): return pkg_fetch.valid_git_source(s[4..h],s[h+1..])
+ if !str.starts_with(s,"registry:"): return false
+ base=s[9..h]
+ if str.starts_with(base,"file://"): return base.len>7
+ if base.len>=7&&str.eq_ignore_ascii(base[..7],"file://"):
+  *err="lock_file_registry_denied";return false
+ pkg_fetch.valid_https(base)
+
 _check_pkg(sp *Pool,cur *LockedPkg,err *str) bool uses io alloc mem:
  if !is_valid_pkg_name(cur.name) { *err=join2(sp,"lock_bad_pkg:",cur.name);return false}
  if cur.source.len==0 { *err=join2(sp,"lock_no_src:",cur.name);return false}
@@ -130,6 +143,9 @@ _check_pkg(sp *Pool,cur *LockedPkg,err *str) bool uses io alloc mem:
  sort_strs(&cur.index_deps);dedup_strs(&cur.index_deps)
  if str.starts_with(cur.source,"registry:")&&!_registry_version(cur):
   *err=join2(sp,"lock_version_mismatch:",cur.name);return false
+ if !_valid_source(cur.source,err):
+  if (*err).len==0: *err=join2(sp,"lock_bad_source:",cur.name)
+  return false
  if cur.ver.len==0: cur.ver="0.0.0"
  if cur.effects.len==0: cur.effects="pure"
  true

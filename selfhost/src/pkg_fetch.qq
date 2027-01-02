@@ -50,13 +50,24 @@ _authority_ok(rest str) bool:
   host=auth[at+1..]
  host.len > 0&&host[0]!='-'
 
+_url_text(u str) bool:
+ for b in u:
+  if b<=' '||b==0x7f: return false
+ true
+
+pkg valid_https(u str) bool:
+ is_https(u)&&_url_text(u)&&_authority_ok(u[8..])
+
+// Directness is checked at the dependency edge. A lock row alone has no parent.
+pkg valid_git_source(url,rev str) bool uses mem:
+ err=""
+ validate_git_url(url,true,&err)>=0&&validate_git_rev(rev,&err)
+
 validate_git_url(url str,allow_file bool,err *str) int uses mem:
- if url.len==0||url[0]=='-':
+ if url.len==0||url[0]=='-'||!_url_text(url):
   *err="bad_git_url";return -1
- for b in url:
-  if b < 0x20||b==0x7f||str.is_space(b) { *err="bad_git_url";return -1}
  if is_http_plain(url) { *err="insecure_http";return -1}
- if str.starts_with(url,"https://"):
+ if is_https(url):
   if !_authority_ok(url[8..]) { *err="bad_git_url";return -1}
   return 0
  if str.starts_with(url,"ssh://"):
@@ -66,11 +77,12 @@ validate_git_url(url str,allow_file bool,err *str) int uses mem:
   rest=url[4..]
   col=str.index_of_byte(rest,':') else { *err="bad_git_url";return -1}
   host=rest[..col];path=rest[col+1..]
-  if host.len==0||host[0]=='-'||path.len==0||str.contains(host,"/")||str.contains(host,"::") {
+  if host.len==0||host[0]=='-'||path.len==0||str.contains(host,"/") {
    *err="bad_git_url";return -1
   }
   return 0
  if str.starts_with(url,"file://"):
+  if url.len==7 { *err="bad_git_url";return -1}
   if !allow_file { *err="git_file_denied";return -1}
   return 1
  *err="git_scheme_denied"
@@ -78,9 +90,8 @@ validate_git_url(url str,allow_file bool,err *str) int uses mem:
 
 validate_git_rev(rev str,err *str) bool uses mem:
  if rev.len==0||rev[0]=='-' { *err="bad_git_rev";return false}
- if str.contains(rev,"..") { *err="bad_git_rev";return false}
- for b in rev:
-  if b < 0x20||b==0x7f||b==':'||str.is_space(b) { *err="bad_git_rev";return false}
+ // Lock sources and git: arguments split at the last #. Earlier hashes belong to the URL.
+ if !_url_text(rev)||str.contains(rev,"..")||str.contains(rev,":")||str.contains(rev,"#") { *err="bad_git_rev";return false}
  true
 
 _split_parent(path str) (str,str):
@@ -166,8 +177,7 @@ _curl_at_least_8_4() bool uses io alloc mem state:
 _curl_download(url str,dst str,max_sz str,err *str) bool uses io alloc mem state:
  if is_http_plain(url) { *err="insecure_http";return false}
  if !is_https(url) { *err="url_scheme_denied";return false}
- for b in url:
-  if b <=0x20||b==0x7f { *err="bad_url";return false}
+ if !valid_https(url) { *err="bad_url";return false}
  if !_curl_at_least_8_4() { *err="curl_fail";return false}
  av=vec.new<str>()
  av.push("curl");av.push("-q");av.push("-fsSLg")

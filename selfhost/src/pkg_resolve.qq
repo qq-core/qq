@@ -138,6 +138,7 @@ _manifest_edges(sp,scratch *Pool,root str,base pkg_paths.Checkout,pins const *Ve
   n=find_pkg(pins,d.name)
   if n==ast.NO { *err=join2(sp,"lock_missing_dep:",d.name);return false}
   source=pins[n].source
+  if d.kind==SPEC_GIT&&pkg_fetch.validate_git_url(d.val,false,err)<0: return false
   if d.kind==SPEC_PATH:
    if base.path.len==0 { *err="remote_path";return false}
    if pkg_paths.pin_matches(scratch,root,base,d.val,source,live): continue

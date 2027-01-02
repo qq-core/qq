@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pkg_mvs_components import check_fixture, scoped_source_replay
 from pkg_mvs_fixture import ROOT, Project, V, manifest, package, run
+from pkg_source_cases import git_origins, source_schemes
 from test_pkg_mvs_artifacts import check_provisional_artifacts
 from test_pkg_mvs_peers import (
     deferred_indexes,
@@ -376,15 +377,7 @@ def origins(p):
     for replacement in ("path:../registry/pkgs/common-1.8.0", f"registry:{p.registry.as_uri()}#common@{V}"):
         p.lock.write_text(original.replace(source, replacement))
         p.check("drift:common")
-    # Exact Git revisions and commits in a merged lock must agree before any fetch.
-    rev = "1" * 40
-    url = "https://example.invalid/common.git"
-    pin = original.replace(source + '"', f'git:{url}#{rev}"\ncommit = "{rev}"')
-    doc.write_text(head + f'[deps]\ncommon = {{git="{url}", rev="{rev}"}}\n')
-    p.lock.write_text(pin)
-    p.check()
-    p.lock.write_text(pin.replace(f'commit = "{rev}"', f'commit = "{"2" * 40}"'))
-    p.check("lock_commit_mismatch:common")
+    git_origins(p, doc, head, original, source)
     p.lock.write_text(original)
     doc.write_text(head)
     p.check("lock_deps_mismatch:alpha")
@@ -485,7 +478,7 @@ def main():
     check_fixture(args.qq, "fixed", 4)
     print("settled_prefix PASS")
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
-              pins, add, registry_aliases, versions, locked, metadata, mounted, origins, active_paths,
+              pins, add, registry_aliases, versions, locked, metadata, source_schemes, mounted, origins, active_paths,
               prepared_choices, joined_components, fixed_source_components, terminal_choices,
               deferred_indexes, deferred_pins,
               failed_edge_budget, conflicts, scoped_source_replay)

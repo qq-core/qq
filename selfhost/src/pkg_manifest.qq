@@ -232,7 +232,7 @@ next_toml_line(text str,pos *uint) str:
  *pos=i;""
 
 // Syntax and duplicate keys have already been checked by std/toml.
-_parse_dep_val(sp *Pool,name,raw,val str) Dep uses alloc:
+_parse_dep_val(sp *Pool,name,raw,val str) Dep uses alloc mem:
  bad=Dep{}
  if pkg_spec.dep_string(raw):
   if !pkg_semver.valid_range(val): return bad
@@ -258,8 +258,12 @@ _parse_dep_val(sp *Pool,name,raw,val str) Dep uses alloc:
   else: ver=v
  if ver.len > 0&&!pkg_semver.valid_range(ver): return bad
  if path.len > 0: return Dep{=name kind=SPEC_PATH val=path}
- if git.len > 0: return Dep{=name kind=SPEC_GIT val=git =rev}
- if url.len > 0: return Dep{=name kind=SPEC_URL val=url}
+ if git.len > 0:
+  if !pkg_fetch.valid_git_source(git,rev): return bad
+  return Dep{=name kind=SPEC_GIT val=git =rev}
+ if url.len > 0:
+  if !pkg_fetch.valid_https(url): return bad
+  return Dep{=name kind=SPEC_URL val=url}
  if ver.len > 0: return Dep{=name kind=SPEC_VER val=ver}
  bad
 
@@ -405,6 +409,7 @@ pkg take_toml(sp *Pool,buf *Buf) str uses alloc:
 _git_dep(sp *Pool,url,rev,alias str,err *str) Dep uses alloc mem:
  if url.len==0 { *err="empty_git";return Dep{}}
  if rev.len==0 { *err="empty_rev";return Dep{}}
+ if pkg_fetch.validate_git_url(url,true,err)<0||!pkg_fetch.validate_git_rev(rev,err): return Dep{}
  nm=alias
  if nm.len==0:
   nm=path_base(strip_trail_slash(url))
@@ -429,6 +434,8 @@ parse_cli_spec(sp *Pool,raw str,root str,alias str,err *str) Dep uses io alloc m
  if str.starts_with(rest,"url:"):
   u=rest[4..]
   if u.len==0 { *err="empty_url";return bad}
+  if pkg_fetch.is_http_plain(u) { *err="insecure_http";return bad}
+  if !pkg_fetch.valid_https(u) { *err="url_scheme_denied";return bad}
   if !is_valid_pkg_name(nm) { *err=join2(sp,"bad_pkg:",nm);return bad}
   return Dep{name=sp.dup(nm) kind=SPEC_URL val=sp.dup(u)}
  explicit=str.starts_with(rest,"path:")
