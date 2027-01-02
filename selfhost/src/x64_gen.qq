@@ -152,13 +152,14 @@ emit_windows_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
  _emit_reach_fns(&g,entry,is_test)
  if g.err.len>0: return _err_out(g.err)
  main_pos=x64_entry.emit_main(&g,entry,is_test)
+ rt_start=g.a.fixes.len
  use imps=vec.new<str>();use bc=vec.new<str>();use ws=vec.new<str>()
  use rt=x64_rt_win.emit_runtime(&g.a,g.glob_sz,g.rt_used & (~x64_vec.FAST_RT_MASK),g.has_trap,
   g.need_chkstk,g.need_hs,g.need_cap,g.need_fs_at,g.need_crc_str,&imps,&bc,&ws,&g.ro,g.a.need_cv_wait_timeout)
  if rt.err.len>0: return _err_out(rt.err)
  x64_vec.emit_fast_rt(&g.a,g.rt_used,true,&rt.rt_pos)
  ent_off=x64_win_child.emit_entry(&g,&rt,&imps,&ws,main_pos)
- pe_iat.emit(&g,sm,&rt,ent_off,link,&imps,&bc,&ws)
+ pe_iat.emit(&g,&sm.ctx.sp,&rt,ent_off,rt_start,link,&imps,&bc,&ws)
 
 emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) X64Out uses alloc mem:
  g = _init_gen(sm, release, false, true, unchecked)

@@ -161,11 +161,11 @@ Plan._add_import(d uint,n str) Slot:
  dlls[d].names.push(n)
  slot
 
-Plan._bind(a *Asm,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
+Plan._bind(a *Asm,first,rt_start uint,ext const []tys.ExtInfo,sp *pool.Pool,p Providers,
  slots *Vec<Slot>,link ?const *pkg_link.Direct) uses io alloc mem:
  use seen=map.str_new()
  // Store the extern ID until the DLL and its ordinal in our table are known.
- for i..a.fixes.len:
+ for i in first..rt_start:
   if a.fixes[i].kind!=FX_EXT: continue
   xid=a.fixes[i].a
   n=ext[xid].link
@@ -263,8 +263,8 @@ Plan._layout() !overflow:
   for n in dlls[d].names: cur=pe.align32(pe.add32(cur,pe.add32(n.len,3)?)?,2)?
  tot=cur
 
-Plan._flatten(a *Asm,slots const []Slot):
- for i..a.fixes.len:
+Plan._flatten(a *Asm,first uint,slots const []Slot):
+ for i in first..a.fixes.len:
   fx=&a.fixes[i]
   if fx.kind==FX_EXT:
    slot=slots[fx.a]
@@ -274,16 +274,21 @@ Plan._flatten(a *Asm,slots const []Slot):
   else: continue
   fx.kind=FX_IAT
 
-_plan(a *Asm,sm const *tys.Sema,sp *pool.Pool,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan uses io alloc mem:
+_plan(a *Asm,rt_start uint,sm const *tys.Sema,sp *pool.Pool,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan uses io alloc mem:
+ runtime=bc.len!=0||ws.len!=0
  im=Plan{}
  im.dlls.push(Dll{stem="KERNEL32" names=k32.take()})
  im.dlls.push(Dll{stem="bcrypt" names=bc.take()})
  im.dlls.push(Dll{stem="WS2_32" names=ws.take()})
  im.dlls.push(Dll{stem="ucrtbase"})
  p=Providers{named=ast.NO custom=ast.NO sqlite=ast.NO shell=ast.NO user32=ast.NO legacy=ast.NO}
+ // Only application code emits extern calls. Runtime fixups follow it.
+ first=rt_start
+ if sm.externs.len!=0:
+  for i..rt_start:
+   if a.fixes[i].kind==FX_EXT {first=i;break}
+ imports=first<rt_start
  if inputs=link:
-  imports=false
-  for fx in a.fixes {if fx.kind==FX_EXT {imports=true;break}}
   im.err=inputs.issue(imports)
   if im.err.len>0: return im
   if !inputs.blocked:
@@ -291,11 +296,11 @@ _plan(a *Asm,sm const *tys.Sema,sp *pool.Pool,link ?const *pkg_link.Direct,k32,b
    if im.err.len==0: im._providers(&p,inputs.libs[..])
    if im.err.len>0: return im
  use slots=vec.new<Slot>()
- if sm.externs.len>0:
-  im._bind(a,sm.externs[..],sp,p,&slots,link)
+ if imports:
+  im._bind(a,first,rt_start,sm.externs[..],sp,p,&slots,link)
   if im.err.len>0: return im
  im._layout() !_: {im.err="Windows import table exceeds 32-bit RVAs";return im}
- if slots.len>0||im.dlls[_BCRYPT].names.len>0||im.dlls[_WINSOCK].names.len>0: im._flatten(a,slots[..])
+ if imports||runtime: im._flatten(a,first,slots[..])
  im
 
 _name(b *Buf,s str):
@@ -327,11 +332,11 @@ pkg Plan.emit(rva uint) Buf uses alloc:
   for n in dlls[d].names {w.u16_le(0);_name(&w.buf,n)}
  w.into_buf()
 
-pkg emit(g *XGen,sm *tys.Sema,rt *RtOut,entry uint,
+pkg emit(g *XGen,errors *pool.Pool,rt *RtOut,entry,rt_start uint,
  link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses io alloc mem:
  use scratch=pool.pool_new()
- use dlls=_plan(&g.a,sm,&scratch,link,k32,bc,ws)
- if dlls.err.len>0: return X64Out{err=sm.ctx.sp.dup(dlls.err)}
+ use dlls=_plan(&g.a,rt_start,g.sm,&scratch,link,k32,bc,ws)
+ if dlls.err.len>0: return X64Out{err=errors.dup(dlls.err)}
  lay=pe.compute_layout(g.a.pos(),g.ro.len,0,rt.data_sz,&dlls) !_:
   return X64Out{err="x86_64-windows PE32+ layout overflow"}
  if !patch_windows(g,&rt.rt_pos,rt.chkstk_pos,&lay):
