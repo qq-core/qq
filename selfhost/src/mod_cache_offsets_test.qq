@@ -404,6 +404,11 @@ _decisions(sm *tys.Sema) Buf uses alloc mem:
   for i,v in snapshot: assert(v==g.elid[i])
  data
 
+test "line-final integers compare the facts used for a caller index":
+ tail="\nmain() uint: \"abcd\"[pick(1)] as uint\n"
+ _change("pick(n uint) uint: n+","1","18",tail,true,observed=1)
+ _change("pick(n uint) uint: n&","1","15",tail,false,observed=1)
+
 Trial.restore(edited str,summary ?bool=none,recheck bool=false,observed ?byte=none) uses io alloc mem:
  chk.check_into(&live.sm,false,false,false,0,base=&base)
  assert(live.sm.ctx.errs==0)
@@ -420,6 +425,9 @@ Trial.restore(edited str,summary ?bool=none,recheck bool=false,observed ?byte=no
  live.sm.reach_state.origin.edited=true
  live.sm.reach_state.parts.requested=true
  assert(mod_cache_verify_body.same(&live,&edits)&&!live.sm.reach_state.parts.equal)
+ if edits.line_end&&!edits.arm_result:
+  literal=mod_cache_edit.Literal{required=true kind=tok.TK_INT resized=true}
+  assert(literal.accept(&edits)&&literal.checked(&live,&edits))
  assert(live.fn_undo.len==1)
  id=live.fn_undo[0].fid
  assert(if summary==none||live.sm.fns[id].ret==tys.T_STR: edits.resized() else: edits.scalar())
