@@ -113,6 +113,8 @@ Set `QQ_BIN` to select the compiler in `suite.py`, `suite_v3.py` and `suite_all.
 
 With four programs, each block of four measured rounds puts each program in every position once. Within those rounds, each program follows every other program once. Other group sizes rotate the first program each round. Timings include startup, input generation, the calculation, checksums and exit. Sorting checks every adjacent pair and weights each value by its one-based position. Matrix multiplication weights each cell by `1 + i % 251` in row order and scales by 65,536 to retain the exact fractional bits. A plain sum cannot distinguish the product from its transpose. The reference values in [measure.py](measure.py) also apply to the Go and Swift runs.
 
-Rerun both sides when comparing with 0.8.10. The checks above changed, `div_mix` now divides by 1,000,003 so the quotient can be nonzero, and `iface_disp` lets every compiler optimize the calls. Use `par_mix_dyn` to compare dynamic scheduling. `par_mix` uses static splits outside qq.
+Rerun both sides when comparing with 0.8.10. The checks above changed, `div_mix` now divides by 1,000,003 so the quotient can be nonzero, and `iface_disp` lets every compiler optimize the calls.
+
+With seven workers, all four `par_mix` programs split 1.8 billion iterations into seven fixed ranges. Any qq worker can take a range. With the same inputs, `par_mix_dyn` assigns 113 chunks as workers become free. qq adds to the total once per chunk. C, Rust and Go combine one sum per worker.
 
 For `python3 bench/track.py record NAME --json-file FILE`, extract the metrics you want into a flat JSON object of finite numbers. Skip unavailable values. `python3 bench/track.py report` compares local snapshots in `.local/bench/history.jsonl`. Higher values win for `first_pass_rate` and names ending in `_first_pass_rate`, `_mibs`, `_locs` or `_ops`. Lower values win for other metrics, including `source_per_verified`.
