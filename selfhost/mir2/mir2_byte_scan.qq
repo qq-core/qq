@@ -57,12 +57,16 @@ _compare(m const *Mir,b Block,index uint,op byte,high bool) ?(uint,uint):
  elif cmp.op!=op: return none
  (src.root,lit.x)
 
-_step(m const *Mir,b Block,header uint) bool:
- if b.params!=1||b.end-b.first!=3||b.term.kind!=JUMP||b.term.yes.target!=header: return false
+_step(m const *Mir,b Block,header uint,with_limit bool=false) bool:
+ params=if with_limit: 2 else: 1
+ if b.params!=params||b.end-b.first!=params+2||b.term.kind!=JUMP||b.term.yes.target!=header: return false
  k=b.first
- one=m.code[k+1]
- inc=m.code[k+2]
- one.op==LIT&&one.x==1&&inc.op==ADD&&inc.x==k&&inc.y==k+1&&_one(m,b.term.yes,k+2)
+ id=k+params
+ one=m.code[id]
+ inc=m.code[id+1]
+ if one.op!=LIT||one.x!=1||inc.op!=ADD||inc.x!=k||inc.y!=id: return false
+ if with_limit: return _pair(m,b.term.yes,0,id+1,k+1)
+ _one(m,b.term.yes,id+1)
 
 _returns(b Block) bool:
  b.params==1&&b.end==b.first+1&&b.term.kind==RET&&b.term.value==b.first
@@ -138,3 +142,41 @@ _plan(m const *Mir,table const *Signatures,fid uint,high bool) ?Scan uses alloc:
  if !_one(m,branch.yes,index)||!_one(m,branch.no,index)||!_step(m,m.blocks[branch.yes.target],h): return none
  if !_returns(m.blocks[branch.no.target]): return none
  Scan{=view start=1-view needle=key}
+
+_limit_join(m const *Mir,e Edge,flag,i uint) bool:
+ e.count==3&&m.args[e.first]==flag&&m.args[e.first+1]==i&&m.args[e.first+2]==i+1
+
+/// A byte search with a separate limit may find a match before an out-of-range read.
+// The short-circuit join carries the condition, cursor and unchanged limit.
+// Only the true edge increments the cursor. A false guard must skip the load.
+bounded(m const *Mir,table const *Signatures,root,needle uint,site SourceLoc) bool uses alloc:
+ if m.blocks.len!=6||m.code.len!=20||m.result!=U64||m.fallible: return false
+ if m.slots.len!=0||m.calls.len!=0||verify.check_body(m,table,0)!=none: return false
+ sig=table.entries[0].params
+ if sig.count!=3||root>=sig.count: return false
+ for arg in 0..sig.count:
+  i=sig.first+arg
+  if arg==root:
+   if table.param_modes[i]!=VIEW_SHARED||table.param_types[i]!=U8: return false
+  elif table.param_modes[i]!=BY_VALUE||table.param_types[i]!=U64: return false
+ entry=m.blocks[0]
+ if entry.params!=2||entry.end!=2||entry.term.kind!=JUMP||!_pair(m,entry.term.yes,0,0,1): return false
+ h=entry.term.yes.target
+ head=m.blocks[h]
+ i=head.first
+ t=head.term
+ if head.params!=2||head.end!=i+3||t.kind!=BRANCH||t.value!=i+2: return false
+ lt=m.code[t.value]
+ if lt.op!=LT||lt.x!=i||lt.y!=i+1||!_pair(m,t.yes,0,i,i+1)||!_limit_join(m,t.no,t.value,i): return false
+ read=m.blocks[t.yes.target]
+ if read.params!=2||read.term.kind!=JUMP||read.term.yes.target!=t.no.target: return false
+ view,key=compare(m,read,read.first,NE) else: return false
+ if view!=root||key!=needle||!_limit_join(m,read.term.yes,read.end-1,read.first): return false
+ for k in read.first+2..read.end:
+  if m.code[k].op==PLACE_INDEX&&m.code[k].loc!=site: return false
+ join=m.blocks[t.no.target]
+ j=join.first
+ b=join.term
+ if join.params!=3||join.end!=j+3||b.kind!=BRANCH||b.value!=j: return false
+ if !_pair(m,b.yes,0,j+1,j+2)||!_one(m,b.no,j+1): return false
+ _step(m,m.blocks[b.yes.target],h,with_limit=true)&&_returns(m.blocks[b.no.target])

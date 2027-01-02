@@ -9,7 +9,6 @@ import mir2/ir
 import mir2/types
 import mir2/signatures
 import mir2/mir2_byte_scan
-import mir2/mir2_bound_scan
 import mirv2_bridge: Builder
 import bk_util: is_local
 
@@ -48,7 +47,7 @@ _proven(g *XGen,sid uint,p bk_scan.Prefix,load uint=NO) bool uses alloc mem:
  if !mirv2_native_ssa.promote(&raw,&table,0,&m,word_casts=true,view=p.view): return false
  if p.limit!=NO:
   e=g.sm.ctx.exprs[load]
-  return mir2_bound_scan.check(&m,&table,p.view,p.ch,mirv2_bridge_expr.location(e.file,e.line,e.col))
+  return mir2_byte_scan.bounded(&m,&table,p.view,p.ch,mirv2_bridge_expr.location(e.file,e.line,e.col))
  plan=mir2_byte_scan.plan(&m,&table,0) else: return false
  plan.view==p.view&&plan.start==1-p.view&&plan.needle==p.ch
 
