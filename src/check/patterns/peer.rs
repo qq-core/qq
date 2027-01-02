@@ -18,8 +18,8 @@ fn single_expr(arena: &Arena, body: &[StmtId]) -> Option<ExprId> {
 }
 
 impl Checker<'_> {
-    fn arm_function(&self, arena: &Arena, ctx: &FnCtx, body: &[StmtId]) -> Option<&FnSig> {
-        let (mi, name) = match arena.get_expr(single_expr(arena, body)?).0 {
+    fn named_function(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> Option<&FnSig> {
+        let (mi, name) = match arena.get_expr(id).0 {
             Expr::Ident(name) if !self.is_value_ident(ctx, name) => {
                 let mi = if self.has_value(ctx.module, name) { ctx.module }
                     else { self.find_imported_mod_ro(ctx.module, name, Self::has_value).ok()?? };
@@ -32,13 +32,18 @@ impl Checker<'_> {
         Some(&self.fns[fid.0 as usize])
     }
 
-    // Check the widest declared callback first so narrower functions get the right adapter.
     pub(super) fn callback_branch<'a>(
         &self, arena: &Arena, ctx: &FnCtx, bodies: impl Iterator<Item = (bool, &'a [StmtId])> + Clone,
     ) -> usize {
-        let functions = bodies.map(|(bound, body)| {
-            if bound { None } else { self.arm_function(arena, ctx, body) }
-        });
+        let exprs = bodies.map(|(bound, body)| if bound { None } else { single_expr(arena, body) });
+        self.callback_seed(arena, ctx, exprs)
+    }
+
+    // Check the widest declared callback first so narrower functions get the right adapter.
+    pub(super) fn callback_seed(
+        &self, arena: &Arena, ctx: &FnCtx, exprs: impl Iterator<Item = Option<ExprId>> + Clone,
+    ) -> usize {
+        let functions = exprs.map(|id| self.named_function(arena, ctx, id?));
         let mut candidates = functions.clone().enumerate();
         let Some((_, Some(mut seed))) = candidates.next() else { return 0 };
         let mut best = 0;

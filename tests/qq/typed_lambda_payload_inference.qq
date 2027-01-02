@@ -53,6 +53,11 @@ read_choice(i uint) uint:
  read=match i {0: available 1: measured _: reported}
  read() catch {short(n)|long(n): n}
 
+read_table(i uint) uint:
+ read=[available,measured,reported][i]
+ read() catch {short(n)|long(n): n}
+
 test "callback branches keep the covering error set":
  assert(read_amount(true)==17&&read_amount(false)==23)
  assert(read_choice(0)==31&&read_choice(1)==17&&read_choice(2)==23)
+ assert(read_table(0)==31&&read_table(1)==17&&read_table(2)==23)

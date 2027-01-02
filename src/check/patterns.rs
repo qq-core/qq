@@ -27,9 +27,12 @@ impl Checker<'_> {
 
     pub(super) fn best_array_elem(&self, arena: &Arena, ctx: &FnCtx, elems: &[ExprId]) -> usize {
         let (mut best, mut br) = (0, self.rank(arena, ctx, elems[0]));
+        if br == Rank::Fixed {
+            return self.callback_seed(arena, ctx, elems.iter().copied().map(Some));
+        }
         for (i, &el) in elems.iter().enumerate().skip(1) {
-            if br == Rank::Fixed { break; }
             let r = self.rank(arena, ctx, el);
+            if r == Rank::Fixed { return i; }
             if r > br { br = r; best = i; }
         }
         best

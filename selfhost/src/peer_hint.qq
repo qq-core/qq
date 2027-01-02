@@ -14,7 +14,8 @@ _single_expr(ctx *Ctx,bs,bn uint) uint:
  st=ctx.stmts[ctx.ids[bs]]
  if st.kind==SK_EXPR: st.a else: NO
 
-_arm_expr(ctx *Ctx,start,i uint,cond ?IfData) uint:
+_peer_expr(ctx *Ctx,start,i uint,cond ?IfData,array bool=false) uint:
+ if array: return ctx.ids[start+i]
  if d=cond:
   if i==0: return if d.has_bind: NO else: _single_expr(ctx,d.th_s,d.th_n)
   if i==d.el_n+1: return _single_expr(ctx,d.eb_s,d.eb_n)
@@ -37,7 +38,7 @@ _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
   if count==0: return none
   fits=FIT_SEED|FIT_INT|FIT_UINT
   for i..count:
-   value=_arm_expr(ctx,e.b,i,cond)
+   value=_peer_expr(ctx,e.b,i,cond)
    if value==NO: return none
    mask=_nested_int_fits(fc,value,t,depth + 1) else return none
    fits &= mask
@@ -94,7 +95,7 @@ pkg inferred_arm(fc *FnCtx,bs,bn,seed uint,fallback uint=NO,has_peer bool=true) 
  if seed==NO: return fallback
  if has_peer: _block_hint(fc,bs,bn,seed,ARM) else: seed
 
-_arm_function(fc const *FnCtx,id uint) uint uses alloc mem io:
+_named_function(fc const *FnCtx,id uint) uint uses alloc mem io:
  if id==NO: return NO
  ex=fc.sm.ctx.exprs[id]
  mi=NO
@@ -105,13 +106,13 @@ _arm_function(fc const *FnCtx,id uint) uint uses alloc mem io:
  if mi==NO||mi==imports.IMP_AMBIG: return NO
  imports.lookup_fn(fc.sm,mi,"",ex.s) ??NO
 
-// A wider error set can seed the branch only if it covers every alternative.
-pkg callback_branch(fc *FnCtx,start,n uint,cond ?IfData=none) uint uses alloc mem io:
+// A wider error set can seed the result only if it covers every alternative.
+pkg callback_seed(fc *FnCtx,start,n uint,cond ?IfData=none,array bool=false) uint uses alloc mem io:
  sm=fc.sm
  best=0
  seed=NO
  for i..n:
-  id=_arm_function(fc,_arm_expr(sm.ctx,start,i,cond))
+  id=_named_function(fc,_peer_expr(sm.ctx,start,i,cond,array))
   if id==NO: return 0
   if seed==NO||sm.fns[id].err_n>sm.fns[seed].err_n:
    seed=id
@@ -119,7 +120,7 @@ pkg callback_branch(fc *FnCtx,start,n uint,cond ?IfData=none) uint uses alloc me
  if best==0: return 0
  for i..n:
   if i==best: continue
-  id=_arm_function(fc,_arm_expr(sm.ctx,start,i,cond))
+  id=_named_function(fc,_peer_expr(sm.ctx,start,i,cond,array))
   if id==NO: return 0
   f=&sm.fns[id]
   target=&sm.fns[seed]
