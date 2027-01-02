@@ -26,6 +26,23 @@ SOURCE = """main() uses io:
 EXPECTED = (b'first\n-321\n654\n9.25\n\n', b'second\n\n')
 
 
+def check_progress(rows):
+    # An injected one-byte return consumes the first byte without writing it.
+    # Reconstruct both streams from the requests, including consecutive retries.
+    pending = list(EXPECTED)
+    for row in rows:
+        match = re.fullmatch(r'write\(([12]), "((?:\\x[0-9a-f]{2})+)", (\d+)\)\s+= 1 \(INJECTED\)', row)
+        if not match:
+            raise RuntimeError(f'expected a one-byte write: {row}')
+        fd = int(match[1]) - 1
+        data = bytes.fromhex(match[2].replace('\\x', ''))
+        if len(data) != int(match[3]) or not pending[fd].startswith(data):
+            raise RuntimeError(f'expected a prefix of {pending[fd]!r}: {row}')
+        pending[fd] = pending[fd][1:]
+    if any(pending):
+        raise RuntimeError(f'incomplete write retries: {pending!r}')
+
+
 def check(strace, qq, probe, source, target, release):
     runner = direct_runner(target, ROOT)
     if runner is None:
@@ -36,7 +53,7 @@ def check(strace, qq, probe, source, target, release):
 
     def trace(expected, fault=None):
         opts = ['-e', f'inject=write:{fault}'] if fault else []
-        child = run(strace, '-qq', '-e', 'trace=write', '-o', log, *opts, *runner, exe, timeout=5)
+        child = run(strace, '-qq', '-xx', '-e', 'trace=write', '-o', log, *opts, *runner, exe, timeout=5)
         rows = [line for line in log.read_text().splitlines() if line.startswith('write(')]
         if (child.stdout, child.stderr) != expected:
             raise RuntimeError((target, release, fault, child.stdout, child.stderr, rows))
@@ -52,6 +69,7 @@ def check(strace, qq, probe, source, target, release):
             raise RuntimeError((target, release, fault, index, call, rows))
 
     # Count startup writes too, as a runner can issue writes of its own.
+    first = None
     offsets = [0, 0]
     short = set()
     for i, row in enumerate(trace(EXPECTED), 1):
@@ -61,6 +79,8 @@ def check(strace, qq, probe, source, target, release):
         call, fd, n = match[1], int(match[2]), int(match[3])
         if n == 0:
             raise RuntimeError((target, release, 'empty write before newline', row))
+        if first is None:
+            first = i
         inject(i, call, EXPECTED)
         if n > 1:
             # An injected success suppresses the write. Only its suffix reaches the pipe.
@@ -74,6 +94,8 @@ def check(strace, qq, probe, source, target, release):
         offsets[fd - 1] += n
     if offsets != list(map(len, EXPECTED)) or short != {1, 2}:
         raise RuntimeError((target, 'incomplete write trace', offsets, short))
+    rows = trace((b'', b''), f'retval=1:when={first}+')
+    check_progress(rows[first - 1:])
     print(f'PASS {target} {"release" if release else "dev"} interrupted and short print writes')
 
 
@@ -90,7 +112,8 @@ def main():
         source = Path(directory) / 'output.qq'
         source.write_text(SOURCE)
         qq = args.qq.resolve()
-        probe = build_probe(qq, ROOT, source.parent, os.environ)
+        host = next((t for t in TARGETS if direct_runner(t, ROOT) == ()), None)
+        probe = build_probe(qq, ROOT, source.parent, os.environ, direct=host is not None, target=host)
         for target in args.target or TARGETS:
             for release in (False, True):
                 check(strace, qq, probe, source, target, release)
