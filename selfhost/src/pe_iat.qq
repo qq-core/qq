@@ -307,8 +307,9 @@ _name(b *Buf,s str):
  b.push(s);b.push_byte(0)
  if (b.len&1)!=0: b.push_byte(0)
 
-pkg Plan.emit(rva uint) Buf uses alloc:
- use w=bytes.writer_with_cap(tot)
+// Only file positions include the aligned section start. Import RVAs use rva.
+pkg Plan.emit(w *bytes.Writer,rva uint) uses alloc:
+ start=w.len()
  for d..dlls.len:
   lib=&dlls[d]
   if lib.names.len==0: continue
@@ -316,7 +317,7 @@ pkg Plan.emit(rva uint) Buf uses alloc:
   w.u64_le(0)
   w.u32_le(rva+lib.off)
   w.u32_le(rva+iat_off+lib.tab)
- w.zeros(ilt_off-w.len())
+ w.zeros(start+ilt_off-w.len())
  cur=hn_off
  for d..dlls.len:
   if dlls[d].names.len==0: continue
@@ -325,12 +326,11 @@ pkg Plan.emit(rva uint) Buf uses alloc:
    cur=pool.align_u(cur+3+n.len,2)
   w.u64_le(0)
  // Both tables start with the same name RVAs and per-library terminators.
- w.buf.extend_from_within(ilt_off,iat_off)
+ w.buf.extend_from_within(start+ilt_off,start+iat_off)
  for d..dlls.len:
   if dlls[d].names.len!=0 {w.str(dlls[d].stem);_name(&w.buf,".dll")}
  for d..dlls.len:
   for n in dlls[d].names {w.u16_le(0);_name(&w.buf,n)}
- w.into_buf()
 
 pkg emit(g *XGen,errors *pool.Pool,rt *RtOut,entry,rt_start uint,
  link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) X64Out uses io alloc mem:

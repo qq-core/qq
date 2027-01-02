@@ -1,7 +1,7 @@
 /// Standalone Windows x86-64 PE32+ console executable linker with on-demand DLL imports.
 /// Code uses relative references. The loader binds imports before restoring read-only access.
 
-import a64_asm: put16,put32,put64
+import std/bytes
 FILE_ALIGN=0x200
 SECT_ALIGN=0x1000
 IMAGE_BASE=0x140000000
@@ -97,15 +97,14 @@ compute_layout(text_len,ro_len,data_len,bss_len uint,im *pe_iat.Plan) PeLayout !
   bss_rva=bss_rva tail_off=prev_off
  }
 
-_pad_off(b *Buf,off uint):
- while b.len < off: b.push_byte(0)
+_pad_off(w *bytes.Writer,off uint):
+ if w.len()<off: w.zeros(off-w.len())
 
-_put_sect(b *Buf,nm str,vsz,rva,rsz,roff,ch uint):
- n=if nm.len < 8: nm.len else: 8
- for i..n: b.push_byte(nm[i])
- for _i..(8 - n): b.push_byte(0)
- put32(b,vsz);put32(b,rva);put32(b,rsz);put32(b,roff)
- put32(b,0);put32(b,0);put16(b,0);put16(b,0);put32(b,ch)
+_put_sect(w *bytes.Writer,nm str,vsz,rva,rsz,roff,ch uint):
+ n=if nm.len<8: nm.len else: 8
+ w.str(nm[..n]);w.zeros(8-n)
+ w.u32_le(vsz);w.u32_le(rva);w.u32_le(rsz);w.u32_le(roff)
+ w.zeros(12);w.u32_le(ch)
 
 emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan) Buf !overflow uses alloc mem:
  has_data=data.len > 0
@@ -132,56 +131,54 @@ emit_pe(l *PeLayout,entry_off uint,text,ro,data str,bss_len uint,im *pe_iat.Plan
  table.rebase(tail.xdata_rva)
  entry_rva=add32(l.text_rva,entry_off)?
  init_sz=tail.file_size-hsz-text_rsz
- idata=im.emit(l.idata_rva)
 
- b=str.buf_with_cap(tail.file_size)
+ use w=bytes.writer_with_cap(tail.file_size)
  // 64-byte DOS header
- b.push("MZ")
- for _i..58: b.push_byte(0)
- put32(&b,_DOS_SZ)
- // PE signature + 20-byte COFF header
- b.push("PE");b.push_byte(0);b.push_byte(0)
- put16(&b,_MACHINE_AMD64);put16(&b,nsect)
- put32(&b,0);put32(&b,0);put32(&b,0)
- put16(&b,_OPT_SZ);put16(&b,_CHAR_EXE)
+ w.str("MZ");w.zeros(58);w.u32_le(_DOS_SZ)
+ // PE signature and 20-byte COFF header
+ w.str("PE\x00\x00")
+ w.u16_le(_MACHINE_AMD64);w.u16_le(nsect)
+ w.zeros(12)
+ w.u16_le(_OPT_SZ);w.u16_le(_CHAR_EXE)
  // Optional64 header (240 bytes)
- put16(&b,_MAGIC_PE32P);b.push_byte(1);b.push_byte(0)
- put32(&b,text_rsz);put32(&b,init_sz);put32(&b,tail.bss_vsz)
- put32(&b,entry_rva);put32(&b,l.text_rva)
- put64(&b,IMAGE_BASE);put32(&b,SECT_ALIGN);put32(&b,FILE_ALIGN)
- put16(&b,6);put16(&b,0);put16(&b,0);put16(&b,0);put16(&b,6);put16(&b,0)
- put32(&b,0);put32(&b,tail.image_size);put32(&b,hsz);put32(&b,0)
- put16(&b,_SUBSYS_CUI);put16(&b,_DLL_FLAGS)
- put64(&b,0x100000);put64(&b,0x4000);put64(&b,0x100000);put64(&b,0x1000)
- put32(&b,0);put32(&b,16)
+ w.u16_le(_MAGIC_PE32P);w.u8(1);w.u8(0)
+ w.u32_le(text_rsz);w.u32_le(init_sz);w.u32_le(tail.bss_vsz)
+ w.u32_le(entry_rva);w.u32_le(l.text_rva)
+ w.u64_le(IMAGE_BASE);w.u32_le(SECT_ALIGN);w.u32_le(FILE_ALIGN)
+ w.u16_le(6);w.u16_le(0)
+ w.u16_le(0);w.u16_le(0)
+ w.u16_le(6);w.u16_le(0)
+ w.u32_le(0);w.u32_le(tail.image_size);w.u32_le(hsz);w.u32_le(0)
+ w.u16_le(_SUBSYS_CUI);w.u16_le(_DLL_FLAGS)
+ w.u64_le(0x100000);w.u64_le(0x4000);w.u64_le(0x100000);w.u64_le(0x1000)
+ w.u32_le(0);w.u32_le(16)
  for idx..16:
-  if has_idata&&idx==1 {put32(&b,l.idata_rva);put32(&b,im.dir_sz)}
-  elif unwind&&idx==3 {put32(&b,tail.pdata_rva);put32(&b,table.pdata.len)}
-  elif idx==5 {put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ)}
-  elif has_idata&&idx==12 {put32(&b,l.iat_rva);put32(&b,im.iat_sz)}
-  else {put32(&b,0);put32(&b,0)}
+  if has_idata&&idx==1 {w.u32_le(l.idata_rva);w.u32_le(im.dir_sz)}
+  elif unwind&&idx==3 {w.u32_le(tail.pdata_rva);w.u32_le(table.pdata.len)}
+  elif idx==5 {w.u32_le(tail.reloc_rva);w.u32_le(_RELOC_SZ)}
+  elif has_idata&&idx==12 {w.u32_le(l.iat_rva);w.u32_le(im.iat_sz)}
+  else: w.u64_le(0)
  // Section headers
- _put_sect(&b,".text",text_vsz,l.text_rva,text_rsz,l.text_off+delta,_SCN_TEXT)
- _put_sect(&b,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off+delta,_SCN_RDATA)
- if has_data: _put_sect(&b,".data",data.len,l.data_rva,data_rsz,l.data_off+delta,_SCN_DATA)
- if has_idata: _put_sect(&b,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off+delta,_SCN_RDATA)
- _put_sect(&b,".bss",tail.bss_vsz,l.bss_rva,0,0,_SCN_BSS)
+ _put_sect(&w,".text",text_vsz,l.text_rva,text_rsz,l.text_off+delta,_SCN_TEXT)
+ _put_sect(&w,".rdata",ro_vsz,l.ro_rva,ro_rsz,l.ro_off+delta,_SCN_RDATA)
+ if has_data: _put_sect(&w,".data",data.len,l.data_rva,data_rsz,l.data_off+delta,_SCN_DATA)
+ if has_idata: _put_sect(&w,".idata",idata_vsz,l.idata_rva,idata_rsz,l.idata_off+delta,_SCN_RDATA)
+ _put_sect(&w,".bss",tail.bss_vsz,l.bss_rva,0,0,_SCN_BSS)
  if unwind:
-  _put_sect(&b,".pdata",table.pdata.len,tail.pdata_rva,pd_size,pd_off,_SCN_RDATA)
-  _put_sect(&b,".xdata",table.xdata.len,tail.xdata_rva,xd_size,xd_off,_SCN_RDATA)
- _put_sect(&b,".reloc",_RELOC_SZ,tail.reloc_rva,FILE_ALIGN,reloc_off,_SCN_RELOC)
+  _put_sect(&w,".pdata",table.pdata.len,tail.pdata_rva,pd_size,pd_off,_SCN_RDATA)
+  _put_sect(&w,".xdata",table.xdata.len,tail.xdata_rva,xd_size,xd_off,_SCN_RDATA)
+ _put_sect(&w,".reloc",_RELOC_SZ,tail.reloc_rva,FILE_ALIGN,reloc_off,_SCN_RELOC)
  // Payloads
- _pad_off(&b,l.text_off+delta);if text.len > 0: b.push(text)
- _pad_off(&b,l.ro_off+delta);if ro.len > 0: b.push(ro)
- if has_data {_pad_off(&b,l.data_off+delta);b.push(data)}
- if has_idata {_pad_off(&b,l.idata_off+delta);b.push(idata.as_str())}
+ _pad_off(&w,l.text_off+delta);if text.len > 0: w.str(text)
+ _pad_off(&w,l.ro_off+delta);if ro.len > 0: w.str(ro)
+ if has_data {_pad_off(&w,l.data_off+delta);w.str(data)}
+ if has_idata {_pad_off(&w,l.idata_off+delta);im.emit(&w,l.idata_rva)}
  if unwind:
-  _pad_off(&b,pd_off);b.push(table.pdata.as_str())
-  _pad_off(&b,xd_off);b.push(table.xdata.as_str())
+  _pad_off(&w,pd_off);w.str(table.pdata.as_str())
+  _pad_off(&w,xd_off);w.str(table.xdata.as_str())
  // The image has no absolute pointers. Two IMAGE_REL_BASED_ABSOLUTE padding
  // entries describe a relocatable image without requesting any pointer writes.
- _pad_off(&b,reloc_off)
- put32(&b,tail.reloc_rva);put32(&b,_RELOC_SZ);put32(&b,0)
- _pad_off(&b,tail.file_size)
- idata.close()
- b
+ _pad_off(&w,reloc_off)
+ w.u32_le(tail.reloc_rva);w.u32_le(_RELOC_SZ);w.u32_le(0)
+ _pad_off(&w,tail.file_size)
+ w.into_buf()
