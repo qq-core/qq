@@ -11,6 +11,7 @@ _dial(port uint) bool uses net io:
 _blocking(port uint,refused bool) int uses io net sync:
  fd=tcp_connect("127.0.0.1",port)
  if fd<0: return if refused&&signal.take()==signal.SIGHUP: 0 else: 92
+ if !refused: print_u(tcp_local_port(fd) as uint)
  b byte[1]=[0]
  n=trust: read_fd(fd,&b[0],1)
  close_fd(fd)

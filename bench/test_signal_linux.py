@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise direct Linux signal installation, wakeups and interrupted waits."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import platform
 import re
 import select
@@ -65,6 +65,44 @@ def pending_connect(command, mode):
                 yield listener, proc, start
 
 
+def _remaining(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("interrupted connect did not finish")
+    return left
+
+
+def _reply_to_fixture(listener, proc, deadline):
+    # A different local client can arrive before the interrupted handshake resumes.
+    # Drain the full queue while the child reports its port, in either order.
+    listener.setblocking(False)
+    port = b""
+    address = None
+    peers = {}
+    with ExitStack() as stack:
+        while address not in peers:
+            ready, _, _ = select.select([proc.stdout, listener], [], [], _remaining(deadline))
+            if proc.stdout in ready:
+                part = proc.stdout.read1(7)
+                port += part
+                if not part or proc.poll() is not None:
+                    out, err = proc.communicate(timeout=_remaining(deadline))
+                    raise OutputMismatch("connect before reply", proc.returncode, port + out, err)
+                if not re.fullmatch(rb"[1-9][0-9]{0,4}\n?", port) or int(port) > 65535:
+                    raise RuntimeError(f"invalid connected port {port!r}")
+                if port.endswith(b"\n"):
+                    address = ("127.0.0.1", int(port))
+            if listener in ready:
+                try:
+                    peer, remote = listener.accept()
+                except BlockingIOError:
+                    continue
+                peers[remote] = stack.enter_context(peer)
+        peer = peers[address]
+        peer.settimeout(_remaining(deadline))
+        peer.sendall(b"G")
+
+
 def check_connect_timeout(command):
     elapsed = {}
     for mode in ("control", "taken", "during"):
@@ -82,13 +120,12 @@ def check_connect_timeout(command):
             proc.send_signal(signal.SIGTERM)
             _wait_for_syscall(proc, "poll")
             proc.send_signal(signal.SIGHUP)
+            deadline = time.monotonic() + 5
             if mode == "refuse":
                 listener.close()
             else:
-                listener.accept()[0].close()
-                with listener.accept()[0] as peer:
-                    peer.sendall(b"G")
-            out, err = proc.communicate(timeout=5)
+                _reply_to_fixture(listener, proc, deadline)
+            out, err = proc.communicate(timeout=_remaining(deadline))
             require_output(mode, proc.returncode, out, err)
     return ", ".join(f"{mode} {ms} ms" for mode, ms in elapsed.items())
 
