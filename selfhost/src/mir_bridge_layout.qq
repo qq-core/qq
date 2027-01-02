@@ -48,7 +48,9 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
   if mirv2_x64.vector_mask(text): continue
   if parts.choices.restore(parts.input.as_str(),i,ends[i]-start,starts[i]==stops[i],&bodies): continue
   if b=mir_bridge.select(g.sm,i,text,fixes,g.compact,
-   g.mir_sites[first..site],starts[i],&g.elid): bodies.push(b)
+   g.mir_sites[first..site],starts[i],&g.elid):
+   mirv2_x64_loop_choice.prefer(g.sm,&native,&b,text,fixes)
+   bodies.push(b)
   elif t=mir_x64_transfer.select(g.sm,i,text.len,fixes): bodies.push(t)
   elif b=mir_bridge_cfg.select(g.sm,i,text,start,starts[i],fixes,g.compact,g.mir_sites[first..site],&g.elid):
    if mir_bridge.scalar(text,b.code.as_str()): bodies.push(b)
