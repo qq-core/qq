@@ -6,24 +6,32 @@ import (
 	"strings"
 )
 
-const data = "101,east,420,ok\n102,west,150,skip\n103,north,bad,ok\n104,south,890,ok\n105,east,305,ok\n106,west,75,err\n107,north,1250,ok\n108,south,,ok\n109,east,640,ok\n110,west,95,ok\n"
+const data = `101,east,420,ok
+102,west,150,skip
+103,north,bad,ok
+104,south,890,ok
+105,east,305,ok
+106,west,75,err
+107,north,1250,ok
+108,south,,ok
+109,east,640,ok
+110,west,95,ok
+`
 
 func parseCSV(src string) (uint64, uint64) {
 	var sum, ok uint64
 	for len(src) > 0 {
-		nl := strings.IndexByte(src, '\n')
-		var line string
-		if nl < 0 {
-			line, src = src, ""
-		} else {
-			line, src = src[:nl], src[nl+1:]
+		line, rest, _ := strings.Cut(src, "\n")
+		src = rest
+		_, afterID, _ := strings.Cut(line, ",")
+		_, afterRegion, _ := strings.Cut(afterID, ",")
+		amount, status, _ := strings.Cut(afterRegion, ",")
+		if status != "ok" {
+			continue
 		}
-		parts := strings.Split(line, ",")
-		if len(parts) == 4 && parts[3] == "ok" {
-			if v, err := strconv.ParseUint(parts[2], 10, 64); err == nil {
-				sum += v
-				ok++
-			}
+		if v, err := strconv.ParseUint(amount, 10, 64); err == nil {
+			sum += v
+			ok++
 		}
 	}
 	return sum, ok

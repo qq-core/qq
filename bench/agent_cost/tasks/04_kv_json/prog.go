@@ -1,23 +1,35 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
-const data = "{\"id\":1,\"kind\":\"job\",\"cost\":175,\"ok\":true}\n{\"id\":2,\"kind\":\"job\",\"cost\":400,\"ok\":false}\n{\"ok\":true,\"id\":3,\"cost\":250,\"kind\":\"io\"}\n{\"id\":4,\"cost\":90,\"kind\":\"net\",\"ok\":true}\n{\"id\":5,\"kind\":\"job\",\"ok\":false,\"cost\":999}\n{\"kind\":\"cpu\",\"cost\":610,\"ok\":true,\"id\":6}\n{\"id\":7,\"kind\":\"job\",\"cost\":0,\"ok\":true}\n{\"ok\":true,\"cost\":315,\"id\":8,\"kind\":\"db\"}\n"
+const data = `{"id":1,"kind":"job","cost":175,"ok":true}
+{"id":2,"kind":"job","cost":400,"ok":false}
+{"ok":true,"id":3,"cost":250,"kind":"io"}
+{"id":4,"cost":90,"kind":"net","ok":true}
+{"id":5,"kind":"job","ok":false,"cost":999}
+{"kind":"cpu","cost":610,"ok":true,"id":6}
+{"id":7,"kind":"job","cost":0,"ok":true}
+{"ok":true,"cost":315,"id":8,"kind":"db"}
+`
 
 type rec struct {
 	Cost uint64 `json:"cost"`
 	Ok   bool   `json:"ok"`
 }
 
-func extract(src string) (uint64, uint64) {
+func extract(src []byte) (uint64, uint64) {
 	var sum, hits uint64
-	for _, line := range strings.Split(strings.TrimSuffix(src, "\n"), "\n") {
-		var r rec
-		if json.Unmarshal([]byte(line), &r) == nil && r.Ok {
+	var r rec
+	for len(src) > 0 {
+		line, rest, _ := bytes.Cut(src, []byte("\n"))
+		src = rest
+		// Unmarshal leaves missing fields untouched.
+		r = rec{}
+		if json.Unmarshal(line, &r) == nil && r.Ok {
 			sum += r.Cost
 			hits++
 		}
@@ -26,9 +38,10 @@ func extract(src string) (uint64, uint64) {
 }
 
 func main() {
+	input := []byte(data)
 	var total, hits uint64
 	for i := 0; i < 40000; i++ {
-		s, h := extract(data)
+		s, h := extract(input)
 		total += s
 		hits += h
 	}
