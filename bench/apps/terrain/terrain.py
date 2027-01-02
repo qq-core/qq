@@ -47,14 +47,18 @@ def main():
         dst = (y + 1) * stride + 1
         grid[dst:dst + width] = data[src:src + width]
 
+    del data
     cost = distances(grid, stride)
-    output = array("I")
+
+    # Pack rows in place. Each destination ends before its source starts.
+    output = memoryview(cost)
     for y in range(height):
         row = (y + 1) * stride + 1
-        output.extend(cost[row:row + width])
+        dst = y * width
+        output[dst:dst + width] = output[row:row + width]
     if sys.byteorder != "little":
-        output.byteswap()
-    sys.stdout.buffer.write(output)
+        cost.byteswap()
+    sys.stdout.buffer.write(output[:width * height])
 
 
 if __name__ == "__main__":

@@ -60,12 +60,24 @@ func main() {
 		}
 	}
 
-	out := bufio.NewWriter(os.Stdout)
-	for _, path := range slices.Sorted(maps.Keys(total)) {
-		row := append(out.AvailableBuffer(), path...)
-		row = strconv.AppendUint(append(row, '\t'), total[path], 10)
-		row = strconv.AppendUint(append(row, '\t'), own[path], 10)
-		out.Write(append(row, '\n'))
+	type entry struct {
+		path          string
+		samples, self uint64
+	}
+	rows := make([]entry, 0, len(total))
+	for path, samples := range total {
+		rows = append(rows, entry{path, samples, own[path]})
+	}
+	slices.SortFunc(rows, func(a, b entry) int { return strings.Compare(a.path, b.path) })
+
+	out := bufio.NewWriterSize(os.Stdout, 8192)
+	for _, e := range rows {
+		row := append(out.AvailableBuffer(), e.path...)
+		row = strconv.AppendUint(append(row, '\t'), e.samples, 10)
+		row = strconv.AppendUint(append(row, '\t'), e.self, 10)
+		if _, err := out.Write(append(row, '\n')); err != nil {
+			panic(err)
+		}
 	}
 	if err := out.Flush(); err != nil {
 		panic(err)
