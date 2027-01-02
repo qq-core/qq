@@ -112,3 +112,27 @@ test "a shifted field keeps only the source bits and any sign fill":
      elif covered&outer==0: assert(result.op==LIT&&result.x==0)
      else: assert(result.op==BIT_AND)
      assert(run(&m,[mask])==expected)
+
+test "a word shift that drops the whole field leaves no mask or shift":
+ for ty in [I64,U64]:
+  use table=signatures.new(1)
+  table.define(0,[ty],ty)
+  for mask in [76,77]:
+   for outer in [76,0,1<<63]:
+    use m=Mir{result=ty}
+    b=m.start([ty])
+    k=m.add(Inst{op=LIT =ty x=mask})
+    x=m.add(Inst{op=BIT_AND =ty y=k})
+    count=m.add(Inst{op=LIT ty=U8 x=127})
+    shift=m.add(Inst{op=SHL =ty =x y=count})
+    value=shift
+    if outer!=0:
+     bits=m.add(Inst{op=LIT =ty x=outer})
+     value=m.add(Inst{op=BIT_AND =ty x=bits y=shift})
+    m.finish(b,Term{kind=RET =value})
+    expected=run(&m,[~0])
+    check(&m,&table)
+    result=m.code[m.blocks[0].term.value]
+    if mask==76||outer==76: assert(result.op==LIT&&result.x==0)
+    else: assert(result.op==SHL)
+    assert(run(&m,[~0])==expected)

@@ -234,7 +234,7 @@ pkg empty_field(m const *Mir,name const []uint,id uint) bool:
  if v.op==SHR: return _shifted_out(m,name,v)
  full=(~(0 as uint))>>(64-width(v.ty))
  if v.op!=BIT_AND:
-  // A narrow shift can discard every bit. Fold it once for all users.
+  // A left shift can discard a masked field even in a full word.
   bits=_ones(m,name,id,full) else: return false
   return bits==0
  a=_ones(m,name,v.x,full) else: return false
