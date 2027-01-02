@@ -58,3 +58,38 @@ main() int!missing:
    body.args[args.first+1]=body.args[args.first]
    assert(verify.check_body(&body,&table,fid,&layouts)!=none)
  assert(checked==5)
+
+test "MirV2 evaluates the index once and stores only on a strict improvement":
+ src=r"index(i uint) uint: i
+value(x int) int!missing:
+ if x<0: fail missing
+ x
+limit(i uint,x int) int!missing:
+ a int[2]=[31,19]
+ a[index(i)] min= value(x)?
+ a[1] max= 23
+ a[0]+a[1]
+main() int!missing: limit(0,13)?
+"
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="limit.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use funcs=mirv2_bridge_fixture.declare(&sm)
+ fid=mirv2_bridge_fixture.named(&sm,&funcs.live,"limit")
+ use layouts=Storage{}
+ use body=mirv2_bridge_fixture.lower(&sm,fid,&funcs.table,&layouts)
+ assert(body.calls.len==2&&body.blocks[0].term.kind==ir.INVOKE)
+ seen=0
+ for entry in body.blocks:
+  edge=entry.term
+  if edge.kind!=ir.BRANCH: continue
+  cmp=body.code[edge.value]
+  assert(cmp.op==(if seen==0: ir.LT else: ir.GT))
+  assert(body.code[cmp.y].op==ir.LOAD)
+  update=body.blocks[edge.yes.target]
+  assert(update.params==1&&update.term.kind==ir.JUMP&&update.term.yes.target==edge.no.target)
+  assert(edge.yes.count==1&&body.args[edge.yes.first]==cmp.x)
+  store=body.code[update.end-1]
+  assert(store.op==ir.STORE&&store.y==update.first)
+  seen++
+ assert(seen==2)

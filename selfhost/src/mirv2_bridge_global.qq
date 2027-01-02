@@ -1,11 +1,11 @@
 /// Lower checked scalar global accesses without creating addressable MIR places.
-import ast: NO,AO_SET,AO_MIN,AO_MAX,AO_SHL,AO_SHR,BO_LT,BO_GT,ao_to_bo
+import ast: NO
 import tys: Sema
 import mir2/ir
-import mir2/types: VOID,BOOL
+import mir2/types: VOID
 import mir2/signatures: Signatures,Table
 import mirv2_bridge: Builder
-import mirv2_bridge_expr: location,lower,scalar,binary
+import mirv2_bridge_expr: location,scalar
 import mirv2_bridge_calls: coerce
 
 pkg source_table(sm const *Sema,id uint) ?Table:
@@ -50,7 +50,7 @@ pkg load(b *Builder,id uint,ty byte,loc ir.SourceLoc) ?uint uses alloc:
  if ty==VOID||b.declarations.global_type(id)!=ty: return none
  b.m.add(ir.Inst{op=ir.GLOBAL_LOAD =ty x=id =loc})
 
-_store(b *Builder,id,value uint,loc ir.SourceLoc) bool uses alloc:
+pkg store(b *Builder,id,value uint,loc ir.SourceLoc) bool uses alloc:
  ty=b.declarations.global_type(id)
  if ty==VOID||b.m.code[value].ty!=ty: return false
  _=b.m.add(ir.Inst{op=ir.GLOBAL_STORE x=id y=value =loc})
@@ -66,30 +66,6 @@ pkg table_value(b *Builder,id,ty uint,loc ir.SourceLoc) ?uint uses alloc mem:
  _=b.m.add(ir.Inst{op=ir.INIT_TABLE x=root y=id =loc})
  b.initialize(slot)
  root
-
-pkg assign(b *Builder,dst,op,eid uint,loc ir.SourceLoc) bool uses alloc mem:
- info=b.sm.einfo[dst]
- ty=scalar(info.ty)
- if ty==VOID||b.declarations.global_type(info.r1)!=ty: return false
- // Increment and decrement have no explicit right-hand side.
- rhs=if eid==NO: b.m.add(ir.Inst{op=ir.LIT =ty x=1 =loc})
- elif op in AO_SHL,AO_SHR: lower(b,eid)
- else: coerce(b,eid,info.ty,loc) else: return false
- if op==AO_SET: return _store(b,info.r1,rhs,loc)
- // The right-hand side may change this global before its current value is read.
- old=load(b,info.r1,ty,loc) else: return false
- if op in AO_MIN,AO_MAX:
-  cmp=if op==AO_MIN: BO_LT else: BO_GT
-  take=binary(b,cmp,BOOL,rhs,old,loc) else: return false
-  src=b.block
-  update=b.begin([ty])
-  if !_store(b,info.r1,b.m.blocks[update].first,loc): return false
-  next=b.begin()
-  b.jump(update,next,loc)
-  b.branch(src,take,update,next,loc,yes_args=[rhs])
-  return true
- value=binary(b,ao_to_bo(op),ty,old,rhs,loc) else: return false
- _store(b,info.r1,value,loc)
 
 /// Lower live explicit initializers in declaration order. C11 supplies implicit zeroes.
 pkg startup(sm *Sema,table const *Signatures,live const []bool,body *ir.Mir) bool uses alloc mem:
@@ -111,6 +87,6 @@ _initializers(b *Builder,live const []bool) bool uses alloc mem:
   b.slots.grow_fill(n,NO)
   loc=location(g.file,g.line,g.col)
   value=coerce(b,g.val,g.ty,loc) else: return false
-  if !_store(b,id,value,loc): return false
+  if !store(b,id,value,loc): return false
  b.ret(0,ir.SourceLoc{})
  true
