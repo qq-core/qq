@@ -4,13 +4,11 @@
 import json
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
 
-from measure import bench_kernel, peak_rss
+from measure import bench_kernel, gnu_time, peak_rss
 from suite import bench_builds, check_kernel
 from suite_v3 import go_builds
 
@@ -123,17 +121,17 @@ def main() -> None:
                        "with Path(__file__).with_name('events').open('a') as out: out.write('R')\n")
         check_repeated_builds(root)
         check_go_builds(root)
-    time_bin = shutil.which("time")
-    if sys.platform == "linux" and time_bin:
-        version = subprocess.run(
-            [time_bin, "--version"], capture_output=True, text=True, check=False
-        )
-        if "gnu time" in version.stdout.lower():
-            size = 64 * 1024 * 1024
-            held = bytearray(size)
-            for offset in range(0, size, 4096):
-                held[offset] = 1
-            child_rss = peak_rss(["/bin/true"])
+    if sys.platform == "linux":
+        cmd = [sys.executable, "-IS", "-c", "pass"]
+        size = 64 * 1024 * 1024
+        held = bytearray(size)
+        for offset in range(0, size, 4096):
+            held[offset] = 1
+        with patch.dict("os.environ", PATH=""):
+            if peak_rss(cmd) is not None:
+                raise RuntimeError("reported Linux RSS without an independent launcher")
+        if gnu_time():
+            child_rss = peak_rss(cmd)
             if child_rss is None or child_rss >= size // 2:
                 raise RuntimeError(f"parent RSS contaminated child measurement: {child_rss}")
     print("PASS checksum and parent-independent RSS validation")

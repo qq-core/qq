@@ -179,64 +179,49 @@ def bench_kernel(name, binaries, runs=5, *, args=(), env=None):
     return {key: f"{med:.2f} / {mn:.2f}" for key, (med, mn, _) in results.items()}, expected
 
 
-def peak_rss(cmd, cwd=ROOT, env=None):
-    """Return peak RSS in bytes for this invocation, independent of previous children."""
-    if sys.platform not in ("darwin", "linux") or not hasattr(os, "wait4"):
+def gnu_time():
+    """Find a working GNU time, including when the benchmark changes directories."""
+    timer = shutil.which("time")
+    if not timer:
         return None
+    try:
+        version = subprocess.run([timer, "--version"], capture_output=True)
+    except OSError:
+        return None
+    if version.returncode or b"gnu time" not in version.stdout.lower():
+        return None
+    return os.path.abspath(timer)
+
+
+def peak_rss(cmd, cwd=ROOT, env=None):
+    """Return peak RSS in bytes, or None when an independent reading is unavailable."""
     if sys.platform == "linux":
-        time_bin = shutil.which("time")
-        if time_bin:
-            try:
-                version = subprocess.run(
-                    [time_bin, "--version"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-            except OSError:
-                version = None
-            if version and "gnu time" in version.stdout.lower():
-                path = None
-                try:
-                    with tempfile.NamedTemporaryFile(
-                        mode="w", prefix="qq-rss-", suffix=".txt", delete=False
-                    ) as output:
-                        path = output.name
-                    measured = subprocess.run(
-                        [
-                            time_bin,
-                            "-f",
-                            "%M",
-                            "-o",
-                            path,
-                            "--",
-                            *(str(part) for part in cmd),
-                        ],
-                        cwd=cwd,
-                        env=env,
-                        stdout=subprocess.DEVNULL,
-                        check=False,
-                    )
-                    if measured.returncode:
-                        raise subprocess.CalledProcessError(measured.returncode, cmd)
-                    with open(path, encoding="ascii") as output:
-                        value = output.read().strip()
-                    if not value.isdigit():
-                        raise RuntimeError(f"GNU time returned invalid RSS: {value!r}")
-                    return int(value) * 1024 or None
-                finally:
-                    if path:
-                        try:
-                            os.unlink(path)
-                        except FileNotFoundError:
-                            pass
+        # A direct wait4 can include the Python driver's resident pages from before exec.
+        timer = gnu_time()
+        if not timer:
+            return None
+        with tempfile.TemporaryDirectory(prefix="qq-rss-") as tmp:
+            path = os.path.join(tmp, "peak")
+            measured = subprocess.run(
+                [timer, "-f", "%M", "-o", path, "--", *map(str, cmd)],
+                cwd=cwd, env=env, stdout=subprocess.DEVNULL,
+            )
+            if measured.returncode:
+                raise subprocess.CalledProcessError(measured.returncode, cmd)
+            with open(path, encoding="ascii") as output:
+                value = output.read().strip()
+            if not value.isdigit():
+                raise RuntimeError(f"GNU time returned invalid RSS: {value!r}")
+            return int(value) * 1024 or None
+    if sys.platform != "darwin" or not hasattr(os, "wait4"):
+        return None
     # Only RSS is needed here. Leave stderr visible and avoid pipes while waiting.
     with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.DEVNULL) as child:
         _, status, usage = os.wait4(child.pid, 0)
         child.returncode = os.waitstatus_to_exitcode(status)
         if child.returncode:
             raise subprocess.CalledProcessError(child.returncode, cmd)
-        return usage.ru_maxrss * (1024 if sys.platform == "linux" else 1) or None
+        return usage.ru_maxrss or None
 
 
 def fmt_rss(size):
