@@ -17,6 +17,19 @@ fn group_end(group: &[Mark<'_>]) -> usize {
     group.iter().map(|m| m.end).max().unwrap()
 }
 
+fn rewrite(src: &str, marks: &[Mark<'_>], start: usize, end: usize) -> String {
+    let added = marks.iter().map(|m| m.text.len()).sum::<usize>();
+    let mut out = String::with_capacity(end - start + added);
+    let mut pos = start;
+    for group in marks.chunk_by(|a, b| a.at == b.at) {
+        out.push_str(&src[pos..group[0].at]);
+        for m in group { out.push_str(m.text); }
+        pos = group_end(group);
+    }
+    out.push_str(&src[pos..end]);
+    out
+}
+
 #[derive(Clone)]
 pub(super) struct Edit {
     pub path: PathBuf,
@@ -141,26 +154,21 @@ pub(super) fn apply_fixes(sm: &mut SourceMap, diags: &DiagBag, files: &[PathBuf]
                 batch.preview(&f.name, &marks);
                 sm.files[id.0 as usize].sdk_name = None;
             } else {
-                for m in marks.iter().filter(|m| m.validated) {
-                    let line = f.line_number(m.at as u32);
-                    let prefix = f.src[..m.at].rsplit('\n').next().unwrap_or_default();
-                    let suffix = f.src[m.end..].split(['\r', '\n']).next().unwrap_or_default();
-                    let text = terminal_esc(&format!("{prefix}{}{suffix}", m.text));
-                    let _ = writeln!(batch.preview, "fix {}:{line}: {text}", terminal_esc(&f.name));
+                // A replacement can join lines. Start at its first line and keep the final suffix.
+                let file = terminal_esc(&f.name);
+                for row in marks.chunk_by(|a, b| f.line_number(a.end as u32) == f.line_number(b.at as u32)) {
+                    let at = row[0].at;
+                    let (line, col) = f.line_byte_col(at as u32);
+                    let pos = group_end(row);
+                    let end = f.src[pos..].find('\n').map_or(f.src.len(), |n| pos + n);
+                    let text = rewrite(&f.src, row, at + 1 - col, end);
+                    let _ = writeln!(batch.preview, "fix {file}:{line}: {}", terminal_esc(text.trim_end_matches('\r')));
                 }
             }
             applied += n;
             continue;
         }
-        let added = marks.iter().map(|m| m.text.len()).sum::<usize>();
-        let mut out = String::with_capacity(f.src.len() + added);
-        let mut pos = 0;
-        for group in marks.chunk_by(|a, b| a.at == b.at) {
-            out.push_str(&f.src[pos..group[0].at]);
-            for m in group { out.push_str(m.text); }
-            pos = group_end(group);
-        }
-        out.push_str(&f.src[pos..]);
+        let out = rewrite(&f.src, &marks, 0, f.src.len());
         if batch.atomic {
             batch.stage(path, &f.src, out);
             applied += n;

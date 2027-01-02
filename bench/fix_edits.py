@@ -199,10 +199,25 @@ def check(qq, stage0, wd):
     raw = ("probe(ok bool) uint {\r\n if ok:\r\n  return 7 // π\r\n"
            " if !ok:\r\n  return 8\r\n return 9\r\n}\r\n").encode()
     path.write_bytes(raw)
-    preview = run(qq, 1, "--fix", "--dry-run")
-    if ("p.qq:2:  if ok: return 7 // π".encode() not in preview or
-            b"p.qq:4:  if !ok: return 8" not in preview or path.read_bytes() != raw):
-        raise AssertionError(preview)
+    for q in filter(None, (qq, stage0)):
+        preview = run(q, 1, "--fix", "--dry-run")
+        if ("p.qq:2:  if ok: return 7 // π".encode() not in preview or
+                b"p.qq:4:  if !ok: return 8" not in preview or path.read_bytes() != raw):
+            raise AssertionError(preview)
+
+    # Both changes share a line. The preview must show exactly what the atomic pass writes.
+    raw = ("read(p const *uint) uint: *p\r\ntwice(x uint) uint: x+x\r\n"
+           "main():\r\n n=19\r\n m=3\r\n p=&m\r\n assert(read(n)+twice(p)==25) // π\r\n").encode()
+    expected = raw.replace(b"read(n)", b"read(&n)").replace(b"twice(p)", b"twice(*p)")
+    for q in filter(None, (qq, stage0)):
+        path.write_bytes(raw)
+        preview = run(q, 1, "--fix", "--dry-run")
+        rows = [row for row in preview.splitlines() if row.startswith(b"fix p.qq:")]
+        if rows != [b"fix p.qq:7: " + expected.splitlines()[6]] or path.read_bytes() != raw:
+            raise AssertionError((q, preview))
+        run(q, 0, "--fix", "--atomic")
+        if path.read_bytes() != expected:
+            raise AssertionError(path.read_bytes())
 
     def verify(marked, *inserts, old=""):
         # Each @ stands for the original bytes replaced by this edit.
