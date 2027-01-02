@@ -254,11 +254,11 @@ main() uses mem panic state:
  step(&slot,&expected,0,false,0)
  assert(slot==none)
 """
-# Check every replacement and removal pair, then drain any prefix of the three survivors.
+# Check both removal orders after replacement, then drain any prefix of the three survivors.
 VECTOR_EXCHANGE = "import std/vec\n" + EXCHANGE_OWNER + """
 // Four original owners have indices 0..3 and their replacement has index 4.
-source(k,i,j uint) uint:
- src=if k==j: 3 else: k
+source(k,i,j uint,ordered bool) uint:
+ src=if ordered&&k>=j: k+1 elif k==j: 3 else: k
  if src==i: 4 else: src
 
 main() uses mem panic alloc state:
@@ -275,13 +275,14 @@ main() uses mem panic alloc state:
  old=v.replace(i,Owner{5,values[4]})
  assert(trace==0&&old.tag as uint==i+1&&old.payload==values[i])
  assert(v.len==4&&v.cap==5&&v.ptr as uint==base)
- held=v.swap_remove(j)
+ ordered=(nondet_uint()&1)!=0
+ held=if ordered: v.remove(j) else: v.swap_remove(j)
  removed=if j==i: 4 else: j
  assert(trace==0&&held.tag as uint==removed+1&&held.payload==values[removed])
  assert(v.len==3&&v.cap==5&&v.ptr as uint==base)
  expected=0
  for k..3:
-  id=source(k,i,j)
+  id=source(k,i,j,ordered)
   expected=expected*8+id+1
   assert(v[k].tag as uint==id+1&&v[k].payload==values[id])
  it=v.into_iter()
@@ -289,7 +290,7 @@ main() uses mem panic alloc state:
  v.close()
  prefix=0
  for k..n:
-  id=source(k,i,j)
+  id=source(k,i,j,ordered)
   item=it.next() else trap()
   assert(trace==prefix&&item.tag as uint==id+1&&item.payload==values[id])
   prefix=prefix*8+id+1
