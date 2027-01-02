@@ -30,6 +30,20 @@ main() uses io:
 ")
    _check(src.as_str(),expression=="i",dead)
 
+// Taking a shared address never copies the row or runs its cleanup.
+test "MirV2 checks shared vector elements with a close method":
+ for expression in ["i+1","i"]:
+  use src=str.buf_from(_VEC)
+  src.push(expression)
+  src.push(r")
+Row.close(): a=0
+main() uses io:
+ rows=Vec<Row>{}
+ p=rows.ref(arg(1).len)
+ print_u(p.b+rows.ref(arg(2).len).c)
+")
+  _check(src.as_str(),expression=="i",false)
+
 // The first term of each index stays live across the argument call.
 // Repeated spills and separate address calculations can outweigh inlining.
 test "MirV2 keeps checked field reads compact across index calls":

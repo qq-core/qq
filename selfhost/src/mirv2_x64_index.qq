@@ -28,7 +28,10 @@ pkg selected(g const *XGen,fid uint) bool: fid<g.mir_callers.len&&g.mir_callers[
 // evaluates the receiver first. Replay the substitution in caller order.
 _leaf(sm *Sema,element uint,site ir.SourceLoc) bool uses alloc mem:
  use layouts=storage.Storage{}
- tag=mirv2_bridge_record.element_type(sm,&layouts,element) else: return false
+ // The accessor returns a shared address even when the element cannot be copied.
+ tag uint
+ if value=mirv2_bridge_record.element_type(sm,&layouts,element): tag=value
+ else: tag=layouts.opaque_element(element) else: return false
  use table=signatures.new(2)
  if !table.define_borrows(0,[types.U64,tag],[BY_VALUE,VIEW_SHARED],types.VOID,element_from=1): return false
  if !table.define_borrows(1,[tag,types.U64],[VIEW_SHARED,BY_VALUE],types.VOID,element_from=0): return false
