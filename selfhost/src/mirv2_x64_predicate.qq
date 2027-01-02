@@ -93,6 +93,7 @@ pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,
  if last.term.kind!=ir.RET||last.term.value!=last.end-1: return none
  use a=Asm{}
  site=0
+ tail=false
  unary=n==fixes.len
  reuse=fixes[0].kind==FX_RO
  for i in 0..n:
@@ -103,19 +104,23 @@ pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,
   callee=fixes[site].a
   site++
   arg=_arg(&m,m.blocks[block],ro,off,callee,literal) else: return none
+  // Only the original view is needed for a final unary call. Drop any
+  // earlier literal and restore the entry stack before either exit.
+  tail=i+1==n&&!arg.literal
+  if tail&&!unary:
+   if reuse: a.add_i(RSP,16)
+   a.pop(RDI)
   skip=0
   if i!=0:
    cc=_skip(&m,block) else: return none
    a.test_(RAX,RAX)
    a.jcc_rel8(cc,0)
    skip=a.pos()
-  // Only all-unary chains restore the entry stack and view at each
-  // join. Their last callee can return directly to the original caller.
-  if !unary: _call(&a,arg,off,callee,i==0,reuse)
-  elif i+1==n:
+  if tail:
    a.u8(0xe9)
    pos=a.rel32_slot()
    a.add_fix(FX_FN,pos,callee)
+  elif !unary: _call(&a,arg,off,callee,i==0,reuse)
   else:
    a.push(RDI)
    pos=a.call_rel32()
@@ -124,9 +129,10 @@ pkg select(sm *tys.Sema,t const *Signatures,fid,start uint,text str,
   if skip!=0:
    if a.pos()-skip>127: return none
    a.code[skip-1]=(a.pos()-skip) as byte
- // A tail jump would release the descriptor while the callee can still read it.
- if reuse: a.add_i(RSP,24)
- elif !unary: a.pop(RDI)
+ // A final literal still needs its descriptor until the call returns.
+ if !tail:
+  if reuse: a.add_i(RSP,24)
+  else: a.pop(RDI)
  a.ret_()
  if a.overflow||a.pos()>=text.len||!mir_bridge.scalar(text,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}

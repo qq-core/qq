@@ -192,6 +192,7 @@ has_a(s str) bool:
  for c in s:
   if c==97: return true
  false
+fourth(s str) bool: (matches("x",s)&&has_dot(s))||has_a(s)
 third(s str) bool: (has_dot(s)||matches("x",s))&&has_a(s)
 first(s str) bool: (has_dot(s)||matches("x",s))&&matches(s,"ab")
 second(s str) bool: (matches(s,"ab")&&has_dot(s))||matches("x",s)
@@ -199,6 +200,8 @@ main() uses io:
  a fn(str) bool=first
  b fn(str) bool=second
  c fn(str) bool=third
+ d fn(str) bool=fourth
+ print_u(d(arg(1)) as uint)
  print_u(c(arg(1)) as uint)
  print_u(a(arg(1)) as uint)
  print_u(b(arg(1)) as uint)
@@ -212,12 +215,14 @@ main() uses io:
   assert(direct.ok)
   size=direct.data.len
   use out=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
-  assert(out.ok&&n>=3&&out.data.len<=size)
+  assert(out.ok&&n>=4&&out.data.len<=size)
   code=out.data.as_str()
   // A conditional descriptor is dropped before the join and the saved view is popped at return.
   assert(str.contains(code,"\x48\x83\xc4\x10\x5f\xc3"))
-  // A final unary call after a conditional literal still has a saved view.
-  assert(str.contains(code,"\x48\x8b\x3c\x24\xe8"))
+  // Both short-circuit edges restore the view before the test. An
+  // initial literal also leaves its descriptor below the saved view.
+  assert(str.contains(code,"\x5f\x48\x85\xc0\x74\x05\xe9"))
+  assert(str.contains(code,"\x48\x83\xc4\x10\x5f\x48\x85\xc0\x75\x05\xe9"))
   // With a live descriptor the unary call loads the view from the next word above it.
   assert(str.contains(code,"\x48\x8b\x7c\x24\x10\xe8"))
   assert(receipt.verify_bytes("x86_64-linux",code).ok)
