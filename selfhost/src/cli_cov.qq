@@ -80,7 +80,7 @@ Plan.prepare(sm *tys.Sema,measured const []bool,release,unchecked bool) uses all
   stmts.clear()
   exprs.clear()
   walk=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
-   wl=&pending for_impact=true stmt_ids=&stmts expr_ids=&exprs
+   wl=&pending for_impact=true stmt_ids=&stmts expr_ids=&exprs covered_line=if lcov: NO else: 0
    skip_invariants=release}
   if i<ng:
    gl=sm.globals[i]
@@ -120,6 +120,8 @@ Plan.prepare(sm *tys.Sema,measured const []bool,release,unchecked bool) uses all
   for eid in exprs:
    // Owned closure conversion rewrites the literal to a record or a factory call.
    if fn_id=sm.lam_map.get(eid): lambdas[fn_id]=true
+   // An earlier argument can return before the next call starts.
+   elif sm.ctx.exprs[eid].kind==EK_CALL: input(sm.ctx,eid,prev)
    else: expression(sm,eid,ctx.files[prev].src,&lines)
  // A template that was never instantiated still has a declaration. It has
  // no checked body or concrete instantiation to count.
@@ -283,14 +285,6 @@ Plan.match_sites(ctx const *Ctx,start,n,line,col uint) uses alloc:
   sites[id].decision_line=line
   sites[id].decision_col=col
 
-// Parentheses can put a handler's value on a later line. Use the same
-// operand location before and after iterator owner lowering.
-_statement_start(ctx const *Ctx,st Stmt) (uint,uint):
- if st.kind==SK_EXPR&&st.a!=NO:
-  value=ctx.exprs[st.a]
-  if value.file==st.file&&value.line>=st.line&&value.col!=0: return (value.line,value.col)
- (st.line,st.col)
-
 // A range can return from either bound before it decides whether to enter.
 // Only separate input lines need a probe in addition to the loop statement.
 Plan.loop_input(ctx const *Ctx,st Stmt,eid uint) uses alloc:
@@ -310,7 +304,7 @@ Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc m
  if k==SK_IF: if_sites(ctx,st.a,if st.implicit: 0 else: st.line)
  if st.implicit: return
  statements[sid]=sites.len
- ln,column=_statement_start(ctx,st)
+ ln,column=reach.statement_start(ctx,&st)
  _=add("statement",ln,column)
  if k==SK_MATCH: match_sites(ctx,st.b,st.c,st.line,st.col)
  elif k==SK_GUARD:
@@ -397,7 +391,7 @@ Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses allo
      elif arm.b_n==0: _=add("error",ex.line,ex.col,name,"catch")
      else:
       st=sm.ctx.stmts[sm.ctx.ids[arm.b_s]]
-      ln,column=_statement_start(sm.ctx,st)
+      ln,column=reach.statement_start(sm.ctx,&st)
       _=add("error",ln,column,name,"catch")
      handled=true
     else:

@@ -25,6 +25,8 @@ struct Usage:
 // Impact assigns globals IDs after the functions. Tree shaking follows their initializers directly.
 struct Walk:
  sm *Sema
+ // Zero disables call collection. NO means no enclosing statement covers a line.
+ covered_line uint
  fn_live, glob_live, ca_live *Vec<bool>
  wl *Vec<uint>
  for_impact, watch_calls, indirect, scoped bool
@@ -104,18 +106,33 @@ _walk_match(w *Walk, scrut, a_s, a_n uint) bool:
  ty = sm.einfo[scrut].ty
  ty != NO && safety_util.match_is_exhaustive(sm, ty, a_s, a_n)
 
+// Parentheses can put the first executable token on a later line.
+pkg statement_start(ctx const *Ctx,st const *Stmt) (uint,uint):
+ if st.kind==SK_EXPR&&st.a!=NO:
+  value=ctx.exprs[st.a]
+  if value.file==st.file&&value.line>=st.line&&value.col!=0: return (value.line,value.col)
+ (st.line,st.col)
+
 // Unchecked native tests omit both predicate lists.
 pkg walk_body(w *Walk,s,n uint) uses alloc: _=_walk_ss(w,s,n)
 
 // Only the lint walk returns definite exits. Each child block is visited once.
 _walk_ss(w *Walk, s, n uint) bool:
  sm = w.sm; ctx = sm.ctx; lint = w.lint_paths
+ outer=w.covered_line
+ defer: if outer!=0: w.covered_line=outer
  if w.current != 0: if u = w.usage: u.costs[w.current - 1].stmts += n
  for i..n:
   sid=ctx.ids[s+i]
   st=&ctx.stmts[sid]
   k=st.kind
-  if ids=w.stmt_ids: ids.push(sid)
+  if ids=w.stmt_ids:
+   ids.push(sid)
+   if outer!=0:
+    w.covered_line=NO
+    if !st.implicit&&st.line!=0&&st.col!=0:
+     line,_=statement_start(w.sm.ctx,st)
+     w.covered_line=line
   if sites=w.payloads: sites.statement(sm,if w.current==0: NO else: w.current-1,sid)
   if u = w.usage:
    if k == SK_ASSIGN && (st.b in AO_DIV, AO_REM): u.divide = true
@@ -180,6 +197,7 @@ _walk_e(w *Walk, id uint) bool:
  if ids=w.expr_ids:
   if k in EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_COALESCE,EK_CHAINED,EK_IN: ids.push(id)
   elif k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): ids.push(id)
+  elif k==EK_CALL&&w.covered_line!=0&&ex.line!=w.covered_line: ids.push(id)
   elif sm.lam_map.has(id): ids.push(id)
  if u = w.usage:
   if k == EK_BINARY && (ex.a in BO_DIV, BO_REM): u.divide = true

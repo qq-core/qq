@@ -138,3 +138,26 @@ test "failure": assert((wrap(2) !err: 8)==8)
             expected = ('DA:6,1', f'DA:7,{int(case == "caught")}', f'DA:8,{int(case != "caught")}')
             if not set(expected).issubset(rows):
                 raise AssertionError((target, case, rows))
+
+    # The outer call can be skipped entirely or stop between two argument calls.
+    source.write_text("""\
+mut calls int=0
+tick(x int) int uses state:
+ calls+=x
+ x
+sum(a,b,c int) int: a+b+c
+read(ready bool,x ?int) ?bool uses state:
+ ready&&sum(
+  tick(1),
+  x?,
+  tick(2))==10
+test "skip": assert(read(false,7)==false&&calls==0)
+test "full": assert(read(true,7)==true&&calls==3)
+test "exit": assert(read(true,none)==none&&calls==1)
+""", encoding='utf-8')
+    for target in ('native', 'interp'):
+        for case, first, last in (('skip', 0, 0), ('full', 1, 1), ('exit', 1, 0)):
+            report, rows = records(case, target)
+            expected = (f'DA:8,{first}', f'DA:9,{first}', f'DA:10,{last}', f'FNDA:{last},sum', 'BRF:4')
+            if not set(expected).issubset(rows) or report['total'] != 12:
+                raise AssertionError((target, case, report, rows))
