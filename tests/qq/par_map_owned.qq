@@ -1,0 +1,50 @@
+import std/cell
+import std/par
+import std/str
+import std/sync
+import std/vec
+
+struct _Batch: files vec.Vec<str.Buf>,id cell.Cell<uint>,drops par.Shared<sync.Atomic>
+_Batch.close() uses alloc sync:
+ _=drops.as_ref().add(1)
+ files.close()
+ drops.close()
+
+struct _Report: name str.Buf,id cell.Cell<uint>,drops par.Shared<sync.Atomic>
+_Report.close() uses alloc sync:
+ _=drops.as_ref().add(1)
+ name.close()
+ drops.close()
+
+_check(b _Batch) _Report uses alloc sync:
+ i=b.id.get()
+ assert(b.files[0].as_str()==f"in{i}")
+ _Report{str.buf_from(f"out{i}"),cell.new(i),b.drops.clone()}
+
+test "map_owned moves each batch once and returns owned reports in input order":
+ p=sync.pool_new(3)?
+ for n in [0,1,2,37]:
+  src=vec.with_cap<_Batch>(n+3)
+  drops=par.shared(sync.atomic(0))
+  for i..n:
+   files=vec.new<str.Buf>()
+   files.push(str.buf_from(f"in{i}"))
+   src.push(_Batch{files,cell.new(i),drops.clone()})
+  results=par.map_owned(&p,src,_check)
+  assert(results.len==n&&drops.as_ref().load()==n&&drops.strong_count()==n+1)
+  for i..n:
+   assert(results[i].id.get()==i&&results[i].name.as_str()==f"out{i}")
+  results.close()
+  assert(drops.as_ref().load()==2*n&&drops.strong_count()==1)
+
+struct _Token {}
+_Token.close() {}
+
+test "map_owned visits zero-sized owners in both directions":
+ p=sync.pool_new(2)?
+ src=vec.with_cap<_Token>(19)
+ for _..19: src.push(_Token{})
+ nums=par.map_owned(&p,src,|x|{_=x;77})
+ assert(nums.len==19)
+ out=par.map_owned(&p,nums,|n|{assert(n==77);_Token{}})
+ assert(out.len==19)

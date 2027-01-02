@@ -32,7 +32,7 @@ check_thread_type(sc *safety_state.SCtx,ty,fi,ln,col,mode uint,callee uint=NO) b
 
 _par_worker_state(sc *safety_state.SCtx,fid,call_id uint,start,bn str,fi,ln,col uint) uses alloc mem io:
  sm=sc.sm
- if sm.globals.len==0||!(bn in "go","go_void","pool_submit","for_each","map","reduce","join","join2"): return
+ if sm.globals.len==0||!(bn in "go","go_void","pool_submit","for_each","map","map_owned","reduce","join","join2"): return
  f=sm.fns[fid];bad=false
  if call_id!=NO:
   ex=sm.ctx.exprs[call_id]
@@ -69,7 +69,7 @@ check_par_call_send(sc *safety_state.SCtx,fid,call_id,fi,ln,col uint) uses alloc
  bn=f.name
  if p=str.index_of_byte(bn,'$'): bn=bn[0..p]
  worker=bn in "go","go_void","spawn","pool_submit","pool_spawn"
- if !worker&&!(bn in "for_each","map","reduce",
+ if !worker&&!(bn in "for_each","map","map_owned","reduce",
   "join","join2","shared","shared_lock","locked","oneshot","with","with_mut"): return
  scope=f.recv<sm.structs.len&&sm.structs[f.recv].module==f.module&&sm.structs[f.recv].name=="Scope"
  start=if scope: "'par.Scope." else: "'par."

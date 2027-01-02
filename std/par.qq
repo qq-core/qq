@@ -1,5 +1,5 @@
 /// Structured & data-parallel concurrency (`Future`, `Scope`, `Locked`, `Shared`,
-/// `SharedLock`, `RwLock`, `OneShot`, `for_each`, `map`, `reduce`, `join`).
+/// `SharedLock`, `RwLock`, `OneShot`, `for_each`, `map`, `map_owned`, `reduce`, `join`).
 import std/_core_unsafe as raw;import std/cell
 pub import std/_par_try: go_try,TryFuture
 import std/mem
@@ -300,6 +300,29 @@ map<T,R>(p const *sync.Pool,src const []T,dst []R,f fn(T) R) uses sync:
   for i..n: old[i].drop_live()
   if n==src.len: return
   src=src[n..];dst=dst[n..]
+
+struct _OwnedMap<T,R>: src *vec.Vec<T>,dst *vec.Vec<R>,f fn(T) R
+_OwnedMap<T,R>.run(lo,hi uint) uses mem sync:
+ transform=f
+ // Workers own disjoint ranges of live inputs and empty result slots.
+ for i in lo..hi:
+  result=transform(src.ring_slot(i).take_live())
+  dst.ring_slot(i).write(result)
+
+/// Consume the vector and return one result per element in input order.
+/// Inputs and results must be Send. Neither needs to be copyable.
+map_owned<T,R>(p const *sync.Pool,src vec.Vec<T>,f fn(T) R) vec.Vec<R> uses alloc sync:
+ n=src.len
+ dst=vec.with_cap<R>(n)
+ if n==0: return dst
+ // Hand the live slots to the workers. Neither allocation can move before the join.
+ trust {src.len=0}
+ job=_OwnedMap<T,R>{src=&src dst=&dst =f}
+ sl=RangeSlot{w=&job}
+ trust {sync.par_for(p,n,_run_rwork,(&sl) as uint)}
+ // Every output is initialized and all workers have joined.
+ trust {dst.len=n}
+ dst
 
 struct PadSlot: v uint,_p byte[56]
 struct RedJob<C>: q,r uint,ctx C,f fn(uint,uint,const *C) uint,slots *PadSlot

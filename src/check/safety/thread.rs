@@ -116,7 +116,7 @@ impl Checker<'_> {
 
     fn par_worker_state_error(&self, sig: &FnSig, owner: &str, name: &str,
         call: Option<(ExprId, &[CallArg])>) -> Option<String> {
-        if self.globals.is_empty() || !matches!(name, "go" | "go_void" | "pool_submit" | "for_each" | "map" | "reduce" | "join" | "join2") {
+        if self.globals.is_empty() || !matches!(name, "go" | "go_void" | "pool_submit" | "for_each" | "map" | "map_owned" | "reduce" | "join" | "join2") {
             return None;
         }
         let bad = if let Some((cid, args)) = call {
@@ -144,6 +144,7 @@ impl Checker<'_> {
         let name = sig.name.split('$').next().unwrap_or(&sig.name);
         let worker = matches!(name, "go" | "go_void" | "spawn" | "pool_submit" | "pool_spawn");
         if !worker && !matches!(name,
+            "map_owned" |
             "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return; }
         let Some(subst) = self.fn_type_subst.get(&func) else { return };
         // Check receiver type arguments before method type arguments, each in declaration order.

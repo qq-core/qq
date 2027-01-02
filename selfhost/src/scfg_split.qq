@@ -126,7 +126,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
   return false
  if !lambda.is_par_mod(sm.ctx,f.module)||f.sub_n==0: return false
  bn=eff_blame_label.strip_mono(f.name)
- if !(bn in "go","go_void","spawn","pool_submit","pool_spawn","for_each","map","reduce","join","join2",
+ if !(bn in "go","go_void","spawn","pool_submit","pool_spawn","for_each","map","map_owned","reduce","join","join2",
   "shared","shared_lock","locked","oneshot","with","with_mut"): return false
  use seen=vec.new<uint>()
  for i..f.sub_n:
@@ -136,7 +136,7 @@ pkg check_par_fn_e134(sm *Sema,fid,call_eid uint) bool uses alloc mem:
   seen.clear()
   if check_send_ty(sm,sub.ty,if shared: 3 else: 2,&seen)!=0||lambda.worker_cleanup_uses_state(sm,bn,
    f.recv,sub): return true
- if sm.globals.len>0&&(bn in "go","go_void","pool_submit","for_each","map","reduce","join","join2"):
+ if sm.globals.len>0&&(bn in "go","go_void","pool_submit","for_each","map","map_owned","reduce","join","join2"):
   if call_eid!=NO&&call_eid<sm.ctx.exprs.len:
    ex=sm.ctx.exprs[call_eid]
    for ai..ex.ival:

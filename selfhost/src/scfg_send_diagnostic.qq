@@ -78,7 +78,7 @@ pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
   value=sm.substs[f.sub_s];result=sm.substs[f.sub_s+1]
   if value.name!="T"||value.ty!=sm.tids[recv.orig_s]||result.name!="R"||result.ty!=f.ret: return ""
  single=f.sub_n==1&&(name in "go_void","pool_submit","for_each","reduce")
- pair=f.sub_n==2&&(name in "go","map","with","with_mut")
+ pair=f.sub_n==2&&(name in "go","map","map_owned","with","with_mut")
  joined=f.sub_n==4&&(name in "join","join2")
  if module=="par"&&(single||pair||joined):
   // Do not attribute a field when multiple transfers can fail.

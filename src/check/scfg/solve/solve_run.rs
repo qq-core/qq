@@ -199,6 +199,7 @@ pub(super) fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<St
         ("par", "go", 2) | ("par", "spawn", 1) if d.place != 0 || param == "R" =>
             format!("'Future<{}>' requires a Send result type", kind()),
         ("par", "go_void" | "pool_submit" | "for_each" | "reduce", 1)
+        | ("par", "map_owned", 2)
         | ("par", "go" | "map" | "with" | "with_mut", 2) | ("par", "join" | "join2", 4) =>
             format!("'par.{name}' requires a Send type argument, got '{}'", kind()),
         ("sync", sender, 1) if method => format!("'{sender}<{}>' requires a Send element type", kind()),

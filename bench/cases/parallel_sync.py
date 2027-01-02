@@ -22,6 +22,10 @@ run(s par.SharedLock<uint>) uint uses alloc sync panic:
  row=Row{g.as_mut()}
  """
 
+_OWNED = """import std/sync
+import std/vec
+"""
+
 _BOUND = """import std/os
 struct Handle: raw uint, _thread os.ThreadBound
 """
@@ -135,6 +139,28 @@ size(b str.Buf) uint uses alloc: b.len
 run(p *sync.Pool,src {ty},dst []uint) uses alloc sync panic:
  par.map(p,src,dst,size)""", "err:E123", expected_file="std/par.qq")
       for label, ty in (("mutable", "[]str.Buf"), ("const", "const []str.Buf"))],
+    _check("map_owned_moved_cell", _OWNED + """import std/cell
+run(p *sync.Pool,src vec.Vec<cell.Cell<uint>>) uses alloc sync:
+ _=par.map_owned(p,src,|x|x)"""),
+    _check("map_owned_borrowed_input", _OWNED + """struct Entry: label str
+run(p *sync.Pool,src vec.Vec<Entry>) uses alloc sync:
+ _=par.map_owned(p,src,|x|x.label.len)""", "err:E134"),
+    _check("map_owned_local_result", _OWNED + _BOUND + """run() uses alloc sync:
+ apply=par.map_owned<uint,Handle>
+ _=apply""", "err:E134"),
+    _check("map_owned_state", _OWNED + """mut total uint
+add(n uint) uint uses state {total+=n;n}
+run(p *sync.Pool,src vec.Vec<uint>) uses alloc sync state:
+ f=add
+ _=par.map_owned(p,src,f)""", "err:E134", must_contain=("uses state",)),
+    _check("map_owned_cleanup", _OWNED + """mut total uint
+struct Item: value uint
+Item.close() uses state: total+=value
+run(p *sync.Pool,src vec.Vec<Item>) uses alloc sync state:
+ _=par.map_owned(p,src,|x|x.value)""", "err:E134"),
+    _check("map_owned_callback_effect", _OWNED + """show(n uint) uint uses io {print_u(n);n}
+run(p *sync.Pool,src vec.Vec<uint>) uses alloc sync:
+ _=par.map_owned(p,src,show)""", "err:E105"),
     _check("borrowed_context", _CONTEXT + 'par.for_each(p,8,C{"demo"},tick)', "err:E134"),
     _check("borrowed_reduce", _CONTEXT + '_=par.reduce(p,8,C{"demo"},part,|a,b| a+b,0)', "err:E134"),
     # A specialized submitter must accept every variant, even if the job uses count.
