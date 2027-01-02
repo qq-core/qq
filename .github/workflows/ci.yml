@@ -637,20 +637,32 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
+      - name: Hash Stage 0 sources and embedded qq files
+        id: seed_inputs
+        shell: bash
+        run: |
+          files=$(git grep -hoE 'selfhost/src/[A-Za-z0-9_/-]+\.qq"' HEAD -- 'src/*.rs' build.rs | tr -d '"')
+          mapfile -t embedded <<< "$files"
+          key=$(git ls-tree HEAD -- Cargo.toml Cargo.lock build.rs src "${embedded[@]}" | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       - name: Cache Stage 0 seed binary
+        id: seed_cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           prefix-key: v1-stage0-arm64
-          key: ${{ hashFiles('Cargo.toml', 'src/**') }}
+          key: ${{ steps.seed_inputs.outputs.key }}
           cache-targets: false
           cache-bin: false
           cache-directories: ${{ runner.temp }}/qq-stage0
 
       - name: Build Stage 0 and run 8/8 Linux ARM64 DDC bootstrap
+        env:
+          SEED_HIT: ${{ steps.seed_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           SEED="${RUNNER_TEMP}/qq-stage0/qqc"
-          if [ ! -x "$SEED" ]; then
+          if [[ "$SEED_HIT" != true || ! -x "$SEED" ]]; then
             cargo build --release --bin qqc
             mkdir -p "${RUNNER_TEMP}/qq-stage0"
             cp target/release/qqc "$SEED"
