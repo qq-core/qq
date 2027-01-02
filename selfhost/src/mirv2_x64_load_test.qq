@@ -49,7 +49,9 @@ main() uses io: print_u(big(arg(1),0))
   if !(name in "little","big","chain"):
    assert(mirv2_x64.select(&sm,&c,i,text,[bound])==none)
    continue
+  // The checked big-endian read fits in 40 bytes with one shift.
+  limit=if name=="big": 40 else: text.len-1
   use out=mirv2_x64.select(&sm,&c,i,text,[bound]) else: trap()
-  assert(out.fixes.len==0&&out.code.len<text.len)
+  assert(out.fixes.len==0&&out.code.len<=limit)
   assert(mirv2_x64.select(&sm,&c,i,text[..out.code.len],[])==none)
  assert(checked==8)
