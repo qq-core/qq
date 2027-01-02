@@ -356,10 +356,8 @@ impl Checker<'_> {
                 arms: arms
                     .into_iter()
                     .map(|a| CatchArm {
-                        tags: a.tags,
-                        is_payload: a.is_payload,
-                        bind: a.bind,
-                        body: self.rf_expand_stmts(arena, &a.body, ec, lim),
+                        body: self.rf_expand_bound_block(arena, &a.bind, &a.body, ec, lim),
+                        ..a
                     })
                     .collect(),
                 propagate,

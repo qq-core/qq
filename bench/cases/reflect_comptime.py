@@ -219,6 +219,32 @@ probe<T>() uint:
 main():
  assert(probe<str>() == 7)
 """, extra_files=(("ce_mod.qq", "comptime_error(s str): _ = s.len\n"),)),
+    _run("catch_field_bindings", """struct Pair: x,y uint
+read() uint!missing(uint): fail missing(7)
+sum<T>() uint:
+ n=0
+ for i,f in T.fields:
+  n+=read() catch { missing(i): i }
+  n+=read() catch { missing(f): f }
+  n+=i+f.name.len
+ n
+main(): assert(sum<Pair>()==31)
+"""),
+    _run("catch_comptime_error_binding", """process(s str) {}
+read() uint!missing(fn(str)): fail missing(process)
+run<T>() uint:
+ n=0
+ _=read() catch { missing(comptime_error): {
+  if T.is_int: {
+   n+=3
+   comptime_error("ok")
+  }
+  n+=5
+  0
+ } }
+ n
+main(): assert(run<uint>()==8)
+"""),
     _run("comptime_error_shadowed_local", """size(s str) uint: s.len
 probe<T>() uint:
  n = if T.is_int:
