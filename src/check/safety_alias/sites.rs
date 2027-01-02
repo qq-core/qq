@@ -103,9 +103,10 @@ impl Checker<'_> {
             let sole_writer = |w: usize| groups.iter().enumerate().all(|(k, g)| g.mutations.is_empty()
                 && g.arenas.is_empty() && g.borrows.iter().all(|(r, _, p, a)| if k == w { *a != Access::Transfer }
                     else { *a == Access::Shared && (k == i || k == j || !groups[w].conflicts(r, p, *a)) }));
-            if args.len() == self.fns[f.0 as usize].params.len() && (sole_writer(i) || sole_writer(j)) {
+            if args.len() == self.fns[f.0 as usize].params.len() && (sole_writer(i) || sole_writer(j))
+                || Self::direct_pair(arena, args, |id| self.expr_res.get(&id), |id, name| self.number(id) && sc.lookup(name).is_some()) == Some((i, j)) {
                 (args[i].value, args[j].value)
-            } else { self.unique_direct_args(arena, args, sc, (i, j))? }
+            } else { return None; }
         };
         Self::ordered_sites(arena, (first, second), span)
     }
@@ -117,16 +118,19 @@ impl Checker<'_> {
             && first.start < second.start).then_some((first, second))
     }
 
-    fn unique_direct_args(&self, arena: &Arena, args: &[CallArg], sc: &SCtx, (i, j): (usize, usize)) -> Option<(ExprId, ExprId)> {
-        let (first, second) = (args.get(i)?.value, args.get(j)?.value);
-        (Self::direct_pair(arena, args, |id| self.expr_res.get(&id), |id, name| self.number(id) && sc.lookup(name).is_some()) == Some((i, j))).then_some((first, second))
+    fn literal_expr(arena: &Arena, id: ExprId, depth: u8) -> bool {
+        depth != 0 && match *arena.get_expr(id).0 {
+            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => Self::literal_expr(arena, inner, depth - 1),
+            Expr::Binary { lhs, rhs, .. } => Self::literal_expr(arena, lhs, depth - 1) && Self::literal_expr(arena, rhs, depth - 1),
+            _ => literal(arena, id),
+        }
     }
 
     pub(in crate::check) fn direct_pair<'a>(arena: &Arena, args: &[CallArg],
         res: impl Fn(ExprId) -> Option<&'a ExprRes>, scalar: impl Fn(ExprId, &str) -> bool) -> Option<(usize, usize)> {
         let (mut seen, mut pair) = (crate::check::fx::FxMap::default(), None);
         for (i, arg) in args.iter().enumerate() {
-            if literal(arena, arg.value) { continue; }
+            if Self::literal_expr(arena, arg.value, 16) { continue; }
             let Expr::AddrOf(base) = *arena.get_expr(arg.value).0 else { return None };
             let ExprRes::Local(name) = res(base)? else { return None };
             if !matches!(arena.get_expr(base).0, Expr::Ident(_)) || !scalar(base, name) { return None; }

@@ -17,14 +17,22 @@ _scalar_address(sm const *Sema, id uint) uint:
  if ei.rk!=RK_LOCAL || ei.ty==NO || !(sm.tys[ei.ty].kind in K_BOOL,K_INT,K_FLOAT): return NO
  ei.r1
 
-// A third use, another pair or a computed operand leaves the conflicting pair uncertain.
+// Only literal expressions can be skipped without reading storage.
+_literal_expr(ctx const *Ctx,id uint,depth uint=16) bool:
+ if depth==0: return false
+ ex=&ctx.exprs[id]
+ if ex.kind in EK_UNARY,EK_CAST: return _literal_expr(ctx,ex.b,depth-1)
+ if ex.kind==EK_BINARY: return _literal_expr(ctx,ex.b,depth-1)&&_literal_expr(ctx,ex.c,depth-1)
+ ex.kind<=EK_NONE
+
+// A third use or another pair leaves the conflicting pair uncertain.
 pkg direct_pair(sm const *Sema,d,n uint) (uint,uint) uses alloc mem:
  seen=map.u64_new_fast()
  defer seen.close()
  first=NO;second=NO
  for k..n:
   av=sm.ctx.cargs[d+k].val
-  if sm.ctx.exprs[av].kind<=EK_NONE: continue
+  if _literal_expr(sm.ctx,av): continue
   root=_scalar_address(sm,av)
   if root==NO: return (NO,NO)
   if earlier=seen.get(root):

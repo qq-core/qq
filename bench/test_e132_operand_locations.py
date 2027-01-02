@@ -227,7 +227,10 @@ CASES = (
          'import std/str\ntake(x str.Buf,s,t str) byte uses alloc { x.close(); s[0]+t[0] }\n'
          'f(t str) byte uses alloc:\n x=str.repeat("a",1)\n s=x.as_str()\n take(s=s,t=t,x=x)\n', "x", (6, 2)),
     Case("retained_twice", RETAINED + " add(p.as_const_slice(),p.as_const_slice(),out)\n", "p", (8, 2)),
-    Case("explicit_computed_operand", DEFAULT + " set(&x,&x,1+2)\n", "x", (6, 2)),
+    Case("explicit_computed_operand", DEFAULT + " set(&x,&x,1+2)\n", "x", (6, 9), (6, 6), binding=(5, 2)),
+    Case("named_calculation", DEFAULT + " set(b=&x,n=(2+1)*3 as uint,a=&x)\n",
+         "x", (6, 31), (6, 8), binding=(5, 2)),
+    Case("calculation_reads_storage", DEFAULT + " set(&x,&x,x+1)\n", "x", (6, 2)),
     Case("ambiguous_pair",
          "set3(a,b,c *uint):\n *a=1\n *b=2\n *c=3\nf():\n x=1\n set3(&x,&x,&x)\n",
          "x", (7, 2)),
@@ -284,6 +287,7 @@ CUTOVER_CALLS = {
     "explicit_receiver": 4, "formatted_push": 7,
     "later_named_pair": 8, "nonadjacent_named_pair": 8, "literal_slot_before_pair": 8,
     "omitted_default_with_unique_pair": 8,
+    "named_calculation": 6, "calculation_reads_storage": 6,
     "ambiguous_pair": 7, "two_repeated_addresses": 9, "explicit_computed_operand": 6,
     "named_mutable_slot": 4, "implicit_scalar_field": 4, "interleaved_literal": 6, "omitted_computed_default": 6,
 }
