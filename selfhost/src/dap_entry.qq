@@ -219,7 +219,7 @@ pkg Start.prepare(out *Buf,src,selector str,lldb,direct bool,fid uint) bool:
 // A source breakpoint on this same line still belongs to the editor.
 _stop(raw str,id int,out *Buf) bool uses alloc:
  it=json.obj_iter(raw)
- while it.next_span_with_u64() as span:
+ while it.next_span() as span:
   if raw[span.0..span.1]!="body": continue
   body=raw[span.2..span.3]
   list=json.obj_get(body,"hitBreakpointIds") else return false

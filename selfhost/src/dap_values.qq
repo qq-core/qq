@@ -1,7 +1,7 @@
 /// Present qq function and variant names in editor responses.
 _field(src,key str) ?(uint,uint):
  it=json.obj_iter(src)
- while it.next_span_with_u64() as p:
+ while it.next_span() as p:
   if src[p.0..p.1]==key: return (p.2,p.3)
  none
 

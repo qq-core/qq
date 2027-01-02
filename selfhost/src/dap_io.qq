@@ -119,7 +119,7 @@ _Session._discard(reason str):
 
 _field_span(obj,key str) ?(uint,uint):
  fields=json.obj_iter(obj)
- while fields.next_span_with_u64() as field:
+ while fields.next_span() as field:
   raw=obj[field.0..field.1]
   if raw==key: return (field.2,field.3)
   if !str.contains(raw,"\\"): continue

@@ -55,7 +55,7 @@ pkg value(raw str,span ?Span) ?str:
 pkg fields(sp *pool.Pool,raw str) map.Map<str,Span>!format uses alloc:
  f=map.new<str,Span>()
  it=json.obj_iter(raw)
- while it.next_span_with_u64() as part:
+ while it.next_span() as part:
   k=decode(sp,raw[part.0..part.1])?
   n=f.len
   f.set(k,Span{part.2 part.3})
