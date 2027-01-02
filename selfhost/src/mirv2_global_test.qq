@@ -134,6 +134,38 @@ main() int:
  use stale=ir.Mir{}
  assert(!mirv2_bridge.lower_body(&sm,sm.main_fn,&table,&stale))
 
+test "optional constant reads load only inside the matching bounds":
+ src=r#"const A i16[3]=[7,8,9]
+pick() uint: 1
+main() int:
+ a=A?[pick()]??1
+ b="!"?[pick()]??34
+ a as int+b as int
+"#
+ use ctx=ast.ctx_new()
+ mirv2_bridge_fixture.parse(&ctx,ast.File{path="optional.qq" =src})
+ use sm=mirv2_bridge_fixture.check(&ctx)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ assert(mirv2_bridge_global.tables(&sm,live.ca_live[..],&table))
+ use layouts=Storage{}
+ use m=mirv2_bridge_fixture.lower(&sm,sm.main_fn,&table,&layouts)
+ assert(m.calls.len==2)
+ for inst in m.code: assert(inst.op!=ir.INIT_TABLE)
+ reads=0
+ for block in m.blocks:
+  t=block.term
+  if t.kind!=ir.BRANCH: continue
+  guard=m.code[t.value]
+  assert(guard.op==ir.LT&&m.code[guard.x].op==ir.CALL)
+  first=m.blocks[t.yes.target].first
+  load=m.code[first+1]
+  assert(load.y==first&&m.args[t.yes.first]==guard.x)
+  assert(load.op==(if reads==0: ir.TABLE_LOAD else: ir.BYTE_LOAD))
+  assert(m.code[guard.y].x==(if reads==0: 3 else: 1))
+  reads++
+ assert(reads==2)
+
 test "MirV2 C11 steps integer globals at their declared widths":
  src=r"mut up byte=255
 mut down i16=43
