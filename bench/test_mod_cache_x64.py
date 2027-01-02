@@ -59,6 +59,28 @@ def conditional(trial):
         require(watched(trial, record, True) == before, "reverting the branch lost the original bounds check")
 
 
+def conditional_value(trial):
+    # A payload in the caller keeps the shared error registry live.
+    change(trial.main, """import core
+read(n uint) uint!bad(uint): fail bad(n)
+check() uint:
+ i=read(core.offset(1)) catch bad(n): n
+ a uint[2]=[7,13]
+ a[i]
+""")
+    source = "offset(n uint) uint:\n x=if n<2: n else: 2\n x\n"
+    change(trial.core, source)
+    record, before = baseline(trial)
+    require(before[2][0] == 13, before[2])
+    seed = trial.records(pin=True)
+    change(trial.core, source.replace("n<2", "n<1"))
+    after = compare(trial, record, before)
+    require(after[2][0] == 1 and b"(bounds) at main.qq:6" in after[2][2], after[2])
+    require(len(seed) == 3 and trial.records() == seed, "a conditional value replaced the checked graph")
+    change(trial.core, source)
+    require(watched(trial, record, True) == before, "reverting the local kept the changed index")
+
+
 def scalar_call(trial, divide=False):
     # The return stays constant while a changed local reaches another module.
     change(trial.main, "import core\ncheck() uint: core.offset()\n")
@@ -480,7 +502,7 @@ def main():
         return
     for case in (proof_sites, adjacent_comments, closure_calls, signal_closure, scalar_returns, array_proofs, pools,
                  decoded_length, contract, interfaces, mir_choices, mir_sites, scalar_call, scalar_divisor,
-                 conditional):
+                 conditional, conditional_value):
         with tempfile.TemporaryDirectory() as tmp:
             trial = BuildTrial(Path(tmp).resolve(), args.qq.resolve())
             case(trial)
