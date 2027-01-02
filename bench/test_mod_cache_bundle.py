@@ -265,7 +265,9 @@ def exercise(qq, base):
     # Literal include fragments use the same cache rules as .h files.
     left.write_text(LEFT.replace('"answer.h"', '"values.inc"'))
     write("values.inc", '#include "value.def"\n')
-    definition = write("value.def", "enum { ANSWER = 41 };\n")
+    write("value.def", '#include "id"\n')
+    write("id", '#include "x"\n')
+    definition = write("x", "enum { ANSWER = 41 };\n")
     check_edit(52)
     same_stamp_edit(definition, b"41", b"53")
     check_edit(64)

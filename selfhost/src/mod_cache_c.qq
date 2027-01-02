@@ -158,7 +158,7 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
    // The first hash could be inside a block comment. Never discard another directive.
    if str.contains(rest[end..],"#")||str.contains(rest,"\r"): return none
    rest=str.trim(rest[..end])
-  if rest.len<5: return none
+  if rest.len<3: return none
   quote=rest[0]=='"'&&rest[rest.len-1]=='"'
   if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return none
   header_name=rest[1..rest.len-1]
