@@ -1,4 +1,7 @@
 /// Review the same projection as the editor without changing the source.
+import ast: Ctx,Expr,CatchArm,NO,EK_CATCH,ctx_new
+import scfg_ir: Scfg,SC_EXIT,SC_DROP,SC_CHECK_SEND,SC_BRANCH,SC_PROPAGATE
+import std/sort
 import view_expr: PY,JS,GO
 
 USAGE="usage: qq view [--style python|js|go] [--diff [OLD]] FILE | qq view --flow NAME FILE"
@@ -57,6 +60,98 @@ _diff(lang uint,left,right str)!io uses io alloc:
  io.print(f"--- before.{ext}\n+++ after.{ext}")
  io.print(diff.stdout.as_str()[start..])
 
+// Parsed tags borrow the source. A coverage marker also retains the wildcard.
+_arm_line(use ctx const *Ctx,file uint,arm CatchArm,idx *sigs.LineIdx) ?uint uses alloc:
+ src=files[file].src
+ at=NO
+ if arm.wild_end>0: at=arm.wild_end as uint-1
+ elif arm.tag_n>0:
+  tag=strs[arm.tag_s]
+  at=suggest.name_start(ctx,Expr{=file s=tag}) ??NO
+ if at>=src.len: return none
+ if idx.offs.len==0: sigs.build_lines_into(src,idx)
+ sort.upper_bound(idx.offs[..],at)
+
+_render_flow(sm const *tys.Sema,c const *Scfg,out *Buf) bool uses alloc:
+ if c.failed||c.entry>=c.blocks.len: return false
+ f=sm.fns[c.fn_id]
+ // Synthetic jumps and implicit returns point at the enclosing loop or function.
+ use lines=vec.zeros<uint>(c.blocks.len)
+ for op in c.ops:
+  if op.span.file!=f.file||op.kind in SC_EXIT,SC_DROP,SC_CHECK_SEND: continue
+  lines[op.block]=op.span.line
+ use catch_arms=vec.new<uint>()
+ use source_lines=sigs.LineIdx{}
+ use seen=vec.zeros<bool>(c.blocks.len)
+ use todo=vec.with_cap<uint>(c.blocks.len)
+ todo.push(c.entry)
+ seen[c.entry]=true
+ out.push("flowchart TD\n")
+ i=0
+ while i<todo.len:
+  id=todo[i]
+  i++
+  term=c.blocks[id].terminator_op
+  if term>=c.ops.len: return false
+  op=c.ops[term]
+  branch=op.subkind==SC_BRANCH
+  two=branch&&op.target!=op.target2
+  line=op.span.line
+  if lines[id]>0&&(branch||op.aux==NO): line=lines[id]
+  if two&&op.flags==SC_PROPAGATE&&op.origin_expr<sm.ctx.exprs.len:
+   ex=sm.ctx.exprs[op.origin_expr]
+   if ex.kind==EK_CATCH&&ex.file==f.file:
+    arm_index=if catch_arms.len>0: catch_arms[id] else: 0
+    if arm_index<ex.c:
+     arm=sm.ctx.carms[ex.b+arm_index]
+     if arm.tag_s==op.aux:
+      if f.file<sm.ctx.files.len: line=_arm_line(sm.ctx,f.file,arm,&source_lines) ??line
+      // Empty tag lists can share an index. The false edge advances to the next arm.
+      if arm_index+1<ex.c&&op.target2<c.blocks.len:
+       if catch_arms.len==0: catch_arms.grow_zeros(c.blocks.len)
+       catch_arms[op.target2]=arm_index+1
+  out.push(f"  b{id}")
+  out.push(if two: "{\"" elif branch: "[\"" else: "([\"")
+  if id==c.entry:
+   fd=sm.ctx.fndecls[(f.decl as uint)-1]
+   if fd.recv.len>0: out.push(f"{fd.recv}.")
+   out.push(fd.name)
+   out.push(" · ")
+  out.push(f"L{line}")
+  if two: out.push(" · branch\"}\n")
+  elif branch: out.push("\"]\n")
+  else:
+   out.push(if op.flags==0: " · return\"])\n" else: " · exit\"])\n")
+   continue
+  // The first target of a short-circuit expression can be either truth value.
+  for j..(if two: 2 else: 1):
+   target=if j==0: op.target else: op.target2
+   if target>=seen.len: return false
+   out.push(f"  b{id} --> b{target}\n")
+   if !seen[target]:
+    seen[target]=true
+    todo.push(target)
+ true
+
+_show_flow(ctx *Ctx,name str) int uses io alloc mem:
+ sm=chk.check(ctx)
+ if ctx.errs>0: return 1
+ use out=str.buf_new()
+ decl,id,msg=cost.resolve(&sm,name,&out)
+ if msg.len>0: return cli_aux.query_error(name,msg,false)
+ if decl==0: return cli_aux.query_error(name,"expected a function",false)
+ if id==NO:
+  for i..sm.fns.len:
+   if sm.fns[i].decl!=decl: continue
+   if id!=NO: return cli_aux.query_error(name,"multiple specializations, select a qualified name from qq cost",false)
+   id=i
+ if id==NO: return cli_aux.query_error(name,"no checked specialization, include a caller",false)
+ use cfg=scfg_lower.lower_fn(&sm,id)
+ out.clear()
+ if !_render_flow(&sm,&cfg,&out): return cli_aux.query_error(name,"could not lower control flow",false)
+ io.print(out)
+ 0
+
 _usage() int uses io {io.eprintln(USAGE);2}
 
 run(st,n uint) int uses io mem alloc:
@@ -78,7 +173,14 @@ run(st,n uint) int uses io mem alloc:
  if file.len==0||!diff&&old.len>0: return _usage()
  if flow.len>0:
   if lang!=0||diff: return _usage()
-  return view_flow.cmd(flow,file)
+  use sp=pool.pool_new()
+  use files=vec.new<str>()
+  files.push(file)
+  ctx=ctx_new()
+  defer cli_aux.close_ctx_srcs(&ctx)
+  rc=refs.load_cli(&sp,&files,&ctx,false)
+  if rc!=0: return rc
+  return _show_flow(&ctx,flow)
  if lang==0: lang=PY
  right=_read(lang,file) else return 1
  if !diff {io.print(right);return 0}
