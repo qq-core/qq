@@ -60,6 +60,16 @@ main() int: (fold(4)+other(3)) as int
 ") else: assert(false)
  assert(p.invoke&&p.term.value==0-2&&p.next==0-1)
 
+test "a negative stop and the difference of two offsets preserve all word bits":
+ p=_plan(r"fold(n int) int:
+ if -1==n: return n-2147483647
+ saved=fold(n-1)
+ ((n-1)-(n+2147483647))+saved
+main() int: fold(8)
+") else: assert(false)
+ assert(p.signed&&p.limit==~0&&p.inner==0&&p.term.literal)
+ assert(p.term.value==0xffff_ffff_8000_0000)
+
 test "the identity for a word intersection preserves the upper half":
  p=_plan(r"fold(n uint) uint:
  if n==0: return n-1

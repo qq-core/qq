@@ -33,7 +33,12 @@ _source(m const *ir.Mir,e ir.Edge,id uint) uint:
 _literal(m const *ir.Mir,id uint) ?uint:
  v=m.code[id]
  if mirv2_native_ssa.word_cast(m,v): v=m.code[v.x]
- if v.op==ir.LIT: v.x else: none
+ if v.op==ir.LIT: return v.x
+ // Unary negation lowers to zero minus a literal.
+ if v.op!=ir.SUB: return none
+ a=m.code[v.x]
+ b=m.code[v.y]
+ if a.op==ir.LIT&&b.op==ir.LIT: a.x-b.x else: none
 
 // An offset is a wrapping addition at the original width.
 _word(m const *ir.Mir,e ir.Edge,id uint) ?Word:
@@ -91,9 +96,13 @@ _reduce(m const *ir.Mir,base,loop ir.Edge,calls uint) ?Reduction:
   if v.op!=ir.SUB&&!_associative(v.op): return none
   left=_word(m,loop,v.x) else: return none
   right=_word(m,loop,v.y) else: return none
-  p.inner=v.op
-  p.term=left
-  p.rhs=right
+  // Both offsets use the same input. It cancels at word width.
+  if v.op==ir.SUB&&!left.literal&&!right.literal:
+   p.term=Word{literal=true value=left.value-right.value}
+  else:
+   p.inner=v.op
+   p.term=left
+   p.rhs=right
  p
 
 _plan(m const *ir.Mir,fid uint) ?Reduction:
