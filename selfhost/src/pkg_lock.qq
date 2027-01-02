@@ -68,7 +68,8 @@ _index_version_key(s str) str:
  if s.len > 0&&s[0]=='v': s=s[1..]
  s
 
-sort_locked(v *Vec<LockedPkg>): v.sort_by(|a,b|str.cmp(a.name,b.name))
+_compare_locked(a,b const *LockedPkg) int: str.cmp(a.name,b.name)
+sort_locked(v *Vec<LockedPkg>): v.sort_by(_compare_locked)
 
 _empty_pkg() LockedPkg: LockedPkg{deps=vec.new<str>() index_deps=vec.new<str>()}
 _empty_idx() IdxVer: IdxVer{deps=vec.new<str>()}
